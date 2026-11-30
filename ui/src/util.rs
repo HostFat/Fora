@@ -430,6 +430,90 @@ pub fn reload_app(target_hash: Option<&str>) {
     }
 }
 
+/// Compute viewport-clamped `(left, top)` coordinates for a `position: fixed`
+/// popover anchored to a button's bounding box, flipping vertically whenever
+/// there is not enough space on the preferred side.
+pub fn compute_anchored_popover_coords(
+    rect_left: f64,
+    rect_top: f64,
+    rect_bottom: f64,
+    viewport_width: f64,
+    viewport_height: f64,
+    popover_width: f64,
+    popover_height: f64,
+    prefer_above: bool,
+) -> (f64, f64) {
+    let margin = 8.0;
+    let gap = 6.0;
+    let max_left = (viewport_width - popover_width - margin).max(margin);
+    let left = rect_left.clamp(margin, max_left);
+
+    let space_above = rect_top - margin;
+    let space_below = viewport_height - rect_bottom - margin;
+    let place_above = if prefer_above {
+        space_above >= popover_height + gap || space_above >= space_below
+    } else {
+        !(space_below >= popover_height + gap || space_below >= space_above)
+    };
+
+    let max_top = (viewport_height - popover_height - margin).max(margin);
+    let top = if place_above {
+        (rect_top - popover_height - gap).clamp(margin, max_top)
+    } else {
+        (rect_bottom + gap).clamp(margin, max_top)
+    };
+    (left, top)
+}
+
+/// Build an inline CSS `position: fixed` style string positioning a popover
+/// relative to the DOM element with id `anchor_id`, kept inside the viewport
+/// so scrollable ancestors (`overflow-y-auto`) never clip it.
+pub fn anchored_popover_style(
+    anchor_id: &str,
+    popover_width: f64,
+    popover_height: f64,
+    prefer_above: bool,
+) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            if let Some(el) = window
+                .document()
+                .and_then(|doc| doc.get_element_by_id(anchor_id))
+            {
+                let rect = el.get_bounding_client_rect();
+                let vw = window
+                    .inner_width()
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(360.0);
+                let vh = window
+                    .inner_height()
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(640.0);
+                let (left, top) = compute_anchored_popover_coords(
+                    rect.left(),
+                    rect.top(),
+                    rect.bottom(),
+                    vw,
+                    vh,
+                    popover_width,
+                    popover_height,
+                    prefer_above,
+                );
+                return format!("position: fixed; left: {left:.0}px; top: {top:.0}px; z-index: 60;");
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (anchor_id, popover_width, popover_height, prefer_above);
+    }
+    "position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 60;"
+        .to_string()
+}
+
 pub fn navigate_in_shell(href: &str) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
@@ -903,5 +987,22 @@ mod share_url_tests {
         let (dev_shell, dev_fallback) = build_reload_urls("/", "", 99, true);
         assert_eq!(dev_shell, "/?_reload=99");
         assert_eq!(dev_fallback, "/?_reload=99");
+    }
+
+    #[test]
+    fn anchored_popover_flips_below_when_near_top_and_clamps_horizontally() {
+        // Button near top-right of a 360x640 mobile viewport: should flip below and clamp left.
+        let (left, top) = compute_anchored_popover_coords(
+            300.0, 90.0, 118.0, 360.0, 640.0, 164.0, 168.0, true,
+        );
+        assert_eq!(left, 360.0 - 164.0 - 8.0);
+        assert_eq!(top, 118.0 + 6.0);
+
+        // Button near bottom of viewport: should open above.
+        let (left2, top2) = compute_anchored_popover_coords(
+            40.0, 560.0, 588.0, 360.0, 640.0, 164.0, 168.0, true,
+        );
+        assert_eq!(left2, 40.0);
+        assert_eq!(top2, 560.0 - 168.0 - 6.0);
     }
 }

@@ -987,6 +987,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
     let mut reply_target = use_signal(|| None::<(DmMessageId, String, String)>);
     let mut highlighted_msg = use_signal(|| None::<DmMessageId>);
     let mut open_reaction_picker = use_signal(|| None::<DmMessageId>);
+    let mut reaction_picker_style = use_signal(String::new);
     let mut open_reaction_owners = use_signal(|| None::<(DmMessageId, String)>);
 
     // Decrypt messages into the shared RAM cache and mark the open conversation read.
@@ -1430,69 +1431,85 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                             }
                                         }
                                         if !is_mine {
-                                            div { class: "relative",
-                                                button {
-                                                    r#type: "button",
-                                                    disabled: is_blocked,
-                                                    class: if is_blocked {
-                                                        "inline-flex items-center justify-center p-1 rounded-full border border-border bg-surface text-text-muted opacity-50 cursor-not-allowed"
-                                                    } else {
-                                                        "inline-flex items-center justify-center p-1 rounded-full border border-border bg-surface text-text-muted hover:text-text hover:border-accent/50 transition-colors cursor-pointer"
-                                                    },
-                                                    title: if is_blocked { "Unblock user to react" } else { "Add reaction" },
-                                                    aria_label: "Add reaction",
-                                                    onclick: move |evt| {
-                                                        evt.stop_propagation();
-                                                        if is_blocked {
-                                                            return;
-                                                        }
-                                                        let next = if *open_reaction_picker.peek() == Some(msg_id) {
-                                                            None
-                                                        } else {
-                                                            Some(msg_id)
-                                                        };
-                                                        open_reaction_picker.set(next);
-                                                    },
-                                                    Ld { icon: LdSmilePlus, size: 13 }
-                                                }
-                                                if picker_open {
-                                                    div {
-                                                        class: "fixed inset-0 z-40",
-                                                        onclick: move |evt| {
-                                                            evt.stop_propagation();
-                                                            open_reaction_picker.set(None);
-                                                        },
-                                                    }
-                                                    div { class: "absolute left-0 bottom-full mb-1 z-50",
-                                                        EmojiPicker {
-                                                            on_select: {
-                                                                let msg_reactions_for_picker = msg_reactions.clone();
-                                                                move |emoji: String| {
-                                                                    if is_blocked {
-                                                                        return;
-                                                                    }
-                                                                    let mine = my_dm_id.is_some_and(|me| {
-                                                                        msg_reactions_for_picker
-                                                                            .get(&emoji)
-                                                                            .is_some_and(|reactors| reactors.contains(&me))
-                                                                    });
-                                                                    spawn(async move {
-                                                                        if let Err(err) = dm_contract::send_reaction(
-                                                                            contract_id,
-                                                                            msg_id,
-                                                                            emoji,
-                                                                            !mine,
-                                                                        )
-                                                                        .await
-                                                                        {
-                                                                            crate::components::app::toasts::show_error(format!(
-                                                                                "Could not send reaction: {err}"
-                                                                            ));
-                                                                        }
-                                                                    });
-                                                                }
+                                            {
+                                                let rx_btn_id = format!("dm-rx-btn-{msg_key}");
+                                                let rx_btn_id_click = rx_btn_id.clone();
+                                                rsx! {
+                                                    div { class: "relative",
+                                                        button {
+                                                            id: "{rx_btn_id}",
+                                                            r#type: "button",
+                                                            disabled: is_blocked,
+                                                            class: if is_blocked {
+                                                                "inline-flex items-center justify-center p-1 rounded-full border border-border bg-surface text-text-muted opacity-50 cursor-not-allowed"
+                                                            } else {
+                                                                "inline-flex items-center justify-center p-1 rounded-full border border-border bg-surface text-text-muted hover:text-text hover:border-accent/50 transition-colors cursor-pointer"
                                                             },
-                                                            on_close: move |_| open_reaction_picker.set(None),
+                                                            title: if is_blocked { "Unblock user to react" } else { "Add reaction" },
+                                                            aria_label: "Add reaction",
+                                                            onclick: move |evt| {
+                                                                evt.stop_propagation();
+                                                                if is_blocked {
+                                                                    return;
+                                                                }
+                                                                let next = if *open_reaction_picker.peek() == Some(msg_id) {
+                                                                    None
+                                                                } else {
+                                                                    reaction_picker_style.set(
+                                                                        crate::util::anchored_popover_style(
+                                                                            &rx_btn_id_click,
+                                                                            164.0,
+                                                                            168.0,
+                                                                            true,
+                                                                        ),
+                                                                    );
+                                                                    Some(msg_id)
+                                                                };
+                                                                open_reaction_picker.set(next);
+                                                            },
+                                                            Ld { icon: LdSmilePlus, size: 13 }
+                                                        }
+                                                        if picker_open {
+                                                            div {
+                                                                class: "fixed inset-0 z-50",
+                                                                onclick: move |evt| {
+                                                                    evt.stop_propagation();
+                                                                    open_reaction_picker.set(None);
+                                                                },
+                                                            }
+                                                            div {
+                                                                style: "{reaction_picker_style}",
+                                                                EmojiPicker {
+                                                                    on_select: {
+                                                                        let msg_reactions_for_picker = msg_reactions.clone();
+                                                                        move |emoji: String| {
+                                                                            if is_blocked {
+                                                                                return;
+                                                                            }
+                                                                            let mine = my_dm_id.is_some_and(|me| {
+                                                                                msg_reactions_for_picker
+                                                                                    .get(&emoji)
+                                                                                    .is_some_and(|reactors| reactors.contains(&me))
+                                                                            });
+                                                                            spawn(async move {
+                                                                                if let Err(err) = dm_contract::send_reaction(
+                                                                                    contract_id,
+                                                                                    msg_id,
+                                                                                    emoji,
+                                                                                    !mine,
+                                                                                )
+                                                                                .await
+                                                                                {
+                                                                                    crate::components::app::toasts::show_error(format!(
+                                                                                        "Could not send reaction: {err}"
+                                                                                    ));
+                                                                                }
+                                                                            });
+                                                                        }
+                                                                    },
+                                                                    on_close: move |_| open_reaction_picker.set(None),
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
