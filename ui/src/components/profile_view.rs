@@ -112,7 +112,17 @@ pub fn ProfileView(member_key: String) -> Element {
             .and_then(|board| board.mail_address_for(target))
     };
 
-    let (warnings, suspension, can_view_warnings) = {
+    let (
+        warnings,
+        suspension,
+        can_view_warnings,
+        can_assign_roles,
+        can_see_invite_tree,
+        board_roles,
+        assigned_role_ids,
+        how_joined,
+        invited_by_target,
+    ) = {
         let boards = BOARDS.read();
         match boards
             .map
@@ -121,7 +131,13 @@ pub fn ProfileView(member_key: String) -> Element {
         {
             Some(board) => {
                 let self_id = MemberId::from(&board.self_sk.verifying_key());
-                let is_moderator = board.is_active_owner() || board.is_active_admin();
+                let founding_owner = MemberId::from(&board.owner_vk);
+                let current_owner = board.current_owner_id();
+                let target_is_owner = target == founding_owner || target == current_owner;
+                let viewer_is_owner = board.is_active_owner();
+                let is_moderator = viewer_is_owner || board.is_active_admin();
+                let viewer_manages_access = viewer_is_owner
+                    || crate::board_data::can_manage_access(&board.board_state, self_id);
                 let notices: Vec<(String, i64)> = board
                     .board_state
                     .warnings
@@ -138,30 +154,77 @@ pub fn ProfileView(member_key: String) -> Element {
                     .board_state
                     .suspensions
                     .active_until(target, chrono::Utc::now().timestamp_millis());
-                (notices, suspension, self_id == target || is_moderator)
+                let all_roles: Vec<(plaza_core::board_state::roles::RoleId, String)> = board
+                    .board_state
+                    .roles
+                    .roles
+                    .iter()
+                    .filter(|r| !r.role.deleted)
+                    .map(|r| (r.role.id, r.role.name.clone()))
+                    .collect();
+                let assigned_ids: std::collections::HashSet<plaza_core::board_state::roles::RoleId> =
+                    all_roles
+                        .iter()
+                        .filter(|(rid, _)| {
+                            board
+                                .board_state
+                                .roles
+                                .members_of_role(rid)
+                                .contains(&target)
+                        })
+                        .map(|(rid, _)| *rid)
+                        .collect();
+                let (how_joined, invited) = crate::util::invite_provenance_summary(&board, target);
+                let can_edit_roles = viewer_manages_access
+                    && !target_is_owner
+                    && (!viewer_is_owner || target != self_id)
+                    && !all_roles.is_empty();
+                (
+                    notices,
+                    suspension,
+                    self_id == target || is_moderator,
+                    can_edit_roles,
+                    is_moderator || viewer_manages_access,
+                    all_roles,
+                    assigned_ids,
+                    how_joined,
+                    invited,
+                )
             }
-            None => (Vec::new(), None, false),
+            None => (
+                Vec::new(),
+                None,
+                false,
+                false,
+                false,
+                Vec::new(),
+                std::collections::HashSet::new(),
+                None,
+                Vec::new(),
+            ),
         }
     };
 
     rsx! {
         div { class: "flex-1 flex flex-col min-w-0 min-h-0 bg-bg",
-            div { class: "flex items-center gap-2 px-6 py-3 border-b border-border",
+            div { class: "flex items-center gap-2 px-4 sm:px-6 py-3 border-b border-border",
                 button {
                     r#type: "button",
-                    class: "text-accent hover:text-accent/80 text-sm font-medium",
+                    class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
+                    title: "Back to board",
                     onclick: move |_| {
                         let target = format!("/board/{board_id}");
                         if let Some(window) = web_sys::window() {
                             let _ = window.location().set_hash(&target);
                         }
                     },
-                    "← Back to topics"
+                    crate::components::icons::BackHomeIcons { size: 14 }
+                    span { class: "hidden md:inline", "Board" }
                 }
-                h1 { class: "text-lg font-semibold text-text ml-2", "{nickname}" }
+                h1 { class: "text-lg font-semibold text-text ml-1", "{nickname}" }
             }
-            div { class: "flex-1 overflow-y-auto",
-                div { class: "max-w-4xl mx-auto px-4 py-6",
+            div { class: "flex-1 overflow-y-auto flex flex-col",
+                div { class: "{crate::components::app::READING_WIDTH.read().container_class()} py-4 sm:py-6 flex-1",
                     div { class: "bg-panel border border-border rounded-lg p-4 mb-6",
                         p { class: "text-sm text-text", "Member {target}" }
                         if !roles.is_empty() {
@@ -173,6 +236,78 @@ pub fn ProfileView(member_key: String) -> Element {
                         }
                         p { class: "text-xs text-text-muted mt-2",
                             "{topic_count} topic(s)"
+                        }
+                        if let Some(ref origin) = how_joined {
+                            p { class: "text-xs text-text-muted mt-1.5", "{origin}" }
+                        }
+                        if can_see_invite_tree && !invited_by_target.is_empty() {
+                            {
+                                let total_invited = invited_by_target.len();
+                                let banned_invited = invited_by_target.iter().filter(|(_, _, b, _)| *b).count();
+                                let suspended_invited = invited_by_target.iter().filter(|(_, _, _, s)| *s).count();
+                                rsx! {
+                                    div { class: "mt-3 bg-surface border border-border/70 rounded-lg p-3",
+                                        details {
+                                            summary { class: "cursor-pointer text-xs font-medium text-text flex items-center justify-between gap-2",
+                                                span { "Invited {total_invited} member(s)" }
+                                                if banned_invited > 0 || suspended_invited > 0 {
+                                                    span { class: "text-[11px] text-amber-400",
+                                                        "{banned_invited} banned · {suspended_invited} suspended"
+                                                    }
+                                                }
+                                            }
+                                            div { class: "mt-2 max-h-36 overflow-y-auto space-y-1 text-xs",
+                                                for (cid, cname, cbanned, csuspended) in invited_by_target.iter() {
+                                                    div { key: "{cid}", class: "flex items-center justify-between gap-2 text-text-muted",
+                                                        span { class: "truncate text-text", "{cname}" }
+                                                        if *cbanned {
+                                                            span { class: "px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 text-[10px]", "banned" }
+                                                        } else if *csuspended {
+                                                            span { class: "px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 text-[10px]", "suspended" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if can_assign_roles {
+                            div { class: "mt-3 bg-surface border border-border/70 rounded-lg p-3 space-y-2",
+                                p { class: "text-xs font-semibold text-text-muted uppercase tracking-wide",
+                                    "Assign roles"
+                                }
+                                div { class: "max-h-40 overflow-y-auto space-y-1.5",
+                                    for (rid, rname) in board_roles.iter() {
+                                        {
+                                            let rid = *rid;
+                                            let checked = assigned_role_ids.contains(&rid);
+                                            rsx! {
+                                                label {
+                                                    key: "{rid:?}",
+                                                    class: "flex items-center gap-2 text-sm text-text cursor-pointer",
+                                                    input {
+                                                        r#type: "checkbox",
+                                                        checked: checked,
+                                                        onchange: move |evt| {
+                                                            crate::util::feedback::submit(
+                                                                crate::util::access::set_role_member(
+                                                                    rid,
+                                                                    target,
+                                                                    evt.checked(),
+                                                                ),
+                                                                "Role updated",
+                                                            );
+                                                        },
+                                                    }
+                                                    span { "{rname}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if let Some(address) = mail_address {
                             div { class: "mt-3 flex flex-wrap items-center gap-2",
@@ -247,6 +382,7 @@ pub fn ProfileView(member_key: String) -> Element {
                         }
                     }
                 }
+                crate::components::app::AppFooter {}
             }
         }
     }

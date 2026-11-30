@@ -88,6 +88,8 @@ pub struct TopicHeaderV1 {
     pub title: SealedBytes,
     pub body: SealedBytes,
     #[serde(default)]
+    pub images: Vec<ImageRef>,
+    #[serde(default)]
     pub auto_moderated: bool,
     pub created_at: i64,
     pub nonce: [u8; 16],

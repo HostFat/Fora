@@ -1,0 +1,1513 @@
+//! Shared rich composer & display widgets:
+//! - `TopicThumb`: safe 48×48 thumbnail for topic list rows & owned-image picker
+//! - `MarkdownToolbar`: B / I / </> / Link / Quote / List / H buttons
+//! - `RichMessageBody`: renders Markdown + mentions + Before / inline `[img=n]` / After images
+//! - `ImageComposerPanel`: full image attachment manager (upload, drag & drop,
+//!   Ctrl+V paste, format mode, `Your images` reuse + Renew, width/placement/align,
+//!   rotate ↺/↻, alt text, NSFW, and `[img=n]` insertion).
+
+use crate::board_data::PendingUpload;
+use crate::components::app::{BOARDS, CURRENT_BOARD, UPLOAD_PROGRESS};
+use crate::components::conversation::image_attachment::ImageAttachment;
+use crate::util::image_processing::{prepare_image, transform, ImageMode, Transform};
+use crate::util::images::{request_image, ImageStatus, IMAGES};
+use dioxus::html::HasFileData;
+use dioxus::prelude::*;
+use ed25519_dalek::VerifyingKey;
+use plaza_core::board_state::images::{ImageAlign, ImagePlacement, ImageRef};
+use plaza_core::board_state::message::MessageId;
+use plaza_topic_core::MAX_IMAGES_PER_POST;
+use wasm_bindgen::JsCast;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ComposerAttachmentState {
+    Uploading,
+    Ready(ImageRef),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComposerAttachment {
+    pub id: String,
+    pub name: String,
+    pub alt: String,
+    pub nsfw: bool,
+    pub source_bytes: Option<(Vec<u8>, String)>,
+    pub state: ComposerAttachmentState,
+}
+
+impl ComposerAttachment {
+    pub fn ready_image(&self) -> Option<ImageRef> {
+        match &self.state {
+            ComposerAttachmentState::Ready(img) => {
+                let mut out = img.clone();
+                out.alt = self.alt.clone();
+                out.nsfw = self.nsfw;
+                Some(out)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Small 48×48 thumbnail preview for topic rows and the `Your images` picker.
+#[component]
+pub fn TopicThumb(image: ImageRef) -> Element {
+    let thumb = image.thumb.clone();
+    let instance = image.instance;
+    let nsfw = image.nsfw;
+    let suppressed = use_memo({
+        let thumb = thumb.clone();
+        move || {
+            if nsfw {
+                return true;
+            }
+            let Some(thumb) = thumb.as_ref() else {
+                return true;
+            };
+            let Some(key) = CURRENT_BOARD.read().owner_key else {
+                return false;
+            };
+            BOARDS
+                .read()
+                .map
+                .get(&key)
+                .map(|board| {
+                    board.board_state.image_retirements.is_retired(&instance)
+                        || board
+                            .board_state
+                            .image_retirements
+                            .is_hash_denied(&thumb.sha256)
+                })
+                .unwrap_or(false)
+        }
+    });
+    let src = use_memo({
+        let thumb = thumb.clone();
+        move || {
+            use base64::Engine;
+            let thumb = thumb.as_ref()?;
+            match IMAGES.read().get(&thumb.instance) {
+                Some(entry) => match &entry.status {
+                    ImageStatus::Ready(bytes) => Some(format!(
+                        "data:image/webp;base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(bytes)
+                    )),
+                    _ => None,
+                },
+                None => None,
+            }
+        }
+    });
+    use_effect({
+        let thumb = thumb.clone();
+        move || {
+            if *suppressed.read() {
+                return;
+            }
+            if let Some(thumb) = thumb.as_ref() {
+                request_image(thumb.instance, thumb.sha256);
+            }
+        }
+    });
+
+    if *suppressed.read() {
+        return rsx! {};
+    }
+    let source = src.read().clone();
+    match source.as_ref() {
+        Some(src) => rsx! {
+            img {
+                src: "{src}",
+                alt: "",
+                class: "w-12 h-12 rounded object-cover flex-shrink-0",
+            }
+        },
+        None => rsx! {
+            div { class: "w-12 h-12 rounded bg-surface border border-border flex-shrink-0" }
+        },
+    }
+}
+
+/// Classic Markdown formatting toolbar (`B`, `I`, `</>`, `Link`, `Quote`, `List`, `H`).
+#[component]
+pub fn MarkdownToolbar(textarea_id: String, mut text: Signal<String>) -> Element {
+    let wrap = move |before: &'static str, after: &'static str| {
+        let id = textarea_id.clone();
+        move |_| {
+            let v = crate::util::markdown_wrap(&id, before, after);
+            if !v.is_empty() {
+                text.set(v);
+            }
+        }
+    };
+
+    rsx! {
+        div { class: "flex flex-wrap items-center gap-1",
+            button {
+                r#type: "button",
+                class: "px-2 py-1 text-xs font-bold bg-surface hover:bg-surface-hover rounded text-text",
+                title: "Bold",
+                onclick: wrap("**", "**"),
+                "B"
+            }
+            button {
+                r#type: "button",
+                class: "px-2 py-1 text-xs italic bg-surface hover:bg-surface-hover rounded text-text",
+                title: "Italic",
+                onclick: wrap("*", "*"),
+                "I"
+            }
+            button {
+                r#type: "button",
+                class: "px-2 py-1 text-xs bg-surface hover:bg-surface-hover rounded font-mono text-text",
+                title: "Inline code",
+                onclick: wrap("`", "`"),
+                "</>"
+            }
+            button {
+                r#type: "button",
+                class: "px-2 py-1 text-xs bg-surface hover:bg-surface-hover rounded text-text",
+                title: "Link",
+                onclick: wrap("[", "](https://)"),
+                "Link"
+            }
+            button {
+                r#type: "button",
+                class: "px-2 py-1 text-xs bg-surface hover:bg-surface-hover rounded text-text",
+                title: "Quote",
+                onclick: wrap("> ", ""),
+                "Quote"
+            }
+            button {
+                r#type: "button",
+                class: "px-2 py-1 text-xs bg-surface hover:bg-surface-hover rounded text-text",
+                title: "Bullet list",
+                onclick: wrap("- ", ""),
+                "List"
+            }
+            button {
+                r#type: "button",
+                class: "px-2 py-1 text-xs font-semibold bg-surface hover:bg-surface-hover rounded text-text",
+                title: "Heading",
+                onclick: wrap("## ", ""),
+                "H"
+            }
+        }
+    }
+}
+
+/// Split rendered HTML around `[img=N]` tags (1-based) so inline images render
+/// right where the author placed them, while remaining `Before`/`After` images
+/// appear above or below the text.
+#[component]
+pub fn RichMessageBody(
+    html: String,
+    images: Vec<ImageRef>,
+    #[props(default)] auto_load: bool,
+    #[props(default)] extra_class: String,
+) -> Element {
+    let mut used_inline = vec![false; images.len()];
+    let mut segments: Vec<Segment> = Vec::new();
+
+    if !html.is_empty() {
+        let mut rest = html.as_str();
+        while let Some(start) = rest.find("[img=") {
+            let prefix = &rest[..start];
+            let after_tag = &rest[start + 5..];
+            if let Some(end) = after_tag.find(']') {
+                let num_str = &after_tag[..end];
+                if let Ok(num) = num_str.parse::<usize>() {
+                    if num >= 1 && num <= images.len() {
+                        if !prefix.is_empty() {
+                            segments.push(Segment::Html(prefix.to_string()));
+                        }
+                        used_inline[num - 1] = true;
+                        segments.push(Segment::Image(num - 1));
+                        rest = &after_tag[end + 1..];
+                        continue;
+                    }
+                }
+            }
+            segments.push(Segment::Html(rest[..start + 5].to_string()));
+            rest = after_tag;
+        }
+        if !rest.is_empty() {
+            segments.push(Segment::Html(rest.to_string()));
+        }
+    }
+
+    let before_images: Vec<(usize, ImageRef)> = images
+        .iter()
+        .enumerate()
+        .filter(|(idx, img)| !used_inline[*idx] && img.placement == ImagePlacement::Before)
+        .map(|(idx, img)| (idx, img.clone()))
+        .collect();
+    let after_images: Vec<(usize, ImageRef)> = images
+        .iter()
+        .enumerate()
+        .filter(|(idx, img)| !used_inline[*idx] && img.placement != ImagePlacement::Before)
+        .map(|(idx, img)| (idx, img.clone()))
+        .collect();
+
+    let align_class = |align: ImageAlign| match align {
+        ImageAlign::Left => "flex justify-start",
+        ImageAlign::Right => "flex justify-end",
+        ImageAlign::Center => "flex justify-center",
+    };
+
+    rsx! {
+        div { class: "{extra_class} space-y-2",
+            if !before_images.is_empty() {
+                div { class: "flex flex-col gap-2",
+                    for (idx, img) in before_images {
+                        {
+                            let align = align_class(img.align);
+                            rsx! {
+                                div { key: "before-{idx}", class: "{align}",
+                                    ImageAttachment {
+                                        image: img,
+                                        auto_load,
+                                        gallery: images.clone(),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (seg_idx, seg) in segments.into_iter().enumerate() {
+                match seg {
+                    Segment::Html(chunk) => rsx! {
+                        div {
+                            key: "seg-html-{seg_idx}",
+                            class: "prose-message text-text",
+                            dangerous_inner_html: "{chunk}",
+                        }
+                    },
+                    Segment::Image(img_idx) => {
+                        let img = images[img_idx].clone();
+                        let align = align_class(img.align);
+                        rsx! {
+                            div { key: "seg-img-{seg_idx}", class: "{align}",
+                                ImageAttachment {
+                                    image: img,
+                                    auto_load,
+                                    gallery: images.clone(),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !after_images.is_empty() {
+                div { class: "flex flex-col gap-2",
+                    for (idx, img) in after_images {
+                        {
+                            let align = align_class(img.align);
+                            rsx! {
+                                div { key: "after-{idx}", class: "{align}",
+                                    ImageAttachment {
+                                        image: img,
+                                        auto_load,
+                                        gallery: images.clone(),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+enum Segment {
+    Html(String),
+    Image(usize),
+}
+
+pub fn open_file_input(input_id: &str) {
+    if let Some(document) = web_sys::window().and_then(|window| window.document()) {
+        if let Some(element) = document.get_element_by_id(input_id) {
+            if let Ok(input) = element.dyn_into::<web_sys::HtmlInputElement>() {
+                input.click();
+            }
+        }
+    }
+}
+
+pub fn selected_files_from(input_id: &str) -> Option<Vec<web_sys::File>> {
+    let document = web_sys::window()?.document()?;
+    let input = document
+        .get_element_by_id(input_id)?
+        .dyn_into::<web_sys::HtmlInputElement>()
+        .ok()?;
+    let files = input.files()?;
+    let list: Vec<web_sys::File> = (0..files.length())
+        .filter_map(|index| files.get(index))
+        .collect();
+    input.set_value("");
+    Some(list)
+}
+
+/// Run an upload for an existing `PendingUpload` record, updating `UPLOAD_PROGRESS`,
+/// `owned_images`, `pending_uploads`, and the matching `ComposerAttachment` slot.
+pub fn run_upload_record(
+    owner: VerifyingKey,
+    record: PendingUpload,
+    mut attachments: Signal<Vec<ComposerAttachment>>,
+    preserve_layout: Option<(u16, ImagePlacement, ImageAlign)>,
+) {
+    let Some(board_data) = BOARDS.read().map.get(&owner).cloned() else {
+        let id = record.id.clone();
+        attachments.with_mut(|list| {
+            if let Some(slot) = list.iter_mut().find(|item| item.id == id) {
+                slot.state = ComposerAttachmentState::Failed("Board is not loaded.".to_string());
+            }
+        });
+        return;
+    };
+    let id = record.id.clone();
+    let src_copy = (record.bytes.clone(), record.mime.clone());
+    spawn(async move {
+        let progress_id = id.clone();
+        let progress = move |done: usize, total: usize| {
+            UPLOAD_PROGRESS
+                .write()
+                .insert(progress_id.clone(), (done, total));
+        };
+        let result =
+            crate::util::uploads::upload_pending(&board_data, &record, Some(&progress)).await;
+        UPLOAD_PROGRESS.write().remove(&id);
+        match result {
+            Ok((mut image, copy)) => {
+                if let Some((display, placement, align)) = preserve_layout {
+                    image.display = display;
+                    image.placement = placement;
+                    image.align = align;
+                }
+                if let Some(copy) = copy {
+                    crate::util::owned_images::record(&image, copy);
+                }
+                crate::util::pending_uploads::mark_uploaded(owner, &id, image.clone());
+                attachments.with_mut(|list| {
+                    if let Some(slot) = list.iter_mut().find(|item| item.id == id) {
+                        slot.source_bytes = Some(src_copy);
+                        slot.state = ComposerAttachmentState::Ready(image);
+                    }
+                });
+            }
+            Err(err) => {
+                attachments.with_mut(|list| {
+                    if let Some(slot) = list.iter_mut().find(|item| item.id == id) {
+                        slot.source_bytes = Some(src_copy);
+                        slot.state = ComposerAttachmentState::Failed(err);
+                    }
+                });
+            }
+        }
+    });
+}
+
+/// Restore persisted pending uploads for `owner` when a composer opens with an
+/// empty attachment list, resuming any entries that have not finished uploading.
+pub fn restore_pending_uploads(
+    owner: VerifyingKey,
+    mut attachments: Signal<Vec<ComposerAttachment>>,
+) {
+    if !attachments.peek().is_empty() {
+        return;
+    }
+    let records = crate::util::pending_uploads::list_for(owner);
+    if records.is_empty() {
+        return;
+    }
+    let mut restored = Vec::new();
+    let mut to_upload = Vec::new();
+    for record in records.into_iter().take(MAX_IMAGES_PER_POST) {
+        let src = if record.bytes.is_empty() {
+            None
+        } else {
+            Some((record.bytes.clone(), record.mime.clone()))
+        };
+        if let Some(image) = record.image.clone() {
+            restored.push(ComposerAttachment {
+                id: record.id,
+                name: record.name,
+                alt: record.alt,
+                nsfw: record.nsfw,
+                source_bytes: src,
+                state: ComposerAttachmentState::Ready(image),
+            });
+        } else {
+            restored.push(ComposerAttachment {
+                id: record.id.clone(),
+                name: record.name.clone(),
+                alt: record.alt.clone(),
+                nsfw: record.nsfw,
+                source_bytes: src,
+                state: ComposerAttachmentState::Uploading,
+            });
+            to_upload.push(record);
+        }
+    }
+    attachments.with_mut(|list| list.extend(restored));
+    for record in to_upload {
+        run_upload_record(owner, record, attachments, None);
+    }
+}
+
+pub fn upload_files(
+    files: Vec<web_sys::File>,
+    owner: VerifyingKey,
+    section_id: Option<MessageId>,
+    mode: ImageMode,
+    mut attachments: Signal<Vec<ComposerAttachment>>,
+    mut next_id: Signal<u64>,
+) {
+    let Some(board_data) = BOARDS.read().map.get(&owner).cloned() else {
+        return;
+    };
+    let secret = board_data.image_upload_secret(section_id.as_ref(), None);
+    let now = crate::util::get_current_system_time()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or(0);
+
+    for file in files {
+        if attachments.read().len() >= MAX_IMAGES_PER_POST {
+            break;
+        }
+        let counter = *next_id.peek();
+        let id = format!("img-{now}-{counter}");
+        next_id.set(counter + 1);
+        let name = file.name();
+        attachments.with_mut(|list| {
+            list.push(ComposerAttachment {
+                id: id.clone(),
+                name: name.clone(),
+                alt: name.clone(),
+                nsfw: false,
+                source_bytes: None,
+                state: ComposerAttachmentState::Uploading,
+            });
+        });
+        spawn(async move {
+            match prepare_image(&file, mode).await {
+                Ok(prepared) => {
+                    let record = PendingUpload {
+                        id: id.clone(),
+                        name: name.clone(),
+                        alt: name.clone(),
+                        nsfw: false,
+                        mime: prepared.mime,
+                        width: prepared.width,
+                        height: prepared.height,
+                        animated: prepared.animated,
+                        bytes: prepared.bytes,
+                        secret,
+                        image: None,
+                    };
+                    crate::util::pending_uploads::upsert(owner, record.clone());
+                    run_upload_record(owner, record, attachments, None);
+                }
+                Err(err) => {
+                    attachments.with_mut(|list| {
+                        if let Some(slot) = list.iter_mut().find(|item| item.id == id) {
+                            slot.state = ComposerAttachmentState::Failed(err);
+                        }
+                    });
+                }
+            }
+        });
+    }
+}
+
+/// Convert a Dioxus dropped `FileData` into a `web_sys::File` for `upload_files`.
+async fn file_from_data(data: &dioxus::html::FileData) -> Option<web_sys::File> {
+    let bytes = data.read_bytes().await.ok()?;
+    let mime = data.content_type().unwrap_or_else(|| "image/png".to_string());
+    let array = js_sys::Uint8Array::from(bytes.as_ref());
+    let parts = js_sys::Array::new();
+    parts.push(&array.buffer());
+    let blob_options = web_sys::BlobPropertyBag::new();
+    blob_options.set_type(&mime);
+    let blob =
+        web_sys::Blob::new_with_buffer_source_sequence_and_options(&parts, &blob_options).ok()?;
+    let blobs = js_sys::Array::new();
+    blobs.push(&blob);
+    let file_options = web_sys::FilePropertyBag::new();
+    file_options.set_type(&mime);
+    web_sys::File::new_with_blob_sequence_and_options(&blobs.into(), &data.name(), &file_options)
+        .ok()
+}
+
+/// Install a `paste` listener on the window while a composer modal is open so
+/// `Ctrl+V` with an image on the clipboard attaches it automatically.
+#[cfg(target_arch = "wasm32")]
+pub fn install_paste_listener(
+    active: Signal<bool>,
+    owner: VerifyingKey,
+    section_id: Signal<Option<MessageId>>,
+    image_mode: Signal<ImageMode>,
+    attachments: Signal<Vec<ComposerAttachment>>,
+    next_id: Signal<u64>,
+) -> Option<wasm_bindgen::closure::Closure<dyn FnMut(web_sys::ClipboardEvent)>> {
+    use wasm_bindgen::closure::Closure;
+    let window = web_sys::window()?;
+    let runtime = dioxus::core::Runtime::current();
+    let closure = Closure::wrap(Box::new(move |evt: web_sys::ClipboardEvent| {
+        let _guard = dioxus::core::RuntimeGuard::new(runtime.clone());
+        if !*active.peek() {
+            return;
+        }
+        let Some(data) = evt.clipboard_data() else {
+            return;
+        };
+        let items = data.items();
+        let mut files = Vec::new();
+        for i in 0..items.length() {
+            if let Some(item) = items.get(i) {
+                if item.kind() == "file" && item.type_().starts_with("image/") {
+                    if let Ok(Some(file)) = item.get_as_file() {
+                        files.push(file);
+                    }
+                }
+            }
+        }
+        if !files.is_empty() {
+            evt.prevent_default();
+            upload_files(
+                files,
+                owner,
+                *section_id.peek(),
+                *image_mode.peek(),
+                attachments,
+                next_id,
+            );
+        }
+    }) as Box<dyn FnMut(web_sys::ClipboardEvent)>);
+    let _ = window.add_event_listener_with_callback("paste", closure.as_ref().unchecked_ref());
+    Some(closure)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct CropSource {
+    id: String,
+    name: String,
+    bytes: Vec<u8>,
+    mime: String,
+    width: u32,
+    height: u32,
+}
+
+/// Full image composer panel shared by `ComposeTopicModal` and `TopicView`.
+#[component]
+pub fn ImageComposerPanel(
+    input_id: String,
+    owner: VerifyingKey,
+    section_id: Option<MessageId>,
+    mut attachments: Signal<Vec<ComposerAttachment>>,
+    next_id: Signal<u64>,
+    mut image_mode: Signal<ImageMode>,
+    mut body_text: Signal<String>,
+) -> Element {
+    let mut show_owned = use_signal(|| false);
+    let mut drag_over = use_signal(|| false);
+    let mut crop_source = use_signal(|| None::<CropSource>);
+    let mut crop_url = use_signal(|| None::<String>);
+    let mut crop_x = use_signal(|| 0.0f64);
+    let mut crop_y = use_signal(|| 0.0f64);
+    let mut crop_w = use_signal(|| 100.0f64);
+    let mut crop_h = use_signal(|| 100.0f64);
+    let mut crop_drag_start = use_signal(|| None::<(f64, f64)>);
+    let mut crop_selecting = use_signal(|| false);
+    let mut crop_ratio = use_signal(|| 0.0f64);
+    let mut crop_render = use_signal(|| (0.0f64, 0.0f64));
+    let mut crop_natural = use_signal(|| (0u32, 0u32));
+
+    let owned = crate::util::owned_images::list();
+    let at_limit = attachments.read().len() >= MAX_IMAGES_PER_POST;
+    let input_id_btn = input_id.clone();
+    let input_id_change = input_id.clone();
+
+    rsx! {
+        div {
+            class: if *drag_over.read() {
+                "border-t border-accent bg-accent/5 pt-3 space-y-2 rounded-lg transition-colors"
+            } else {
+                "border-t border-border pt-3 space-y-2"
+            },
+            ondragover: move |evt| {
+                evt.prevent_default();
+                drag_over.set(true);
+            },
+            ondragleave: move |_| drag_over.set(false),
+            ondrop: move |evt| {
+                evt.prevent_default();
+                drag_over.set(false);
+                let dropped = evt.files();
+                if dropped.is_empty() {
+                    return;
+                }
+                let mode = *image_mode.peek();
+                spawn(async move {
+                    let mut web_files = Vec::new();
+                    for f in dropped {
+                        if let Some(wf) = file_from_data(&f).await {
+                            web_files.push(wf);
+                        }
+                    }
+                    if !web_files.is_empty() {
+                        upload_files(web_files, owner, section_id, mode, attachments, next_id);
+                    }
+                });
+            },
+
+            div { class: "flex items-center justify-between gap-2 flex-wrap",
+                span { class: "text-sm font-medium text-text", "Images" }
+                div { class: "flex items-center gap-2 flex-wrap",
+                    select {
+                        class: "px-2 py-1 bg-surface border border-border rounded text-xs text-text",
+                        title: "Image processing mode",
+                        value: "{image_mode.read().label()}",
+                        onchange: move |evt| {
+                            let label = evt.value();
+                            for candidate in [
+                                ImageMode::StripMetadata,
+                                ImageMode::Webp2048,
+                                ImageMode::Webp1280,
+                                ImageMode::KeepOriginal,
+                            ] {
+                                if candidate.label() == label {
+                                    image_mode.set(candidate);
+                                    break;
+                                }
+                            }
+                        },
+                        for candidate in [
+                            ImageMode::StripMetadata,
+                            ImageMode::Webp2048,
+                            ImageMode::Webp1280,
+                            ImageMode::KeepOriginal,
+                        ] {
+                            option { value: "{candidate.label()}", "{candidate.label()}" }
+                        }
+                    }
+                    if !owned.is_empty() {
+                        button {
+                            r#type: "button",
+                            class: "px-2.5 py-1 bg-surface hover:bg-surface-hover border border-border rounded-lg text-xs text-text",
+                            onclick: move |_| {
+                                let next = !*show_owned.peek();
+                                show_owned.set(next);
+                            },
+                            "Your images ({owned.len()})"
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-xs text-text transition-colors disabled:opacity-50",
+                        disabled: at_limit,
+                        onclick: move |_| open_file_input(&input_id_btn),
+                        "Attach image"
+                    }
+                }
+            }
+
+            input {
+                id: "{input_id}",
+                r#type: "file",
+                accept: "image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,image/avif",
+                multiple: true,
+                class: "hidden",
+                onchange: move |_| {
+                    if let Some(files) = selected_files_from(&input_id_change) {
+                        upload_files(
+                            files,
+                            owner,
+                            section_id,
+                            *image_mode.peek(),
+                            attachments,
+                            next_id,
+                        );
+                    }
+                },
+            }
+
+            div { class: "border border-dashed border-border rounded-lg px-3 py-2 text-center text-xs text-text-muted",
+                "Drag images here, or paste them with Ctrl+V. Up to {MAX_IMAGES_PER_POST} images."
+            }
+
+            if *show_owned.read() && !owned.is_empty() {
+                div { class: "p-2 bg-surface border border-border rounded-lg space-y-2",
+                    div { class: "flex items-center justify-between text-xs text-text-muted",
+                        span { "Reuse an uploaded image" }
+                        button {
+                            r#type: "button",
+                            class: "hover:text-text",
+                            onclick: move |_| show_owned.set(false),
+                            "Close"
+                        }
+                    }
+                    div { class: "flex flex-wrap gap-2 max-h-40 overflow-y-auto",
+                        for item in owned.iter().take(24) {
+                            {
+                                let img = item.image.clone();
+                                let instance = item.image.instance;
+                                let label = if img.alt.trim().is_empty() {
+                                    "Saved image".to_string()
+                                } else {
+                                    img.alt.clone()
+                                };
+                                rsx! {
+                                    div {
+                                        key: "{bs58::encode(instance).into_string()}",
+                                        class: "flex items-center gap-2 p-1.5 rounded border border-border bg-panel",
+                                        TopicThumb { image: img.clone() }
+                                        div { class: "flex flex-col gap-1",
+                                            button {
+                                                r#type: "button",
+                                                class: "text-xs text-accent hover:underline text-left",
+                                                disabled: at_limit,
+                                                onclick: move |_| {
+                                                    if attachments.read().len() >= MAX_IMAGES_PER_POST {
+                                                        return;
+                                                    }
+                                                    let counter = *next_id.peek();
+                                                    let mut next_id = next_id;
+                                                    next_id.set(counter + 1);
+                                                    let src = crate::util::owned_images::plaintext_for(&instance);
+                                                    attachments.with_mut(|list| {
+                                                        list.push(ComposerAttachment {
+                                                            id: format!("owned-{counter}"),
+                                                            name: label.clone(),
+                                                            alt: img.alt.clone(),
+                                                            nsfw: img.nsfw,
+                                                            source_bytes: src,
+                                                            state: ComposerAttachmentState::Ready(img.clone()),
+                                                        });
+                                                    });
+                                                },
+                                                "Use"
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "text-[11px] text-text-muted hover:text-text text-left",
+                                                onclick: move |_| crate::util::owned_images::renew_now(instance),
+                                                "Renew"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (idx, attachment) in attachments.read().clone().into_iter().enumerate() {
+                {
+                    let att_id = attachment.id.clone();
+                    let att_id_rm = att_id.clone();
+                    let att_id_retry = att_id.clone();
+                    let att_id_alt = att_id.clone();
+                    let att_id_nsfw = att_id.clone();
+                    let att_id_width = att_id.clone();
+                    let att_id_place = att_id.clone();
+                    let att_id_align = att_id.clone();
+                    let att_id_rotl = att_id.clone();
+                    let att_id_rotr = att_id.clone();
+                    let att_id_sq = att_id.clone();
+                    let att_id_wide = att_id.clone();
+                    let att_id_classic = att_id.clone();
+                    let att_id_crop = att_id.clone();
+                    let tag_num = idx + 1;
+                    let resolved_source = attachment.source_bytes.clone().or_else(|| {
+                        if let ComposerAttachmentState::Ready(ref img) = attachment.state {
+                            crate::util::owned_images::plaintext_for(&img.instance)
+                        } else {
+                            None
+                        }
+                    });
+                    let can_edit_pixels = resolved_source.is_some();
+                    let source_for_l = resolved_source.clone();
+                    let source_for_r = resolved_source.clone();
+                    let source_for_sq = resolved_source.clone();
+                    let source_for_wide = resolved_source.clone();
+                    let source_for_classic = resolved_source.clone();
+                    let source_for_retry = resolved_source.clone();
+                    let source_for_crop = resolved_source;
+                    let name_for_l = attachment.name.clone();
+                    let name_for_r = attachment.name.clone();
+                    let name_for_sq = attachment.name.clone();
+                    let name_for_wide = attachment.name.clone();
+                    let name_for_classic = attachment.name.clone();
+                    let name_for_crop = attachment.name.clone();
+                    let name_for_retry = attachment.name.clone();
+                    let alt_for_retry = attachment.alt.clone();
+                    let nsfw_for_retry = attachment.nsfw;
+
+                    rsx! {
+                        div {
+                            key: "{att_id}",
+                            class: "bg-surface border border-border rounded-lg p-2.5 space-y-2 text-xs",
+                            div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                div { class: "flex items-center gap-2 min-w-0",
+                                    if let ComposerAttachmentState::Ready(ref img) = attachment.state {
+                                        TopicThumb { image: img.clone() }
+                                    }
+                                    span { class: "text-text font-medium truncate max-w-48", "{attachment.name}" }
+                                }
+                                div { class: "flex items-center gap-2 flex-wrap",
+                                    match &attachment.state {
+                                        ComposerAttachmentState::Uploading => rsx! {
+                                            span { class: "text-text-muted flex items-center gap-1.5",
+                                                div { class: "animate-spin w-3 h-3 border-2 border-text-muted border-t-transparent rounded-full" }
+                                                if let Some((done, total)) = UPLOAD_PROGRESS.read().get(&att_id).copied() {
+                                                    if total > 0 {
+                                                        {format!("Uploading {}%…", (done * 100 / total).min(100))}
+                                                    } else {
+                                                        "Uploading…"
+                                                    }
+                                                } else {
+                                                    "Uploading…"
+                                                }
+                                            }
+                                        },
+                                        ComposerAttachmentState::Ready(image) => rsx! {
+                                            span { class: "text-text-muted",
+                                                "{image.width}×{image.height} · {(image.bytes / 1024).max(1)} KB"
+                                            }
+                                        },
+                                        ComposerAttachmentState::Failed(err) => rsx! {
+                                            span { class: "text-red-400", "Failed: {err}" }
+                                            if crate::util::pending_uploads::list_for(owner)
+                                                .iter()
+                                                .any(|p| p.id == att_id_retry)
+                                                || source_for_retry.is_some()
+                                            {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-2 py-0.5 rounded bg-panel border border-border text-xs text-accent hover:bg-surface-hover",
+                                                    onclick: move |_| {
+                                                        let record = crate::util::pending_uploads::list_for(owner)
+                                                            .into_iter()
+                                                            .find(|p| p.id == att_id_retry)
+                                                            .or_else(|| {
+                                                                let (bytes, mime) = source_for_retry.clone()?;
+                                                                let secret = BOARDS
+                                                                    .read()
+                                                                    .map
+                                                                    .get(&owner)
+                                                                    .and_then(|b| b.image_upload_secret(section_id.as_ref(), None));
+                                                                let rec = PendingUpload {
+                                                                    id: att_id_retry.clone(),
+                                                                    name: name_for_retry.clone(),
+                                                                    alt: alt_for_retry.clone(),
+                                                                    nsfw: nsfw_for_retry,
+                                                                    mime,
+                                                                    width: 0,
+                                                                    height: 0,
+                                                                    animated: false,
+                                                                    bytes,
+                                                                    secret,
+                                                                    image: None,
+                                                                };
+                                                                crate::util::pending_uploads::upsert(owner, rec.clone());
+                                                                Some(rec)
+                                                            });
+                                                        let Some(record) = record else {
+                                                            return;
+                                                        };
+                                                        attachments.with_mut(|list| {
+                                                            if let Some(slot) = list.iter_mut().find(|item| item.id == att_id_retry) {
+                                                                slot.state = ComposerAttachmentState::Uploading;
+                                                            }
+                                                        });
+                                                        run_upload_record(owner, record, attachments, None);
+                                                    },
+                                                    "Retry"
+                                                }
+                                            }
+                                        },
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "px-1.5 py-0.5 text-text-muted hover:text-red-400",
+                                        title: "Remove image",
+                                        onclick: move |_| {
+                                            crate::util::pending_uploads::remove(owner, &att_id_rm);
+                                            attachments.with_mut(|list| {
+                                                list.retain(|item| item.id != att_id_rm);
+                                            });
+                                        },
+                                        "×"
+                                    }
+                                }
+                            }
+
+                            if let ComposerAttachmentState::Ready(image) = &attachment.state {
+                                {
+                                    let display_val = image.display.to_string();
+                                    let place_val = match image.placement {
+                                        ImagePlacement::Before => "before",
+                                        ImagePlacement::After => "after",
+                                    };
+                                    let align_val = match image.align {
+                                        ImageAlign::Left => "left",
+                                        ImageAlign::Center => "center",
+                                        ImageAlign::Right => "right",
+                                    };
+                                    rsx! {
+                                        div { class: "flex flex-wrap items-center gap-2",
+                                            select {
+                                                class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text",
+                                                title: "Width in post",
+                                                value: "{display_val}",
+                                                onchange: move |evt| {
+                                                    let v = evt.value().parse::<u16>().unwrap_or(0);
+                                                    let v = if v == 0 { 0 } else { v.clamp(25, 100) };
+                                                    attachments.with_mut(|list| {
+                                                        if let Some(slot) = list.iter_mut().find(|i| i.id == att_id_width) {
+                                                            if let ComposerAttachmentState::Ready(img) = &mut slot.state {
+                                                                img.display = v;
+                                                            }
+                                                        }
+                                                    });
+                                                },
+                                                option { value: "0", "Full width" }
+                                                option { value: "25", "25%" }
+                                                option { value: "50", "50%" }
+                                                option { value: "75", "75%" }
+                                                option { value: "100", "100%" }
+                                            }
+                                            select {
+                                                class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text",
+                                                title: "Placement",
+                                                value: "{place_val}",
+                                                onchange: move |evt| {
+                                                    let p = if evt.value() == "before" {
+                                                        ImagePlacement::Before
+                                                    } else {
+                                                        ImagePlacement::After
+                                                    };
+                                                    attachments.with_mut(|list| {
+                                                        if let Some(slot) = list.iter_mut().find(|i| i.id == att_id_place) {
+                                                            if let ComposerAttachmentState::Ready(img) = &mut slot.state {
+                                                                img.placement = p;
+                                                            }
+                                                        }
+                                                    });
+                                                },
+                                                option { value: "after", "After text" }
+                                                option { value: "before", "Before text" }
+                                            }
+                                            select {
+                                                class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text",
+                                                title: "Alignment",
+                                                value: "{align_val}",
+                                                onchange: move |evt| {
+                                                    let a = match evt.value().as_str() {
+                                                        "left" => ImageAlign::Left,
+                                                        "right" => ImageAlign::Right,
+                                                        _ => ImageAlign::Center,
+                                                    };
+                                                    attachments.with_mut(|list| {
+                                                        if let Some(slot) = list.iter_mut().find(|i| i.id == att_id_align) {
+                                                            if let ComposerAttachmentState::Ready(img) = &mut slot.state {
+                                                                img.align = a;
+                                                            }
+                                                        }
+                                                    });
+                                                },
+                                                option { value: "center", "Center" }
+                                                option { value: "left", "Left" }
+                                                option { value: "right", "Right" }
+                                            }
+                                            if can_edit_pixels {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text hover:bg-surface-hover",
+                                                    title: "Rotate left 90°",
+                                                    onclick: move |_| {
+                                                        if let Some((bytes, mime)) = source_for_l.clone() {
+                                                            transform_attachment(
+                                                                att_id_rotl.clone(),
+                                                                name_for_l.clone(),
+                                                                bytes,
+                                                                mime,
+                                                                Transform::RotateLeft,
+                                                                owner,
+                                                                section_id,
+                                                                attachments,
+                                                            );
+                                                        }
+                                                    },
+                                                    "↺"
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text hover:bg-surface-hover",
+                                                    title: "Rotate right 90°",
+                                                    onclick: move |_| {
+                                                        if let Some((bytes, mime)) = source_for_r.clone() {
+                                                            transform_attachment(
+                                                                att_id_rotr.clone(),
+                                                                name_for_r.clone(),
+                                                                bytes,
+                                                                mime,
+                                                                Transform::RotateRight,
+                                                                owner,
+                                                                section_id,
+                                                                attachments,
+                                                            );
+                                                        }
+                                                    },
+                                                    "↻"
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text hover:bg-surface-hover",
+                                                    title: "Crop to a square (1:1)",
+                                                    onclick: move |_| {
+                                                        if let Some((bytes, mime)) = source_for_sq.clone() {
+                                                            transform_attachment(
+                                                                att_id_sq.clone(),
+                                                                name_for_sq.clone(),
+                                                                bytes,
+                                                                mime,
+                                                                Transform::CropSquare,
+                                                                owner,
+                                                                section_id,
+                                                                attachments,
+                                                            );
+                                                        }
+                                                    },
+                                                    "⧉"
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-1.5 py-1 bg-panel border border-border rounded text-[11px] text-text hover:bg-surface-hover",
+                                                    title: "Crop to 16:9",
+                                                    onclick: move |_| {
+                                                        if let Some((bytes, mime)) = source_for_wide.clone() {
+                                                            transform_attachment(
+                                                                att_id_wide.clone(),
+                                                                name_for_wide.clone(),
+                                                                bytes,
+                                                                mime,
+                                                                Transform::CropWide,
+                                                                owner,
+                                                                section_id,
+                                                                attachments,
+                                                            );
+                                                        }
+                                                    },
+                                                    "16:9"
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-1.5 py-1 bg-panel border border-border rounded text-[11px] text-text hover:bg-surface-hover",
+                                                    title: "Crop to 4:3",
+                                                    onclick: move |_| {
+                                                        if let Some((bytes, mime)) = source_for_classic.clone() {
+                                                            transform_attachment(
+                                                                att_id_classic.clone(),
+                                                                name_for_classic.clone(),
+                                                                bytes,
+                                                                mime,
+                                                                Transform::CropClassic,
+                                                                owner,
+                                                                section_id,
+                                                                attachments,
+                                                            );
+                                                        }
+                                                    },
+                                                    "4:3"
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text hover:bg-surface-hover",
+                                                    title: "Free crop: select region on the image",
+                                                    onclick: {
+                                                        let img_w = image.width;
+                                                        let img_h = image.height;
+                                                        move |_| {
+                                                            if let Some((bytes, mime)) = source_for_crop.clone() {
+                                                                if let Some(url) = crate::util::images::image_object_url(&bytes, &mime) {
+                                                                    if let Some(old) = crop_url.read().clone() {
+                                                                        let _ = web_sys::Url::revoke_object_url(&old);
+                                                                    }
+                                                                    crop_url.set(Some(url));
+                                                                    crop_source.set(Some(CropSource {
+                                                                        id: att_id_crop.clone(),
+                                                                        name: name_for_crop.clone(),
+                                                                        bytes,
+                                                                        mime,
+                                                                        width: img_w,
+                                                                        height: img_h,
+                                                                    }));
+                                                                    crop_x.set(0.0);
+                                                                    crop_y.set(0.0);
+                                                                    crop_w.set(100.0);
+                                                                    crop_h.set(100.0);
+                                                                    crop_ratio.set(0.0);
+                                                                    crop_drag_start.set(None);
+                                                                    crop_selecting.set(false);
+                                                                    crop_render.set((0.0, 0.0));
+                                                                    crop_natural.set((img_w, img_h));
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    crate::components::icons::Ld {
+                                                        icon: dioxus_free_icons::icons::ld_icons::LdScissors,
+                                                        size: 14,
+                                                        class: "text-accent",
+                                                    }
+                                                }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-accent hover:bg-surface-hover font-mono",
+                                                title: "Insert inline image tag at end of text",
+                                                onclick: move |_| {
+                                                    body_text.with_mut(|txt| {
+                                                        if !txt.is_empty() && !txt.ends_with('\n') && !txt.ends_with(' ') {
+                                                            txt.push('\n');
+                                                        }
+                                                        txt.push_str(&format!("[img={tag_num}]"));
+                                                    });
+                                                },
+                                                "[img={tag_num}]"
+                                            }
+                                            label { class: "flex items-center gap-1 text-text-muted cursor-pointer",
+                                                input {
+                                                    r#type: "checkbox",
+                                                    checked: attachment.nsfw,
+                                                    onchange: move |evt| {
+                                                        let checked = evt.checked();
+                                                        attachments.with_mut(|list| {
+                                                            if let Some(slot) = list.iter_mut().find(|i| i.id == att_id_nsfw) {
+                                                                slot.nsfw = checked;
+                                                            }
+                                                        });
+                                                    },
+                                                }
+                                                "NSFW"
+                                            }
+                                        }
+                                        input {
+                                            class: "w-full px-2 py-1 bg-panel border border-border rounded text-xs text-text placeholder-text-muted",
+                                            placeholder: "Alt text (description)",
+                                            value: "{attachment.alt}",
+                                            oninput: move |evt| {
+                                                let v = evt.value();
+                                                attachments.with_mut(|list| {
+                                                    if let Some(slot) = list.iter_mut().find(|i| i.id == att_id_alt) {
+                                                        slot.alt = v;
+                                                    }
+                                                });
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Interactive graphical crop modal
+            if let Some(source) = crop_source.read().clone() {
+                div {
+                    class: "fixed inset-0 z-[70] bg-black/75 flex items-center justify-center p-4",
+                    onclick: move |evt| evt.stop_propagation(),
+                    div { class: "bg-panel border border-border rounded-xl p-4 w-full max-w-3xl",
+                        h3 { class: "text-lg font-semibold text-text mb-1", "Crop image" }
+                        p { class: "text-xs text-text-muted mb-3",
+                            "Click the starting corner, move the mouse, then click again to set the crop area."
+                        }
+                        div { class: "flex justify-center",
+                            div { class: "relative inline-block max-w-full",
+                                if let Some(url) = crop_url.read().clone() {
+                                    img {
+                                        id: "crop-preview-image",
+                                        src: "{url}",
+                                        class: "block max-h-[55vh] w-auto select-none cursor-crosshair",
+                                        alt: "",
+                                        draggable: "false",
+                                        ondragstart: move |event| event.prevent_default(),
+                                        onload: move |_| {
+                                            if let Some(window) = web_sys::window() {
+                                                if let Some(element) = window
+                                                    .document()
+                                                    .and_then(|document| document.get_element_by_id("crop-preview-image"))
+                                                {
+                                                    let rect = element.get_bounding_client_rect();
+                                                    crop_render.set((rect.width(), rect.height()));
+                                                }
+                                            }
+                                        },
+                                        onclick: move |event: Event<dioxus::html::MouseData>| {
+                                            let mut render = *crop_render.read();
+                                            if render.0 <= 0.0 || render.1 <= 0.0 {
+                                                if let Some(window) = web_sys::window() {
+                                                    if let Some(element) = window
+                                                        .document()
+                                                        .and_then(|document| document.get_element_by_id("crop-preview-image"))
+                                                    {
+                                                        let rect = element.get_bounding_client_rect();
+                                                        render = (rect.width(), rect.height());
+                                                        crop_render.set(render);
+                                                    }
+                                                }
+                                            }
+                                            let (render_w, render_h) = render;
+                                            if render_w <= 0.0 || render_h <= 0.0 {
+                                                return;
+                                            }
+                                            if *crop_selecting.read() {
+                                                crop_selecting.set(false);
+                                                if *crop_w.read() < 1.0 || *crop_h.read() < 1.0 {
+                                                    crop_x.set(0.0);
+                                                    crop_y.set(0.0);
+                                                    crop_w.set(100.0);
+                                                    crop_h.set(100.0);
+                                                }
+                                                return;
+                                            }
+                                            let coordinates = event.element_coordinates();
+                                            let x = (coordinates.x / render_w * 100.0).clamp(0.0, 100.0);
+                                            let y = (coordinates.y / render_h * 100.0).clamp(0.0, 100.0);
+                                            crop_drag_start.set(Some((x, y)));
+                                            crop_x.set(x);
+                                            crop_y.set(y);
+                                            crop_w.set(1.0);
+                                            crop_h.set(1.0);
+                                            crop_selecting.set(true);
+                                        },
+                                        onmousemove: move |event: Event<dioxus::html::MouseData>| {
+                                            if !*crop_selecting.read() {
+                                                return;
+                                            }
+                                            let Some((start_x, start_y)) = *crop_drag_start.read() else {
+                                                return;
+                                            };
+                                            let (render_w, render_h) = *crop_render.read();
+                                            if render_w <= 0.0 || render_h <= 0.0 {
+                                                return;
+                                            }
+                                            let coordinates = event.element_coordinates();
+                                            let (left, top, width, height) =
+                                                crate::util::crop_math::drag_rect(
+                                                    (start_x, start_y),
+                                                    (coordinates.x, coordinates.y),
+                                                    (render_w, render_h),
+                                                    *crop_ratio.read(),
+                                                    *crop_natural.read(),
+                                                );
+                                            crop_x.set(left);
+                                            crop_y.set(top);
+                                            crop_w.set(width.max(1.0));
+                                            crop_h.set(height.max(1.0));
+                                        },
+                                    }
+                                }
+                                div {
+                                    class: "absolute border-2 border-accent bg-accent/25 pointer-events-none",
+                                    style: "left: {crop_x}%; top: {crop_y}%; width: {crop_w}%; height: {crop_h}%;",
+                                }
+                            }
+                        }
+                        div { class: "flex flex-wrap items-center gap-2 mt-3",
+                            button {
+                                r#type: "button",
+                                class: if *crop_ratio.read() == 0.0 {
+                                    "px-2.5 py-1 text-xs rounded bg-accent text-white"
+                                } else {
+                                    "px-2.5 py-1 text-xs rounded border border-border text-text hover:bg-surface"
+                                },
+                                onclick: move |_| crop_ratio.set(0.0),
+                                "Free"
+                            }
+                            button {
+                                r#type: "button",
+                                class: if (*crop_ratio.read() - 1.0).abs() < 0.01 {
+                                    "px-2.5 py-1 text-xs rounded bg-accent text-white"
+                                } else {
+                                    "px-2.5 py-1 text-xs rounded border border-border text-text hover:bg-surface"
+                                },
+                                onclick: move |_| {
+                                    crop_ratio.set(1.0);
+                                    let (nw, nh) = *crop_natural.read();
+                                    if nw > 0 && nh > 0 {
+                                        let width = *crop_w.read();
+                                        let mut height = width * nw as f64 / nh as f64;
+                                        if *crop_y.read() + height > 100.0 {
+                                            height = 100.0 - *crop_y.read();
+                                        }
+                                        crop_h.set(height.max(1.0));
+                                    }
+                                },
+                                "1:1"
+                            }
+                            button {
+                                r#type: "button",
+                                class: if (*crop_ratio.read() - 16.0 / 9.0).abs() < 0.01 {
+                                    "px-2.5 py-1 text-xs rounded bg-accent text-white"
+                                } else {
+                                    "px-2.5 py-1 text-xs rounded border border-border text-text hover:bg-surface"
+                                },
+                                onclick: move |_| {
+                                    crop_ratio.set(16.0 / 9.0);
+                                    let (nw, nh) = *crop_natural.read();
+                                    if nw > 0 && nh > 0 {
+                                        let width = *crop_w.read();
+                                        let mut height = width * nw as f64 / (16.0 / 9.0 * nh as f64);
+                                        if *crop_y.read() + height > 100.0 {
+                                            height = 100.0 - *crop_y.read();
+                                        }
+                                        crop_h.set(height.max(1.0));
+                                    }
+                                },
+                                "16:9"
+                            }
+                            button {
+                                r#type: "button",
+                                class: if (*crop_ratio.read() - 4.0 / 3.0).abs() < 0.01 {
+                                    "px-2.5 py-1 text-xs rounded bg-accent text-white"
+                                } else {
+                                    "px-2.5 py-1 text-xs rounded border border-border text-text hover:bg-surface"
+                                },
+                                onclick: move |_| {
+                                    crop_ratio.set(4.0 / 3.0);
+                                    let (nw, nh) = *crop_natural.read();
+                                    if nw > 0 && nh > 0 {
+                                        let width = *crop_w.read();
+                                        let mut height = width * nw as f64 / (4.0 / 3.0 * nh as f64);
+                                        if *crop_y.read() + height > 100.0 {
+                                            height = 100.0 - *crop_y.read();
+                                        }
+                                        crop_h.set(height.max(1.0));
+                                    }
+                                },
+                                "4:3"
+                            }
+                            span { class: "ml-auto text-xs text-text-muted",
+                                "{*crop_w.read() as u16}% × {*crop_h.read() as u16}%"
+                            }
+                        }
+                        div { class: "flex justify-end gap-2 mt-4",
+                            button {
+                                r#type: "button",
+                                class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-sm text-text",
+                                onclick: move |_| {
+                                    if let Some(url) = crop_url.read().clone() {
+                                        let _ = web_sys::Url::revoke_object_url(&url);
+                                    }
+                                    crop_source.set(None);
+                                    crop_url.set(None);
+                                    crop_selecting.set(false);
+                                },
+                                "Cancel"
+                            }
+                            button {
+                                r#type: "button",
+                                class: "px-3 py-1.5 bg-accent hover:bg-accent-hover text-white rounded-lg text-sm",
+                                onclick: move |_| {
+                                    let edit = Transform::CropRect {
+                                        x: ((*crop_x.read()).round() as u16).min(99),
+                                        y: ((*crop_y.read()).round() as u16).min(99),
+                                        width: ((*crop_w.read()).round() as u16).clamp(1, 100),
+                                        height: ((*crop_h.read()).round() as u16).clamp(1, 100),
+                                    };
+                                    transform_attachment(
+                                        source.id.clone(),
+                                        source.name.clone(),
+                                        source.bytes.clone(),
+                                        source.mime.clone(),
+                                        edit,
+                                        owner,
+                                        section_id,
+                                        attachments,
+                                    );
+                                    if let Some(url) = crop_url.read().clone() {
+                                        let _ = web_sys::Url::revoke_object_url(&url);
+                                    }
+                                    crop_source.set(None);
+                                    crop_url.set(None);
+                                    crop_selecting.set(false);
+                                },
+                                "Apply crop"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transform_attachment(
+    id: String,
+    name: String,
+    bytes: Vec<u8>,
+    mime: String,
+    edit: Transform,
+    owner: VerifyingKey,
+    section_id: Option<MessageId>,
+    mut attachments: Signal<Vec<ComposerAttachment>>,
+) {
+    let Some(board_data) = BOARDS.read().map.get(&owner).cloned() else {
+        return;
+    };
+    let secret = board_data.image_upload_secret(section_id.as_ref(), None);
+    let (prev_meta, prev_alt, prev_nsfw) = attachments
+        .read()
+        .iter()
+        .find(|a| a.id == id)
+        .map(|a| {
+            let meta = match &a.state {
+                ComposerAttachmentState::Ready(img) => Some((img.display, img.placement, img.align)),
+                _ => None,
+            };
+            (meta, a.alt.clone(), a.nsfw)
+        })
+        .unwrap_or_else(|| (None, name.clone(), false));
+    attachments.with_mut(|list| {
+        if let Some(slot) = list.iter_mut().find(|i| i.id == id) {
+            slot.state = ComposerAttachmentState::Uploading;
+        }
+    });
+    spawn(async move {
+        match transform(&bytes, &mime, edit).await {
+            Ok(prepared) => {
+                let record = PendingUpload {
+                    id: id.clone(),
+                    name: name.clone(),
+                    alt: prev_alt,
+                    nsfw: prev_nsfw,
+                    mime: prepared.mime,
+                    width: prepared.width,
+                    height: prepared.height,
+                    animated: prepared.animated,
+                    bytes: prepared.bytes,
+                    secret,
+                    image: None,
+                };
+                crate::util::pending_uploads::upsert(owner, record.clone());
+                run_upload_record(owner, record, attachments, prev_meta);
+            }
+            Err(err) => {
+                attachments.with_mut(|list| {
+                    if let Some(slot) = list.iter_mut().find(|i| i.id == id) {
+                        slot.state = ComposerAttachmentState::Failed(err);
+                    }
+                });
+            }
+        }
+    });
+}

@@ -10,13 +10,16 @@ mod moderation;
 
 use actions::{delete_authority, encode_content};
 pub use actions::{
-    approve_post, edit_poll, edit_post, edit_topic, effective_post_content, effective_topic_content, is_post_edited, is_topic_edited, poll_votes, reactions_for, read_post_content, toggle_reaction, vote,
+    approve_post, edit_poll, edit_post, edit_topic, effective_post_content, effective_topic_content,
+    is_post_edited, is_topic_edited, poll_votes, post_versions, reactions_for, read_post_content,
+    toggle_reaction, topic_versions, vote,
 };
 use moderation::{authority_from_board};
 pub use moderation::{
-    authority_hash, create_section, mark_authority_seen, merge_topic, move_topic,
-    propagate_authority, report_body, report_post, resolve_report, section_name, split_reply,
-    sync_topic_authority, topic_reports, PROPAGATED_AUTHORITY,
+    authority_hash, create_section, create_section_with_options, delete_section,
+    mark_authority_seen, merge_topic, move_topic, propagate_authority, report_body, report_post,
+    resolve_report, section_name, set_section_images_allowed, split_reply, sync_topic_authority,
+    topic_reports, update_section, NewSection, SectionUpdate, PROPAGATED_AUTHORITY,
 };
 use crate::board_data::BoardData;
 use crate::components::app::{mark_needs_sync, mark_needs_sync_later, BOARDS};
@@ -351,6 +354,92 @@ pub fn topic_head(owner: VerifyingKey, topic_id: MessageId) -> Option<TopicState
         TopicPartState::Head(head) => Some(head),
         TopicPartState::Page(_) => None,
     })
+}
+
+/// Latest post (or topic creation) timestamp across all loaded parts of a topic.
+/// Reading `TOPIC_CACHE` makes callers reactive to newly arrived replies too.
+pub fn latest_loaded_post_at(owner: VerifyingKey, topic_id: MessageId) -> Option<i64> {
+    let tid = *topic_id.as_bytes();
+    let cache = TOPIC_CACHE.read();
+    let mut latest: Option<i64> = None;
+    for conv in cache.values() {
+        if conv.params.board_owner != owner || conv.params.topic_id != tid {
+            continue;
+        }
+        if let TopicPartState::Head(ref head) = conv.state {
+            if let Some(ts) = head.header.as_ref().map(|h| h.header.created_at) {
+                if ts > 0 {
+                    latest = Some(latest.map_or(ts, |v| v.max(ts)));
+                }
+            }
+        }
+        for post in conv.state.posts().values() {
+            let ts = post.post.created_at;
+            latest = Some(latest.map_or(ts, |v| v.max(ts)));
+        }
+    }
+    latest
+}
+
+/// True when any loaded part of `topic_id` contains a reply authored by
+/// `member_id` or a post body that mentions `member_id` / `nickname`.
+pub fn topic_involves_or_mentions_member(
+    board: &BoardData,
+    topic_id: MessageId,
+    member_id: MemberId,
+    nickname: &str,
+) -> bool {
+    let tid = *topic_id.as_bytes();
+    let cache = TOPIC_CACHE.read();
+    for conv in cache.values() {
+        if conv.params.board_owner != board.owner_vk || conv.params.topic_id != tid {
+            continue;
+        }
+        if let TopicPartState::Head(ref head) = conv.state {
+            if let Some(ref hdr) = head.header {
+                if hdr.header.author == member_id {
+                    return true;
+                }
+                if let Some(body) = read_text(board, &hdr.header.body) {
+                    if crate::util::mentions::mentions_member(&body, member_id, nickname) {
+                        return true;
+                    }
+                }
+            }
+        }
+        for post in conv.state.posts().values() {
+            if post.post.author == member_id {
+                return true;
+            }
+            if let Some(plaza_topic_core::TopicPostContentV1::Text(body)) =
+                read_post_content(board, &post.post.content)
+            {
+                if crate::util::mentions::mentions_member(&body, member_id, nickname) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Mark a topic as read locally and persist to the delegate after this user
+/// publishes a new topic or reply, so self-authored posts never appear unread.
+fn mark_own_topic_activity_read(owner: VerifyingKey, topic_id: MessageId, at: i64) {
+    let mut changed = false;
+    BOARDS.with_mut(|boards| {
+        if let Some(board) = boards.map.get_mut(&owner) {
+            if at > board.topic_last_read(&topic_id) {
+                board.mark_topic_read(topic_id, at);
+                changed = true;
+            }
+        }
+    });
+    if changed {
+        crate::util::safe_spawn_local(async {
+            let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
+        });
+    }
 }
 
 /// Seed a pre-built topic head into `TOPIC_CACHE` for the static `example-data` build.
@@ -712,20 +801,22 @@ pub async fn create_topic(
     body: String,
     section: Option<MessageId>,
 ) -> Result<MessageId, String> {
-    create_topic_with_options(owner, title, body, section, false).await
+    create_topic_with_options(owner, title, body, section, false, Vec::new()).await
 }
 
-/// Create a topic contract with explicit options (e.g. `auto_moderated`).
+/// Create a topic contract with explicit options (e.g. `auto_moderated`, `images`).
 pub async fn create_topic_with_options(
     owner: VerifyingKey,
     title: String,
     body: String,
     section: Option<MessageId>,
     auto_moderated: bool,
+    images: Vec<plaza_core::board_state::images::ImageRef>,
 ) -> Result<MessageId, String> {
     let section_id = section.ok_or("choose a section for the topic")?;
     crate::components::app::section_contract::ensure_section_loaded(owner, section_id).await?;
-    let prepared = prepare_topic(owner, &title, &body, Some(section_id), auto_moderated).await?;
+    let published_images = images.clone();
+    let prepared = prepare_topic(owner, &title, &body, Some(section_id), auto_moderated, images).await?;
     let contract_id = *prepared.key.id();
 
     TOPIC_CACHE.with_mut(|topics| {
@@ -786,6 +877,15 @@ pub async fn create_topic_with_options(
             error
         );
     }
+    crate::util::owned_images::mark_published(&published_images);
+    let read_at = prepared
+        .state
+        .header
+        .as_ref()
+        .map(|h| h.header.created_at)
+        .unwrap_or(0)
+        .max(system_time_ms(get_current_system_time()));
+    mark_own_topic_activity_read(owner, prepared.topic_id, read_at);
     Ok(prepared.topic_id)
 }
 
@@ -860,6 +960,30 @@ pub async fn send_poll_reply(
     options: Vec<String>,
     multiselect: bool,
 ) -> Result<(), String> {
+    send_poll_reply_with_options(
+        owner,
+        topic_id,
+        part,
+        question,
+        options,
+        multiselect,
+        None,
+        PollResultsVisibility::Always,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn send_poll_reply_with_options(
+    owner: VerifyingKey,
+    topic_id: MessageId,
+    part: u32,
+    question: String,
+    options: Vec<String>,
+    multiselect: bool,
+    closes_at: Option<i64>,
+    results_visibility: PollResultsVisibility,
+) -> Result<(), String> {
     let options: Vec<String> = options
         .into_iter()
         .map(|option| option.trim().to_string())
@@ -875,9 +999,9 @@ pub async fn send_poll_reply(
         title: question.trim().to_string(),
         description: String::new(),
         options,
-        closes_at: None,
+        closes_at,
         multiselect,
-        results_visibility: PollResultsVisibility::Always,
+        results_visibility,
         auto_moderated: false,
         category_id: None,
         topic_membership_key: None,
@@ -902,7 +1026,9 @@ async fn publish_prepared_reply(
         PreparedReplyDelta::Head(delta) => publish_topic_delta(contract_id, delta).await?,
         PreparedReplyDelta::Page(delta) => publish_topic_page_delta(contract_id, delta).await?,
     }
+    let mut read_at = system_time_ms(get_current_system_time());
     if let Some(activity) = prepared.activity {
+        read_at = read_at.max(activity.activity.last_activity);
         let section = board_for(owner).ok().and_then(|board| {
             let index = board.with_merged_topics().board_state.topics;
             index
@@ -925,6 +1051,7 @@ async fn publish_prepared_reply(
             );
         }
     }
+    mark_own_topic_activity_read(owner, prepared.topic_id, read_at);
     Ok(())
 }
 
@@ -1113,6 +1240,7 @@ async fn prepare_topic(
     body: &str,
     section: Option<MessageId>,
     auto_moderated: bool,
+    images: Vec<plaza_core::board_state::images::ImageRef>,
 ) -> Result<PreparedTopic, String> {
     let mut board = board_for(owner)?;
     if board.board_state.mode != BoardModeV1::SectionedTopicIndex {
@@ -1230,6 +1358,7 @@ async fn prepare_topic(
         },
         title: sealed_title.clone(),
         body: sealed_body.clone(),
+        images,
         auto_moderated: effective_auto_moderated,
         created_at: now,
         nonce,

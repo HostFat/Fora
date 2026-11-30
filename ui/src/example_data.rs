@@ -294,6 +294,7 @@ fn build_seeded_topic(
         section_chain: vec![section_id],
         title: sealed_title.clone(),
         body: sealed_body,
+        images: Vec::new(),
         auto_moderated: false,
         created_at,
         nonce,

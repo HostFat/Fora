@@ -154,7 +154,7 @@ if ($SkipIfUnchanged) {
             'ui\src', 'ui\assets', 'ui\public', 'common\src',
             'plaza-contract\src', 'plaza-delegate\src',
             'plaza-blob-core\src', 'plaza-blob\src',
-            'dm-core\src', 'dm-contract\src', 'dm-delegate\src',
+            'dm-core\src', 'dm-contract\src', 'dm-inbox-contract\src', 'dm-delegate\src',
             'topic-core\src', 'topic-contract\src',
             'section-contract\src', 'activity-contract\src',
             'moderation-contract\src', 'profile-contract\src',
@@ -190,6 +190,7 @@ if (-not $SkipCss) {
 
 New-Item -ItemType Directory -Force $TargetDir | Out-Null
 $env:CARGO_TARGET_DIR = $TargetDir
+$env:WEB_CONTAINER_VERSION = "$chosenVersion"
 if (-not $env:RUSTC_WRAPPER -and (Get-Command 'sccache' -ErrorAction SilentlyContinue)) {
     $env:RUSTC_WRAPPER = 'sccache'
 }
@@ -211,6 +212,7 @@ if (-not $SkipContractBuild) {
         'plaza_delegate.wasm' = @('plaza-delegate\src', 'common\src\chat_delegate.rs')
         'plaza_dm_delegate.wasm' = @('dm-delegate\src', 'dm-core\src')
         'plaza_dm_contract.wasm' = @('dm-contract\src', 'dm-core\src')
+        'plaza_dm_inbox_contract.wasm' = @('dm-inbox-contract\src', 'common\src\dm_inbox.rs')
         'plaza_topic_contract.wasm' = @('topic-contract\src', 'topic-core\src', 'common\src')
         'plaza_section_contract.wasm' = @('section-contract\src', 'common\src')
         'plaza_activity_contract.wasm' = @('activity-contract\src', 'common\src')
@@ -225,6 +227,7 @@ if (-not $SkipContractBuild) {
         @{ File = 'plaza_delegate.wasm'; Dest = 'plaza_delegate.wasm'; Package = 'plaza-delegate'; Profile = 'release' },
         @{ File = 'plaza_dm_delegate.wasm'; Dest = 'plaza_dm_delegate.wasm'; Package = 'plaza-dm-delegate'; Profile = 'release' },
         @{ File = 'plaza_dm_contract.wasm'; Dest = 'plaza_dm_contract.wasm'; Package = 'plaza-dm-contract'; Profile = 'release' },
+        @{ File = 'plaza_dm_inbox_contract.wasm'; Dest = 'plaza_dm_inbox_contract.wasm'; Package = 'plaza-dm-inbox-contract'; Profile = 'release' },
         @{ File = 'plaza_topic_contract.wasm'; Dest = 'plaza_topic_contract.wasm'; Package = 'plaza-topic-contract'; Profile = 'release' },
         @{ File = 'plaza_section_contract.wasm'; Dest = 'plaza_section_contract.wasm'; Package = 'plaza-section-contract'; Profile = 'release' },
         @{ File = 'plaza_activity_contract.wasm'; Dest = 'plaza_activity_contract.wasm'; Package = 'plaza-activity-contract'; Profile = 'release' },

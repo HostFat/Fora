@@ -530,7 +530,9 @@ pub async fn load_next_pages(owner: VerifyingKey, limit: usize) -> Result<usize,
 pub async fn ensure_section_loaded(owner: VerifyingKey, section: SectionId) -> Result<(), String> {
     let key = section_key(owner, section);
     let contract_id = *key.id();
-    for _ in 0..12 {
+    let mut last_error: Option<String> = None;
+    let mut reput_tried = false;
+    for attempt in 0..12 {
         if SECTION_BOARDS
             .read()
             .get(&contract_id)
@@ -545,13 +547,55 @@ pub async fn ensure_section_loaded(owner: VerifyingKey, section: SectionId) -> R
             .map(|board| board.synced)
             .unwrap_or(false);
         if !synced {
-            load_section_board(owner, section).await?;
+            // If an initial section PUT was dropped or not yet accepted by the
+            // node, retry putting it once before continuing to wait on GET.
+            if attempt >= 1 && !reput_tried {
+                reput_tried = true;
+                let parent_info = {
+                    let boards = crate::components::app::BOARDS.read();
+                    boards.map.get(&owner).and_then(|board| {
+                        let auth_sec = board
+                            .board_state
+                            .sections
+                            .sections
+                            .iter()
+                            .filter(|entry| entry.section.id == section && !entry.section.deleted)
+                            .max_by_key(|entry| entry.section.generation)
+                            .cloned()?;
+                        let topic_pages = board.is_current_owner().then(|| {
+                            AuthorizedTopicPageListV1::new(
+                                section,
+                                Vec::new(),
+                                current_topic_page_size(),
+                                board.owner_key(),
+                                now_ms(),
+                            )
+                        });
+                        Some((auth_sec, board.board_state.clone(), topic_pages))
+                    })
+                };
+                if let Some((auth_sec, parent_state, topic_pages)) = parent_info {
+                    if auth_sec.section.contract == Some(contract_id) {
+                        if let Err(err) =
+                            create_section_board(owner, &auth_sec, &parent_state, topic_pages).await
+                        {
+                            dioxus::logger::tracing::warn!(
+                                "section board re-PUT failed for {section}: {err}"
+                            );
+                            last_error = Some(err);
+                        }
+                    }
+                }
+            }
+            if let Err(err) = load_section_board(owner, section).await {
+                last_error = Some(err);
+            }
             for _ in 0..10 {
                 crate::util::sleep(std::time::Duration::from_millis(200)).await;
                 if SECTION_BOARDS
                     .read()
                     .get(&contract_id)
-                    .map(|board| board.synced)
+                    .map(|board| board.synced || board.ready)
                     .unwrap_or(false)
                 {
                     break;
@@ -569,7 +613,10 @@ pub async fn ensure_section_loaded(owner: VerifyingKey, section: SectionId) -> R
         let Some(parent) = parent else {
             return Err("the parent board is not loaded".to_string());
         };
-        let _ = sync_section_authority(owner, section, &parent).await;
+        if let Err(err) = sync_section_authority(owner, section, &parent).await {
+            dioxus::logger::tracing::warn!("sync_section_authority failed for {section}: {err}");
+            last_error = Some(err);
+        }
         for _ in 0..10 {
             crate::util::sleep(std::time::Duration::from_millis(200)).await;
             if SECTION_BOARDS
@@ -582,5 +629,8 @@ pub async fn ensure_section_loaded(owner: VerifyingKey, section: SectionId) -> R
             }
         }
     }
-    Err("the section board is not ready yet".to_string())
+    Err(match last_error {
+        Some(err) => format!("the section board is not ready yet ({err})"),
+        None => "the section board is not ready yet".to_string(),
+    })
 }

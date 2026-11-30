@@ -1,8 +1,9 @@
 //! Owner fields for the image limits.
 
-use crate::components::app::{mark_needs_sync, BOARDS, EDIT_BOARD_MODAL};
+use crate::components::app::{mark_needs_sync, BOARDS};
 use dioxus::logger::tracing::{error, info};
 use dioxus::prelude::*;
+use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
 use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
@@ -10,7 +11,11 @@ use wasm_bindgen_futures::spawn_local;
 
 /// Images per message and the byte ceilings for static and animated images.
 #[component]
-pub fn ImageLimitsField(config: Configuration, is_owner: bool) -> Element {
+pub fn ImageLimitsField(
+    board_vk: VerifyingKey,
+    config: Configuration,
+    is_owner: bool,
+) -> Element {
     let mut images = use_signal(|| config.images_per_message());
     let mut static_mib = use_signal(|| (config.image_byte_limit() / (1024 * 1024)).max(1));
     let mut animated_mib =
@@ -22,9 +27,7 @@ pub fn ImageLimitsField(config: Configuration, is_owner: bool) -> Element {
         if !is_owner || *busy.read() {
             return;
         }
-        let Some(owner_key) = EDIT_BOARD_MODAL.read().board else {
-            return;
-        };
+        let owner_key = board_vk;
         let signing_data = BOARDS.with(|boards| {
             boards
                 .map
@@ -96,7 +99,7 @@ pub fn ImageLimitsField(config: Configuration, is_owner: bool) -> Element {
                         r#type: "number",
                         min: "1",
                         max: "8",
-                        class: "mt-1 w-full px-2 py-1 bg-background border border-border rounded text-text",
+                        class: "mt-1 w-full px-2 py-1 bg-surface border border-border rounded-lg text-text",
                         value: "{images}",
                         disabled: !is_owner || busy(),
                         oninput: move |event| {
@@ -112,7 +115,7 @@ pub fn ImageLimitsField(config: Configuration, is_owner: bool) -> Element {
                         r#type: "number",
                         min: "1",
                         max: "8",
-                        class: "mt-1 w-full px-2 py-1 bg-background border border-border rounded text-text",
+                        class: "mt-1 w-full px-2 py-1 bg-surface border border-border rounded-lg text-text",
                         value: "{static_mib}",
                         disabled: !is_owner || busy(),
                         oninput: move |event| {
@@ -128,7 +131,7 @@ pub fn ImageLimitsField(config: Configuration, is_owner: bool) -> Element {
                         r#type: "number",
                         min: "1",
                         max: "20",
-                        class: "mt-1 w-full px-2 py-1 bg-background border border-border rounded text-text",
+                        class: "mt-1 w-full px-2 py-1 bg-surface border border-border rounded-lg text-text",
                         value: "{animated_mib}",
                         disabled: !is_owner || busy(),
                         oninput: move |event| {

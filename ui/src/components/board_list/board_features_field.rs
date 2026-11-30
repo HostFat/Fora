@@ -12,6 +12,7 @@ pub fn BoardFeaturesField(config: Configuration, is_owner: bool) -> Element {
     let mut busy = use_signal(|| false);
     let reactions_enabled = config.reactions_enabled;
     let auto_moderated_topics = config.auto_moderated_topics;
+    let personal_invites_enabled = config.personal_invites_enabled;
 
     let apply = move |change: fn(&mut Configuration)| {
         if !is_owner || *busy.read() {
@@ -73,7 +74,8 @@ pub fn BoardFeaturesField(config: Configuration, is_owner: bool) -> Element {
     };
 
     let mut apply_reactions = apply.clone();
-    let mut apply_auto_moderated = apply;
+    let mut apply_auto_moderated = apply.clone();
+    let mut apply_personal_invites = apply;
 
     rsx! {
         div { class: "mt-4 space-y-3",
@@ -110,6 +112,24 @@ pub fn BoardFeaturesField(config: Configuration, is_owner: bool) -> Element {
                     span { class: "block text-sm font-medium text-text", "Auto-moderated topics by default" }
                     span { class: "block text-xs text-text-muted",
                         "Sections allow topic authors to delete replies unless they override this. The composer option stays unchecked by default, and the contract rejects a flagged topic where the setting is off."
+                    }
+                }
+            }
+            label { class: "flex items-start gap-3 cursor-pointer",
+                input {
+                    r#type: "checkbox",
+                    checked: personal_invites_enabled,
+                    disabled: !is_owner || busy(),
+                    class: "mt-1",
+                    onchange: move |_| apply_personal_invites(|config| {
+                        let next = !config.personal_invites_enabled;
+                        config.personal_invites_enabled = next;
+                    }),
+                }
+                div {
+                    span { class: "block text-sm font-medium text-text", "Personal 1-to-1 invites" }
+                    span { class: "block text-xs text-text-muted",
+                        "Allow any member to generate personal 1-to-1 invite links from the Members page."
                     }
                 }
             }

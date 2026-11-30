@@ -1,16 +1,41 @@
-//! Messages: conversation list, chat view, invite link creation and sending.
+//! Integrated Messages (DM) page: 2-column layout on desktop (member & message
+//! search + archive/blocked tools + conversation list on the left, active 1:1
+//! chat with reply quotes & message actions on the right) and single-pane
+//! navigation on mobile.
 
-use crate::components::app::dm_contract;
+use crate::components::app::{dm_contract, dm_delegate, dm_inbox_contract, BOARDS, CURRENT_BOARD};
+use crate::components::icons::{BackHomeIcons, Ld};
+use crate::util::{format_short_member_id, format_utc_as_local_time};
 use dioxus::prelude::*;
+use dioxus_free_icons::icons::ld_icons::{
+    LdArchive, LdArchiveRestore, LdArrowLeft, LdBan, LdBell, LdCopy, LdEllipsisVertical,
+    LdMegaphoneOff, LdMessageSquare, LdReply, LdTrash2, LdX,
+};
 use freenet_stdlib::prelude::ContractInstanceId;
+use plaza_core::board_state::member::MemberId;
+use plaza_core::board_state::ChatBoardParametersV1;
 use plaza_dm_core::DmMessageId;
-use std::collections::HashMap;
+use std::collections::HashSet;
 
-pub static MESSAGES_OPEN: GlobalSignal<bool> = Global::new(|| false);
 pub static DM_SELECTED: GlobalSignal<Option<ContractInstanceId>> = Global::new(|| None);
-/// Invite link carried by a `/dm/join` route. The modal consumes it and
-/// prefills the join field.
-pub static DM_JOIN_PREFILL: GlobalSignal<Option<String>> = Global::new(|| None);
+pub static DM_FOCUS_MESSAGE: GlobalSignal<Option<DmMessageId>> = Global::new(|| None);
+
+#[derive(Clone, PartialEq)]
+struct SearchableMember {
+    member_id: MemberId,
+    nickname: String,
+    full_id: String,
+    short_id: String,
+}
+
+#[derive(Clone, PartialEq)]
+struct MessageSearchHit {
+    contract_id: ContractInstanceId,
+    message_id: DmMessageId,
+    peer_label: String,
+    snippet: String,
+    created_at: i64,
+}
 
 fn short_id(bytes: &[u8]) -> String {
     bs58::encode(bytes)
@@ -20,228 +45,819 @@ fn short_id(bytes: &[u8]) -> String {
         .collect()
 }
 
-#[component]
-pub fn MessagesModal() -> Element {
-    if !*MESSAGES_OPEN.read() {
-        return rsx! {};
-    }
-
-    let selected = *DM_SELECTED.read();
-    rsx! {
-        div {
-            class: "fixed inset-0 z-50 flex items-center justify-center p-4",
-            div {
-                class: "absolute inset-0 bg-black/50",
-                onclick: move |_| {
-                    *MESSAGES_OPEN.write() = false;
-                    *DM_SELECTED.write() = None;
-                },
-            }
-            div {
-                class: "relative z-10 w-full max-w-2xl bg-panel rounded-xl shadow-xl border border-border max-h-[88vh] flex flex-col",
-                onclick: move |event| event.stop_propagation(),
-                if let Some(contract_id) = selected {
-                    ChatView { contract_id }
-                } else {
-                    ConversationList {}
-                }
-            }
-        }
+fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let single_line: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = single_line.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
     }
 }
 
-#[component]
-fn ConversationList() -> Element {
-    let mut creating = use_signal(|| false);
-    let mut join_link = use_signal(String::new);
-    let mut joining = use_signal(|| false);
-    let mut join_error = use_signal(|| None::<String>);
-    let conversations = dm_contract::conversations();
+fn build_search_snippet(text: &str, query_lower: &str, max_chars: usize) -> String {
+    let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = clean.to_lowercase();
+    if let Some(byte_idx) = lower.find(query_lower) {
+        let char_pos = clean[..byte_idx].chars().count();
+        let start_char = char_pos.saturating_sub(24);
+        let chars: Vec<char> = clean.chars().collect();
+        let end_char = (start_char + max_chars).min(chars.len());
+        let slice: String = chars[start_char..end_char].iter().collect();
+        let prefix = if start_char > 0 { "…" } else { "" };
+        let suffix = if end_char < chars.len() { "…" } else { "" };
+        format!("{prefix}{slice}{suffix}")
+    } else {
+        truncate_preview(&clean, max_chars)
+    }
+}
 
+#[cfg(target_arch = "wasm32")]
+fn scroll_dm_message_into_view(msg_id: DmMessageId) {
+    let dom_id = format!("dm-msg-{}", bs58::encode(msg_id).into_string());
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(&dom_id))
+    {
+        el.scroll_into_view();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn scroll_dm_message_into_view(_msg_id: DmMessageId) {}
+
+#[component]
+pub fn MessagesView() -> Element {
+    let mut search_query = use_signal(String::new);
+    let mut starting_with = use_signal(|| None::<MemberId>);
+    let mut show_archived = use_signal(|| false);
+    let mut blocked_modal_open = use_signal(|| false);
+    let mut open_conv_menu = use_signal(|| None::<ContractInstanceId>);
+
+    // Ensure our personal DM inbox is checked, member/profile shards are loaded,
+    // and clear selection if switching to a board where the selected DM does not belong.
     use_effect(move || {
-        if let Some(link) = DM_JOIN_PREFILL.write().take() {
-            join_link.set(link);
+        let owner = CURRENT_BOARD.read().owner_key;
+        if let Some(sel) = *DM_SELECTED.peek() {
+            if !dm_inbox_contract::conversation_belongs_to_current_board(sel) {
+                *DM_SELECTED.write() = None;
+            }
         }
+        crate::util::safe_spawn_local(async move {
+            dm_inbox_contract::ensure_own_inbox_loaded().await;
+            if let Some(owner) = owner {
+                crate::components::app::member_contract::load_all_member_shards(owner).await;
+                crate::components::app::profile_contract::load_all_profile_shards(owner).await;
+            }
+        });
     });
 
-    rsx! {
-        div { class: "flex items-center justify-between px-5 py-4 border-b border-border",
-            div {
-                h2 { class: "text-lg font-semibold text-text", "Messages" }
-                p { class: "text-xs text-text-muted",
-                    "Private 1:1 conversations. Keys stay in the delegate."
-                }
-            }
-            button {
-                r#type: "button",
-                class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg",
-                onclick: move |_| {
-                    *MESSAGES_OPEN.write() = false;
-                    *DM_SELECTED.write() = None;
-                },
-                "Close"
-            }
-        }
-
-        div { class: "px-5 py-3 border-b border-border",
-            button {
-                r#type: "button",
-                class: "w-full px-4 py-2 bg-accent hover:bg-accent-hover disabled:opacity-60 text-white text-sm rounded-lg",
-                disabled: *creating.read(),
-                onclick: move |_| {
-                    if *creating.read() {
-                        return;
-                    }
-                    creating.set(true);
-                    spawn(async move {
-                        match dm_contract::create_conversation().await {
-                            Ok(id) => {
-                                *DM_SELECTED.write() = Some(id);
-                            }
-                            Err(error) => crate::components::app::toasts::show_error(format!(
-                                "Could not create the conversation: {error}"
-                            )),
-                        }
-                        creating.set(false);
-                    });
-                },
-                if *creating.read() { "Creating…" } else { "New conversation" }
-            }
-        }
-
-        div { class: "px-5 py-3 border-b border-border space-y-2",
-            label { class: "block text-sm font-medium text-text", "Join with invite link" }
-            div { class: "flex items-center gap-2",
-                input {
-                    id: "dm-join-link",
-                    class: "flex-1 px-3 py-2 bg-surface border border-border rounded-lg text-xs text-text font-mono",
-                    placeholder: "Paste a DM invite link",
-                    value: "{join_link}",
-                    oninput: move |event| join_link.set(event.value()),
-                }
-                button {
-                    r#type: "button",
-                    class: "px-3 py-2 bg-surface hover:bg-surface-hover disabled:opacity-60 text-text text-xs rounded-lg",
-                    disabled: *joining.read() || join_link.read().trim().is_empty(),
-                    onclick: move |_| {
-                        if *joining.read() {
-                            return;
-                        }
-                        let link = join_link.read().trim().to_string();
-                        let parsed = match dm_contract::parse_join_link(&link) {
-                            Ok(parsed) => parsed,
-                            Err(message) => {
-                                join_error.set(Some(message));
-                                return;
-                            }
-                        };
-                        joining.set(true);
-                        join_error.set(None);
-                        spawn(async move {
-                            match dm_contract::join_from_link(
-                                parsed.contract_id,
-                                parsed.token,
-                                parsed.key_version,
-                                parsed.key,
-                            )
-                            .await
-                            {
-                                Ok(()) => {
-                                    *DM_SELECTED.write() = Some(parsed.contract_id);
-                                    join_link.set(String::new());
-                                    joining.set(false);
-                                }
-                                Err(message) => {
-                                    join_error.set(Some(message));
-                                    joining.set(false);
-                                }
-                            }
-                        });
-                    },
-                    if *joining.read() { "Joining…" } else { "Join" }
-                }
-            }
-            if let Some(message) = join_error.read().as_ref() {
-                p { class: "text-xs text-red-400", "{message}" }
-            }
-        }
-
-        div { class: "flex-1 overflow-y-auto px-5 py-4 space-y-2",
-            if conversations.is_empty() {
-                p { class: "text-sm text-text-muted",
-                    "No conversations yet. Create one, or open an invite link."
-                }
-            }
-            for (id, conversation) in conversations {
-                button {
-                    key: "{id}",
-                    r#type: "button",
-                    class: "dm-conversation-row w-full text-left rounded-xl border border-border bg-surface/40 hover:bg-surface p-3 transition-colors",
-                    onclick: move |_| {
-                        *DM_SELECTED.write() = Some(id);
-                        wasm_bindgen_futures::spawn_local(async move {
-                            let _ = dm_contract::fetch_conversation(id).await;
-                        });
-                    },
-                    div { class: "flex items-center justify-between gap-2",
-                        span { class: "text-sm font-medium text-text font-mono",
-                            "{&id.to_string()[..8.min(id.to_string().len())]}"
-                        }
-                        span {
-                            class: if conversation.synced { "text-[11px] text-accent" } else { "text-[11px] text-amber-300" },
-                            if conversation.synced { "Synced" } else { "Syncing…" }
-                        }
-                    }
-                    p { class: "text-[11px] text-text-muted mt-1",
-                        "members {conversation.state.members.members.len()} · messages {conversation.state.messages.messages.len()} · generation {conversation.state.generation.generation}"
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn ChatView(contract_id: ContractInstanceId) -> Element {
-    let mut plaintexts = use_signal(HashMap::<DmMessageId, String>::new);
-    let mut draft = use_signal(String::new);
-    let mut sending = use_signal(|| false);
-    let mut invite = use_signal(|| None::<String>);
-    let mut error = use_signal(|| None::<String>);
-
-    // Decrypt messages as the state changes. Plaintexts are cached by id; the
-    // effect reads the conversation signal, and `peek` avoids a feedback loop.
+    // Background RAM-only decryption of current-board DM messages so message
+    // content search works immediately across all chats on this board.
     use_effect(move || {
-        let messages = dm_contract::DM_CONVERSATIONS
+        let _owner = CURRENT_BOARD.read().owner_key;
+        let ids: Vec<ContractInstanceId> = dm_contract::DM_CONVERSATIONS
             .read()
-            .get(&contract_id)
-            .map(|conversation| conversation.state.messages.messages.clone())
-            .unwrap_or_default();
-        let pending: Vec<_> = messages
-            .into_iter()
-            .filter(|message| !plaintexts.peek().contains_key(&message.message.id))
+            .keys()
+            .copied()
+            .filter(|id| dm_inbox_contract::conversation_belongs_to_current_board(*id))
             .collect();
-        if pending.is_empty() {
+        if ids.is_empty() {
             return;
         }
-        spawn(async move {
-            for message in pending {
-                let id = message.message.id;
-                match dm_contract::decrypt_message(contract_id, message.clone()).await {
-                    Ok(text) => {
-                        plaintexts.with_mut(|cache| {
-                            cache.insert(id, text);
-                        });
-                    }
-                    Err(error) => {
-                        dioxus::logger::tracing::warn!(
-                            "DM decrypt failed for {}: {error}",
-                            bs58::encode(id).into_string()
-                        );
-                    }
+        crate::util::safe_spawn_local(async move {
+            for cid in ids {
+                dm_contract::decrypt_and_cache_conversation(cid).await;
+            }
+        });
+    });
+
+    // Lightweight periodic refresh while the Messages page is open so new DMs
+    // stay snappy even if a node ever drops a WebSocket push notification.
+    let mut mounted = use_signal(|| true);
+    use_drop(move || mounted.set(false));
+    use_effect(move || {
+        wasm_bindgen_futures::spawn_local(async move {
+            loop {
+                crate::util::sleep(std::time::Duration::from_secs(8)).await;
+                if !*mounted.peek() {
+                    break;
+                }
+                dm_inbox_contract::refresh_own_inbox().await;
+                if let Some(active_id) = *DM_SELECTED.peek() {
+                    let _ = dm_contract::fetch_conversation(active_id).await;
                 }
             }
         });
+    });
+
+    let board_members = use_memo(move || {
+        let Some(owner) = CURRENT_BOARD.read().owner_key else {
+            return Vec::<SearchableMember>::new();
+        };
+        let boards = BOARDS.read();
+        let Some(board_data) = boards.map.get(&owner).cloned() else {
+            return Vec::new();
+        };
+        let board = board_data.with_merged_topics();
+        let self_id = MemberId::from(&board.self_sk.verifying_key());
+        let params = ChatBoardParametersV1 { owner };
+        let owner_id = board.board_state.ownership.current_owner(&params);
+
+        let mut seen = HashSet::new();
+        let mut ids = Vec::new();
+        if seen.insert(owner_id) {
+            ids.push(owner_id);
+        }
+        for m in board.board_state.members.members.iter() {
+            let id = m.member.id();
+            if seen.insert(id) {
+                ids.push(id);
+            }
+        }
+        let mut out = Vec::new();
+        for id in ids {
+            if id == self_id {
+                continue;
+            }
+            let nickname = board
+                .display_nickname(id)
+                .unwrap_or_else(|| "Unknown".to_string());
+            let full_id = id.to_string();
+            let short = format_short_member_id(&full_id);
+            out.push(SearchableMember {
+                member_id: id,
+                nickname,
+                full_id,
+                short_id: short,
+            });
+        }
+        out.sort_by(|a, b| a.nickname.to_lowercase().cmp(&b.nickname.to_lowercase()));
+        out
+    });
+
+    let back_board_id = CURRENT_BOARD
+        .read()
+        .owner_key
+        .map(|key| bs58::encode(key.as_bytes()).into_string())
+        .unwrap_or_default();
+
+    let selected = *DM_SELECTED.read();
+    let in_archive_mode = *show_archived.read();
+    let my_dm_id = dm_delegate::active_identity_for_ops();
+
+    // Filter conversations to the active board and split active vs archived.
+    let board_conversations: Vec<(ContractInstanceId, dm_contract::DmConversation)> =
+        dm_contract::conversations()
+            .into_iter()
+            .filter(|(id, conv)| {
+                dm_inbox_contract::conversation_belongs_to_current_board(*id)
+                    && (!dm_inbox_contract::is_conversation_hidden_by_clear(*id, conv)
+                        || selected == Some(*id))
+            })
+            .collect();
+
+    let archived_count = board_conversations
+        .iter()
+        .filter(|(id, _)| dm_inbox_contract::is_conversation_archived(*id))
+        .count();
+
+    let mut visible_conversations: Vec<(ContractInstanceId, dm_contract::DmConversation)> =
+        board_conversations
+            .iter()
+            .filter(|(id, _)| dm_inbox_contract::is_conversation_archived(*id) == in_archive_mode)
+            .cloned()
+            .collect();
+    visible_conversations.sort_by(|(id_a, conv_a), (id_b, conv_b)| {
+        let ts_a = dm_inbox_contract::latest_visible_activity_for_conversation(*id_a, conv_a);
+        let ts_b = dm_inbox_contract::latest_visible_activity_for_conversation(*id_b, conv_b);
+        ts_b.cmp(&ts_a).then_with(|| id_a.cmp(id_b))
+    });
+
+    let blocked_members = dm_inbox_contract::list_blocked_members();
+    let blocked_count = blocked_members.len();
+
+    let query_raw = search_query.read().clone();
+    let query = query_raw.trim().to_lowercase();
+    let member_search_results: Vec<SearchableMember> = if query.is_empty() {
+        Vec::new()
+    } else {
+        board_members
+            .read()
+            .iter()
+            .filter(|m| {
+                m.nickname.to_lowercase().contains(&query)
+                    || m.full_id.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect()
+    };
+
+    // Search decrypted message contents across current-board visible messages.
+    let message_search_results: Vec<MessageSearchHit> = if query.is_empty() {
+        Vec::new()
+    } else {
+        let cache = dm_contract::DM_PLAINTEXT_CACHE.read();
+        let mut hits = Vec::new();
+        for (cid, conv) in board_conversations.iter() {
+            let peer_label = dm_inbox_contract::display_name_for_conversation(*cid)
+                .unwrap_or_else(|| {
+                    let s = cid.to_string();
+                    s[..8.min(s.len())].to_string()
+                });
+            for msg in conv.state.messages.messages.iter() {
+                if !dm_inbox_contract::is_message_visible(*cid, msg, my_dm_id) {
+                    continue;
+                }
+                if let Some(text) = cache.get(&msg.message.id) {
+                    if text.to_lowercase().contains(&query) {
+                        hits.push(MessageSearchHit {
+                            contract_id: *cid,
+                            message_id: msg.message.id,
+                            peer_label: peer_label.clone(),
+                            snippet: build_search_snippet(text, &query, 68),
+                            created_at: msg.message.created_at,
+                        });
+                    }
+                }
+            }
+        }
+        hits.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        hits.truncate(30);
+        hits
+    };
+
+    rsx! {
+        div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
+            // Page header matching Members / Manage / Notifications
+            div { class: "px-4 py-3 border-b border-border flex items-center justify-between gap-2 flex-shrink-0",
+                div { class: "flex items-center gap-2.5",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
+                        title: "Back to board",
+                        onclick: move |_| {
+                            let target = format!("/board/{back_board_id}");
+                            if let Some(window) = web_sys::window() {
+                                let _ = window.location().set_hash(&target);
+                            }
+                        },
+                        BackHomeIcons { size: 14 }
+                        span { class: "hidden md:inline", "Board" }
+                    }
+                    h2 { class: "text-lg font-semibold text-text flex items-center gap-2",
+                        Ld { icon: LdMessageSquare, size: 18, class: "text-accent" }
+                        span {
+                            if in_archive_mode { "Archived Messages" } else { "Messages" }
+                        }
+                    }
+                }
+            }
+
+            // 2-column layout on desktop (md:flex-row), single-pane on mobile
+            div { class: "flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden",
+                // Left column: search + archive/blocked icons + conversations list
+                div {
+                    class: if selected.is_some() {
+                        "hidden md:flex md:w-80 lg:w-96 flex-col border-r border-border min-h-0 bg-panel/25 flex-shrink-0"
+                    } else {
+                        "flex flex-1 md:flex-none md:w-80 lg:w-96 flex-col md:border-r border-border min-h-0 bg-panel/25 flex-shrink-0"
+                    },
+
+                    // Search bar + Archive icon + Blocked list icon
+                    div { class: "p-3 border-b border-border/70 flex-shrink-0",
+                        div { class: "flex items-center gap-1.5",
+                            input {
+                                r#type: "text",
+                                class: "flex-1 min-w-0 px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50",
+                                placeholder: "Search members or messages…",
+                                value: "{query_raw}",
+                                oninput: move |evt| search_query.set(evt.value()),
+                            }
+                            // Archive toggle icon button
+                            button {
+                                r#type: "button",
+                                class: if in_archive_mode {
+                                    "relative w-9 h-9 rounded-lg bg-accent-soft border border-accent/60 flex items-center justify-center flex-shrink-0 transition-colors"
+                                } else {
+                                    "relative w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors"
+                                },
+                                title: if in_archive_mode {
+                                    "Showing archived chats (click to return)"
+                                } else if archived_count > 0 {
+                                    format!("Archived chats ({archived_count})")
+                                } else {
+                                    "Archived chats".to_string()
+                                },
+                                aria_label: "Toggle archived chats",
+                                onclick: move |_| {
+                                    open_conv_menu.set(None);
+                                    let next = !*show_archived.peek();
+                                    show_archived.set(next);
+                                },
+                                Ld {
+                                    icon: LdArchive,
+                                    size: 16,
+                                    class: if in_archive_mode { "text-accent" } else { "text-text-muted" },
+                                }
+                                if archived_count > 0 && !in_archive_mode {
+                                    span { class: "absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-surface border border-border text-[10px] leading-4 text-center text-text-muted font-medium",
+                                        "{archived_count}"
+                                    }
+                                }
+                            }
+                            // Blocked users list icon button
+                            button {
+                                r#type: "button",
+                                class: if blocked_count > 0 {
+                                    "relative w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors"
+                                } else {
+                                    "relative w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors"
+                                },
+                                title: if blocked_count > 0 {
+                                    format!("Blocked users ({blocked_count})")
+                                } else {
+                                    "Blocked users".to_string()
+                                },
+                                aria_label: "Blocked users",
+                                onclick: move |_| {
+                                    open_conv_menu.set(None);
+                                    blocked_modal_open.set(true);
+                                },
+                                Ld {
+                                    icon: LdBan,
+                                    size: 16,
+                                    class: if blocked_count > 0 { "text-icon-danger" } else { "text-text-muted" },
+                                }
+                                if blocked_count > 0 {
+                                    span { class: "absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] leading-4 text-center font-semibold",
+                                        "{blocked_count}"
+                                    }
+                                }
+                            }
+                        }
+
+                        // Combined search results: Members + Message matches
+                        if !query.is_empty() {
+                            div { class: "mt-2 max-h-72 overflow-y-auto rounded-lg border border-border bg-panel divide-y divide-border/50",
+                                if member_search_results.is_empty() && message_search_results.is_empty() {
+                                    p { class: "px-3 py-2.5 text-xs text-text-muted",
+                                        "No matching members or messages."
+                                    }
+                                } else {
+                                    if !member_search_results.is_empty() {
+                                        div { class: "px-3 py-1 bg-surface/50 text-[10px] font-semibold uppercase tracking-wide text-text-muted",
+                                            "Members"
+                                        }
+                                        for member in member_search_results.iter() {
+                                            {
+                                                let mid = member.member_id;
+                                                let mid_str = member.full_id.clone();
+                                                let nick = member.nickname.clone();
+                                                let short = member.short_id.clone();
+                                                let busy = *starting_with.read() == Some(mid);
+                                                let blocked = dm_inbox_contract::is_member_blocked(&mid_str);
+                                                rsx! {
+                                                    button {
+                                                        key: "m-{mid}",
+                                                        r#type: "button",
+                                                        class: "w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-surface transition-colors disabled:opacity-60",
+                                                        disabled: busy,
+                                                        onclick: move |_| {
+                                                            if blocked {
+                                                                crate::components::app::toasts::show_error(
+                                                                    "This user is blocked. Unblock them from the Blocked list first.",
+                                                                );
+                                                                return;
+                                                            }
+                                                            if starting_with.peek().is_some() {
+                                                                return;
+                                                            }
+                                                            starting_with.set(Some(mid));
+                                                            let nick = nick.clone();
+                                                            spawn(async move {
+                                                                match dm_inbox_contract::ensure_dm_with_member(mid, nick).await {
+                                                                    Ok(cid) => {
+                                                                        if dm_inbox_contract::is_conversation_archived(cid) {
+                                                                            dm_inbox_contract::set_conversation_archived(cid, false);
+                                                                        }
+                                                                        show_archived.set(false);
+                                                                        *DM_SELECTED.write() = Some(cid);
+                                                                        dm_inbox_contract::mark_conversation_read(cid);
+                                                                        search_query.set(String::new());
+                                                                        let _ = dm_contract::fetch_conversation(cid).await;
+                                                                    }
+                                                                    Err(err) => {
+                                                                        crate::components::app::toasts::show_error(format!(
+                                                                            "Could not start DM: {err}"
+                                                                        ));
+                                                                    }
+                                                                }
+                                                                starting_with.set(None);
+                                                            });
+                                                        },
+                                                        div { class: "min-w-0 flex items-baseline gap-1.5",
+                                                            span { class: "text-sm font-medium text-text truncate", "{member.nickname}" }
+                                                            span { class: "text-xs font-mono text-text-muted flex-shrink-0", "· {short}" }
+                                                        }
+                                                        if blocked {
+                                                            span { class: "text-[11px] text-icon-danger flex-shrink-0", "Blocked" }
+                                                        } else if busy {
+                                                            span { class: "text-[11px] text-accent flex-shrink-0", "Opening…" }
+                                                        } else {
+                                                            Ld { icon: LdMessageSquare, size: 14, class: "text-accent flex-shrink-0" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !message_search_results.is_empty() {
+                                        div { class: "px-3 py-1 bg-surface/50 text-[10px] font-semibold uppercase tracking-wide text-text-muted",
+                                            "Messages"
+                                        }
+                                        for hit in message_search_results.iter() {
+                                            {
+                                                let cid = hit.contract_id;
+                                                let msg_id = hit.message_id;
+                                                let hit_key = bs58::encode(msg_id).into_string();
+                                                let ts = format_utc_as_local_time(hit.created_at);
+                                                rsx! {
+                                                    button {
+                                                        key: "hit-{hit_key}",
+                                                        r#type: "button",
+                                                        class: "w-full px-3 py-2 text-left hover:bg-surface transition-colors space-y-0.5",
+                                                        onclick: move |_| {
+                                                            show_archived.set(dm_inbox_contract::is_conversation_archived(cid));
+                                                            *DM_SELECTED.write() = Some(cid);
+                                                            *DM_FOCUS_MESSAGE.write() = Some(msg_id);
+                                                            dm_inbox_contract::mark_conversation_read(cid);
+                                                            search_query.set(String::new());
+                                                        },
+                                                        div { class: "flex items-center justify-between gap-2",
+                                                            span { class: "text-xs font-semibold text-text truncate", "{hit.peer_label}" }
+                                                            span { class: "text-[10px] text-text-muted flex-shrink-0", "{ts}" }
+                                                        }
+                                                        p { class: "text-xs text-text-muted truncate", "{hit.snippet}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Conversation list ordered by latest visible message timestamp DESC
+                    div { class: "flex-1 overflow-y-auto flex flex-col",
+                        div { class: "flex-1 p-3 space-y-1.5",
+                            if visible_conversations.is_empty() {
+                                p { class: "text-sm text-text-muted px-2 py-4",
+                                    if in_archive_mode {
+                                        "No archived conversations."
+                                    } else {
+                                        "No conversations yet. Search for a member above to send a direct message."
+                                    }
+                                }
+                            }
+                            for (id, conversation) in visible_conversations {
+                                {
+                                    let peer_label = dm_inbox_contract::display_name_for_conversation(id);
+                                    let peer_display = peer_label.clone().unwrap_or_else(|| {
+                                        let s = id.to_string();
+                                        s[..8.min(s.len())].to_string()
+                                    });
+                                    let peer_mid_opt = dm_inbox_contract::peer_member_id_for_conversation(id);
+                                    let is_active = selected == Some(id);
+                                    let is_muted = dm_inbox_contract::is_conversation_muted(id);
+                                    let is_blocked = dm_inbox_contract::is_conversation_peer_blocked(id);
+                                    let menu_open = *open_conv_menu.read() == Some(id);
+                                    let unread = dm_inbox_contract::unread_count_for_conversation(id, &conversation);
+                                    let visible_msg_count = conversation
+                                        .state
+                                        .messages
+                                        .messages
+                                        .iter()
+                                        .filter(|m| dm_inbox_contract::is_message_visible(id, m, my_dm_id))
+                                        .count();
+                                    let last_ts = dm_inbox_contract::latest_visible_activity_for_conversation(id, &conversation);
+                                    let row_cls = if is_active || menu_open {
+                                        "dm-conversation-row relative flex items-center gap-1 rounded-xl border border-accent/50 bg-accent/10 transition-colors"
+                                    } else {
+                                        "dm-conversation-row relative flex items-center gap-1 rounded-xl border border-border bg-surface/40 hover:bg-surface transition-colors"
+                                    };
+                                    rsx! {
+                                        div { key: "{id}", class: "{row_cls}",
+                                            button {
+                                                r#type: "button",
+                                                class: "flex-1 min-w-0 text-left p-3 pr-1",
+                                                onclick: move |_| {
+                                                    open_conv_menu.set(None);
+                                                    *DM_SELECTED.write() = Some(id);
+                                                    dm_inbox_contract::mark_conversation_read(id);
+                                                    wasm_bindgen_futures::spawn_local(async move {
+                                                        let _ = dm_contract::fetch_conversation(id).await;
+                                                    });
+                                                },
+                                                div { class: "flex items-center justify-between gap-2",
+                                                    div { class: "flex items-center gap-1.5 min-w-0",
+                                                        span {
+                                                            class: if peer_label.is_some() {
+                                                                "text-sm font-semibold text-text truncate"
+                                                            } else {
+                                                                "text-sm font-semibold text-text font-mono truncate"
+                                                            },
+                                                            "{peer_display}"
+                                                        }
+                                                        if is_muted {
+                                                            span {
+                                                                class: "inline-flex items-center flex-shrink-0",
+                                                                title: "Notifications muted",
+                                                                Ld { icon: LdMegaphoneOff, size: 13, class: "text-text-muted" }
+                                                            }
+                                                        }
+                                                        if is_blocked {
+                                                            span {
+                                                                class: "inline-flex items-center flex-shrink-0",
+                                                                title: "Blocked user",
+                                                                Ld { icon: LdBan, size: 13, class: "text-icon-danger" }
+                                                            }
+                                                        }
+                                                    }
+                                                    div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                                        if unread > 0 {
+                                                            span {
+                                                                class: "min-w-5 h-5 px-1.5 rounded-full bg-red-500 text-white text-[11px] leading-5 text-center font-semibold",
+                                                                "{unread}"
+                                                            }
+                                                        }
+                                                        if !conversation.synced {
+                                                            span { class: "text-[11px] text-amber-300", "Syncing…" }
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "flex items-center justify-between gap-2 text-[11px] text-text-muted mt-1",
+                                                    span {
+                                                        if visible_msg_count == 1 {
+                                                            "1 message"
+                                                        } else {
+                                                            "{visible_msg_count} messages"
+                                                        }
+                                                    }
+                                                    if last_ts > 0 {
+                                                        span { "{format_utc_as_local_time(last_ts)}" }
+                                                    }
+                                                }
+                                            }
+                                            // Per-conversation ⋮ options menu
+                                            div { class: "relative pr-1.5 flex-shrink-0",
+                                                button {
+                                                    r#type: "button",
+                                                    class: "p-1.5 rounded-lg text-text-muted hover:text-text hover:bg-surface-hover transition-colors inline-flex items-center justify-center",
+                                                    title: "Conversation options",
+                                                    aria_label: "Conversation options",
+                                                    onclick: move |evt| {
+                                                        evt.stop_propagation();
+                                                        let next = if *open_conv_menu.peek() == Some(id) {
+                                                            None
+                                                        } else {
+                                                            Some(id)
+                                                        };
+                                                        open_conv_menu.set(next);
+                                                    },
+                                                    Ld { icon: LdEllipsisVertical, size: 16 }
+                                                }
+                                                if menu_open {
+                                                    div {
+                                                        class: "fixed inset-0 z-40",
+                                                        onclick: move |_| open_conv_menu.set(None),
+                                                    }
+                                                    div {
+                                                        class: "absolute right-0 top-full mt-1 w-48 bg-panel border border-border rounded-xl shadow-xl z-50 overflow-hidden py-1",
+                                                        onclick: move |evt| evt.stop_propagation(),
+                                                        if in_archive_mode {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                                onclick: move |_| {
+                                                                    open_conv_menu.set(None);
+                                                                    dm_inbox_contract::set_conversation_archived(id, false);
+                                                                    crate::components::app::toasts::show("Moved back to Messages.");
+                                                                },
+                                                                Ld { icon: LdArchiveRestore, size: 15, class: "text-accent" }
+                                                                span { "Unarchive" }
+                                                            }
+                                                        } else {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                                onclick: move |_| {
+                                                                    open_conv_menu.set(None);
+                                                                    let now_muted = dm_inbox_contract::toggle_conversation_muted(id);
+                                                                    crate::components::app::toasts::show(if now_muted {
+                                                                        "Notifications muted for this chat."
+                                                                    } else {
+                                                                        "Notifications unmuted."
+                                                                    });
+                                                                },
+                                                                if is_muted {
+                                                                    Ld { icon: LdBell, size: 15, class: "text-accent" }
+                                                                    span { "Unmute notifications" }
+                                                                } else {
+                                                                    Ld { icon: LdMegaphoneOff, size: 15, class: "text-text-muted" }
+                                                                    span { "Mute notifications" }
+                                                                }
+                                                            }
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                                onclick: move |_| {
+                                                                    open_conv_menu.set(None);
+                                                                    dm_inbox_contract::set_conversation_archived(id, true);
+                                                                    crate::components::app::toasts::show("Conversation archived.");
+                                                                },
+                                                                Ld { icon: LdArchive, size: 15, class: "text-accent" }
+                                                                span { "Archive" }
+                                                            }
+                                                            if let Some(peer_mid) = peer_mid_opt.clone() {
+                                                                {
+                                                                    let peer_nick = peer_display.clone();
+                                                                    rsx! {
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                                            onclick: move |_| {
+                                                                                open_conv_menu.set(None);
+                                                                                if is_blocked {
+                                                                                    dm_inbox_contract::unblock_member(&peer_mid);
+                                                                                    crate::components::app::toasts::show("User unblocked.");
+                                                                                } else {
+                                                                                    dm_inbox_contract::block_member(peer_mid.clone(), peer_nick.clone());
+                                                                                    dm_inbox_contract::mark_conversation_read(id);
+                                                                                    crate::components::app::toasts::show("User blocked.");
+                                                                                }
+                                                                            },
+                                                                            Ld { icon: LdBan, size: 15, class: "text-icon-danger" }
+                                                                            span {
+                                                                                if is_blocked { "Unblock user" } else { "Block user" }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        div { class: "border-t border-border/60 my-1" }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-icon-danger hover:bg-red-500/10 transition-colors text-left",
+                                                            onclick: move |_| {
+                                                                open_conv_menu.set(None);
+                                                                dm_inbox_contract::clear_conversation(id);
+                                                                crate::components::app::toasts::show("Conversation deleted.");
+                                                            },
+                                                            Ld { icon: LdTrash2, size: 15, class: "text-icon-danger" }
+                                                            span { "Delete" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        crate::components::app::AppFooter {}
+                    }
+                }
+
+                // Right column: active conversation chat pane
+                div {
+                    class: if selected.is_some() {
+                        "flex-1 flex flex-col min-w-0 min-h-0"
+                    } else {
+                        "hidden md:flex flex-1 flex-col min-w-0 min-h-0"
+                    },
+                    if let Some(contract_id) = selected {
+                        ChatPane { key: "{contract_id}", contract_id }
+                    } else {
+                        div { class: "flex-1 flex items-center justify-center p-6 text-center text-sm text-text-muted",
+                            "Select a conversation or search for a member to start a direct message."
+                        }
+                    }
+                }
+            }
+        }
+
+        // Blocked users management modal
+        if *blocked_modal_open.read() {
+            div {
+                class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                div {
+                    class: "absolute inset-0 bg-black/50",
+                    onclick: move |_| blocked_modal_open.set(false),
+                }
+                div {
+                    class: "relative z-10 w-full max-w-md bg-panel rounded-xl shadow-xl border border-border overflow-hidden",
+                    onclick: move |evt| evt.stop_propagation(),
+                    div { class: "px-5 py-4 border-b border-border flex items-center justify-between",
+                        h3 { class: "text-base font-semibold text-text inline-flex items-center gap-2",
+                            Ld { icon: LdBan, size: 16, class: "text-icon-danger" }
+                            span { "Blocked users" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "p-1 text-text-muted hover:text-text transition-colors",
+                            onclick: move |_| blocked_modal_open.set(false),
+                            Ld { icon: LdX, size: 16 }
+                        }
+                    }
+                    div { class: "px-5 py-4 max-h-80 overflow-y-auto space-y-2",
+                        if blocked_members.is_empty() {
+                            p { class: "text-sm text-text-muted", "No blocked users." }
+                        } else {
+                            for rec in blocked_members.iter() {
+                                {
+                                    let mid = rec.member_id.clone();
+                                    let short = format_short_member_id(&rec.member_id);
+                                    rsx! {
+                                        div {
+                                            key: "blk-{mid}",
+                                            class: "flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-surface border border-border",
+                                            div { class: "min-w-0",
+                                                p { class: "text-sm font-medium text-text truncate", "{rec.nickname}" }
+                                                p { class: "text-xs font-mono text-text-muted", "{short}" }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "px-2.5 py-1 rounded-lg bg-panel hover:bg-surface-hover border border-border text-xs font-medium text-accent transition-colors flex-shrink-0",
+                                                onclick: move |_| {
+                                                    dm_inbox_contract::unblock_member(&mid);
+                                                    crate::components::app::toasts::show("User unblocked.");
+                                                },
+                                                "Unblock"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "px-5 py-3 border-t border-border flex justify-end",
+                        button {
+                            r#type: "button",
+                            class: "px-4 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-sm text-text transition-colors",
+                            onclick: move |_| blocked_modal_open.set(false),
+                            "Close"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ChatPane(contract_id: ContractInstanceId) -> Element {
+    let mut draft = use_signal(String::new);
+    let mut sending = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut active_msg_menu = use_signal(|| None::<DmMessageId>);
+    let mut reply_target = use_signal(|| None::<(DmMessageId, String, String)>);
+    let mut highlighted_msg = use_signal(|| None::<DmMessageId>);
+
+    // Decrypt messages into the shared RAM cache and mark the open conversation read.
+    use_effect(move || {
+        let _len = dm_contract::DM_CONVERSATIONS
+            .read()
+            .get(&contract_id)
+            .map(|c| c.state.messages.messages.len())
+            .unwrap_or(0);
+        dm_inbox_contract::mark_conversation_read(contract_id);
+        spawn(async move {
+            dm_contract::decrypt_and_cache_conversation(contract_id).await;
+        });
+    });
+
+    // Honor focus requests coming from search hits.
+    use_effect(move || {
+        let focus = *DM_FOCUS_MESSAGE.read();
+        if let Some(target_id) = focus {
+            *DM_FOCUS_MESSAGE.write() = None;
+            highlighted_msg.set(Some(target_id));
+            wasm_bindgen_futures::spawn_local(async move {
+                crate::util::sleep(std::time::Duration::from_millis(80)).await;
+                scroll_dm_message_into_view(target_id);
+                crate::util::sleep(std::time::Duration::from_millis(2000)).await;
+                if *highlighted_msg.peek() == Some(target_id) {
+                    highlighted_msg.set(None);
+                }
+            });
+        }
     });
 
     let conversation = dm_contract::DM_CONVERSATIONS
@@ -254,84 +870,248 @@ fn ChatView(contract_id: ContractInstanceId) -> Element {
         };
     };
 
-    let messages = conversation.state.messages.messages.clone();
-    let members = conversation.state.members.members.len();
+    let all_messages = conversation.state.messages.messages.clone();
+    let my_dm_id = dm_delegate::active_identity_for_ops();
+    let visible_messages: Vec<_> = all_messages
+        .iter()
+        .filter(|m| dm_inbox_contract::is_message_visible(contract_id, m, my_dm_id))
+        .cloned()
+        .collect();
+
+    let peer_name = dm_inbox_contract::display_name_for_conversation(contract_id)
+        .unwrap_or_else(|| {
+            let s = contract_id.to_string();
+            s[..12.min(s.len())].to_string()
+        });
+    let is_muted = dm_inbox_contract::is_conversation_muted(contract_id);
+    let is_blocked = dm_inbox_contract::is_conversation_peer_blocked(contract_id);
+    let peer_mid_for_unblock = dm_inbox_contract::peer_member_id_for_conversation(contract_id);
+
+    let mut focus_and_highlight = move |target_id: DmMessageId| {
+        highlighted_msg.set(Some(target_id));
+        scroll_dm_message_into_view(target_id);
+        wasm_bindgen_futures::spawn_local(async move {
+            crate::util::sleep(std::time::Duration::from_millis(2000)).await;
+            if *highlighted_msg.peek() == Some(target_id) {
+                highlighted_msg.set(None);
+            }
+        });
+    };
+
+    let send_action = move || {
+        let text = draft.read().trim().to_string();
+        if text.is_empty() || *sending.peek() || is_blocked {
+            return;
+        }
+        let reply_id = reply_target.peek().as_ref().map(|(id, _, _)| *id);
+        sending.set(true);
+        error.set(None);
+        spawn(async move {
+            match dm_inbox_contract::send_or_recover_dm_with_reply(contract_id, text, reply_id)
+                .await
+            {
+                Ok(_) => {
+                    draft.set(String::new());
+                    reply_target.set(None);
+                    sending.set(false);
+                }
+                Err(message) => {
+                    error.set(Some(message));
+                    sending.set(false);
+                }
+            }
+        });
+    };
+    let mut send_on_click = send_action;
+    let mut send_on_enter = send_action;
 
     rsx! {
-        div { class: "flex items-center justify-between gap-2 px-5 py-3 border-b border-border",
+        // Chat header
+        div { class: "flex items-center justify-between gap-2 px-4 py-3 border-b border-border bg-panel/30 flex-shrink-0",
             div { class: "flex items-center gap-2 min-w-0",
                 button {
                     r#type: "button",
-                    class: "px-2 py-1 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg",
+                    class: "md:hidden inline-flex items-center justify-center px-2.5 py-1 bg-surface hover:bg-surface-hover border border-border text-text text-xs rounded-lg flex-shrink-0",
                     onclick: move |_| *DM_SELECTED.write() = None,
-                    "Back"
+                    Ld { icon: LdArrowLeft, size: 14 }
                 }
-                div { class: "min-w-0",
-                    h2 { class: "text-sm font-semibold text-text font-mono truncate",
-                        "{&contract_id.to_string()[..12.min(contract_id.to_string().len())]}"
+                h3 { class: "text-base font-semibold text-text truncate",
+                    "{peer_name}"
+                }
+                if is_muted {
+                    span { class: "inline-flex items-center flex-shrink-0", title: "Notifications muted",
+                        Ld { icon: LdMegaphoneOff, size: 14, class: "text-text-muted" }
                     }
-                    p { class: "text-[11px] text-text-muted", "{members} member(s)" }
                 }
             }
-            div { class: "flex items-center gap-2",
-                button {
-                    r#type: "button",
-                    class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg",
-                    onclick: move |_| {
-                        spawn(async move {
-                            match dm_contract::create_invite(contract_id).await {
-                                Ok(link) => {
-                                    crate::util::copy_to_clipboard(&link);
-                                    invite.set(Some(link));
-                                    crate::components::app::toasts::show("Invite link copied.");
-                                }
-                                Err(error) => crate::components::app::toasts::show_error(format!(
-                                    "Could not create the invite: {error}"
-                                )),
-                            }
-                        });
-                    },
-                    "Invite"
-                }
-                button {
-                    r#type: "button",
-                    class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg",
-                    onclick: move |_| {
-                        *MESSAGES_OPEN.write() = false;
-                        *DM_SELECTED.write() = None;
-                    },
-                    "Close"
-                }
+            if !conversation.synced {
+                span { class: "text-xs text-amber-300 flex-shrink-0", "Syncing…" }
             }
         }
 
-        if let Some(link) = invite.read().as_ref() {
-            div { class: "px-5 py-2 border-b border-border",
-                p { class: "text-[11px] text-text-muted mb-1", "Invite link (single use):" }
-                input {
-                    id: "dm-invite-link",
-                    class: "w-full px-2 py-1.5 bg-surface border border-border rounded-lg text-[11px] text-text font-mono",
-                    readonly: true,
-                    value: "{link}"
-                }
-            }
-        }
-
-        div { id: "dm-message-scroll", class: "flex-1 overflow-y-auto px-5 py-4 space-y-3",
-            if messages.is_empty() {
+        // Scrollable message thread
+        div {
+            id: "dm-message-scroll",
+            class: "flex-1 overflow-y-auto px-4 py-4 space-y-3",
+            onclick: move |_| active_msg_menu.set(None),
+            if visible_messages.is_empty() {
                 p { class: "text-sm text-text-muted", "No messages yet. Say hello." }
             }
-            for message in messages {
-                div { key: "{bs58::encode(message.message.id).into_string()}", class: "rounded-xl border border-border bg-surface/40 p-3",
-                    div { class: "flex items-center justify-between gap-2 text-[11px] text-text-muted",
-                        span { class: "font-mono", "{short_id(&message.message.author)}" }
-                        span { "{message.message.created_at}" }
-                    }
-                    p { class: "text-sm text-text mt-1 whitespace-pre-wrap break-words",
-                        if let Some(text) = plaintexts.read().get(&message.message.id) {
-                            "{text}"
+            for message in visible_messages {
+                {
+                    let msg_id = message.message.id;
+                    let is_mine = my_dm_id == Some(message.message.author);
+                    let author_label = if is_mine {
+                        "You".to_string()
+                    } else {
+                        peer_name.clone()
+                    };
+                    let time_label = format_utc_as_local_time(message.message.created_at);
+                    let msg_key = bs58::encode(msg_id).into_string();
+                    let dom_id = format!("dm-msg-{msg_key}");
+                    let decrypted = dm_contract::DM_PLAINTEXT_CACHE.read().get(&msg_id).cloned();
+                    let is_highlighted = *highlighted_msg.read() == Some(msg_id);
+                    let menu_open = *active_msg_menu.read() == Some(msg_id);
+
+                    // Resolve quoted reply preview if `reply_to` is present
+                    let reply_quote = message.message.reply_to.map(|target_id| {
+                        let target_deleted = dm_inbox_contract::is_message_deleted(&target_id);
+                        let target_msg = all_messages.iter().find(|m| m.message.id == target_id);
+                        let target_author = target_msg.map(|m| {
+                            if my_dm_id == Some(m.message.author) {
+                                "You".to_string()
+                            } else {
+                                peer_name.clone()
+                            }
+                        });
+                        let target_text = if target_deleted {
+                            "Message deleted".to_string()
+                        } else if let Some(txt) = dm_contract::DM_PLAINTEXT_CACHE.read().get(&target_id) {
+                            truncate_preview(txt, 80)
+                        } else if target_msg.is_some() {
+                            "Decrypting…".to_string()
                         } else {
-                            "Decrypting…"
+                            "Original message unavailable".to_string()
+                        };
+                        (target_id, target_author.unwrap_or_else(|| "Message".to_string()), target_text)
+                    });
+
+                    let base_cls = if is_mine {
+                        "rounded-xl border border-accent/30 bg-accent/10 p-3 ml-8"
+                    } else {
+                        "rounded-xl border border-border bg-surface/50 p-3 mr-8"
+                    };
+                    let bubble_cls = if is_highlighted {
+                        format!("{base_cls} ring-2 ring-accent transition-all cursor-pointer")
+                    } else if menu_open {
+                        format!("{base_cls} ring-1 ring-accent/70 transition-all cursor-pointer")
+                    } else {
+                        format!("{base_cls} hover:border-accent/40 transition-all cursor-pointer")
+                    };
+
+                    let copy_text = decrypted.clone();
+                    let reply_author = author_label.clone();
+                    let reply_snippet = decrypted
+                        .as_deref()
+                        .map(|t| truncate_preview(t, 72))
+                        .unwrap_or_else(|| "Message".to_string());
+
+                    rsx! {
+                        div {
+                            key: "{msg_key}",
+                            id: "{dom_id}",
+                            class: "relative",
+                            div {
+                                class: "{bubble_cls}",
+                                onclick: move |evt| {
+                                    evt.stop_propagation();
+                                    let next = if *active_msg_menu.peek() == Some(msg_id) {
+                                        None
+                                    } else {
+                                        Some(msg_id)
+                                    };
+                                    active_msg_menu.set(next);
+                                },
+                                div { class: "flex items-center justify-between gap-2 text-[11px] text-text-muted",
+                                    span { class: "font-medium text-text", "{author_label}" }
+                                    span { "{time_label}" }
+                                }
+                                if let Some((target_id, q_author, q_text)) = reply_quote {
+                                    button {
+                                        r#type: "button",
+                                        class: "mt-1.5 mb-1 w-full text-left border-l-2 border-accent bg-panel/70 hover:bg-panel rounded-r-md px-2.5 py-1 transition-colors",
+                                        title: "Jump to quoted message",
+                                        onclick: move |evt| {
+                                            evt.stop_propagation();
+                                            active_msg_menu.set(None);
+                                            focus_and_highlight(target_id);
+                                        },
+                                        p { class: "text-[10px] font-semibold text-accent truncate", "{q_author}" }
+                                        p { class: "text-xs text-text-muted truncate", "{q_text}" }
+                                    }
+                                }
+                                p { class: "text-sm text-text mt-1 whitespace-pre-wrap break-words",
+                                    if let Some(ref text) = decrypted {
+                                        "{text}"
+                                    } else {
+                                        "Decrypting…"
+                                    }
+                                }
+                            }
+                            // Compact contextual action menu (Reply / Copy / Delete)
+                            if menu_open {
+                                div {
+                                    class: if is_mine {
+                                        "mt-1 ml-8 flex items-center justify-end gap-1"
+                                    } else {
+                                        "mt-1 mr-8 flex items-center justify-start gap-1"
+                                    },
+                                    onclick: move |evt| evt.stop_propagation(),
+                                    div { class: "inline-flex items-center rounded-lg border border-border bg-panel shadow-lg overflow-hidden divide-x divide-border/60",
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-text hover:bg-surface transition-colors",
+                                            onclick: move |_| {
+                                                active_msg_menu.set(None);
+                                                reply_target.set(Some((
+                                                    msg_id,
+                                                    reply_author.clone(),
+                                                    reply_snippet.clone(),
+                                                )));
+                                            },
+                                            Ld { icon: LdReply, size: 13, class: "text-accent" }
+                                            span { "Reply" }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-text hover:bg-surface transition-colors",
+                                            onclick: move |_| {
+                                                active_msg_menu.set(None);
+                                                if let Some(ref text) = copy_text {
+                                                    crate::util::copy_to_clipboard(text);
+                                                    crate::components::app::toasts::show("Message copied.");
+                                                }
+                                            },
+                                            Ld { icon: LdCopy, size: 13, class: "text-text-muted" }
+                                            span { "Copy" }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-icon-danger hover:bg-red-500/10 transition-colors",
+                                            onclick: move |_| {
+                                                active_msg_menu.set(None);
+                                                dm_inbox_contract::delete_message_for_me(msg_id);
+                                                if reply_target.peek().as_ref().is_some_and(|(id, _, _)| *id == msg_id) {
+                                                    reply_target.set(None);
+                                                }
+                                                crate::components::app::toasts::show("Message deleted for you.");
+                                            },
+                                            Ld { icon: LdTrash2, size: 13, class: "text-icon-danger" }
+                                            span { "Delete" }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -339,41 +1119,70 @@ fn ChatView(contract_id: ContractInstanceId) -> Element {
         }
 
         if let Some(message) = error.read().as_ref() {
-            p { class: "px-5 pb-2 text-xs text-red-400", "{message}" }
+            p { class: "px-4 pb-2 text-xs text-red-400", "{message}" }
         }
 
-        div { class: "px-5 py-3 border-t border-border flex items-center gap-2",
-            input {
-                class: "flex-1 px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text",
-                placeholder: "Write a message…",
-                value: "{draft}",
-                oninput: move |event| draft.set(event.value()),
-            }
-            button {
-                r#type: "button",
-                class: "px-4 py-2 bg-accent hover:bg-accent-hover disabled:opacity-60 text-white text-sm rounded-lg",
-                disabled: *sending.read(),
-                onclick: move |_| {
-                    let text = draft.read().trim().to_string();
-                    if text.is_empty() || *sending.read() {
-                        return;
+        // Composer area (disabled with notice when user is blocked)
+        if is_blocked {
+            div { class: "px-4 py-3 border-t border-border bg-panel/40 flex items-center justify-between gap-2 flex-shrink-0",
+                div { class: "flex items-center gap-2 text-xs text-text-muted min-w-0",
+                    Ld { icon: LdBan, size: 15, class: "text-icon-danger flex-shrink-0" }
+                    span { class: "truncate", "You blocked this user. Unblock to send or receive messages." }
+                }
+                if let Some(mid) = peer_mid_for_unblock {
+                    button {
+                        r#type: "button",
+                        class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-accent flex-shrink-0 transition-colors",
+                        onclick: move |_| {
+                            dm_inbox_contract::unblock_member(&mid);
+                            crate::components::app::toasts::show("User unblocked.");
+                        },
+                        "Unblock"
                     }
-                    sending.set(true);
-                    error.set(None);
-                    spawn(async move {
-                        match dm_contract::send_message(contract_id, text).await {
-                            Ok(()) => {
-                                draft.set(String::new());
-                                sending.set(false);
+                }
+            }
+        } else {
+            div { class: "border-t border-border bg-panel/30 flex-shrink-0",
+                // Compact reply preview bar when replying to a specific message
+                if let Some((_, ref r_author, ref r_snippet)) = *reply_target.read() {
+                    div { class: "px-4 pt-2.5 pb-1 flex items-center justify-between gap-2",
+                        div { class: "min-w-0 flex-1 border-l-2 border-accent pl-2.5 py-0.5 bg-surface/60 rounded-r-md",
+                            p { class: "text-[11px] font-semibold text-accent inline-flex items-center gap-1",
+                                Ld { icon: LdReply, size: 11, class: "text-accent" }
+                                span { "Replying to {r_author}" }
                             }
-                            Err(message) => {
-                                error.set(Some(message));
-                                sending.set(false);
-                            }
+                            p { class: "text-xs text-text-muted truncate", "{r_snippet}" }
                         }
-                    });
-                },
-                if *sending.read() { "Sending…" } else { "Send" }
+                        button {
+                            r#type: "button",
+                            class: "p-1 text-text-muted hover:text-text flex-shrink-0",
+                            title: "Cancel reply",
+                            onclick: move |_| reply_target.set(None),
+                            Ld { icon: LdX, size: 14 }
+                        }
+                    }
+                }
+                div { class: "px-4 py-3 flex items-center gap-2",
+                    input {
+                        class: "flex-1 px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50",
+                        placeholder: "Write a message…",
+                        value: "{draft}",
+                        oninput: move |event| draft.set(event.value()),
+                        onkeydown: move |event: KeyboardEvent| {
+                            if event.key() == Key::Enter && !event.modifiers().shift() {
+                                event.prevent_default();
+                                send_on_enter();
+                            }
+                        },
+                    }
+                    button {
+                        r#type: "button",
+                        class: "px-4 py-2 bg-accent hover:bg-accent-hover disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors",
+                        disabled: *sending.read() || draft.read().trim().is_empty(),
+                        onclick: move |_| send_on_click(),
+                        if *sending.read() { "Sending…" } else { "Send" }
+                    }
+                }
             }
         }
     }

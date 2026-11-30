@@ -12,6 +12,7 @@ const BUILD_TIMESTAMP: &str = env!("BUILD_TIMESTAMP_ISO");
 const COMMIT: &str = env!("GIT_COMMIT_HASH");
 const COMMIT_COUNT: &str = env!("GIT_COMMIT_COUNT");
 const COMMIT_DATE: &str = env!("GIT_COMMIT_DATE");
+const WEB_CONTAINER_VERSION: &str = env!("WEB_CONTAINER_VERSION");
 
 /// `id` of the web-container contract when the app is served by a Freenet node,
 /// i.e. from `/v1/contract/web/<id>/...`; `None` for a local dev build.
@@ -81,6 +82,10 @@ pub fn AboutModal() -> Element {
                     dl { class: "grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 font-mono text-xs",
                         dt { class: "text-text-muted", "Version" }
                         dd { class: "text-text", "{VERSION}" }
+                        if !WEB_CONTAINER_VERSION.is_empty() {
+                            dt { class: "text-text-muted", "Web deploy" }
+                            dd { class: "text-text", "v{WEB_CONTAINER_VERSION}" }
+                        }
                         dt { class: "text-text-muted", "Build" }
                         dd { class: "text-text", "#{COMMIT_COUNT} · {COMMIT} · {COMMIT_DATE}" }
                         dt { class: "text-text-muted", "Built" }
@@ -105,7 +110,11 @@ pub fn AboutModal() -> Element {
                             *ABOUT_MODAL.write() = false;
                             open_device(DeviceTab::Identities);
                         },
-                        span { class: "text-lg", "👤" }
+                        crate::components::icons::Ld {
+                            icon: dioxus_free_icons::icons::ld_icons::LdUser,
+                            size: 18,
+                            class: "text-accent",
+                        }
                         div { class: "flex flex-1 flex-col",
                             span { class: "text-sm font-medium text-text", "Identities and backup" }
                             span { class: "text-xs text-text-muted",

@@ -453,29 +453,164 @@ pub fn report_body(board: &BoardData, report: &TopicReportV1) -> String {
     read_text(board, &report.body).unwrap_or_default()
 }
 
-/// Create a new board section. Only the owner can sign the section record.
-pub async fn create_section(
+/// Fields the current section record already stores. A group is a heading:
+/// it has no topic contract. A section still gets the child contract.
+#[derive(Clone, Debug)]
+pub struct NewSection {
+    pub name: String,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+    pub color: String,
+    pub parent: Option<MessageId>,
+    pub is_group: bool,
+    pub allowed_roles: Vec<plaza_core::board_state::roles::RoleId>,
+    pub hidden: bool,
+    pub images_allowed: bool,
+    pub auto_moderated_topics: Option<bool>,
+}
+
+/// Editable fields for an existing section or group.
+#[derive(Clone, Debug)]
+pub struct SectionUpdate {
+    pub id: MessageId,
+    pub name: String,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+    pub color: String,
+    pub parent: Option<MessageId>,
+    pub allowed_roles: Option<Vec<plaza_core::board_state::roles::RoleId>>,
+    pub hidden: Option<bool>,
+    pub images_allowed: Option<bool>,
+    pub auto_moderated_topics: Option<Option<bool>>,
+}
+
+/// Resolve the signing key and optional admin proof for section operations.
+fn section_signer(
+    board: &BoardData,
+) -> Result<(&ed25519_dalek::SigningKey, Option<AuthorityProof>), String> {
+    if board.is_current_owner() {
+        return Ok((board.owner_key(), None));
+    }
+    let self_id = MemberId::from(&board.self_sk.verifying_key());
+    let active_admin = board
+        .board_state
+        .admin
+        .admins
+        .iter()
+        .find(|entry| {
+            entry.admin.id() == self_id
+                && !board.board_state.admin.revoked.iter().any(|rev| {
+                    rev.id() == self_id && rev.revocation.generation >= entry.admin.generation
+                })
+        })
+        .cloned();
+    if let Some(admin) = active_admin {
+        return Ok((
+            &board.self_sk,
+            Some(AuthorityProof {
+                admin: Some(admin),
+                grant: None,
+            }),
+        ));
+    }
+    Err("only the board owner or an admin can manage sections".to_string())
+}
+
+/// Create a section with the default color and no extra fields.
+pub async fn create_section(owner: VerifyingKey, name: String) -> Result<MessageId, String> {
+    create_section_with_options(
+        owner,
+        NewSection {
+            name,
+            description: None,
+            icon: None,
+            color: "#eab308".to_string(),
+            parent: None,
+            is_group: false,
+            allowed_roles: Vec::new(),
+            hidden: false,
+            images_allowed: true,
+            auto_moderated_topics: None,
+        },
+    )
+    .await
+}
+
+/// Create a group or a section using the fields `SectionV1` already signs.
+pub async fn create_section_with_options(
     owner: VerifyingKey,
-    name: String,
+    draft: NewSection,
 ) -> Result<MessageId, String> {
     let board = board_for(owner)?;
-    if !board.is_current_owner() {
-        return Err("only the board owner can create a section".to_string());
-    }
-    let name = name.trim().to_string();
+    let (signer_sk, authority) = section_signer(&board)?;
+    let name = draft.name.trim().to_string();
     if name.is_empty() {
         return Err("the section needs a name".to_string());
     }
-    if name.chars().count() > 200 {
+    if name.chars().count() > plaza_core::board_state::sections::MAX_SECTION_NAME {
         return Err("the section name is too long".to_string());
     }
+    let description = draft.description.and_then(|value| {
+        let trimmed = value.trim().to_string();
+        if trimmed.is_empty() { None } else { Some(trimmed) }
+    });
+    if description
+        .as_ref()
+        .is_some_and(|value| value.chars().count() > plaza_core::board_state::sections::MAX_SECTION_DESCRIPTION)
+    {
+        return Err("the section description is too long".to_string());
+    }
+    let icon = draft
+        .icon
+        .as_deref()
+        .and_then(plaza_core::board_state::content::normalize_icon);
+    let color = {
+        let trimmed = draft.color.trim();
+        if trimmed.is_empty() {
+            "#eab308".to_string()
+        } else if trimmed.len() == 7
+            && trimmed.starts_with('#')
+            && trimmed.chars().skip(1).all(|ch| ch.is_ascii_hexdigit())
+        {
+            trimmed.to_ascii_lowercase()
+        } else {
+            return Err("choose one of the section colors".to_string());
+        }
+    };
+    let is_group = draft.is_group;
+    let parent = if is_group { None } else { draft.parent };
+    if let Some(parent_id) = parent {
+        if board.board_state.sections.section(&parent_id).is_none() {
+            return Err("the parent section does not exist".to_string());
+        }
+    }
+    if is_group && parent.is_some() {
+        return Err("a group cannot sit inside another section".to_string());
+    }
+    let allowed_roles = if is_group {
+        Vec::new()
+    } else {
+        draft.allowed_roles
+    };
+    let hidden = !is_group && draft.hidden;
+    let images_allowed = if is_group { true } else { draft.images_allowed };
+    let auto_moderated_topics = if is_group {
+        None
+    } else {
+        draft.auto_moderated_topics
+    };
     let mut id_bytes = [0u8; 32];
     OsRng.fill_bytes(&mut id_bytes);
     let id = MessageId::from_bytes(id_bytes);
-    let child_key: Option<ContractKey> =
-        Some(crate::components::app::section_contract::section_key(owner, id));
+    // Groups are headings. They do not own a topic contract.
+    let child_key: Option<ContractKey> = if is_group {
+        None
+    } else {
+        Some(crate::components::app::section_contract::section_key(owner, id))
+    };
     let now = get_current_system_time();
-    let (public_name, sealed_name) = if board.is_private() {
+    let seal_name = board.is_private() || hidden;
+    let (public_name, sealed_name, public_description, public_icon) = if seal_name {
         let (secret, version) = board
             .get_secret()
             .ok_or("the board secret is not available")?;
@@ -489,45 +624,52 @@ pub async fn create_section(
                 version,
                 name.len() as u32,
             )),
+            None,
+            None,
         )
     } else {
-        (name, None)
+        (name, None, description, icon)
     };
     let section = SectionV1 {
         id,
-        parent: None,
+        parent,
         name: public_name,
-        description: None,
-        icon: None,
-        color: "#6366f1".to_string(),
-        allowed_roles: Vec::new(),
+        description: public_description,
+        icon: public_icon,
+        color,
+        allowed_roles,
         sealed_name,
-        hidden: false,
-        is_group: false,
-        images_allowed: true,
-        auto_moderated_topics: None,
+        hidden,
+        is_group,
+        images_allowed,
+        auto_moderated_topics,
         generation: 1,
         deleted: false,
         contract: child_key.map(|key| *key.id()),
         signed_at: now,
     };
-    let authorized = AuthorizedSectionV1::new(section, board.owner_key(), None);
+    let authorized = AuthorizedSectionV1::new(section, signer_sk, authority);
     if child_key.is_some() {
-        let owner_sk = board.owner_key();
-        let page_size = crate::components::app::section_contract::current_topic_page_size();
-        let topic_pages =
-            plaza_core::board_state::pages::AuthorizedTopicPageListV1::new(
-                id,
-                Vec::new(),
-                page_size,
-                owner_sk,
-                system_time_ms(now),
-            );
+        let topic_pages = if board.is_current_owner() {
+            let owner_sk = board.owner_key();
+            let page_size = crate::components::app::section_contract::current_topic_page_size();
+            Some(
+                plaza_core::board_state::pages::AuthorizedTopicPageListV1::new(
+                    id,
+                    Vec::new(),
+                    page_size,
+                    owner_sk,
+                    system_time_ms(now),
+                ),
+            )
+        } else {
+            None
+        };
         crate::components::app::section_contract::create_section_board(
             owner,
             &authorized,
             &board.board_state,
-            Some(topic_pages),
+            topic_pages,
         )
         .await?;
     }
@@ -555,6 +697,237 @@ pub async fn create_section(
         .await;
     }
     Ok(id)
+}
+
+/// Update an existing section or group (incrementing its generation).
+pub async fn update_section(
+    owner: VerifyingKey,
+    update: SectionUpdate,
+) -> Result<(), String> {
+    let board = board_for(owner)?;
+    let (signer_sk, authority) = section_signer(&board)?;
+    let existing = board
+        .board_state
+        .sections
+        .section(&update.id)
+        .ok_or("the section does not exist")?
+        .clone();
+    let name = update.name.trim().to_string();
+    if name.is_empty() {
+        return Err("the section needs a name".to_string());
+    }
+    if name.chars().count() > plaza_core::board_state::sections::MAX_SECTION_NAME {
+        return Err("the section name is too long".to_string());
+    }
+    let description = update.description.and_then(|value| {
+        let trimmed = value.trim().to_string();
+        if trimmed.is_empty() { None } else { Some(trimmed) }
+    });
+    if description
+        .as_ref()
+        .is_some_and(|value| value.chars().count() > plaza_core::board_state::sections::MAX_SECTION_DESCRIPTION)
+    {
+        return Err("the section description is too long".to_string());
+    }
+    let icon = update
+        .icon
+        .as_deref()
+        .and_then(plaza_core::board_state::content::normalize_icon);
+    let color = {
+        let trimmed = update.color.trim();
+        if trimmed.is_empty() {
+            existing.color.clone()
+        } else if trimmed.len() == 7
+            && trimmed.starts_with('#')
+            && trimmed.chars().skip(1).all(|ch| ch.is_ascii_hexdigit())
+        {
+            trimmed.to_ascii_lowercase()
+        } else {
+            return Err("choose one of the section colors".to_string());
+        }
+    };
+    let parent = if existing.is_group {
+        None
+    } else {
+        if let Some(parent_id) = update.parent {
+            if parent_id == existing.id {
+                return Err("a section cannot be its own parent".to_string());
+            }
+            if board.board_state.sections.section(&parent_id).is_none() {
+                return Err("the parent section does not exist".to_string());
+            }
+            // Prevent cycles: parent cannot be a descendant of this section.
+            let parent_chain = board.board_state.sections.chain(&parent_id);
+            if parent_chain.contains(&existing.id) {
+                return Err("a section cannot be moved inside its own descendant".to_string());
+            }
+        }
+        update.parent
+    };
+    let allowed_roles = if existing.is_group {
+        Vec::new()
+    } else {
+        update.allowed_roles.unwrap_or(existing.allowed_roles)
+    };
+    let hidden = if existing.is_group {
+        false
+    } else {
+        update.hidden.unwrap_or(existing.hidden)
+    };
+    let images_allowed = if existing.is_group {
+        true
+    } else {
+        update.images_allowed.unwrap_or(existing.images_allowed)
+    };
+    let auto_moderated_topics = if existing.is_group {
+        None
+    } else {
+        update
+            .auto_moderated_topics
+            .unwrap_or(existing.auto_moderated_topics)
+    };
+    let now = get_current_system_time();
+    let seal_name = board.is_private() || hidden;
+    let (public_name, sealed_name, public_description, public_icon) = if seal_name {
+        let (secret, version) = board
+            .get_secret()
+            .ok_or("the board secret is not available")?;
+        let (ciphertext, nonce) =
+            encrypt_with_symmetric_key(secret, name.as_bytes(), version);
+        (
+            "Section".to_string(),
+            Some(SealedBytes::private(
+                ciphertext,
+                nonce,
+                version,
+                name.len() as u32,
+            )),
+            None,
+            None,
+        )
+    } else {
+        (name, None, description, icon)
+    };
+    let next = SectionV1 {
+        id: existing.id,
+        parent,
+        name: public_name,
+        description: public_description,
+        icon: public_icon,
+        color,
+        allowed_roles,
+        sealed_name,
+        hidden,
+        is_group: existing.is_group,
+        images_allowed,
+        auto_moderated_topics,
+        generation: existing.generation + 1,
+        deleted: false,
+        contract: existing.contract,
+        signed_at: now,
+    };
+    let authorized = AuthorizedSectionV1::new(next, signer_sk, authority);
+    let delta = ChatBoardStateV1Delta {
+        sections: Some(SectionsDelta {
+            sections: vec![authorized],
+        }),
+        ..Default::default()
+    };
+    apply_board_delta(owner, delta)?;
+    let refreshed = board_for(owner)?;
+    if existing.contract.is_some() {
+        let _ = crate::components::app::section_contract::sync_section_authority(
+            owner,
+            existing.id,
+            &refreshed.board_state,
+        )
+        .await;
+    }
+    Ok(())
+}
+
+/// Soft-delete a section or group (`deleted = true`, generation incremented).
+/// When deleting a group, child sections that pointed to it are detached to root.
+pub async fn delete_section(owner: VerifyingKey, section_id: MessageId) -> Result<(), String> {
+    let board = board_for(owner)?;
+    let (signer_sk, authority) = section_signer(&board)?;
+    let existing = board
+        .board_state
+        .sections
+        .section(&section_id)
+        .ok_or("the section does not exist")?
+        .clone();
+    let now = get_current_system_time();
+    let mut updates = Vec::new();
+    let deleted = SectionV1 {
+        deleted: true,
+        generation: existing.generation + 1,
+        signed_at: now,
+        ..existing.clone()
+    };
+    updates.push(AuthorizedSectionV1::new(deleted, signer_sk, authority.clone()));
+
+    // Reparent direct children to this section's parent (or root) so they are not orphaned.
+    for entry in &board.board_state.sections.sections {
+        if !entry.section.deleted && entry.section.parent == Some(section_id) {
+            let mut reparented = entry.section.clone();
+            reparented.parent = existing.parent;
+            reparented.generation += 1;
+            reparented.signed_at = now;
+            updates.push(AuthorizedSectionV1::new(
+                reparented,
+                signer_sk,
+                authority.clone(),
+            ));
+        }
+    }
+    let delta = ChatBoardStateV1Delta {
+        sections: Some(SectionsDelta { sections: updates }),
+        ..Default::default()
+    };
+    apply_board_delta(owner, delta)
+}
+
+/// Toggle `images_allowed` on an existing section.
+pub async fn set_section_images_allowed(
+    owner: VerifyingKey,
+    section_id: MessageId,
+    images_allowed: bool,
+) -> Result<(), String> {
+    let board = board_for(owner)?;
+    let (signer_sk, authority) = section_signer(&board)?;
+    let existing = board
+        .board_state
+        .sections
+        .section(&section_id)
+        .ok_or("the section does not exist")?
+        .clone();
+    if existing.is_group {
+        return Ok(());
+    }
+    let now = get_current_system_time();
+    let next = SectionV1 {
+        images_allowed,
+        generation: existing.generation + 1,
+        signed_at: now,
+        ..existing
+    };
+    let authorized = AuthorizedSectionV1::new(next, signer_sk, authority);
+    let delta = ChatBoardStateV1Delta {
+        sections: Some(SectionsDelta {
+            sections: vec![authorized],
+        }),
+        ..Default::default()
+    };
+    apply_board_delta(owner, delta)?;
+    let refreshed = board_for(owner)?;
+    let _ = crate::components::app::section_contract::sync_section_authority(
+        owner,
+        section_id,
+        &refreshed.board_state,
+    )
+    .await;
+    Ok(())
 }
 
 
@@ -902,7 +1275,7 @@ const MAX_PROACTIVE_AUTHORITY_SYNC_TOPICS: usize = 16;
 /// opened in `TopicView`, avoiding an O(topics) network storm on every ban or
 /// role change.
 pub async fn propagate_authority(owner: VerifyingKey) -> Result<(), String> {
-    let board = board_for(owner)?;
+    let _board = board_for(owner)?;
     let mut cached_targets: Vec<(i64, MessageId, u32)> = TOPIC_CACHE
         .read()
         .values()

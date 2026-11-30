@@ -1119,11 +1119,12 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::PutResponse { key }
         | ContractResponse::UpdateResponse { key, .. } => {
+            let is_put = matches!(response, ContractResponse::PutResponse { .. });
             SECTION_BOARDS.with_mut(|boards| {
                 if let Some(board) = boards.get_mut(key.id()) {
                     board.synced = true;
                     board.dirty = false;
-                    if board.params.page > 0 {
+                    if board.params.page > 0 || (is_put && board.state.is_initialized()) {
                         board.ready = true;
                     }
                     board.last_used = now_ms();

@@ -10,6 +10,9 @@ pub const BLOB_CONTRACT_WASM: &[u8] = include_bytes!("../public/contracts/blob_c
 
 pub const DM_CONTRACT_WASM: &[u8] = include_bytes!("../public/contracts/plaza_dm_contract.wasm");
 
+pub const DM_INBOX_CONTRACT_WASM: &[u8] =
+    include_bytes!("../public/contracts/plaza_dm_inbox_contract.wasm");
+
 pub const TOPIC_CONTRACT_WASM: &[u8] =
     include_bytes!("../public/contracts/plaza_topic_contract.wasm");
 

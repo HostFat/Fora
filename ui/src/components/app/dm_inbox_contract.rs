@@ -1,0 +1,1639 @@
+//! Client for the personal per-member `plaza-dm-inbox` contract.
+//!
+//! Each member's public verifying key defines an independent inbox contract
+//! outside the board state (`0 bytes` added to the board). When starting a DM
+//! with a member for the first time, the sender creates a 1:1 `plaza-dm`
+//! conversation, seals the single-use invite with ECIES to the recipient's
+//! public key, and deposits it in the recipient's personal inbox contract.
+//! The recipient's client automatically fetches, decrypts, joins the 1:1 DM
+//! contract, subscribes to it, and dismisses the inbox entry.
+
+use crate::components::app::{dm_contract, dm_delegate, send_client_request, BOARDS, CURRENT_BOARD};
+use crate::components::messages_view::DM_SELECTED;
+use crate::constants::DM_INBOX_CONTRACT_WASM;
+use crate::util::to_cbor_vec;
+use dioxus::logger::tracing::{info, warn};
+use dioxus::prelude::*;
+use ed25519_dalek::{SigningKey, VerifyingKey};
+use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
+use freenet_stdlib::prelude::serde_json;
+use freenet_stdlib::prelude::{
+    ContractCode, ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion,
+    Parameters, UpdateData, WrappedContract, WrappedState,
+};
+use plaza_core::board_state::member::MemberId;
+use plaza_core::dm_inbox::{
+    DmInboxDeltaV1, DmInboxDismissalV1, DmInboxEntryV1, DmInboxParametersV1, DmInboxPayloadV1,
+    DmInboxStateV1,
+};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use x25519_dalek::PublicKey as X25519PublicKey;
+
+const PEER_STORAGE_KEY: &str = "plaza_dm_peers_v1";
+const SEEN_INBOX_STORAGE_KEY: &str = "plaza_dm_inbox_seen_v1";
+const LAST_READ_STORAGE_KEY: &str = "plaza_dm_last_read_v1";
+const UNOPENED_DM_STORAGE_KEY: &str = "plaza_dm_unopened_v1";
+const UNSYNCED_RETRY_COOLDOWN_MS: i64 = 15_000;
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn load_last_read() -> HashMap<String, i64> {
+    let Some(raw) = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(LAST_READ_STORAGE_KEY).ok().flatten())
+    else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_last_read(map: &HashMap<String, i64>) {
+    if let Ok(json) = serde_json::to_string(map) {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(LAST_READ_STORAGE_KEY, &json);
+        }
+    }
+}
+
+fn load_unopened() -> HashSet<String> {
+    let Some(raw) = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(UNOPENED_DM_STORAGE_KEY).ok().flatten())
+    else {
+        return HashSet::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_unopened(set: &HashSet<String>) {
+    if let Ok(json) = serde_json::to_string(set) {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(UNOPENED_DM_STORAGE_KEY, &json);
+        }
+    }
+}
+
+pub static DM_LAST_READ: GlobalSignal<HashMap<String, i64>> = Global::new(load_last_read);
+pub static DM_UNOPENED: GlobalSignal<HashSet<String>> = Global::new(load_unopened);
+pub static DM_MUTED: GlobalSignal<HashSet<String>> = Global::new(HashSet::new);
+pub static DM_ARCHIVED: GlobalSignal<HashSet<String>> = Global::new(HashSet::new);
+pub static DM_CLEARED_BEFORE: GlobalSignal<HashMap<String, i64>> = Global::new(HashMap::new);
+pub static DM_DELETED_MESSAGES: GlobalSignal<HashSet<String>> = Global::new(HashSet::new);
+pub static DM_BLOCKED_MEMBERS: GlobalSignal<HashMap<String, BlockedMemberRecord>> =
+    Global::new(HashMap::new);
+static DM_UI_STATE_LOADED: GlobalSignal<bool> = Global::new(|| cfg!(feature = "no-sync"));
+static DM_UI_STATE_DIRTY: GlobalSignal<bool> = Global::new(|| false);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedMemberRecord {
+    pub member_id: String,
+    pub nickname: String,
+    pub blocked_at: i64,
+}
+
+pub fn is_ui_state_loaded() -> bool {
+    *DM_UI_STATE_LOADED.peek()
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct PersistedDmUiState {
+    #[serde(default)]
+    last_read: HashMap<String, i64>,
+    #[serde(default)]
+    seen_inbox_ids: HashSet<String>,
+    #[serde(default)]
+    peers: DmPeerStore,
+    #[serde(default)]
+    muted_conversations: HashSet<String>,
+    #[serde(default)]
+    archived_conversations: HashSet<String>,
+    #[serde(default)]
+    cleared_before: HashMap<String, i64>,
+    #[serde(default)]
+    deleted_messages: HashSet<String>,
+    #[serde(default)]
+    blocked_members: HashMap<String, BlockedMemberRecord>,
+}
+
+fn schedule_persist_ui_state() {
+    if !*DM_UI_STATE_LOADED.peek() {
+        *DM_UI_STATE_DIRTY.write() = true;
+        return;
+    }
+    let snapshot = PersistedDmUiState {
+        last_read: DM_LAST_READ.peek().clone(),
+        seen_inbox_ids: SEEN_INBOX_IDS.peek().clone(),
+        peers: DM_PEERS.peek().clone(),
+        muted_conversations: DM_MUTED.peek().clone(),
+        archived_conversations: DM_ARCHIVED.peek().clone(),
+        cleared_before: DM_CLEARED_BEFORE.peek().clone(),
+        deleted_messages: DM_DELETED_MESSAGES.peek().clone(),
+        blocked_members: DM_BLOCKED_MEMBERS.peek().clone(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&snapshot) {
+        crate::util::safe_spawn_local(async move {
+            crate::components::app::chat_delegate::store_auxiliary_key(
+                crate::components::app::chat_delegate::DM_UI_STATE_STORAGE_KEY,
+                bytes,
+            )
+            .await;
+        });
+    }
+}
+
+/// Apply DM read timestamps, seen inbox ids, mute/archive/clear/delete/block
+/// preferences, and peer names restored from the chat delegate.
+pub fn apply_persisted_ui_state(raw: Option<Vec<u8>>) {
+    let loaded = raw
+        .and_then(|bytes| serde_json::from_slice::<PersistedDmUiState>(&bytes).ok())
+        .unwrap_or_default();
+    let mut needs_save = *DM_UI_STATE_DIRTY.peek();
+
+    // Merge last_read taking the maximum timestamp per conversation so neither
+    // stored history nor just-performed reads are ever lost.
+    DM_LAST_READ.with_mut(|map| {
+        for (cid, ts) in loaded.last_read.iter() {
+            let entry = map.entry(cid.clone()).or_insert(0);
+            if *ts > *entry {
+                *entry = *ts;
+            }
+        }
+        if map
+            .iter()
+            .any(|(cid, ts)| loaded.last_read.get(cid).copied().unwrap_or(0) < *ts)
+        {
+            needs_save = true;
+        }
+        save_last_read(map);
+    });
+
+    DM_CLEARED_BEFORE.with_mut(|map| {
+        for (cid, ts) in loaded.cleared_before.iter() {
+            let entry = map.entry(cid.clone()).or_insert(0);
+            if *ts > *entry {
+                *entry = *ts;
+            }
+        }
+    });
+
+    DM_MUTED.with_mut(|set| {
+        for cid in loaded.muted_conversations {
+            set.insert(cid);
+        }
+    });
+
+    DM_ARCHIVED.with_mut(|set| {
+        for cid in loaded.archived_conversations {
+            set.insert(cid);
+        }
+    });
+
+    DM_DELETED_MESSAGES.with_mut(|set| {
+        for mid in loaded.deleted_messages {
+            set.insert(mid);
+        }
+    });
+
+    DM_BLOCKED_MEMBERS.with_mut(|map| {
+        for (k, v) in loaded.blocked_members {
+            map.entry(k).or_insert(v);
+        }
+    });
+
+    // Any conversation with a persisted read watermark is no longer "unopened".
+    DM_UNOPENED.with_mut(|unopened| {
+        let last_read = DM_LAST_READ.peek();
+        let before = unopened.len();
+        unopened.retain(|cid| last_read.get(cid).copied().unwrap_or(0) == 0);
+        if unopened.len() != before {
+            save_unopened(unopened);
+        }
+    });
+
+    SEEN_INBOX_IDS.with_mut(|seen| {
+        for id in loaded.seen_inbox_ids.iter() {
+            seen.insert(id.clone());
+        }
+        if seen.len() > loaded.seen_inbox_ids.len() {
+            needs_save = true;
+        }
+        save_seen_ids(seen);
+    });
+
+    DM_PEERS.with_mut(|store| {
+        for (k, v) in loaded.peers.by_peer {
+            store.by_peer.entry(k).or_insert(v);
+        }
+        for (k, v) in loaded.peers.by_contract {
+            store.by_contract.entry(k).or_insert(v);
+        }
+        for (k, v) in loaded.peers.by_contract_member {
+            store.by_contract_member.entry(k).or_insert(v);
+        }
+        for (k, v) in loaded.peers.by_contract_board {
+            store.by_contract_board.entry(k).or_insert(v);
+        }
+        store.save();
+    });
+
+    *DM_UI_STATE_LOADED.write() = true;
+    *DM_UI_STATE_DIRTY.write() = false;
+    if needs_save {
+        schedule_persist_ui_state();
+    }
+}
+
+pub fn is_conversation_muted(contract_id: ContractInstanceId) -> bool {
+    DM_MUTED.read().contains(&contract_id.to_string())
+}
+
+pub fn toggle_conversation_muted(contract_id: ContractInstanceId) -> bool {
+    let cid = contract_id.to_string();
+    let mut now_muted = false;
+    DM_MUTED.with_mut(|set| {
+        if set.contains(&cid) {
+            set.remove(&cid);
+            now_muted = false;
+        } else {
+            set.insert(cid);
+            now_muted = true;
+        }
+    });
+    schedule_persist_ui_state();
+    now_muted
+}
+
+pub fn is_conversation_archived(contract_id: ContractInstanceId) -> bool {
+    DM_ARCHIVED.read().contains(&contract_id.to_string())
+}
+
+pub fn set_conversation_archived(contract_id: ContractInstanceId, archived: bool) {
+    let cid = contract_id.to_string();
+    let mut changed = false;
+    DM_ARCHIVED.with_mut(|set| {
+        if archived {
+            changed = set.insert(cid.clone());
+        } else {
+            changed = set.remove(&cid);
+        }
+    });
+    if archived {
+        mark_conversation_read(contract_id);
+        if *DM_SELECTED.peek() == Some(contract_id) {
+            *DM_SELECTED.write() = None;
+        }
+    }
+    if changed {
+        schedule_persist_ui_state();
+    }
+}
+
+pub fn conversation_cleared_before(contract_id: ContractInstanceId) -> i64 {
+    DM_CLEARED_BEFORE
+        .read()
+        .get(&contract_id.to_string())
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Model A soft-delete: hides the conversation and clears local history up to
+/// now while keeping the conversation key. If the (non-blocked) peer sends a
+/// new message later, the conversation reappears with only the new messages.
+pub fn clear_conversation(contract_id: ContractInstanceId) {
+    let cid = contract_id.to_string();
+    let latest_msg = dm_contract::DM_CONVERSATIONS
+        .peek()
+        .get(&contract_id)
+        .map(latest_activity_for_conversation)
+        .unwrap_or(0);
+    let stamp = now_ms().max(latest_msg);
+    DM_CLEARED_BEFORE.with_mut(|map| {
+        let entry = map.entry(cid.clone()).or_insert(0);
+        if stamp > *entry {
+            *entry = stamp;
+        }
+    });
+    DM_ARCHIVED.with_mut(|set| {
+        set.remove(&cid);
+    });
+    DM_UNOPENED.with_mut(|set| {
+        if set.remove(&cid) {
+            save_unopened(set);
+        }
+    });
+    DM_LAST_READ.with_mut(|map| {
+        let entry = map.entry(cid).or_insert(0);
+        if stamp > *entry {
+            *entry = stamp;
+            save_last_read(map);
+        }
+    });
+    if *DM_SELECTED.peek() == Some(contract_id) {
+        *DM_SELECTED.write() = None;
+    }
+    schedule_persist_ui_state();
+}
+
+pub fn delete_message_for_me(msg_id: plaza_dm_core::DmMessageId) {
+    let key = bs58::encode(msg_id).into_string();
+    let mut changed = false;
+    DM_DELETED_MESSAGES.with_mut(|set| {
+        changed = set.insert(key);
+    });
+    if changed {
+        schedule_persist_ui_state();
+    }
+}
+
+pub fn is_message_deleted(msg_id: &plaza_dm_core::DmMessageId) -> bool {
+    let key = bs58::encode(msg_id).into_string();
+    DM_DELETED_MESSAGES.read().contains(&key)
+}
+
+pub fn peer_member_id_for_conversation(contract_id: ContractInstanceId) -> Option<String> {
+    let cid = contract_id.to_string();
+    let store = DM_PEERS.read();
+    store
+        .by_contract_member
+        .get(&cid)
+        .cloned()
+        .or_else(|| {
+            store
+                .by_peer
+                .values()
+                .find(|rec| rec.contract_id == cid)
+                .map(|rec| rec.peer_member_id.clone())
+        })
+}
+
+pub fn is_member_blocked(member_id_str: &str) -> bool {
+    DM_BLOCKED_MEMBERS.read().contains_key(member_id_str)
+}
+
+pub fn blocked_at_for_conversation(contract_id: ContractInstanceId) -> Option<i64> {
+    let peer_mid = peer_member_id_for_conversation(contract_id)?;
+    DM_BLOCKED_MEMBERS
+        .read()
+        .get(&peer_mid)
+        .map(|rec| rec.blocked_at)
+}
+
+pub fn is_conversation_peer_blocked(contract_id: ContractInstanceId) -> bool {
+    blocked_at_for_conversation(contract_id).is_some()
+}
+
+pub fn block_member(member_id_str: String, nickname: String) {
+    let rec = BlockedMemberRecord {
+        member_id: member_id_str.clone(),
+        nickname,
+        blocked_at: now_ms(),
+    };
+    DM_BLOCKED_MEMBERS.with_mut(|map| {
+        map.insert(member_id_str, rec);
+    });
+    schedule_persist_ui_state();
+}
+
+pub fn unblock_member(member_id_str: &str) {
+    let mut removed = false;
+    DM_BLOCKED_MEMBERS.with_mut(|map| {
+        removed = map.remove(member_id_str).is_some();
+    });
+    if removed {
+        schedule_persist_ui_state();
+    }
+}
+
+pub fn list_blocked_members() -> Vec<BlockedMemberRecord> {
+    let mut list: Vec<BlockedMemberRecord> =
+        DM_BLOCKED_MEMBERS.read().values().cloned().collect();
+    list.sort_by(|a, b| a.nickname.to_lowercase().cmp(&b.nickname.to_lowercase()));
+    list
+}
+
+/// Whether `msg` should be visible to the local user (not locally deleted,
+/// after `cleared_before`, and not received from a peer after blocking them).
+pub fn is_message_visible(
+    contract_id: ContractInstanceId,
+    msg: &plaza_dm_core::AuthorizedDmMessage,
+    my_dm_id: Option<plaza_dm_core::DmIdentityId>,
+) -> bool {
+    if is_message_deleted(&msg.message.id) {
+        return false;
+    }
+    let cleared = conversation_cleared_before(contract_id);
+    if cleared > 0 && msg.message.created_at <= cleared {
+        return false;
+    }
+    if let Some(blocked_at) = blocked_at_for_conversation(contract_id) {
+        if my_dm_id != Some(msg.message.author) && msg.message.created_at >= blocked_at {
+            return false;
+        }
+    }
+    true
+}
+
+/// True when the user cleared/deleted this conversation and no new visible
+/// message has arrived since `cleared_before`.
+pub fn is_conversation_hidden_by_clear(
+    contract_id: ContractInstanceId,
+    conv: &dm_contract::DmConversation,
+) -> bool {
+    let cleared = conversation_cleared_before(contract_id);
+    if cleared == 0 {
+        return false;
+    }
+    let my_id = dm_delegate::active_identity_for_ops();
+    !conv
+        .state
+        .messages
+        .messages
+        .iter()
+        .any(|m| is_message_visible(contract_id, m, my_id))
+}
+
+/// True when `contract_id` belongs to the currently active board (either
+/// explicitly recorded for this board, or its peer is a member/owner of it).
+pub fn conversation_belongs_to_current_board(contract_id: ContractInstanceId) -> bool {
+    let Some(board_owner) = CURRENT_BOARD.read().owner_key else {
+        return false;
+    };
+    let board_owner_b58 = bs58::encode(board_owner.as_bytes()).into_string();
+    let cid = contract_id.to_string();
+    let (recorded_board, peer_mid) = {
+        let store = DM_PEERS.read();
+        let rec_board = store.by_contract_board.get(&cid).cloned().or_else(|| {
+            store.by_peer.iter().find_map(|(k, rec)| {
+                if rec.contract_id == cid {
+                    k.split(':').next().map(|s| s.to_string())
+                } else {
+                    None
+                }
+            })
+        });
+        let mid = store.by_contract_member.get(&cid).cloned().or_else(|| {
+            store
+                .by_peer
+                .values()
+                .find(|rec| rec.contract_id == cid)
+                .map(|rec| rec.peer_member_id.clone())
+        });
+        (rec_board, mid)
+    };
+    if let Some(ref stored_board) = recorded_board {
+        return stored_board == &board_owner_b58;
+    }
+    let Some(mid_str) = peer_mid else {
+        return false;
+    };
+    let Ok(target_mid) = mid_str.parse::<MemberId>() else {
+        return false;
+    };
+    let boards = BOARDS.read();
+    let Some(board) = boards.map.get(&board_owner) else {
+        return false;
+    };
+    let merged = board.clone().with_merged_topics();
+    let params = plaza_core::board_state::ChatBoardParametersV1 { owner: board_owner };
+    if merged.board_state.ownership.current_owner(&params) == target_mid {
+        return true;
+    }
+    merged
+        .board_state
+        .members
+        .members
+        .iter()
+        .any(|m| m.member.id() == target_mid)
+}
+
+/// Latest activity timestamp among visible messages (or conversation creation time).
+pub fn latest_activity_for_conversation(conv: &dm_contract::DmConversation) -> i64 {
+    conv.state
+        .messages
+        .messages
+        .iter()
+        .map(|m| m.message.created_at)
+        .max()
+        .unwrap_or(conv.state.meta.created_at)
+}
+
+/// Latest visible message timestamp for ordering the conversation list.
+pub fn latest_visible_activity_for_conversation(
+    contract_id: ContractInstanceId,
+    conv: &dm_contract::DmConversation,
+) -> i64 {
+    let my_id = dm_delegate::active_identity_for_ops();
+    conv.state
+        .messages
+        .messages
+        .iter()
+        .filter(|m| is_message_visible(contract_id, m, my_id))
+        .map(|m| m.message.created_at)
+        .max()
+        .unwrap_or(conv.state.meta.created_at)
+}
+
+/// Mark a DM conversation as read up to its latest message (or now).
+pub fn mark_conversation_read(contract_id: ContractInstanceId) {
+    let cid = contract_id.to_string();
+    let latest_msg = dm_contract::DM_CONVERSATIONS
+        .peek()
+        .get(&contract_id)
+        .map(latest_activity_for_conversation)
+        .unwrap_or(0);
+    let stamp = now_ms().max(latest_msg);
+    let prev = DM_LAST_READ.peek().get(&cid).copied().unwrap_or(0);
+    let mut changed = false;
+    if stamp > prev {
+        DM_LAST_READ.with_mut(|map| {
+            map.insert(cid.clone(), stamp);
+            save_last_read(map);
+        });
+        changed = true;
+    }
+    if DM_UNOPENED.peek().contains(&cid) {
+        DM_UNOPENED.with_mut(|set| {
+            set.remove(&cid);
+            save_unopened(set);
+        });
+        changed = true;
+    }
+    if changed {
+        schedule_persist_ui_state();
+    }
+}
+
+/// Unread message count for a single DM conversation (0 if muted, archived,
+/// blocked, cleared, or belonging to another board).
+pub fn unread_count_for_conversation(
+    contract_id: ContractInstanceId,
+    conv: &dm_contract::DmConversation,
+) -> usize {
+    if !*DM_UI_STATE_LOADED.read() {
+        return 0;
+    }
+    if !conversation_belongs_to_current_board(contract_id)
+        || is_conversation_muted(contract_id)
+        || is_conversation_archived(contract_id)
+        || is_conversation_peer_blocked(contract_id)
+        || is_conversation_hidden_by_clear(contract_id, conv)
+    {
+        return 0;
+    }
+    let Some(my_id) = dm_delegate::active_identity_for_ops() else {
+        return 0;
+    };
+    let cid = contract_id.to_string();
+    let last_read = DM_LAST_READ.read().get(&cid).copied().unwrap_or(0);
+    let unread_msgs = conv
+        .state
+        .messages
+        .messages
+        .iter()
+        .filter(|m| {
+            is_message_visible(contract_id, m, Some(my_id))
+                && m.message.created_at > last_read
+                && m.message.author != my_id
+        })
+        .count();
+    let unopened = last_read == 0 && DM_UNOPENED.read().contains(&cid);
+    if unread_msgs > 0 {
+        unread_msgs
+    } else if unopened {
+        1
+    } else {
+        0
+    }
+}
+
+/// Total unread DM count for the currently active board (excluding muted,
+/// archived, blocked, and cleared conversations).
+pub fn total_unread_dms() -> usize {
+    if !*DM_UI_STATE_LOADED.read() {
+        return 0;
+    }
+    let conversations = dm_contract::DM_CONVERSATIONS.read();
+    let mut total = 0usize;
+    let mut counted = HashSet::new();
+    for (id, conv) in conversations.iter() {
+        counted.insert(id.to_string());
+        total += unread_count_for_conversation(*id, conv);
+    }
+    let last_read = DM_LAST_READ.read();
+    for cid in DM_UNOPENED.read().iter() {
+        if counted.contains(cid) || last_read.get(cid).copied().unwrap_or(0) > 0 {
+            continue;
+        }
+        if let Ok(parsed) = cid.parse::<ContractInstanceId>() {
+            if conversation_belongs_to_current_board(parsed)
+                && !is_conversation_muted(parsed)
+                && !is_conversation_archived(parsed)
+                && !is_conversation_peer_blocked(parsed)
+            {
+                total += 1;
+            }
+        }
+    }
+    total
+}
+
+/// Navigate to the integrated `/board/:board_id/messages` page.
+pub fn navigate_to_messages_page() {
+    crate::components::device_drawer::close();
+    if let Some(owner) = CURRENT_BOARD.read().owner_key {
+        let board_id = bs58::encode(owner.as_bytes()).into_string();
+        if let Some(win) = web_sys::window() {
+            let _ = win.location().set_hash(&format!("/board/{board_id}/messages"));
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+struct StoredPeerRecord {
+    contract_id: String,
+    peer_member_id: String,
+    peer_nickname: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct DmPeerStore {
+    /// Key: "{board_owner_b58}:{self_vk_b58}:{peer_member_id}" -> record
+    by_peer: HashMap<String, StoredPeerRecord>,
+    /// Key: contract_id string -> peer nickname
+    by_contract: HashMap<String, String>,
+    /// Key: contract_id string -> peer MemberId string (for live nickname resolution)
+    #[serde(default)]
+    by_contract_member: HashMap<String, String>,
+    /// Key: contract_id string -> board_owner base58 (for board-scoped DM filtering)
+    #[serde(default)]
+    by_contract_board: HashMap<String, String>,
+}
+
+impl DmPeerStore {
+    fn load() -> Self {
+        let Some(raw) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item(PEER_STORAGE_KEY).ok().flatten())
+        else {
+            return Self::default();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    fn save(&self) {
+        if let Ok(json) = serde_json::to_string(self) {
+            if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+            {
+                let _ = storage.set_item(PEER_STORAGE_KEY, &json);
+            }
+        }
+    }
+
+    fn peer_key(board_owner: VerifyingKey, self_vk: VerifyingKey, peer: MemberId) -> String {
+        format!(
+            "{}:{}:{}",
+            bs58::encode(board_owner.as_bytes()).into_string(),
+            bs58::encode(self_vk.as_bytes()).into_string(),
+            peer
+        )
+    }
+}
+
+pub static DM_PEERS: GlobalSignal<DmPeerStore> = Global::new(DmPeerStore::load);
+
+fn load_seen_ids() -> HashSet<String> {
+    let Some(raw) = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(SEEN_INBOX_STORAGE_KEY).ok().flatten())
+    else {
+        return HashSet::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_seen_ids(ids: &HashSet<String>) {
+    if let Ok(json) = serde_json::to_string(ids) {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(SEEN_INBOX_STORAGE_KEY, &json);
+        }
+    }
+}
+
+static SEEN_INBOX_IDS: GlobalSignal<HashSet<String>> = Global::new(load_seen_ids);
+static IN_FLIGHT_INBOX_IDS: GlobalSignal<HashSet<String>> = Global::new(HashSet::new);
+
+fn live_nickname_for_member_id(member_id_str: &str) -> Option<String> {
+    let target = member_id_str.parse::<MemberId>().ok()?;
+    let boards = BOARDS.read();
+    // Prefer active board first, then scan any loaded board.
+    if let Some(owner) = CURRENT_BOARD.read().owner_key {
+        if let Some(board) = boards.map.get(&owner) {
+            if let Some(nick) = board.clone().with_merged_topics().display_nickname(target) {
+                return Some(nick);
+            }
+        }
+    }
+    for board in boards.map.values() {
+        if let Some(nick) = board.clone().with_merged_topics().display_nickname(target) {
+            return Some(nick);
+        }
+    }
+    None
+}
+
+pub fn display_name_for_conversation(contract_id: ContractInstanceId) -> Option<String> {
+    let cid = contract_id.to_string();
+    let (member_id_opt, cached_name) = {
+        let store = DM_PEERS.read();
+        let mid = store
+            .by_contract_member
+            .get(&cid)
+            .cloned()
+            .or_else(|| {
+                store
+                    .by_peer
+                    .values()
+                    .find(|rec| rec.contract_id == cid)
+                    .map(|rec| rec.peer_member_id.clone())
+            });
+        let name = store.by_contract.get(&cid).cloned();
+        (mid, name)
+    };
+    if let Some(ref mid_str) = member_id_opt {
+        if let Some(live) = live_nickname_for_member_id(mid_str) {
+            return Some(live);
+        }
+    }
+    cached_name.filter(|s| !s.trim().is_empty())
+}
+
+/// Restore peer metadata persisted inside the DM delegate (`peer` = 32-byte
+/// Ed25519 verifying key, `title` = nickname) so names survive reloads/devices.
+pub fn register_delegate_conversation_meta(
+    contract_id: ContractInstanceId,
+    peer: [u8; 32],
+    title: Option<String>,
+) {
+    let cid = contract_id.to_string();
+    let peer_member_id = if peer != [0u8; 32] {
+        VerifyingKey::from_bytes(&peer)
+            .ok()
+            .map(|vk| MemberId::from(&vk).to_string())
+    } else {
+        None
+    };
+    let clean_title = title.filter(|t| !t.trim().is_empty());
+    if peer_member_id.is_none() && clean_title.is_none() {
+        return;
+    }
+    DM_PEERS.with_mut(|store| {
+        let mut changed = false;
+        if let Some(ref mid) = peer_member_id {
+            if store.by_contract_member.get(&cid) != Some(mid) {
+                store.by_contract_member.insert(cid.clone(), mid.clone());
+                changed = true;
+            }
+        }
+        if let Some(ref t) = clean_title {
+            if !store.by_contract.contains_key(&cid) {
+                store.by_contract.insert(cid.clone(), t.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            store.save();
+        }
+    });
+    schedule_persist_ui_state();
+}
+
+pub fn register_peer(
+    board_owner: VerifyingKey,
+    self_vk: VerifyingKey,
+    peer_member_id: MemberId,
+    contract_id: ContractInstanceId,
+    peer_nickname: String,
+) {
+    let contract_str = contract_id.to_string();
+    let peer_id_str = peer_member_id.to_string();
+    let board_b58 = bs58::encode(board_owner.as_bytes()).into_string();
+    let key = DmPeerStore::peer_key(board_owner, self_vk, peer_member_id);
+    DM_PEERS.with_mut(|store| {
+        store.by_peer.insert(
+            key,
+            StoredPeerRecord {
+                contract_id: contract_str.clone(),
+                peer_member_id: peer_id_str.clone(),
+                peer_nickname: peer_nickname.clone(),
+            },
+        );
+        store.by_contract.insert(contract_str.clone(), peer_nickname);
+        store
+            .by_contract_member
+            .insert(contract_str.clone(), peer_id_str);
+        store.by_contract_board.insert(contract_str, board_b58);
+        store.save();
+    });
+    schedule_persist_ui_state();
+}
+
+fn find_peer_contract(
+    board_owner: VerifyingKey,
+    self_vk: VerifyingKey,
+    peer_member_id: MemberId,
+) -> Option<ContractInstanceId> {
+    let key = DmPeerStore::peer_key(board_owner, self_vk, peer_member_id);
+    let contract_str = DM_PEERS
+        .read()
+        .by_peer
+        .get(&key)
+        .map(|rec| rec.contract_id.clone())?;
+    contract_str.parse::<ContractInstanceId>().ok()
+}
+
+#[derive(Clone)]
+pub struct DmInboxRecord {
+    pub key: ContractKey,
+    pub params: DmInboxParametersV1,
+    pub state: DmInboxStateV1,
+    pub own_sk: Option<SigningKey>,
+    pub board_owner: Option<VerifyingKey>,
+    pub synced: bool,
+    pub last_fetch: i64,
+}
+
+pub static DM_INBOXES: GlobalSignal<HashMap<ContractInstanceId, DmInboxRecord>> =
+    Global::new(HashMap::new);
+
+pub fn inbox_key(recipient_vk: VerifyingKey) -> ContractKey {
+    let params = DmInboxParametersV1::new(recipient_vk);
+    let parameters = Parameters::from(to_cbor_vec(&params));
+    let code = ContractCode::from(DM_INBOX_CONTRACT_WASM);
+    ContractKey::from_params_and_code(parameters, &code)
+}
+
+fn inbox_contract(recipient_vk: VerifyingKey) -> ContractContainer {
+    let params = DmInboxParametersV1::new(recipient_vk);
+    ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
+        Arc::new(ContractCode::from(DM_INBOX_CONTRACT_WASM)),
+        Parameters::from(to_cbor_vec(&params)),
+    )))
+}
+
+pub fn is_known_dm_inbox_contract(id: &ContractInstanceId) -> bool {
+    DM_INBOXES.read().contains_key(id)
+}
+
+pub fn is_dm_inbox_contract_response(response: &ContractResponse) -> bool {
+    match response {
+        ContractResponse::GetResponse { key, .. }
+        | ContractResponse::PutResponse { key }
+        | ContractResponse::UpdateResponse { key, .. }
+        | ContractResponse::UpdateNotification { key, .. }
+        | ContractResponse::SubscribeResponse { key, .. } => is_known_dm_inbox_contract(key.id()),
+        _ => false,
+    }
+}
+
+/// Subscribe to and fetch the current user's personal DM inbox for the active
+/// board (and any other loaded boards on this device).
+pub async fn ensure_own_inbox_loaded() {
+    #[cfg(feature = "no-sync")]
+    {
+        return;
+    }
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let identities: Vec<(VerifyingKey, SigningKey)> = {
+            let boards = BOARDS.read();
+            let current = CURRENT_BOARD.read().owner_key;
+            let mut list = Vec::new();
+            if let Some(owner) = current {
+                if let Some(data) = boards.map.get(&owner) {
+                    list.push((owner, data.self_sk.clone()));
+                }
+            }
+            for (owner, data) in boards.map.iter() {
+                if Some(*owner) != current && !boards.is_archived(*owner) {
+                    list.push((*owner, data.self_sk.clone()));
+                }
+            }
+            list
+        };
+
+        let now = now_ms();
+        for (board_owner, self_sk) in identities {
+            let recipient_vk = self_sk.verifying_key();
+            let key = inbox_key(recipient_vk);
+            let contract_id = *key.id();
+            let should_skip = DM_INBOXES.read().get(&contract_id).is_some_and(|rec| {
+                rec.synced || now.saturating_sub(rec.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS
+            });
+            if should_skip {
+                continue;
+            }
+            let params = DmInboxParametersV1::new(recipient_vk);
+            DM_INBOXES.with_mut(|map| {
+                let entry = map.entry(contract_id).or_insert(DmInboxRecord {
+                    key,
+                    params,
+                    state: DmInboxStateV1::default(),
+                    own_sk: Some(self_sk.clone()),
+                    board_owner: Some(board_owner),
+                    synced: false,
+                    last_fetch: now,
+                });
+                entry.own_sk = Some(self_sk.clone());
+                entry.board_owner = Some(board_owner);
+                entry.last_fetch = now;
+            });
+            // Additive PUT of an empty personal inbox with `subscribe: true`:
+            // - If our inbox does not exist yet on Freenet, creates the 2-byte
+            //   personal contract immediately AND subscribes us so first-time
+            //   incoming DMs arrive via instant push UpdateNotification!
+            // - If it already exists, merges additively (keeping all entries)
+            //   and PutResponse triggers an immediate Get to pull pending entries.
+            let container = inbox_contract(recipient_vk);
+            let empty_bytes = to_cbor_vec(&DmInboxStateV1::default());
+            let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+                contract: container,
+                state: WrappedState::new(empty_bytes),
+                related_contracts: Default::default(),
+                subscribe: true,
+                blocking_subscribe: false,
+            }))
+            .await;
+            let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+                key: contract_id,
+                return_contract_code: false,
+                subscribe: true,
+                blocking_subscribe: false,
+            }))
+            .await;
+        }
+    }
+}
+
+/// Force a lightweight fetch of our own DM inbox(es) (e.g. while Messages page is open).
+pub async fn refresh_own_inbox() {
+    #[cfg(feature = "no-sync")]
+    {
+        return;
+    }
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let own_ids: Vec<ContractInstanceId> = DM_INBOXES
+            .read()
+            .iter()
+            .filter(|(_, rec)| rec.own_sk.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        if own_ids.is_empty() {
+            ensure_own_inbox_loaded().await;
+            return;
+        }
+        for id in own_ids {
+            let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+                key: id,
+                return_contract_code: false,
+                subscribe: true,
+                blocking_subscribe: false,
+            }))
+            .await;
+        }
+    }
+}
+
+pub async fn handle_contract_response(response: ContractResponse) -> Result<(), String> {
+    match response {
+        ContractResponse::GetResponse { key, state, .. } => {
+            let Some(record) = DM_INBOXES.read().get(key.id()).cloned() else {
+                return Ok(());
+            };
+            let network = if state.as_ref().is_empty() {
+                DmInboxStateV1::default()
+            } else {
+                ciborium::de::from_reader::<DmInboxStateV1, _>(state.as_ref())
+                    .map_err(|e| format!("decode dm inbox state: {e}"))?
+            };
+            network
+                .verify(&record.params)
+                .map_err(|e| format!("dm inbox state does not verify: {e}"))?;
+            let entries = network.entries.clone();
+            DM_INBOXES.with_mut(|map| {
+                if let Some(rec) = map.get_mut(key.id()) {
+                    let mut merged = rec.state.clone();
+                    let delta = DmInboxDeltaV1 {
+                        entries: network.entries.clone(),
+                        dismissed: network.dismissed.clone(),
+                    };
+                    if merged.apply_delta(&rec.params, &delta).is_ok() {
+                        rec.state = merged;
+                    } else {
+                        rec.state = network;
+                    }
+                    rec.synced = true;
+                }
+            });
+            if let Some(own_sk) = record.own_sk {
+                process_incoming_entries(*key.id(), own_sk, entries).await;
+            }
+        }
+        ContractResponse::PutResponse { key } => {
+            let is_own = DM_INBOXES
+                .read()
+                .get(key.id())
+                .is_some_and(|rec| rec.own_sk.is_some());
+            DM_INBOXES.with_mut(|map| {
+                if let Some(rec) = map.get_mut(key.id()) {
+                    rec.synced = true;
+                }
+            });
+            if is_own {
+                let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+                    key: *key.id(),
+                    return_contract_code: false,
+                    subscribe: true,
+                    blocking_subscribe: false,
+                }))
+                .await;
+            }
+        }
+        ContractResponse::UpdateResponse { key, .. } => {
+            DM_INBOXES.with_mut(|map| {
+                if let Some(rec) = map.get_mut(key.id()) {
+                    rec.synced = true;
+                }
+            });
+        }
+        ContractResponse::SubscribeResponse { key, subscribed } => {
+            if subscribed && is_known_dm_inbox_contract(key.id()) {
+                let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+                    key: *key.id(),
+                    return_contract_code: false,
+                    subscribe: false,
+                    blocking_subscribe: false,
+                }))
+                .await;
+            }
+        }
+        ContractResponse::UpdateNotification { key, update } => {
+            let Some(record) = DM_INBOXES.read().get(key.id()).cloned() else {
+                return Ok(());
+            };
+            let mut next_state = record.state.clone();
+            let mut changed = false;
+            match update {
+                UpdateData::State(bytes) if !bytes.as_ref().is_empty() => {
+                    if let Ok(incoming) =
+                        ciborium::de::from_reader::<DmInboxStateV1, _>(bytes.as_ref())
+                    {
+                        let delta = DmInboxDeltaV1 {
+                            entries: incoming.entries,
+                            dismissed: incoming.dismissed,
+                        };
+                        if next_state.apply_delta(&record.params, &delta).is_ok() {
+                            changed = true;
+                        }
+                    }
+                }
+                UpdateData::Delta(bytes) if !bytes.as_ref().is_empty() => {
+                    if let Ok(delta) =
+                        ciborium::de::from_reader::<DmInboxDeltaV1, _>(bytes.as_ref())
+                    {
+                        if next_state.apply_delta(&record.params, &delta).is_ok() {
+                            changed = true;
+                        }
+                    }
+                }
+                UpdateData::StateAndDelta { state, delta } => {
+                    if !state.as_ref().is_empty() {
+                        if let Ok(incoming) =
+                            ciborium::de::from_reader::<DmInboxStateV1, _>(state.as_ref())
+                        {
+                            let d = DmInboxDeltaV1 {
+                                entries: incoming.entries,
+                                dismissed: incoming.dismissed,
+                            };
+                            if next_state.apply_delta(&record.params, &d).is_ok() {
+                                changed = true;
+                            }
+                        }
+                    }
+                    if !delta.as_ref().is_empty() {
+                        if let Ok(d) =
+                            ciborium::de::from_reader::<DmInboxDeltaV1, _>(delta.as_ref())
+                        {
+                            if next_state.apply_delta(&record.params, &d).is_ok() {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if changed {
+                let entries = next_state.entries.clone();
+                DM_INBOXES.with_mut(|map| {
+                    if let Some(rec) = map.get_mut(key.id()) {
+                        rec.state = next_state;
+                        rec.synced = true;
+                    }
+                });
+                if let Some(own_sk) = record.own_sk {
+                    process_incoming_entries(*key.id(), own_sk, entries).await;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn process_incoming_entries(
+    inbox_contract_id: ContractInstanceId,
+    own_sk: SigningKey,
+    entries: Vec<DmInboxEntryV1>,
+) {
+    let self_vk = own_sk.verifying_key();
+    for entry in entries {
+        let entry_id_str = bs58::encode(entry.id).into_string();
+        if SEEN_INBOX_IDS.read().contains(&entry_id_str)
+            || IN_FLIGHT_INBOX_IDS.read().contains(&entry_id_str)
+        {
+            continue;
+        }
+        let ephemeral = X25519PublicKey::from(entry.ephemeral_pk);
+        let plaintext = match crate::util::ecies::decrypt(
+            &own_sk,
+            &ephemeral,
+            &entry.ciphertext,
+            &entry.nonce,
+        ) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                warn!("DM inbox decrypt failed for entry {entry_id_str}: {e}");
+                continue;
+            }
+        };
+        let payload: DmInboxPayloadV1 = match ciborium::de::from_reader(plaintext.as_slice()) {
+            Ok(p) => p,
+            Err(e) => {
+                warn!("DM inbox payload decode failed: {e}");
+                continue;
+            }
+        };
+        let dm_contract_id = ContractInstanceId::new(payload.contract_id);
+        let sender_member_id = MemberId::from(&entry.sender_vk);
+        // Reject/dismiss any new DM invite from a blocked member so they cannot
+        // open new conversations after the previous chat was deleted.
+        if is_member_blocked(&sender_member_id.to_string()) {
+            SEEN_INBOX_IDS.with_mut(|seen| {
+                seen.insert(entry_id_str.clone());
+                save_seen_ids(seen);
+            });
+            schedule_persist_ui_state();
+            let entry_id_bytes = entry.id;
+            let own_sk_for_dismiss = own_sk.clone();
+            crate::util::safe_spawn_local(async move {
+                let dismissal =
+                    DmInboxDismissalV1::new(entry_id_bytes, now_ms(), &own_sk_for_dismiss);
+                let delta = DmInboxDeltaV1 {
+                    entries: Vec::new(),
+                    dismissed: vec![dismissal],
+                };
+                let key_opt = DM_INBOXES
+                    .read()
+                    .get(&inbox_contract_id)
+                    .map(|r| (r.key, r.params.clone()));
+                if let Some((contract_key, params)) = key_opt {
+                    DM_INBOXES.with_mut(|map| {
+                        if let Some(rec) = map.get_mut(&inbox_contract_id) {
+                            let _ = rec.state.apply_delta(&params, &delta);
+                        }
+                    });
+                    let bytes = to_cbor_vec(&delta);
+                    let _ = send_client_request(ClientRequest::ContractOp(
+                        ContractRequest::Update {
+                            key: contract_key,
+                            data: UpdateData::Delta(bytes.into()),
+                        },
+                    ))
+                    .await;
+                }
+            });
+            continue;
+        }
+        let sender_name = live_nickname_for_member_id(&sender_member_id.to_string())
+            .or_else(|| {
+                let s = payload.sender_nickname.trim().to_string();
+                (!s.is_empty()).then_some(s)
+            })
+            .unwrap_or_else(|| crate::util::format_short_member_id(&sender_member_id.to_string()));
+
+        // Guard in-flight so concurrent responses do not race; ONLY mark seen
+        // and dismiss from the inbox AFTER `join_from_link_with_meta` succeeds!
+        IN_FLIGHT_INBOX_IDS.with_mut(|set| {
+            set.insert(entry_id_str.clone());
+        });
+
+        register_peer(
+            payload.board_owner,
+            self_vk,
+            sender_member_id,
+            dm_contract_id,
+            sender_name.clone(),
+        );
+
+        let token = payload.token;
+        let key_version = payload.key_version;
+        let conv_key = payload.key;
+        let peer_vk_bytes = entry.sender_vk.to_bytes();
+        let name_for_toast = sender_name.clone();
+        let title_for_delegate = Some(sender_name.clone());
+        let entry_id_bytes = entry.id;
+        let own_sk_for_dismiss = own_sk.clone();
+        crate::util::safe_spawn_local(async move {
+            let join_res = dm_contract::join_from_link_with_meta(
+                dm_contract_id,
+                token,
+                key_version,
+                conv_key,
+                peer_vk_bytes,
+                title_for_delegate,
+            )
+            .await;
+            IN_FLIGHT_INBOX_IDS.with_mut(|set| {
+                set.remove(&entry_id_str);
+            });
+            match join_res {
+                Ok(()) => {
+                    SEEN_INBOX_IDS.with_mut(|seen| {
+                        seen.insert(entry_id_str.clone());
+                        save_seen_ids(seen);
+                    });
+                    let dm_cid_str = dm_contract_id.to_string();
+                    let already_read = DM_LAST_READ
+                        .peek()
+                        .get(&dm_cid_str)
+                        .copied()
+                        .unwrap_or(0)
+                        > 0;
+                    let currently_open = *DM_SELECTED.peek() == Some(dm_contract_id);
+                    if !already_read && !currently_open {
+                        DM_UNOPENED.with_mut(|set| {
+                            set.insert(dm_cid_str);
+                            save_unopened(set);
+                        });
+                    }
+                    schedule_persist_ui_state();
+                    let _ = dm_contract::fetch_conversation(dm_contract_id).await;
+                    // Dismiss the consumed entry from our personal inbox contract.
+                    let dismissal =
+                        DmInboxDismissalV1::new(entry_id_bytes, now_ms(), &own_sk_for_dismiss);
+                    let delta = DmInboxDeltaV1 {
+                        entries: Vec::new(),
+                        dismissed: vec![dismissal],
+                    };
+                    let key_opt = DM_INBOXES
+                        .read()
+                        .get(&inbox_contract_id)
+                        .map(|r| (r.key, r.params.clone()));
+                    if let Some((contract_key, params)) = key_opt {
+                        DM_INBOXES.with_mut(|map| {
+                            if let Some(rec) = map.get_mut(&inbox_contract_id) {
+                                let _ = rec.state.apply_delta(&params, &delta);
+                            }
+                        });
+                        let bytes = to_cbor_vec(&delta);
+                        let _ = send_client_request(ClientRequest::ContractOp(
+                            ContractRequest::Update {
+                                key: contract_key,
+                                data: UpdateData::Delta(bytes.into()),
+                            },
+                        ))
+                        .await;
+                    }
+                    info!("Auto-joined DM conversation {dm_contract_id} from {name_for_toast}");
+                    crate::components::app::toasts::show(format!(
+                        "New DM from {name_for_toast}"
+                    ));
+                }
+                Err(e) => {
+                    warn!("Failed to auto-join DM conversation {dm_contract_id} (will retry): {e}");
+                }
+            }
+        });
+    }
+}
+
+/// Resolve the Ed25519 verifying key for any member on the given board
+/// (founding owner, transferred owner, inline member, or member shard).
+pub fn resolve_member_vk(
+    board_data: &crate::board_data::BoardData,
+    target: MemberId,
+) -> Option<VerifyingKey> {
+    if MemberId::from(&board_data.owner_vk) == target {
+        return Some(board_data.owner_vk);
+    }
+    if let Some(vk) = board_data.board_state.ownership.owner_key_of(&target) {
+        return Some(vk);
+    }
+    if let Some(m) = board_data
+        .board_state
+        .members
+        .members
+        .iter()
+        .find(|m| m.member.id() == target)
+    {
+        return Some(m.member.member_vk);
+    }
+    if let Some(entry) =
+        crate::components::app::member_contract::find_member_entry(board_data.owner_vk, target)
+    {
+        return Some(entry.member.member.member_vk);
+    }
+    None
+}
+
+async fn publish_inbox_entry(
+    recipient_vk: VerifyingKey,
+    entry: DmInboxEntryV1,
+) -> Result<(), String> {
+    let key = inbox_key(recipient_vk);
+    let contract_id = *key.id();
+    let params = DmInboxParametersV1::new(recipient_vk);
+    let delta = DmInboxDeltaV1 {
+        entries: vec![entry],
+        dismissed: Vec::new(),
+    };
+
+    let (already_synced, merged_state) = {
+        let mut synced = false;
+        let mut state_out = DmInboxStateV1::default();
+        DM_INBOXES.with_mut(|map| {
+            let rec = map.entry(contract_id).or_insert(DmInboxRecord {
+                key,
+                params: params.clone(),
+                state: DmInboxStateV1::default(),
+                own_sk: None,
+                board_owner: None,
+                synced: false,
+                last_fetch: now_ms(),
+            });
+            let _ = rec.state.apply_delta(&params, &delta);
+            synced = rec.synced;
+            state_out = rec.state.clone();
+        });
+        (synced, state_out)
+    };
+
+    if already_synced {
+        let bytes = to_cbor_vec(&delta);
+        send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
+            key,
+            data: UpdateData::Delta(bytes.into()),
+        }))
+        .await
+        .map_err(|e| format!("update recipient DM inbox: {e}"))
+    } else {
+        // Additive PUT creates the personal inbox if absent or merges into it if present.
+        let container = inbox_contract(recipient_vk);
+        let state_bytes = to_cbor_vec(&merged_state);
+        send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+            contract: container,
+            state: WrappedState::new(state_bytes),
+            related_contracts: Default::default(),
+            subscribe: false,
+            blocking_subscribe: false,
+        }))
+        .await
+        .map_err(|e| format!("deliver DM invite to recipient inbox: {e}"))
+    }
+}
+
+/// Ensure a 1:1 personal DM contract exists with `target_member_id` on the
+/// current board. Reuses an existing conversation if already linked; otherwise
+/// creates a new 1:1 `plaza-dm` contract and delivers an ECIES-encrypted invite
+/// into the recipient's personal DM inbox contract.
+pub async fn ensure_dm_with_member(
+    target_member_id: MemberId,
+    target_nickname: String,
+) -> Result<ContractInstanceId, String> {
+    let (board_owner, board_data) = {
+        let owner = CURRENT_BOARD
+            .read()
+            .owner_key
+            .ok_or_else(|| "No board selected".to_string())?;
+        let boards = BOARDS.read();
+        let data = boards
+            .map
+            .get(&owner)
+            .ok_or_else(|| "Board not found".to_string())?
+            .clone()
+            .with_merged_topics();
+        (owner, data)
+    };
+
+    let self_vk = board_data.self_sk.verifying_key();
+    let self_member_id = MemberId::from(&self_vk);
+    if target_member_id == self_member_id {
+        return Err("You cannot send a DM to yourself.".to_string());
+    }
+
+    // Reuse existing 1:1 DM conversation with this member ONLY if it is known
+    // and healthy (either still syncing or our local DM identity is a member).
+    // If an older conversation failed `accept_invite` (member missing), create
+    // a clean working 1:1 conversation instead of failing with `member not found`.
+    if let Some(existing_id) = find_peer_contract(board_owner, self_vk, target_member_id) {
+        let reusable = dm_contract::DM_CONVERSATIONS
+            .read()
+            .get(&existing_id)
+            .is_some_and(|conv| {
+                !conv.synced
+                    || conv.state.members.members.is_empty()
+                    || dm_contract::is_local_member_in_conversation(existing_id)
+            });
+        if reusable {
+            register_peer(
+                board_owner,
+                self_vk,
+                target_member_id,
+                existing_id,
+                target_nickname,
+            );
+            return Ok(existing_id);
+        }
+    }
+
+    if is_member_blocked(&target_member_id.to_string()) {
+        return Err(
+            "You blocked this user. Unblock them from Messages → Blocked list first.".to_string(),
+        );
+    }
+
+    let target_vk = resolve_member_vk(&board_data, target_member_id)
+        .ok_or_else(|| "Could not find this member's public key yet. Try again in a moment.".to_string())?;
+
+    let sender_nickname = board_data
+        .display_nickname(self_member_id)
+        .unwrap_or_else(|| crate::util::format_short_member_id(&self_member_id.to_string()));
+
+    let (contract_id, token, key_version, key) = dm_contract::create_conversation_with_invite(
+        target_vk.to_bytes(),
+        Some(target_nickname.clone()),
+    )
+    .await?;
+    let contract_bytes: [u8; 32] = contract_id
+        .as_bytes()
+        .try_into()
+        .map_err(|_| "DM contract id is not 32 bytes".to_string())?;
+
+    let payload = DmInboxPayloadV1 {
+        contract_id: contract_bytes,
+        token,
+        key_version,
+        key,
+        board_owner,
+        sender_nickname,
+    };
+    let payload_bytes = to_cbor_vec(&payload);
+    let (ciphertext, nonce, ephemeral_pk) = crate::util::ecies::try_encrypt(&target_vk, &payload_bytes)?;
+
+    let mut entry_id = [0u8; 32];
+    OsRng.fill_bytes(&mut entry_id);
+    let entry = DmInboxEntryV1::new(
+        &target_vk,
+        entry_id,
+        &board_data.self_sk,
+        now_ms(),
+        ephemeral_pk.to_bytes(),
+        nonce,
+        ciphertext,
+    );
+
+    publish_inbox_entry(target_vk, entry).await?;
+    register_peer(
+        board_owner,
+        self_vk,
+        target_member_id,
+        contract_id,
+        target_nickname,
+    );
+    Ok(contract_id)
+}
+
+/// Look up `(peer_member_id, peer_nickname)` for a DM conversation if known.
+pub fn peer_for_conversation(contract_id: ContractInstanceId) -> Option<(MemberId, String)> {
+    let cid = contract_id.to_string();
+    let mid_str = {
+        let store = DM_PEERS.read();
+        store
+            .by_contract_member
+            .get(&cid)
+            .cloned()
+            .or_else(|| {
+                store
+                    .by_peer
+                    .values()
+                    .find(|rec| rec.contract_id == cid)
+                    .map(|rec| rec.peer_member_id.clone())
+            })
+    }?;
+    let mid = mid_str.parse::<MemberId>().ok()?;
+    let nick = display_name_for_conversation(contract_id)
+        .unwrap_or_else(|| crate::util::format_short_member_id(&mid_str));
+    Some((mid, nick))
+}
+
+/// Send a message on `contract_id` (optionally replying to `reply_to`),
+/// automatically recovering if an older conversation missed `accept_invite`.
+pub async fn send_or_recover_dm(
+    contract_id: ContractInstanceId,
+    text: String,
+) -> Result<ContractInstanceId, String> {
+    send_or_recover_dm_with_reply(contract_id, text, None).await
+}
+
+pub async fn send_or_recover_dm_with_reply(
+    contract_id: ContractInstanceId,
+    text: String,
+    reply_to: Option<plaza_dm_core::DmMessageId>,
+) -> Result<ContractInstanceId, String> {
+    if is_conversation_peer_blocked(contract_id) {
+        return Err("You blocked this user. Unblock them to send messages.".to_string());
+    }
+    match dm_contract::send_message_with_reply(contract_id, text.clone(), reply_to).await {
+        Ok(()) => {
+            mark_conversation_read(contract_id);
+            Ok(contract_id)
+        }
+        Err(err) if err.contains("member not found") => {
+            let Some((peer_id, peer_nick)) = peer_for_conversation(contract_id) else {
+                return Err(err);
+            };
+            warn!(
+                "DM conversation {contract_id} missing local member; auto-recovering 1:1 chat with {peer_nick}"
+            );
+            let new_cid = ensure_dm_with_member(peer_id, peer_nick).await?;
+            if new_cid == contract_id {
+                return Err(err);
+            }
+            dm_contract::send_message_with_reply(new_cid, text, reply_to).await?;
+            mark_conversation_read(new_cid);
+            *DM_SELECTED.write() = Some(new_cid);
+            Ok(new_cid)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Open the integrated Messages page directly on the 1:1 DM chat with `target_member_id`.
+pub async fn open_dm_with_member(target_member_id: MemberId, target_nickname: String) {
+    match ensure_dm_with_member(target_member_id, target_nickname).await {
+        Ok(contract_id) => {
+            *DM_SELECTED.write() = Some(contract_id);
+            mark_conversation_read(contract_id);
+            navigate_to_messages_page();
+            let _ = dm_contract::fetch_conversation(contract_id).await;
+        }
+        Err(error) => {
+            crate::components::app::toasts::show_error(format!("Could not start DM: {error}"));
+        }
+    }
+}
+
+/// Send the same private message individually to each selected member via their
+/// own 1:1 personal DM contract.
+pub async fn send_dm_to_members(
+    targets: Vec<(MemberId, String)>,
+    text: String,
+) -> (usize, usize) {
+    let mut sent = 0usize;
+    let mut failed = 0usize;
+    for (member_id, nickname) in targets {
+        match ensure_dm_with_member(member_id, nickname).await {
+            Ok(contract_id) => match dm_contract::send_message(contract_id, text.clone()).await {
+                Ok(()) => {
+                    mark_conversation_read(contract_id);
+                    sent += 1;
+                }
+                Err(err) => {
+                    warn!("Failed to send DM to {member_id}: {err}");
+                    failed += 1;
+                }
+            },
+            Err(err) => {
+                warn!("Failed to prepare DM for {member_id}: {err}");
+                failed += 1;
+            }
+        }
+    }
+    (sent, failed)
+}

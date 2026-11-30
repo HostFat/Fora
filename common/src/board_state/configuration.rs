@@ -229,6 +229,7 @@ impl Default for Configuration {
             updated_at: std::time::SystemTime::UNIX_EPOCH,
             contact_mail: None,
             succession_timelock_secs: 0,
+            personal_invites_enabled: false,
         }
     }
 }
@@ -313,6 +314,11 @@ pub struct Configuration {
     /// Zero means immediate finalization once quorum is reached.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub succession_timelock_secs: u64,
+
+    /// Whether regular members may generate personal 1-to-1 invite links from
+    /// the Members list. Off by default; only the owner can enable it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub personal_invites_enabled: bool,
 }
 
 /// Limits used when a configuration predates the fields (they decode as 0).

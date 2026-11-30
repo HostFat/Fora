@@ -1,49 +1,39 @@
 //! One discussion backed by a `plaza-topic` contract.
 
 mod helpers;
+mod reply_composer;
 mod widgets;
 
-use helpers::{
-    attach_topic_files, format_full_time, format_time, open_topic_image_picker,
-    reactor_names_map, refresh_topic_reply_mentions, selected_topic_files, short_id, short_topic,
-};
+use helpers::{format_full_time, format_time, reactor_names_map, short_id, short_topic};
+use reply_composer::ReplyComposerView;
 use widgets::{PollBlock, ReactionBar};
 
-use crate::board_data::PendingUpload;
 use crate::components::app::topic_contract;
-use crate::components::app::{Route, BOARDS, CURRENT_BOARD};
-use crate::components::conversation::emoji_picker::EmojiPicker;
-use crate::components::conversation::image_attachment::ImageAttachment;
-use crate::util::image_processing::{prepare_image, ImageMode};
+use crate::components::app::{
+    set_reading_width, QuoteRequest, Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD,
+    QUOTE_COLLECTION, READING_WIDTH,
+};
+use crate::components::conversation::image_composer::{
+    restore_pending_uploads, ComposerAttachment, ComposerAttachmentState, RichMessageBody,
+};
+use crate::components::icons::Ld;
+use crate::util::avatar::get_avatar;
+use crate::util::image_processing::ImageMode;
 use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
 use dioxus::prelude::*;
-use plaza_core::board_state::content::PollContentV1;
+use dioxus_free_icons::icons::ld_icons::{LdInfo, LdPencil};
+use plaza_core::board_state::content::{PollContentV1, PollResultsVisibility};
 use plaza_core::board_state::images::ImageRef;
 use plaza_core::board_state::member::MemberId;
 use plaza_core::board_state::message::MessageId;
 use plaza_core::board_state::reports::ReportReason;
 use plaza_core::board_state::topics::TopicFlagKind;
-use plaza_topic_core::{TopicPostContentV1, MAX_IMAGES_PER_POST};
+use plaza_topic_core::TopicPostContentV1;
 use std::collections::{BTreeMap, HashMap};
-use wasm_bindgen::JsCast;
 
 const REACTIONS: [&str; 5] = ["👍", "❤️", "😂", "🎉", "🤔"];
 const TOPIC_REPLY_INPUT_ID: &str = "topic-reply-input";
 const TOPIC_IMAGE_INPUT_ID: &str = "topic-image-file-input";
-
-#[derive(Clone, Debug, PartialEq)]
-enum TopicAttachmentState {
-    Uploading,
-    Ready(ImageRef),
-    Failed(String),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct TopicAttachment {
-    id: String,
-    name: String,
-    state: TopicAttachmentState,
-}
 
 #[component]
 pub fn TopicView(board_id: String, topic_id: String) -> Element {
@@ -108,17 +98,203 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let mut edit_body = use_signal(String::new);
     let editing_post = use_signal(|| None::<MessageId>);
     let edit_reply = use_signal(String::new);
-    let mut poll_mode = use_signal(|| false);
-    let mut poll_question = use_signal(String::new);
-    let mut poll_options = use_signal(|| vec![String::new(), String::new()]);
-    let mut poll_multiselect = use_signal(|| false);
-    let mut poll_busy = use_signal(|| false);
+    let poll_mode = use_signal(|| false);
+    let poll_question = use_signal(String::new);
+    let poll_options = use_signal(|| vec![String::new(), String::new()]);
+    let poll_multiselect = use_signal(|| false);
+    let poll_days = use_signal(|| "0".to_string());
+    let poll_results = use_signal(|| PollResultsVisibility::Always);
+    let poll_busy = use_signal(|| false);
     let mut move_target = use_signal(|| None::<MessageId>);
     let mut merge_target = use_signal(|| None::<MessageId>);
-    let mut attachments = use_signal(Vec::<TopicAttachment>::new);
+    let mut attachments = use_signal(Vec::<ComposerAttachment>::new);
     let next_attachment_id = use_signal(|| 0u64);
-    let mut mention_autocomplete = use_signal(|| None::<MentionAutocomplete>);
+    let image_mode = use_signal(|| ImageMode::StripMetadata);
+    let mut section_signal = use_signal(|| None::<MessageId>);
+    let mention_autocomplete = use_signal(|| None::<MentionAutocomplete>);
     let mut autoscrolled = use_signal(|| false);
+    let mut reply_page = use_signal(|| 0usize);
+    let mut compose_open = use_signal(|| false);
+    let mut auto_send = use_signal(|| false);
+    let mut reply_preview = use_signal(|| false);
+    let mut reply_emoji = use_signal(|| false);
+    let mut mod_panel_open = use_signal(|| false);
+    let mut additional_open = use_signal(|| false);
+    let mut mobile_post_menu = use_signal(|| None::<MessageId>);
+    let mut quick_reply_open = use_signal(|| true);
+    let mut quick_preview = use_signal(|| false);
+    let mut quick_reply_info_open = use_signal(|| false);
+
+    let mut trigger_send_reply = move || {
+        if *busy.peek() {
+            return;
+        }
+        let Some(owner) = board.peek().as_ref().map(|b| b.owner_vk) else {
+            return;
+        };
+        let still_uploading = attachments
+            .peek()
+            .iter()
+            .any(|att| matches!(att.state, ComposerAttachmentState::Uploading));
+        let ready_images: Vec<ImageRef> = attachments
+            .peek()
+            .iter()
+            .filter_map(ComposerAttachment::ready_image)
+            .collect();
+        let text = reply.peek().clone();
+        if still_uploading {
+            error.set(None);
+            auto_send.set(true);
+            return;
+        }
+        if text.trim().is_empty() && ready_images.is_empty() {
+            return;
+        }
+        let active_part = BOARDS
+            .peek()
+            .map
+            .get(&owner)
+            .map(|b| {
+                crate::components::app::section_contract::merged_index(
+                    owner,
+                    &b.board_state.topics,
+                )
+                .part_of(&topic_id_value)
+            })
+            .unwrap_or(0);
+        let sent_ids: Vec<String> = attachments.peek().iter().map(|a| a.id.clone()).collect();
+        auto_send.set(false);
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            match topic_contract::send_reply_with_images(
+                owner,
+                topic_id_value,
+                active_part,
+                text,
+                ready_images,
+            )
+            .await
+            {
+                Ok(()) => {
+                    crate::util::pending_uploads::remove_many(owner, &sent_ids);
+                    reply.set(String::new());
+                    attachments.set(Vec::new());
+                    compose_open.set(false);
+                    reply_preview.set(false);
+                    reply_emoji.set(false);
+                    BOARDS.with_mut(|boards| {
+                        if let Some(board) = boards.map.get_mut(&owner) {
+                            board.set_topic_draft(topic_id_value, "");
+                        }
+                    });
+                    spawn(async {
+                        let _ =
+                            crate::components::app::chat_delegate::save_boards_to_delegate().await;
+                    });
+                }
+                Err(message) => error.set(Some(message)),
+            }
+            busy.set(false);
+        });
+    };
+
+    // Restore persisted pending uploads when the reply composer opens; cancel auto-send on close.
+    use_effect(move || {
+        let is_open = *compose_open.read();
+        if is_open {
+            if let Some(owner) = board.peek().as_ref().map(|b| b.owner_vk) {
+                restore_pending_uploads(owner, attachments);
+            }
+        } else {
+            auto_send.set(false);
+        }
+    });
+
+    // Auto-expand Additional Options whenever attachments are added (paste/drop/restore).
+    use_effect(move || {
+        if !attachments.read().is_empty() && !*additional_open.peek() {
+            additional_open.set(true);
+        }
+    });
+
+    // Auto-send reply once all pending image uploads finish cleanly.
+    use_effect(move || {
+        let waiting = *auto_send.read();
+        let is_open = *compose_open.read();
+        let list = attachments.read();
+        if !waiting || !is_open {
+            return;
+        }
+        let any_failed = list
+            .iter()
+            .any(|att| matches!(att.state, ComposerAttachmentState::Failed(_)));
+        if any_failed {
+            drop(list);
+            auto_send.set(false);
+            error.set(Some(
+                "An image failed to upload. Retry or remove it before sending.".to_string(),
+            ));
+            return;
+        }
+        let any_uploading = list
+            .iter()
+            .any(|att| matches!(att.state, ComposerAttachmentState::Uploading));
+        drop(list);
+        if !any_uploading {
+            auto_send.set(false);
+            trigger_send_reply();
+        }
+    });
+
+    let topic_key = bs58::encode(topic_id_value.as_bytes()).into_string();
+    let topic_key_for_effect = topic_key.clone();
+    use_effect(move || {
+        let enabled = crate::util::images::auto_load_for(&topic_key_for_effect);
+        crate::util::images::AUTO_LOAD_CURRENT.with_mut(|value| *value = enabled);
+    });
+
+    // Listen to TopBar's "Quote in reply" button (`COMPOSE_REQUEST`).
+    let mut last_compose_req = use_signal(|| *COMPOSE_REQUEST.read());
+    use_effect(move || {
+        let req = *COMPOSE_REQUEST.read();
+        if req == *last_compose_req.peek() {
+            return;
+        }
+        last_compose_req.set(req);
+        let quotes = QUOTE_COLLECTION.read().clone();
+        if !quotes.is_empty() {
+            let mut prefix = String::new();
+            for q in &quotes {
+                prefix.push_str(&format!("> {}: {}\n\n", q.author, q.body));
+            }
+            let existing = reply.peek().clone();
+            reply.set(format!("{prefix}{existing}"));
+            QUOTE_COLLECTION.write().clear();
+        }
+        compose_open.set(true);
+    });
+
+    // Install Ctrl+V image paste handler for the reply modal.
+    #[cfg(target_arch = "wasm32")]
+    {
+        use_hook(move || {
+            if let Some(owner) = CURRENT_BOARD.read().owner_key {
+                let listener =
+                    crate::components::conversation::image_composer::install_paste_listener(
+                        compose_open,
+                        owner,
+                        section_signal,
+                        image_mode,
+                        attachments,
+                        next_attachment_id,
+                    );
+                if let Some(closure) = listener {
+                    closure.forget();
+                }
+            }
+        });
+    }
 
     // Pin long topics to the latest reply on initial open.
     use_effect(move || {
@@ -150,17 +326,18 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         let Some(owner) = board.read().as_ref().map(|b| b.owner_vk) else {
             return;
         };
+        let loaded_latest = topic_contract::latest_loaded_post_at(owner, topic_id_value);
         let (last_read, at) = {
             let boards = BOARDS.read();
             let Some(board) = boards.map.get(&owner) else {
                 return;
             };
             let last_read = board.topic_last_read(&topic_id_value);
-            // A topic with no activity row yet must not fall back to the wall
-            // clock: every render would then look newer than the stored mark,
-            // write the board again, and re-render forever.
+            // Combine index activity, topic entry creation time, and the latest
+            // actually loaded post timestamp so reading a reply before the
+            // activity shard catches up never pops the topic back to unread.
             let topics = board.clone().with_merged_topics().board_state.topics;
-            let at = topics
+            let index_at = topics
                 .activity_for(&topic_id_value)
                 .map(|activity| activity.activity.last_activity)
                 .or_else(|| {
@@ -171,6 +348,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         .map(|entry| entry.entry.created_at)
                 })
                 .unwrap_or(last_read);
+            let at = loaded_latest.map_or(index_at, |ts| index_at.max(ts));
             (last_read, at)
         };
         if at <= last_read || *marked_read.read() >= at {
@@ -455,11 +633,6 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let head_reactions_enabled = head_part_state.authority().policy().reactions_enabled;
 
     let mention_dir = MentionDirectory::from_board(&board_data);
-    let mention_context = mention_autocomplete.read().clone();
-    let mention_items = mention_context
-        .as_ref()
-        .map(|ctx| mention_dir.search(&ctx.query))
-        .unwrap_or_default();
 
     let body_html = if body.trim().is_empty() {
         String::new()
@@ -482,65 +655,203 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         })
         .collect();
 
-    let reply_text = reply.clone();
     let board_for_reply = board_data.clone();
-    let topic_for_reply = topic_id_value;
     let split_navigator = navigator.clone();
     let branch = board_id.clone();
 
-    let has_uploading = attachments
+    if *section_signal.peek() != effective_section_id {
+        section_signal.set(effective_section_id);
+    }
+
+    let auto_load = crate::util::images::auto_load_for(&topic_key);
+    let topic_key_for_toggle = topic_key.clone();
+    let header_avatar = get_avatar(&header.header.author);
+    let header_images = header.header.images.clone();
+    let header_versions = topic_contract::topic_versions(&board_data, &head);
+    let header_is_quoted = QUOTE_COLLECTION
         .read()
         .iter()
-        .any(|att| matches!(att.state, TopicAttachmentState::Uploading));
-    let has_ready_images = attachments
-        .read()
-        .iter()
-        .any(|att| matches!(att.state, TopicAttachmentState::Ready(_)));
+        .any(|q| q.target == header.header.id());
+    let back_section_name = effective_section_id
+        .and_then(|sec| topic_contract::section_name(&board_data, &sec));
+    let max_message = board_data
+        .board_state
+        .configuration
+        .configuration
+        .max_message_size;
 
     let head_reactions = topic_contract::reactions_for(&board_data, &head_part_state, header.header.id());
     let head_reactor_names = reactor_names_map(&board_data, &head_reactions);
+    let can_reply_here = !closed && !banned && !suspended && merged_into.is_none();
+    let reading_width = *READING_WIDTH.read();
+    let width_class = reading_width.container_class();
+    let op_author_id = header.header.author;
+    let total_visible_posts = 1 + visible_posts.len();
+    let replies_per_page = (*crate::components::app::REPLIES_PER_PAGE.read()).max(1);
+    let total_reply_pages = visible_posts.len().div_ceil(replies_per_page).max(1);
+    let current_reply_page = (*reply_page.read()).min(total_reply_pages.saturating_sub(1));
+    let reply_offset = current_reply_page * replies_per_page;
+    let paged_posts: Vec<_> = visible_posts
+        .into_iter()
+        .skip(reply_offset)
+        .take(replies_per_page)
+        .collect();
+
+    // A2 + B1: Dedicated full-width in-page Reply composer (SMF/Bitcointalk style).
+    if can_reply_here && *compose_open.read() {
+        return rsx! {
+            div {
+                id: "message-scroll",
+                class: "flex-1 min-h-0 w-full overflow-y-auto",
+                ReplyComposerView {
+                    title: title.clone(),
+                    section_name: back_section_name.clone(),
+                    owner,
+                    topic_id: topic_id_value,
+                    part,
+                    effective_section_id,
+                    self_id,
+                    max_message,
+                    images_allowed,
+                    mention_dir: mention_dir.clone(),
+                    reply,
+                    attachments,
+                    next_attachment_id,
+                    image_mode,
+                    mention_autocomplete,
+                    compose_open,
+                    auto_send,
+                    reply_preview,
+                    reply_emoji,
+                    poll_mode,
+                    poll_question,
+                    poll_options,
+                    poll_multiselect,
+                    poll_days,
+                    poll_results,
+                    poll_busy,
+                    additional_open,
+                    draft_save_seq,
+                    busy,
+                    error,
+                    on_submit: move |_| trigger_send_reply(),
+                }
+            }
+        };
+    }
 
     rsx! {
         div {
             id: "message-scroll",
-            class: "flex-1 min-h-0 w-full overflow-y-auto",
-            div { class: "max-w-3xl mx-auto px-4 py-6 flex flex-col gap-5",
+            class: "flex-1 min-h-0 w-full overflow-y-auto flex flex-col",
+            div { class: "{width_class} py-3 sm:py-4 flex flex-col gap-3 flex-1",
             if let Some(message) = error.read().as_ref() {
                 p { class: "text-sm text-red-400", "{message}" }
             }
-            div { class: "flex items-center gap-3 flex-wrap",
-                button {
-                    r#type: "button",
-                    class: "text-sm text-accent hover:underline",
-                    onclick: move |_| {
-                        navigator.push(Route::Posts { board_id: branch.clone() });
-                    },
-                    "← Back to topics"
+
+            // Compact top breadcrumb + action bar (SMF style)
+            div { class: "flex items-center justify-between gap-2 flex-wrap",
+                div { class: "flex items-center gap-2 flex-wrap min-w-0",
+                    button {
+                        r#type: "button",
+                        class: "text-xs sm:text-sm text-accent hover:underline font-medium",
+                        onclick: {
+                            let branch = branch.clone();
+                            move |_| {
+                                if let Some(sec_id) = effective_section_id {
+                                    navigator.push(Route::PostsInCategory {
+                                        board_id: branch.clone(),
+                                        category_id: bs58::encode(sec_id.as_bytes()).into_string(),
+                                    });
+                                } else {
+                                    navigator.push(Route::Posts {
+                                        board_id: branch.clone(),
+                                    });
+                                }
+                            }
+                        },
+                        if let Some(ref sec_name) = back_section_name {
+                            "← {sec_name}"
+                        } else {
+                            "← Topics"
+                        }
+                    }
+                    if closed {
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-red-300", "Closed" }
+                    }
+                    if pinned {
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent", "Pinned" }
+                    }
+                    if announced {
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300", "Announced" }
+                    }
+                    if hidden {
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-red-300", "Hidden" }
+                    }
+                    if header.header.auto_moderated {
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300", "Auto-moderated" }
+                    }
                 }
-                if closed {
-                    span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-red-300", "Closed" }
-                }
-                if pinned {
-                    span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent", "Pinned" }
-                }
-                if announced {
-                    span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300", "Announced" }
-                }
-                if hidden {
-                    span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-red-300", "Hidden" }
-                }
-                if header.header.auto_moderated {
-                    span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300", "Auto-moderated" }
+                div { class: "flex items-center gap-2 flex-wrap",
+                    label {
+                        class: "flex items-center gap-1 text-xs text-text-muted cursor-pointer select-none",
+                        title: "Open every image in this topic without asking",
+                        input {
+                            r#type: "checkbox",
+                            checked: auto_load,
+                            onchange: move |event| {
+                                let enabled = event.checked();
+                                let id = topic_key_for_toggle.clone();
+                                crate::util::images::AUTO_LOAD_TOPICS.with_mut(|topics| {
+                                    topics.insert(id, enabled);
+                                });
+                                crate::util::images::AUTO_LOAD_CURRENT.with_mut(|v| *v = enabled);
+                            },
+                        }
+                        "Load images"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded border border-border bg-panel hover:bg-surface text-[11px] text-text-muted hover:text-text transition-colors",
+                        title: "Switch reading width (Full / Wide / Compact)",
+                        onclick: move |_| set_reading_width(reading_width.next()),
+                        "Width: {reading_width.label()}"
+                    }
+                    if is_owner {
+                        button {
+                            r#type: "button",
+                            class: if *mod_panel_open.read() {
+                                "px-2.5 py-1 rounded border border-accent/60 bg-accent/15 text-xs text-accent font-medium"
+                            } else {
+                                "px-2.5 py-1 rounded border border-border bg-panel hover:bg-surface text-xs text-text"
+                            },
+                            onclick: move |_| {
+                                let next = !*mod_panel_open.peek();
+                                mod_panel_open.set(next);
+                            },
+                            if *mod_panel_open.read() { "Mod ▴" } else { "Mod ▾" }
+                        }
+                    }
+                    if can_reply_here {
+                        button {
+                            r#type: "button",
+                            class: "inline-flex items-center gap-1.5 px-3 py-1 bg-accent hover:bg-accent-hover text-white rounded text-xs font-medium transition-colors",
+                            onclick: move |_| compose_open.set(true),
+                            Ld { icon: LdPencil, size: 12 }
+                            "Reply"
+                        }
+                    }
                 }
             }
 
-            if is_owner {
-                div { class: "flex items-center gap-2 flex-wrap",
+            // Collapsible compact Moderation strip (owner/mod only; never pushes OP down by default)
+            if is_owner && *mod_panel_open.read() {
+                div { class: "border border-border/70 rounded-xl bg-panel px-3 py-2.5 flex flex-wrap items-center gap-2 text-xs",
                     {[
-                        ("Pin", TopicFlagKind::Pinned, pinned),
-                        ("Close", TopicFlagKind::Closed, closed),
-                        ("Announce", TopicFlagKind::Announced, announced),
-                        ("Hide", TopicFlagKind::Hidden, hidden),
+                        (if pinned { "Unpin" } else { "Pin" }, TopicFlagKind::Pinned, pinned),
+                        (if closed { "Reopen" } else { "Close" }, TopicFlagKind::Closed, closed),
+                        (if announced { "Unannounce" } else { "Announce" }, TopicFlagKind::Announced, announced),
+                        (if hidden { "Unhide" } else { "Hide" }, TopicFlagKind::Hidden, hidden),
                         ("Approve", TopicFlagKind::Approved, false),
                     ]
                     .into_iter()
@@ -551,7 +862,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             button {
                                 key: "{label}",
                                 r#type: "button",
-                                class: "px-2.5 py-1 rounded-lg border border-border text-xs text-text hover:bg-surface",
+                                class: "px-2 py-1 rounded border border-border bg-surface hover:bg-surface-hover text-xs text-text",
                                 onclick: move |_| {
                                     spawn(async move {
                                         if let Err(message) =
@@ -566,252 +877,91 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             }
                         }
                     })}
-                }
-            }
-
-            article { class: "bg-surface border border-border rounded-xl p-5",
-                h1 { class: "text-2xl font-semibold text-text", "{title}" }
-                div { class: "mt-1 flex items-center gap-2 text-xs text-text-muted flex-wrap",
-                    span { "{author}" }
-                    if header.header.created_at > 0 {
-                        span { "·" }
-                        span {
-                            title: "{format_full_time(header.header.created_at)}",
-                            "{format_time(header.header.created_at)}"
-                        }
-                    }
-                    if topic_edited {
-                        span { class: "italic", "· edited" }
-                    }
-                }
-                if let Some(section) = effective_section.as_ref() {
-                    if let Some(name) = topic_contract::section_name(&board_data, &section.section) {
-                        span {
-                            class: "inline-block mt-1 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted",
-                            "{name}"
-                        }
-                    }
-                }
-                button {
-                    r#type: "button",
-                    class: "mt-3 ml-2 text-xs text-text-muted hover:text-text",
-                    onclick: move |_| {
-                        let reason = web_sys::window()
-                            .and_then(|window| {
-                                window.prompt_with_message("Why are you reporting this topic?").ok().flatten()
-                            });
-                        let Some(reason) = reason else { return; };
-                        let owner = board_data.owner_vk;
-                        spawn(async move {
-                            let _ = topic_contract::report_post(
-                                owner,
-                                topic_id_value,
-                                None,
-                                ReportReason::Other,
-                                reason,
-                            ).await;
-                        });
-                    },
-                    "Report"
-                }
-                if let Some(destination) = merged_into {
-                    span {
-                        class: "inline-block mt-1 ml-1 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300",
-                        "Merged into {destination}"
-                    }
-                }
-                if part > 0 {
-                    p { class: "mt-2 text-[11px] text-text-muted",
-                        "Part {part + 1}. Earlier posts are in the previous parts."
-                    }
-                    {
-                        let next_earlier = (0..part)
-                            .rev()
-                            .find(|candidate| !earlier_parts.read().contains(candidate));
-                        if let Some(previous) = next_earlier {
-                            rsx! {
-                                button {
-                                    r#type: "button",
-                                    class: "mt-1 text-xs text-accent hover:underline",
-                                    onclick: move |_| {
-                                        let owner = board_data.owner_vk;
-                                        spawn(async move {
-                                            match topic_contract::load_topic(owner, topic_id_value, previous).await {
-                                                Ok(_) => {
-                                                    earlier_parts.with_mut(|parts| {
-                                                        if !parts.contains(&previous) {
-                                                            parts.push(previous);
-                                                            parts.sort_unstable();
-                                                        }
-                                                    });
-                                                }
-                                                Err(message) => error.set(Some(message)),
-                                            }
-                                        });
-                                    },
-                                    "Load earlier posts"
-                                }
-                            }
-                        } else {
-                            rsx! {}
-                        }
-                    }
-                }
-                if !body_html.is_empty() {
-                    div {
-                        class: "mt-4 prose-message text-text",
-                        dangerous_inner_html: "{body_html}",
-                    }
-                }
-                if deleted {
-                    p { class: "mt-3 text-sm text-red-400", "This topic was deleted." }
-                }
-                if can_edit_topic {
-                    if *editing_topic.read() {
-                        div { class: "mt-4 flex flex-col gap-2",
-                            input {
-                                class: "w-full px-3 py-2 bg-panel border border-border rounded-lg text-text",
-                                placeholder: "Topic title",
-                                value: "{edit_title}",
-                                oninput: move |event| edit_title.set(event.value()),
-                            }
-                            textarea {
-                                class: "w-full min-h-24 px-3 py-2 bg-panel border border-border rounded-lg text-text",
-                                placeholder: "Topic body",
-                                value: "{edit_body}",
-                                oninput: move |event| edit_body.set(event.value()),
-                            }
-                            div { class: "flex justify-end gap-2",
-                                button {
-                                    r#type: "button",
-                                    class: "px-3 py-1.5 rounded-lg border border-border text-sm text-text",
-                                    onclick: move |_| editing_topic.set(false),
-                                    "Cancel"
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: "px-3 py-1.5 rounded-lg bg-accent text-white text-sm",
-                                    onclick: move |_| {
-                                        let title = edit_title.read().clone();
-                                        let body = edit_body.read().clone();
-                                        let owner = owner;
-                                        spawn(async move {
-                                            match topic_contract::edit_topic(
-                                                owner,
-                                                topic_id_value,
-                                                part,
-                                                title,
-                                                body,
-                                            )
-                                            .await
-                                            {
-                                                Ok(()) => editing_topic.set(false),
-                                                Err(message) => error.set(Some(message)),
-                                            }
-                                        });
-                                    },
-                                    "Save topic"
-                                }
-                            }
-                        }
-                    } else {
-                        div { class: "mt-3 flex items-center gap-3",
-                            button {
-                                r#type: "button",
-                                class: "text-xs text-accent hover:underline",
-                                onclick: move |_| {
-                                    edit_title.set(title.clone());
-                                    edit_body.set(body.clone());
-                                    editing_topic.set(true);
-                                },
-                                "Edit topic"
-                            }
-                            if !deleted {
-                                button {
-                                    r#type: "button",
-                                    class: "text-xs text-red-400 hover:underline",
-                                    onclick: {
-                                        let header_id = header.header.id();
-                                        let delete_nav = split_navigator.clone();
-                                        let delete_board = board_id.clone();
-                                        move |_| {
-                                            let delete_nav = delete_nav.clone();
-                                            let delete_board = delete_board.clone();
-                                            spawn(async move {
-                                                match topic_contract::delete_post(
-                                                    owner,
-                                                    topic_id_value,
-                                                    0,
-                                                    header_id,
-                                                )
-                                                .await
-                                                {
-                                                    Ok(()) => {
-                                                        delete_nav.push(Route::Posts {
-                                                            board_id: delete_board,
-                                                        });
-                                                    }
-                                                    Err(message) => error.set(Some(message)),
-                                                }
-                                            });
-                                        }
-                                    },
-                                    "Delete topic"
-                                }
+                    span { class: "hidden sm:inline text-border", "|" }
+                    select {
+                        class: "px-2 py-1 bg-surface border border-border rounded text-xs text-text",
+                        value: "{(*move_target.read()).or(effective_section_id).map(|id| bs58::encode(id.as_bytes()).into_string()).unwrap_or_default()}",
+                        onchange: move |event| {
+                            let parsed = bs58::decode(event.value())
+                                .into_vec()
+                                .ok()
+                                .and_then(|bytes| bytes.try_into().ok())
+                                .map(MessageId::from_bytes);
+                            move_target.set(parsed);
+                        },
+                        for entry in board_data.board_state.sections.sections.iter().filter(|entry| !entry.section.deleted) {
+                            {
+                                let id = entry.section.id;
+                                let value = bs58::encode(id.as_bytes()).into_string();
+                                let label = topic_contract::section_name(&board_data, &id)
+                                    .unwrap_or_else(|| "Section".to_string());
+                                rsx! { option { value: "{value}", "{label}" } }
                             }
                         }
                     }
-                }
-                ReactionBar {
-                    reactions: head_reactions,
-                    member_names: head_reactor_names,
-                    reactions_enabled: head_reactions_enabled,
-                    owner: board_data.owner_vk,
-                    topic_id: topic_id_value,
-                    part: 0,
-                    target: header.header.id(),
-                    self_id,
-                }
-                if is_owner {
-                    div { class: "mt-3 flex flex-wrap items-center gap-2",
-                        select {
-                            class: "px-2 py-1 bg-panel border border-border rounded-lg text-xs text-text",
-                            value: "{(*move_target.read()).or(effective_section_id).map(|id| bs58::encode(id.as_bytes()).into_string()).unwrap_or_default()}",
-                            onchange: move |event| {
-                                let parsed = bs58::decode(event.value())
-                                    .into_vec()
-                                    .ok()
-                                    .and_then(|bytes| bytes.try_into().ok())
-                                    .map(MessageId::from_bytes);
-                                move_target.set(parsed);
-                            },
-                            for entry in board_data.board_state.sections.sections.iter().filter(|entry| !entry.section.deleted) {
+                    button {
+                        r#type: "button",
+                        class: "px-2 py-1 rounded border border-border bg-surface hover:bg-surface-hover text-xs text-text",
+                        onclick: move |_| {
+                            let Some(section) = (*move_target.read()).or(effective_section_id)
+                            else {
+                                return;
+                            };
+                            let owner = board_data.owner_vk;
+                            spawn(async move {
+                                if let Err(message) = topic_contract::move_topic(
+                                    owner,
+                                    topic_id_value,
+                                    part,
+                                    section,
+                                )
+                                .await
                                 {
-                                    let id = entry.section.id;
+                                    error.set(Some(message));
+                                }
+                            });
+                        },
+                        "Move"
+                    }
+                    if board_data.board_state.topics.entries.len() > 1 {
+                        select {
+                            class: "px-2 py-1 bg-surface border border-border rounded text-xs text-text",
+                            value: "{(*merge_target.read()).map(|id| bs58::encode(id.as_bytes()).into_string()).unwrap_or_default()}",
+                            onchange: move |event| {
+                                let parsed = if event.value().is_empty() {
+                                    None
+                                } else {
+                                    bs58::decode(event.value())
+                                        .into_vec()
+                                        .ok()
+                                        .and_then(|bytes| bytes.try_into().ok())
+                                        .map(MessageId::from_bytes)
+                                };
+                                merge_target.set(parsed);
+                            },
+                            option { value: "", "Merge into…" }
+                            for entry in board_data.board_state.topics.entries.iter().filter(|entry| entry.entry.topic_id != topic_id_value) {
+                                {
+                                    let id = entry.entry.topic_id;
                                     let value = bs58::encode(id.as_bytes()).into_string();
-                                    let label = topic_contract::section_name(&board_data, &id)
-                                        .unwrap_or_else(|| "Section".to_string());
-                                    rsx! { option { value: "{value}", "{label}" } }
+                                    rsx! { option { value: "{value}", "Topic {short_topic(id)}" } }
                                 }
                             }
                         }
                         button {
                             r#type: "button",
-                            class: "px-2.5 py-1 rounded-lg border border-border text-xs text-text hover:bg-surface",
+                            class: "px-2 py-1 rounded border border-border bg-surface hover:bg-surface-hover text-xs text-text",
                             onclick: move |_| {
-                                let Some(section) = (*move_target
-                                    .read())
-                                    .or(effective_section.as_ref().map(|section| section.section))
-                                else {
+                                let Some(destination) = *merge_target.read() else {
                                     return;
                                 };
                                 let owner = board_data.owner_vk;
                                 spawn(async move {
-                                    if let Err(message) = topic_contract::move_topic(
+                                    if let Err(message) = topic_contract::merge_topic(
                                         owner,
                                         topic_id_value,
                                         part,
-                                        section,
+                                        destination,
                                     )
                                     .await
                                     {
@@ -819,79 +969,450 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     }
                                 });
                             },
-                            "Move"
+                            "Merge"
                         }
-                        if board_data.board_state.topics.entries.len() > 1 {
-                            select {
-                                class: "px-2 py-1 bg-panel border border-border rounded-lg text-xs text-text",
-                                value: "{(*merge_target.read()).map(|id| bs58::encode(id.as_bytes()).into_string()).unwrap_or_default()}",
-                                onchange: move |event| {
-                                    let parsed = if event.value().is_empty() {
-                                        None
-                                    } else {
-                                        bs58::decode(event.value())
-                                            .into_vec()
-                                            .ok()
-                                            .and_then(|bytes| bytes.try_into().ok())
-                                            .map(MessageId::from_bytes)
-                                    };
-                                    merge_target.set(parsed);
-                                },
-                                option { value: "", "Merge into…" }
-                                for entry in board_data.board_state.topics.entries.iter().filter(|entry| entry.entry.topic_id != topic_id_value) {
-                                    {
-                                        let id = entry.entry.topic_id;
-                                        let value = bs58::encode(id.as_bytes()).into_string();
-                                        rsx! { option { value: "{value}", "Topic {short_topic(id)}" } }
-                                    }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "px-2 py-1 rounded border border-border bg-surface hover:bg-surface-hover text-xs text-text",
+                        onclick: move |_| {
+                            let owner = board_data.owner_vk;
+                            spawn(async move {
+                                if let Err(message) = topic_contract::continue_topic(
+                                    owner,
+                                    topic_id_value,
+                                    part,
+                                )
+                                .await
+                                {
+                                    error.set(Some(message));
                                 }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "px-2.5 py-1 rounded-lg border border-border text-xs text-text hover:bg-surface",
-                                onclick: move |_| {
-                                    let Some(destination) = *merge_target.read() else {
-                                        return;
-                                    };
-                                    let owner = board_data.owner_vk;
-                                    spawn(async move {
-                                        if let Err(message) = topic_contract::merge_topic(
-                                            owner,
-                                            topic_id_value,
-                                            part,
-                                            destination,
-                                        )
-                                        .await
-                                        {
-                                            error.set(Some(message));
-                                        }
-                                    });
-                                },
-                                "Merge"
-                            }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "px-2.5 py-1 rounded-lg border border-border text-xs text-text hover:bg-surface",
-                            onclick: move |_| {
-                                let owner = board_data.owner_vk;
-                                spawn(async move {
-                                    if let Err(message) = topic_contract::continue_topic(
-                                        owner,
-                                        topic_id_value,
-                                        part,
-                                    )
-                                    .await
-                                    {
-                                        error.set(Some(message));
-                                    }
-                                });
-                            },
-                            "Continue"
-                        }
+                            });
+                        },
+                        "Continue"
                     }
                 }
             }
+
+            // Unified classic forum thread container (SMF/Bitcointalk 2-col desktop, 1-col mobile)
+            div { class: "border border-border/70 rounded-xl overflow-hidden divide-y divide-border/60 bg-panel",
+                // SMF-style table header strip
+                div { class: "bg-thread-head px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs font-semibold",
+                    div { class: "flex items-center gap-3 min-w-0",
+                        span { class: "hidden md:inline-block md:w-40 lg:w-44 flex-shrink-0 opacity-80", "Author" }
+                        span { class: "truncate", "Topic: {title}" }
+                    }
+                    span { class: "text-[11px] font-normal opacity-80 flex-shrink-0",
+                        "{total_visible_posts} post(s)"
+                    }
+                }
+
+                // Post #1 (Topic OP)
+                article { class: "bg-panel flex flex-col md:flex-row",
+                    // Mobile compact author strip
+                    div { class: "flex md:hidden items-center justify-between gap-2 px-3 py-2 border-b border-border/50 bg-surface/30 text-xs",
+                        div { class: "flex items-center gap-2 min-w-0",
+                            img {
+                                src: "{header_avatar}",
+                                alt: "",
+                                class: "w-6 h-6 rounded-full flex-shrink-0",
+                            }
+                            button {
+                                r#type: "button",
+                                class: "font-semibold text-accent hover:underline truncate",
+                                onclick: {
+                                    let nav = navigator.clone();
+                                    let bid = board_id.clone();
+                                    let mk = op_author_id.to_string();
+                                    move |_| {
+                                        nav.push(Route::Profile {
+                                            board_id: bid.clone(),
+                                            member_key: mk.clone(),
+                                        });
+                                    }
+                                },
+                                "{author}"
+                            }
+                            span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", "OP" }
+                        }
+                        div { class: "flex items-center gap-1.5 text-[11px] text-text-muted flex-shrink-0",
+                            if header.header.created_at > 0 {
+                                span {
+                                    title: "{format_full_time(header.header.created_at)}",
+                                    "{format_time(header.header.created_at)}"
+                                }
+                            }
+                            span { class: "font-mono", "#1" }
+                        }
+                    }
+
+                    // Desktop left author sidebar (~176px)
+                    aside { class: "hidden md:flex md:flex-col md:w-44 lg:w-48 flex-shrink-0 border-r border-border/70 bg-surface/25 px-3.5 py-3 gap-1.5",
+                        div { class: "flex items-center gap-1.5 flex-wrap",
+                            button {
+                                r#type: "button",
+                                class: "text-sm font-semibold text-accent hover:underline text-left break-words",
+                                onclick: {
+                                    let nav = navigator.clone();
+                                    let bid = board_id.clone();
+                                    let mk = op_author_id.to_string();
+                                    move |_| {
+                                        nav.push(Route::Profile {
+                                            board_id: bid.clone(),
+                                            member_key: mk.clone(),
+                                        });
+                                    }
+                                },
+                                "{author}"
+                            }
+                            span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", "OP" }
+                        }
+                        img {
+                            src: "{header_avatar}",
+                            alt: "",
+                            class: "w-12 h-12 rounded-full my-1",
+                        }
+                        if let Some(section) = effective_section.as_ref() {
+                            if let Some(name) = topic_contract::section_name(&board_data, &section.section) {
+                                span { class: "text-[10px] text-text-muted truncate", "{name}" }
+                            }
+                        }
+                    }
+
+                    // Right message column (full remaining width)
+                    div { class: "flex-1 min-w-0 flex flex-col",
+                        // Desktop compact header row (title, timestamp, inline actions, #1)
+                        div { class: "hidden md:flex items-center justify-between gap-2 px-4 py-2 border-b border-border/50 text-xs",
+                            div { class: "min-w-0",
+                                h1 { class: "text-base font-semibold text-text break-words leading-snug", "{title}" }
+                                div { class: "flex items-center gap-1.5 text-[11px] text-text-muted mt-0.5",
+                                    if header.header.created_at > 0 {
+                                        span {
+                                            title: "{format_full_time(header.header.created_at)}",
+                                            "{format_full_time(header.header.created_at)}"
+                                        }
+                                    }
+                                    if topic_edited {
+                                        span { class: "italic", "· edited" }
+                                    }
+                                }
+                            }
+                            div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                if can_reply_here {
+                                    button {
+                                        r#type: "button",
+                                        class: if header_is_quoted {
+                                            "px-2 py-0.5 text-xs rounded border border-accent bg-accent/15 text-accent"
+                                        } else {
+                                            "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-text"
+                                        },
+                                        title: "Quote topic",
+                                        onclick: {
+                                            let target = header.header.id();
+                                            let q_author = author.clone();
+                                            let q_body = if body.trim().is_empty() { title.clone() } else { body.clone() };
+                                            move |_| {
+                                                QUOTE_COLLECTION.with_mut(|list| {
+                                                    if let Some(pos) = list.iter().position(|q| q.target == target) {
+                                                        list.remove(pos);
+                                                    } else {
+                                                        list.push(QuoteRequest {
+                                                            target,
+                                                            author: q_author.clone(),
+                                                            body: q_body.clone(),
+                                                        });
+                                                    }
+                                                });
+                                            }
+                                        },
+                                        "Quote"
+                                    }
+                                }
+                                if can_edit_topic {
+                                    button {
+                                        r#type: "button",
+                                        class: "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-text",
+                                        onclick: {
+                                            let t = title.clone();
+                                            let b = body.clone();
+                                            move |_| {
+                                                edit_title.set(t.clone());
+                                                edit_body.set(b.clone());
+                                                editing_topic.set(true);
+                                            }
+                                        },
+                                        "Edit"
+                                    }
+                                    if !deleted {
+                                        button {
+                                            r#type: "button",
+                                            class: "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-red-500/15 text-red-400",
+                                            onclick: {
+                                                let header_id = header.header.id();
+                                                let delete_nav = split_navigator.clone();
+                                                let delete_board = board_id.clone();
+                                                move |_| {
+                                                    let delete_nav = delete_nav.clone();
+                                                    let delete_board = delete_board.clone();
+                                                    spawn(async move {
+                                                        match topic_contract::delete_post(
+                                                            owner,
+                                                            topic_id_value,
+                                                            0,
+                                                            header_id,
+                                                        )
+                                                        .await
+                                                        {
+                                                            Ok(()) => {
+                                                                delete_nav.push(Route::Posts {
+                                                                    board_id: delete_board,
+                                                                });
+                                                            }
+                                                            Err(message) => error.set(Some(message)),
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            "Delete"
+                                        }
+                                    }
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "px-1.5 py-0.5 text-xs rounded text-text-muted hover:text-text hover:bg-surface font-mono",
+                                    title: "Copy topic link",
+                                    onclick: {
+                                        let bid = board_id.clone();
+                                        let tid = topic_key.clone();
+                                        move |_| {
+                                            let url = crate::util::freenet_open_url(&format!(
+                                                "/board/{bid}/topic/{tid}"
+                                            ));
+                                            crate::util::copy_to_clipboard(&url);
+                                            crate::components::app::toasts::show("Link copied");
+                                        }
+                                    },
+                                    "#1"
+                                }
+                            }
+                        }
+
+                        // Message body
+                        div { class: "px-3 py-3 sm:px-4 sm:py-3.5 flex-1 min-w-0",
+                            // Mobile title
+                            h1 { class: "md:hidden text-lg font-semibold text-text break-words mb-2 leading-snug", "{title}" }
+                            if let Some(destination) = merged_into {
+                                span {
+                                    class: "inline-block mb-2 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300",
+                                    "Merged into {destination}"
+                                }
+                            }
+                            if part > 0 {
+                                div { class: "mb-2 flex items-center gap-2 flex-wrap text-xs text-text-muted",
+                                    span { "Part {part + 1}. Earlier posts are in previous parts." }
+                                    {
+                                        let next_earlier = (0..part)
+                                            .rev()
+                                            .find(|candidate| !earlier_parts.read().contains(candidate));
+                                        if let Some(previous) = next_earlier {
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "text-xs text-accent hover:underline font-medium",
+                                                    onclick: move |_| {
+                                                        let owner = board_data.owner_vk;
+                                                        spawn(async move {
+                                                            match topic_contract::load_topic(owner, topic_id_value, previous).await {
+                                                                Ok(_) => {
+                                                                    earlier_parts.with_mut(|parts| {
+                                                                        if !parts.contains(&previous) {
+                                                                            parts.push(previous);
+                                                                            parts.sort_unstable();
+                                                                        }
+                                                                    });
+                                                                }
+                                                                Err(message) => error.set(Some(message)),
+                                                            }
+                                                        });
+                                                    },
+                                                    "Load earlier posts"
+                                                }
+                                            }
+                                        } else {
+                                            rsx! {}
+                                        }
+                                    }
+                                }
+                            }
+                            if !body_html.is_empty() || !header_images.is_empty() {
+                                RichMessageBody {
+                                    html: body_html,
+                                    images: header_images,
+                                    auto_load,
+                                }
+                            }
+                            if header_versions.len() > 1 {
+                                details { class: "mt-3 text-xs text-text-muted",
+                                    summary { class: "cursor-pointer hover:text-text select-none",
+                                        "View {header_versions.len()} versions"
+                                    }
+                                    div { class: "mt-2 space-y-2 border-l-2 border-border pl-3",
+                                        for (v_idx, (ts, v_title, v_body)) in header_versions.iter().enumerate() {
+                                            div { key: "topic-ver-{v_idx}", class: "bg-surface border border-border rounded-lg p-2",
+                                                div { class: "text-[11px] text-text-muted",
+                                                    "v{v_idx + 1} · {format_full_time(*ts)}"
+                                                }
+                                                div { class: "font-medium text-text mt-0.5", "{v_title}" }
+                                                if !v_body.trim().is_empty() {
+                                                    p { class: "text-text whitespace-pre-wrap mt-0.5", "{v_body}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if deleted {
+                                p { class: "mt-3 text-sm text-red-400", "This topic was deleted." }
+                            }
+                            if can_edit_topic && *editing_topic.read() {
+                                div { class: "mt-4 flex flex-col gap-2",
+                                    input {
+                                        class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
+                                        placeholder: "Topic title",
+                                        value: "{edit_title}",
+                                        oninput: move |event| edit_title.set(event.value()),
+                                    }
+                                    textarea {
+                                        class: "w-full min-h-32 px-3 py-2 bg-surface border border-border rounded-lg text-text resize-y",
+                                        placeholder: "Topic body",
+                                        value: "{edit_body}",
+                                        oninput: move |event| edit_body.set(event.value()),
+                                    }
+                                    div { class: "flex justify-end gap-2",
+                                        button {
+                                            r#type: "button",
+                                            class: "px-3 py-1.5 rounded-lg border border-border text-sm text-text",
+                                            onclick: move |_| editing_topic.set(false),
+                                            "Cancel"
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "px-3 py-1.5 rounded-lg bg-accent text-white text-sm",
+                                            onclick: move |_| {
+                                                let title = edit_title.read().clone();
+                                                let body = edit_body.read().clone();
+                                                let owner = owner;
+                                                spawn(async move {
+                                                    match topic_contract::edit_topic(
+                                                        owner,
+                                                        topic_id_value,
+                                                        part,
+                                                        title,
+                                                        body,
+                                                    )
+                                                    .await
+                                                    {
+                                                        Ok(()) => editing_topic.set(false),
+                                                        Err(message) => error.set(Some(message)),
+                                                    }
+                                                });
+                                            },
+                                            "Save topic"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Compact post footer (Reactions left, Report / mobile actions right)
+                        div { class: "px-3 sm:px-4 py-1.5 border-t border-border/40 flex items-center justify-between gap-2 flex-wrap",
+                            ReactionBar {
+                                reactions: head_reactions,
+                                member_names: head_reactor_names,
+                                reactions_enabled: head_reactions_enabled,
+                                owner: board_data.owner_vk,
+                                topic_id: topic_id_value,
+                                part: 0,
+                                target: header.header.id(),
+                                self_id,
+                            }
+                            div { class: "flex items-center gap-2 text-xs ml-auto",
+                                // Mobile-only quick actions
+                                if can_reply_here {
+                                    button {
+                                        r#type: "button",
+                                        class: if header_is_quoted {
+                                            "md:hidden px-2 py-0.5 rounded bg-accent/20 text-accent"
+                                        } else {
+                                            "md:hidden px-2 py-0.5 rounded bg-surface text-text-muted"
+                                        },
+                                        onclick: {
+                                            let target = header.header.id();
+                                            let q_author = author.clone();
+                                            let q_body = if body.trim().is_empty() { title.clone() } else { body.clone() };
+                                            move |_| {
+                                                QUOTE_COLLECTION.with_mut(|list| {
+                                                    if let Some(pos) = list.iter().position(|q| q.target == target) {
+                                                        list.remove(pos);
+                                                    } else {
+                                                        list.push(QuoteRequest {
+                                                            target,
+                                                            author: q_author.clone(),
+                                                            body: q_body.clone(),
+                                                        });
+                                                    }
+                                                });
+                                            }
+                                        },
+                                        "Quote"
+                                    }
+                                }
+                                if can_edit_topic {
+                                    button {
+                                        r#type: "button",
+                                        class: "md:hidden text-accent hover:underline",
+                                        onclick: {
+                                            let t = title.clone();
+                                            let b = body.clone();
+                                            move |_| {
+                                                edit_title.set(t.clone());
+                                                edit_body.set(b.clone());
+                                                editing_topic.set(true);
+                                            }
+                                        },
+                                        "Edit"
+                                    }
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "text-[11px] text-text-muted hover:text-red-400",
+                                    title: "Report topic",
+                                    onclick: move |_| {
+                                        let reason = web_sys::window().and_then(|window| {
+                                            window
+                                                .prompt_with_message("Why are you reporting this topic?")
+                                                .ok()
+                                                .flatten()
+                                        });
+                                        let Some(reason) = reason else { return; };
+                                        let owner = board_data.owner_vk;
+                                        spawn(async move {
+                                            let _ = topic_contract::report_post(
+                                                owner,
+                                                topic_id_value,
+                                                None,
+                                                ReportReason::Other,
+                                                reason,
+                                            )
+                                            .await;
+                                        });
+                                    },
+                                    "Report"
+                                }
+                            }
+                        }
+                    }
+                }
 
             for previous in earlier_parts.read().iter().copied().filter(|&p| p < part) {
                 if let Some(previous_state) =
@@ -946,9 +1467,15 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 _ => (String::new(), None),
                                             };
                                             let post_images = post.post.images.clone();
+                                            let prev_avatar = get_avatar(&post.post.author);
                                             rsx! {
                                                 div { class: "bg-panel border border-border rounded-lg px-3 py-2",
                                                     div { class: "flex items-center gap-2",
+                                                        img {
+                                                            src: "{prev_avatar}",
+                                                            alt: "",
+                                                            class: "w-6 h-6 rounded-full flex-shrink-0",
+                                                        }
                                                         span { class: "text-sm font-medium text-text", "{author}" }
                                                         span {
                                                             class: "text-[11px] text-text-muted",
@@ -956,25 +1483,16 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                             "{format_time(post.post.created_at)}"
                                                         }
                                                     }
-                                                    if !html.is_empty() {
-                                                        div {
-                                                            class: "mt-1 prose-message text-text",
-                                                            dangerous_inner_html: "{html}",
+                                                    if !html.is_empty() || !post_images.is_empty() {
+                                                        RichMessageBody {
+                                                            html,
+                                                            images: post_images,
+                                                            auto_load,
+                                                            extra_class: "mt-1".to_string(),
                                                         }
                                                     } else if let Some(poll_title) = poll_title {
                                                         div { class: "mt-1 prose-message text-text",
                                                             p { "[Poll: {poll_title}]" }
-                                                        }
-                                                    }
-                                                    if !post_images.is_empty() {
-                                                        div { class: "mt-2 flex flex-wrap gap-2",
-                                                            for (img_idx, img) in post_images.iter().enumerate() {
-                                                                ImageAttachment {
-                                                                    key: "prev-img-{img_idx}",
-                                                                    image: img.clone(),
-                                                                    gallery: post_images.clone(),
-                                                                }
-                                                            }
                                                         }
                                                     }
                                                 }
@@ -988,14 +1506,45 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 }
             }
 
-            div { class: "flex flex-col gap-3",
-                if visible_posts.is_empty() {
-                    p { class: "text-sm text-text-muted", "No replies yet." }
+                if total_reply_pages > 1 {
+                    div { class: "flex items-center justify-between gap-2 px-3 py-2 bg-surface/50 border-b border-border text-xs",
+                        span { class: "text-text-muted",
+                            "Replies page {current_reply_page + 1} of {total_reply_pages}"
+                        }
+                        div { class: "flex items-center gap-1.5",
+                            button {
+                                r#type: "button",
+                                class: "px-2 py-1 rounded border border-border bg-panel hover:bg-surface text-text disabled:opacity-40",
+                                disabled: current_reply_page == 0,
+                                onclick: move |_| reply_page.set(current_reply_page.saturating_sub(1)),
+                                "‹ Prev"
+                            }
+                            button {
+                                r#type: "button",
+                                class: "px-2 py-1 rounded border border-border bg-panel hover:bg-surface text-text disabled:opacity-40",
+                                disabled: current_reply_page + 1 >= total_reply_pages,
+                                onclick: move |_| reply_page.set((current_reply_page + 1).min(total_reply_pages - 1)),
+                                "Next ›"
+                            }
+                        }
+                    }
+                }
+
+                if paged_posts.is_empty() {
+                    div { class: "px-4 py-4 text-xs text-text-muted", "No replies yet." }
                 } else {
-                    for post in visible_posts {
+                    for (reply_idx, post) in paged_posts.into_iter().enumerate() {
                         {
+                            let post_num = reply_offset + reply_idx + 2;
+                            let row_bg = if post_num % 2 == 0 {
+                                "bg-surface/40"
+                            } else {
+                                "bg-panel"
+                            };
                             let post_value = post.post.clone();
                             let id = post.id();
+                            let post_author_id = post_value.author;
+                            let is_op_author = post_author_id == op_author_id;
                             let author = board_for_reply
                                 .display_nickname(post_value.author)
                                 .unwrap_or_else(|| short_id(post_value.author));
@@ -1040,264 +1589,478 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             let mut editing_post = editing_post;
                             let mut edit_reply = edit_reply;
                             let content_for_edit = content.clone();
-                            let navigator = split_navigator.clone();
+                            let content_for_edit_m = content.clone();
+                            let navigator_split = split_navigator.clone();
+                            let navigator_split_m = split_navigator.clone();
+                            let navigator_prof = split_navigator.clone();
+                            let navigator_prof_m = split_navigator.clone();
                             let split_board = board_id.clone();
+                            let split_board_m = board_id.clone();
+                            let prof_board = board_id.clone();
+                            let prof_board_m = board_id.clone();
                             let post_reactions = topic_contract::reactions_for(&board_for_reply, &state, id);
                             let post_reactor_names = reactor_names_map(&board_for_reply, &post_reactions);
+                            let post_avatar = get_avatar(&post_value.author);
+                            let post_versions = topic_contract::post_versions(&board_for_reply, &state, id);
+                            let post_is_quoted = QUOTE_COLLECTION
+                                .read()
+                                .iter()
+                                .any(|q| q.target == id);
+                            let q_author = author.clone();
+                            let q_body = content.clone();
+                            let q_author_m = author.clone();
+                            let q_body_m = content.clone();
+                            let has_extra_mod_actions =
+                                (pending && can_moderate) || (can_edit && !has_poll) || can_delete || (is_owner && !has_poll);
+                            let mobile_menu_open = *mobile_post_menu.read() == Some(id);
+
                             rsx! {
-                                div {
+                                article {
                                     key: "{id}",
-                                    class: "bg-panel border border-border rounded-lg px-4 py-3",
-                                    div { class: "flex items-center gap-2 flex-wrap",
-                                        span { class: "text-sm font-medium text-text", "{author}" }
-                                        span {
-                                            class: "text-[11px] text-text-muted",
-                                            title: "{format_full_time(post_value.created_at)}",
-                                            "{format_time(post_value.created_at)}"
+                                    class: "{row_bg} flex flex-col md:flex-row",
+
+                                    // Mobile compact top author strip
+                                    div { class: "flex md:hidden items-center justify-between gap-2 px-3 py-2 border-b border-border/50 bg-surface/30 text-xs",
+                                        div { class: "flex items-center gap-2 min-w-0",
+                                            img {
+                                                src: "{post_avatar}",
+                                                alt: "",
+                                                class: "w-6 h-6 rounded-full flex-shrink-0",
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "font-semibold text-accent hover:underline truncate",
+                                                onclick: move |_| {
+                                                    navigator_prof_m.push(Route::Profile {
+                                                        board_id: prof_board_m.clone(),
+                                                        member_key: post_author_id.to_string(),
+                                                    });
+                                                },
+                                                "{author}"
+                                            }
+                                            if is_op_author {
+                                                span { class: "text-[10px] px-1 py-0.5 rounded bg-accent/15 text-accent font-medium", "OP" }
+                                            }
+                                            if pending {
+                                                span { class: "text-[10px] px-1 py-0.5 rounded bg-amber-500/20 text-amber-300", "Pending" }
+                                            }
+                                            if author_banned {
+                                                span { class: "text-[10px] px-1 py-0.5 rounded bg-red-500/20 text-red-300", "Banned" }
+                                            }
                                         }
-                                        if post_edited {
-                                            span { class: "text-[11px] text-text-muted italic", "· edited" }
+                                        div { class: "flex items-center gap-1.5 text-[11px] text-text-muted flex-shrink-0",
+                                            span {
+                                                title: "{format_full_time(post_value.created_at)}",
+                                                "{format_time(post_value.created_at)}"
+                                            }
+                                            span { class: "font-mono", "#{post_num}" }
                                         }
-                                        if pending {
-                                            span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300", "Pending approval" }
+                                    }
+
+                                    // Desktop left author column (~176px)
+                                    aside { class: "hidden md:flex md:flex-col md:w-44 lg:w-48 flex-shrink-0 border-r border-border/70 bg-surface/25 px-3.5 py-3 gap-1.5",
+                                        div { class: "flex items-center gap-1.5 flex-wrap",
+                                            button {
+                                                r#type: "button",
+                                                class: "text-sm font-semibold text-accent hover:underline text-left break-words",
+                                                onclick: move |_| {
+                                                    navigator_prof.push(Route::Profile {
+                                                        board_id: prof_board.clone(),
+                                                        member_key: post_author_id.to_string(),
+                                                    });
+                                                },
+                                                "{author}"
+                                            }
+                                            if is_op_author {
+                                                span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", "OP" }
+                                            }
+                                        }
+                                        img {
+                                            src: "{post_avatar}",
+                                            alt: "",
+                                            class: "w-11 h-11 rounded-full my-1",
                                         }
                                         if author_banned {
-                                            span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-red-300", "Banned author" }
+                                            span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 w-fit", "Banned" }
                                         }
-                                        div { class: "flex-1" }
-                                        if pending && can_moderate {
-                                            button {
-                                                r#type: "button",
-                                                class: "text-xs text-emerald-400 hover:underline mr-2",
-                                                onclick: move |_| {
-                                                    let owner = owner;
-                                                    spawn(async move {
-                                                        if let Err(message) =
-                                                            topic_contract::approve_post(
-                                                                owner,
-                                                                topic_id_value,
-                                                                part,
-                                                                id,
-                                                                true,
-                                                            )
-                                                            .await
-                                                        {
-                                                            error.set(Some(message));
-                                                        }
-                                                    });
-                                                },
-                                                "Approve"
+                                    }
+
+                                    // Right message column
+                                    div { class: "flex-1 min-w-0 flex flex-col",
+                                        // Desktop compact header bar
+                                        div { class: "hidden md:flex items-center justify-between gap-2 px-4 py-1.5 border-b border-border/50 text-xs",
+                                            div { class: "flex items-center gap-1.5 text-[11px] text-text-muted min-w-0 flex-wrap",
+                                                span { class: "font-medium text-text/80 truncate max-w-md", "Re: {title}" }
+                                                span { "·" }
+                                                span {
+                                                    title: "{format_full_time(post_value.created_at)}",
+                                                    "{format_full_time(post_value.created_at)}"
+                                                }
+                                                if post_edited {
+                                                    span { class: "italic", "· edited" }
+                                                }
+                                                if pending {
+                                                    span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300", "Pending approval" }
+                                                }
                                             }
-                                            button {
-                                                r#type: "button",
-                                                class: "text-xs text-red-400 hover:underline mr-2",
-                                                onclick: move |_| {
-                                                    let owner = owner;
-                                                    spawn(async move {
-                                                        if let Err(message) =
-                                                            topic_contract::approve_post(
-                                                                owner,
-                                                                topic_id_value,
-                                                                part,
-                                                                id,
-                                                                false,
-                                                            )
-                                                            .await
-                                                        {
-                                                            error.set(Some(message));
-                                                        }
-                                                    });
-                                                },
-                                                "Reject"
-                                            }
-                                        }
-                                        if can_edit && !has_poll {
-                                            button {
-                                                r#type: "button",
-                                                class: "text-xs text-accent hover:underline mr-2",
-                                                onclick: move |_| {
-                                                    edit_reply.set(content_for_edit.clone());
-                                                    editing_post.set(Some(id));
-                                                },
-                                                "Edit reply"
-                                            }
-                                        }
-                                        if can_delete {
-                                            button {
-                                                r#type: "button",
-                                                class: "text-xs text-red-400 hover:underline",
-                                                onclick: move |_| {
-                                                    let owner = owner;
-                                                    spawn(async move {
-                                                        let _ = topic_contract::delete_post(
-                                                            owner,
-                                                            topic_id_value,
-                                                            part,
-                                                            id,
-                                                        )
-                                                        .await;
-                                                    });
-                                                },
-                                                "Delete"
-                                            }
-                                        }
-                                        if is_owner && !has_poll {
-                                            button {
-                                                r#type: "button",
-                                                class: "text-xs text-accent hover:underline ml-2",
-                                                onclick: move |_| {
-                                                    let title = web_sys::window()
-                                                        .and_then(|window| {
-                                                            window
-                                                                .prompt_with_message(
-                                                                    "New topic title",
-                                                                )
-                                                                .ok()
-                                                                .flatten()
-                                                        });
-                                                    let Some(title) = title else {
-                                                        return;
-                                                    };
-                                                    let owner = board_for_reply.owner_vk;
-                                                    let section = effective_section_id;
-                                                    let navigator = navigator.clone();
-                                                    let board_id = split_board.clone();
-                                                    spawn(async move {
-                                                        match topic_contract::split_reply(
-                                                            owner,
-                                                            topic_id_value,
-                                                            part,
-                                                            id,
-                                                            title,
-                                                            section,
-                                                        )
-                                                        .await
-                                                        {
-                                                            Ok(new_topic) => {
-                                                                navigator.push(Route::Topic {
-                                                                    board_id,
-                                                                    topic_id: bs58::encode(
-                                                                        new_topic.as_bytes(),
-                                                                    )
-                                                                    .into_string(),
+                                            div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                                if can_reply_here && !has_poll {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: if post_is_quoted {
+                                                            "px-2 py-0.5 text-xs rounded border border-accent bg-accent/15 text-accent"
+                                                        } else {
+                                                            "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-text"
+                                                        },
+                                                        title: "Quote reply",
+                                                        onclick: move |_| {
+                                                            QUOTE_COLLECTION.with_mut(|list| {
+                                                                if let Some(pos) = list.iter().position(|q| q.target == id) {
+                                                                    list.remove(pos);
+                                                                } else {
+                                                                    list.push(QuoteRequest {
+                                                                        target: id,
+                                                                        author: q_author.clone(),
+                                                                        body: q_body.clone(),
+                                                                    });
+                                                                }
+                                                            });
+                                                        },
+                                                        "Quote"
+                                                    }
+                                                }
+                                                if pending && can_moderate {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2 py-0.5 text-xs rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20",
+                                                        onclick: move |_| {
+                                                            let owner = owner;
+                                                            spawn(async move {
+                                                                if let Err(message) = topic_contract::approve_post(
+                                                                    owner, topic_id_value, part, id, true,
+                                                                ).await {
+                                                                    error.set(Some(message));
+                                                                }
+                                                            });
+                                                        },
+                                                        "Approve"
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2 py-0.5 text-xs rounded border border-red-500/40 bg-red-500/10 text-red-400 hover:bg-red-500/20",
+                                                        onclick: move |_| {
+                                                            let owner = owner;
+                                                            spawn(async move {
+                                                                if let Err(message) = topic_contract::approve_post(
+                                                                    owner, topic_id_value, part, id, false,
+                                                                ).await {
+                                                                    error.set(Some(message));
+                                                                }
+                                                            });
+                                                        },
+                                                        "Reject"
+                                                    }
+                                                }
+                                                if can_edit && !has_poll {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-text",
+                                                        onclick: move |_| {
+                                                            edit_reply.set(content_for_edit.clone());
+                                                            editing_post.set(Some(id));
+                                                        },
+                                                        "Edit"
+                                                    }
+                                                }
+                                                if can_delete {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-red-500/15 text-red-400",
+                                                        onclick: move |_| {
+                                                            let owner = owner;
+                                                            spawn(async move {
+                                                                let _ = topic_contract::delete_post(
+                                                                    owner, topic_id_value, part, id,
+                                                                ).await;
+                                                            });
+                                                        },
+                                                        "Delete"
+                                                    }
+                                                }
+                                                if is_owner && !has_poll {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-accent",
+                                                        onclick: move |_| {
+                                                            let title = web_sys::window()
+                                                                .and_then(|window| {
+                                                                    window.prompt_with_message("New topic title").ok().flatten()
                                                                 });
-                                                            }
-                                                            Err(message) => {
-                                                                error.set(Some(message))
+                                                            let Some(title) = title else { return; };
+                                                            let owner = board_for_reply.owner_vk;
+                                                            let section = effective_section_id;
+                                                            let navigator = navigator_split.clone();
+                                                            let board_id = split_board.clone();
+                                                            spawn(async move {
+                                                                match topic_contract::split_reply(
+                                                                    owner, topic_id_value, part, id, title, section,
+                                                                ).await {
+                                                                    Ok(new_topic) => {
+                                                                        navigator.push(Route::Topic {
+                                                                            board_id,
+                                                                            topic_id: bs58::encode(new_topic.as_bytes()).into_string(),
+                                                                        });
+                                                                    }
+                                                                    Err(message) => error.set(Some(message)),
+                                                                }
+                                                            });
+                                                        },
+                                                        "Split"
+                                                    }
+                                                }
+                                                span { class: "text-[11px] font-mono text-text-muted pl-1", "#{post_num}" }
+                                            }
+                                        }
+
+                                        // Message body (full width)
+                                        div { class: "px-3 py-3 sm:px-4 sm:py-3.5 flex-1 min-w-0",
+                                            if !content_html.is_empty() || !post_images.is_empty() {
+                                                RichMessageBody {
+                                                    html: content_html,
+                                                    images: post_images,
+                                                    auto_load,
+                                                }
+                                            }
+                                            if post_versions.len() > 1 {
+                                                details { class: "mt-2 text-xs text-text-muted",
+                                                    summary { class: "cursor-pointer hover:text-text select-none",
+                                                        "View {post_versions.len()} versions"
+                                                    }
+                                                    div { class: "mt-1.5 space-y-1.5 border-l-2 border-border pl-3",
+                                                        for (v_idx, (ts, v_text)) in post_versions.iter().enumerate() {
+                                                            div { key: "post-ver-{id}-{v_idx}", class: "bg-surface border border-border rounded p-2",
+                                                                div { class: "text-[11px] text-text-muted",
+                                                                    "v{v_idx + 1} · {format_full_time(*ts)}"
+                                                                }
+                                                                p { class: "text-text whitespace-pre-wrap mt-0.5", "{v_text}" }
                                                             }
                                                         }
-                                                    });
-                                                },
-                                                "Split"
+                                                    }
+                                                }
                                             }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            class: "text-xs text-text-muted hover:text-text ml-2",
-                                            onclick: move |_| {
-                                                let reason = web_sys::window()
-                                                    .and_then(|window| {
-                                                        window.prompt_with_message(
-                                                            "Why are you reporting this reply?",
-                                                        )
-                                                        .ok()
-                                                        .flatten()
-                                                    });
-                                                let Some(reason) = reason else {
-                                                    return;
-                                                };
-                                                let owner = owner;
-                                                spawn(async move {
-                                                    let _ = topic_contract::report_post(
-                                                        owner,
-                                                        topic_id_value,
-                                                        Some(id),
-                                                        ReportReason::Other,
-                                                        reason,
-                                                    )
-                                                    .await;
-                                                });
-                                            },
-                                            "Report"
-                                        }
-                                    }
-                                    if !content_html.is_empty() {
-                                        div {
-                                            class: "mt-2 prose-message text-text",
-                                            dangerous_inner_html: "{content_html}",
-                                        }
-                                    }
-                                    if !post_images.is_empty() {
-                                        div { class: "mt-2 flex flex-wrap gap-2",
-                                            for (img_idx, img) in post_images.iter().enumerate() {
-                                                ImageAttachment {
-                                                    key: "post-img-{img_idx}",
-                                                    image: img.clone(),
-                                                    gallery: post_images.clone(),
+                                            if let Some(poll) = poll {
+                                                PollBlock {
+                                                    poll,
+                                                    counts: topic_contract::poll_votes(&board_for_reply, &state, id),
+                                                    owner: board_for_reply.owner_vk,
+                                                    topic_id: topic_id_value,
+                                                    part,
+                                                    poll_id: id,
+                                                    self_id,
+                                                    can_edit,
+                                                    edited: post_edited,
+                                                }
+                                            }
+                                            if *editing_post.read() == Some(id) {
+                                                div { class: "mt-3 flex flex-col gap-2",
+                                                    textarea {
+                                                        class: "w-full min-h-28 px-3 py-2 bg-surface border border-border rounded-lg text-text resize-y",
+                                                        placeholder: "Edit reply",
+                                                        value: "{edit_reply}",
+                                                        oninput: move |event| edit_reply.set(event.value()),
+                                                    }
+                                                    div { class: "flex justify-end gap-2",
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "px-3 py-1.5 rounded-lg border border-border text-sm text-text",
+                                                            onclick: move |_| editing_post.set(None),
+                                                            "Cancel"
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "px-3 py-1.5 rounded-lg bg-accent text-white text-sm",
+                                                            onclick: move |_| {
+                                                                let text = edit_reply.read().clone();
+                                                                let owner = owner;
+                                                                spawn(async move {
+                                                                    match topic_contract::edit_post(
+                                                                        owner, topic_id_value, part, id, text,
+                                                                    ).await {
+                                                                        Ok(()) => editing_post.set(None),
+                                                                        Err(message) => error.set(Some(message)),
+                                                                    }
+                                                                });
+                                                            },
+                                                            "Save reply"
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-                                    if let Some(poll) = poll {
-                                        PollBlock {
-                                            poll,
-                                            counts: topic_contract::poll_votes(&board_for_reply, &state, id),
-                                            owner: board_for_reply.owner_vk,
-                                            topic_id: topic_id_value,
-                                            part,
-                                            poll_id: id,
-                                            self_id,
-                                            can_edit,
-                                            edited: post_edited,
-                                        }
-                                    }
-                                    ReactionBar {
-                                        reactions: post_reactions,
-                                        member_names: post_reactor_names,
-                                        reactions_enabled,
-                                        owner: board_for_reply.owner_vk,
-                                        topic_id: topic_id_value,
-                                        part,
-                                        target: id,
-                                        self_id,
-                                    }
-                                    if *editing_post.read() == Some(id) {
-                                        div { class: "mt-3 flex flex-col gap-2",
-                                            textarea {
-                                                class: "w-full min-h-20 px-3 py-2 bg-surface border border-border rounded-lg text-text",
-                                                placeholder: "Edit reply",
-                                                value: "{edit_reply}",
-                                                oninput: move |event| edit_reply.set(event.value()),
+
+                                        // Compact footer (Reactions left, Report + mobile actions right)
+                                        div { class: "px-3 sm:px-4 py-1.5 border-t border-border/40 flex items-center justify-between gap-2 flex-wrap",
+                                            ReactionBar {
+                                                reactions: post_reactions,
+                                                member_names: post_reactor_names,
+                                                reactions_enabled,
+                                                owner: board_for_reply.owner_vk,
+                                                topic_id: topic_id_value,
+                                                part,
+                                                target: id,
+                                                self_id,
                                             }
-                                            div { class: "flex justify-end gap-2",
-                                                button {
-                                                    r#type: "button",
-                                                    class: "px-3 py-1.5 rounded-lg border border-border text-sm text-text",
-                                                    onclick: move |_| editing_post.set(None),
-                                                    "Cancel"
+                                            div { class: "flex items-center gap-2 text-xs ml-auto relative",
+                                                if can_reply_here && !has_poll {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: if post_is_quoted {
+                                                            "md:hidden px-2 py-0.5 rounded bg-accent/20 text-accent"
+                                                        } else {
+                                                            "md:hidden px-2 py-0.5 rounded bg-surface text-text-muted"
+                                                        },
+                                                        onclick: move |_| {
+                                                            QUOTE_COLLECTION.with_mut(|list| {
+                                                                if let Some(pos) = list.iter().position(|q| q.target == id) {
+                                                                    list.remove(pos);
+                                                                } else {
+                                                                    list.push(QuoteRequest {
+                                                                        target: id,
+                                                                        author: q_author_m.clone(),
+                                                                        body: q_body_m.clone(),
+                                                                    });
+                                                                }
+                                                            });
+                                                        },
+                                                        "Quote"
+                                                    }
+                                                }
+                                                if has_extra_mod_actions {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "md:hidden px-2 py-0.5 rounded bg-surface border border-border text-text-muted",
+                                                        onclick: move |_| {
+                                                            if *mobile_post_menu.peek() == Some(id) {
+                                                                mobile_post_menu.set(None);
+                                                            } else {
+                                                                mobile_post_menu.set(Some(id));
+                                                            }
+                                                        },
+                                                        "Mod ▾"
+                                                    }
+                                                }
+                                                if mobile_menu_open {
+                                                    div { class: "md:hidden absolute right-0 bottom-full mb-1 z-30 bg-panel border border-border rounded-lg shadow-lg p-1.5 flex flex-col gap-1 min-w-32",
+                                                        if pending && can_moderate {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "text-left px-2 py-1 rounded hover:bg-surface text-emerald-400",
+                                                                onclick: move |_| {
+                                                                    mobile_post_menu.set(None);
+                                                                    spawn(async move {
+                                                                        if let Err(message) = topic_contract::approve_post(
+                                                                            owner, topic_id_value, part, id, true,
+                                                                        ).await {
+                                                                            error.set(Some(message));
+                                                                        }
+                                                                    });
+                                                                },
+                                                                "Approve"
+                                                            }
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "text-left px-2 py-1 rounded hover:bg-surface text-red-400",
+                                                                onclick: move |_| {
+                                                                    mobile_post_menu.set(None);
+                                                                    spawn(async move {
+                                                                        if let Err(message) = topic_contract::approve_post(
+                                                                            owner, topic_id_value, part, id, false,
+                                                                        ).await {
+                                                                            error.set(Some(message));
+                                                                        }
+                                                                    });
+                                                                },
+                                                                "Reject"
+                                                            }
+                                                        }
+                                                        if can_edit && !has_poll {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "text-left px-2 py-1 rounded hover:bg-surface text-text",
+                                                                onclick: move |_| {
+                                                                    mobile_post_menu.set(None);
+                                                                    edit_reply.set(content_for_edit_m.clone());
+                                                                    editing_post.set(Some(id));
+                                                                },
+                                                                "Edit"
+                                                            }
+                                                        }
+                                                        if is_owner && !has_poll {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "text-left px-2 py-1 rounded hover:bg-surface text-accent",
+                                                                onclick: move |_| {
+                                                                    mobile_post_menu.set(None);
+                                                                    let title = web_sys::window()
+                                                                        .and_then(|window| {
+                                                                            window.prompt_with_message("New topic title").ok().flatten()
+                                                                        });
+                                                                    let Some(title) = title else { return; };
+                                                                    let owner = board_for_reply.owner_vk;
+                                                                    let section = effective_section_id;
+                                                                    let navigator = navigator_split_m.clone();
+                                                                    let board_id = split_board_m.clone();
+                                                                    spawn(async move {
+                                                                        match topic_contract::split_reply(
+                                                                            owner, topic_id_value, part, id, title, section,
+                                                                        ).await {
+                                                                            Ok(new_topic) => {
+                                                                                navigator.push(Route::Topic {
+                                                                                    board_id,
+                                                                                    topic_id: bs58::encode(new_topic.as_bytes()).into_string(),
+                                                                                });
+                                                                            }
+                                                                            Err(message) => error.set(Some(message)),
+                                                                        }
+                                                                    });
+                                                                },
+                                                                "Split"
+                                                            }
+                                                        }
+                                                        if can_delete {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "text-left px-2 py-1 rounded hover:bg-surface text-red-400",
+                                                                onclick: move |_| {
+                                                                    mobile_post_menu.set(None);
+                                                                    spawn(async move {
+                                                                        let _ = topic_contract::delete_post(
+                                                                            owner, topic_id_value, part, id,
+                                                                        ).await;
+                                                                    });
+                                                                },
+                                                                "Delete"
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                                 button {
                                                     r#type: "button",
-                                                    class: "px-3 py-1.5 rounded-lg bg-accent text-white text-sm",
+                                                    class: "text-[11px] text-text-muted hover:text-red-400",
                                                     onclick: move |_| {
-                                                        let text = edit_reply.read().clone();
+                                                        let reason = web_sys::window()
+                                                            .and_then(|window| {
+                                                                window.prompt_with_message("Why are you reporting this reply?").ok().flatten()
+                                                            });
+                                                        let Some(reason) = reason else { return; };
                                                         let owner = owner;
                                                         spawn(async move {
-                                                            match topic_contract::edit_post(
-                                                                owner,
-                                                                topic_id_value,
-                                                                part,
-                                                                id,
-                                                                text,
-                                                            )
-                                                            .await
-                                                            {
-                                                                Ok(()) => editing_post.set(None),
-                                                                Err(message) => error.set(Some(message)),
-                                                            }
+                                                            let _ = topic_contract::report_post(
+                                                                owner, topic_id_value, Some(id), ReportReason::Other, reason,
+                                                            ).await;
                                                         });
                                                     },
-                                                    "Save reply"
+                                                    "Report"
                                                 }
                                             }
                                         }
@@ -1325,207 +2088,111 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 }
             }
 
-            if !closed && !banned && !suspended && merged_into.is_none() {
-                div { class: "bg-surface border border-border rounded-xl p-4 flex flex-col gap-3",
-                    div { class: "flex items-center gap-2 flex-wrap",
-                        button {
-                            r#type: "button",
-                            class: "px-2.5 py-1 rounded-lg border border-border text-xs text-text hover:bg-panel",
-                            onclick: move |_| {
-                                let next = !*poll_mode.read();
-                                poll_mode.set(next);
-                            },
-                            "Poll"
-                        }
-                        if images_allowed && !*poll_mode.read() {
-                            input {
-                                id: "{TOPIC_IMAGE_INPUT_ID}",
-                                r#type: "file",
-                                accept: "image/*",
-                                multiple: true,
-                                class: "hidden",
-                                onchange: move |_| {
-                                    if let Some(files) = selected_topic_files() {
-                                        attach_topic_files(
-                                            files,
-                                            owner,
-                                            effective_section_id,
-                                            attachments,
-                                            next_attachment_id,
-                                        );
-                                    }
-                                },
-                            }
-                            button {
-                                r#type: "button",
-                                class: "px-2.5 py-1 rounded-lg border border-border text-xs text-text hover:bg-panel disabled:opacity-50",
-                                disabled: attachments.read().len() >= MAX_IMAGES_PER_POST,
-                                onclick: move |_| open_topic_image_picker(),
-                                "Attach image"
-                            }
-                        }
+            // Bottom reply pagination bar
+            if total_reply_pages > 1 {
+                div { class: "flex items-center justify-center gap-2 py-1 text-xs",
+                    button {
+                        r#type: "button",
+                        class: "px-3 py-1.5 rounded-lg border border-border bg-panel hover:bg-surface text-text disabled:opacity-40",
+                        disabled: current_reply_page == 0,
+                        onclick: move |_| reply_page.set(current_reply_page.saturating_sub(1)),
+                        "‹ Previous"
                     }
-                    if *poll_mode.read() {
-                        div { class: "flex flex-col gap-2",
-                            input {
-                                class: "w-full px-3 py-2 bg-panel border border-border rounded-lg text-text",
-                                placeholder: "Poll question",
-                                value: "{poll_question}",
-                                oninput: move |event| poll_question.set(event.value()),
-                            }
-                            for (index, option) in poll_options.read().iter().enumerate() {
-                                div {
-                                    key: "poll-opt-{index}",
-                                    class: "flex items-center gap-2",
-                                    input {
-                                        class: "flex-1 px-3 py-2 bg-panel border border-border rounded-lg text-text",
-                                        placeholder: "Option {index + 1}",
-                                        value: "{option}",
-                                        oninput: move |event| {
-                                            let value = event.value();
-                                            poll_options.with_mut(|list| {
-                                                if let Some(slot) = list.get_mut(index) {
-                                                    *slot = value;
-                                                }
-                                            });
-                                        },
-                                    }
-                                    if poll_options.read().len() > 2 {
-                                        button {
-                                            r#type: "button",
-                                            class: "px-2 py-1 text-xs text-text-muted hover:text-red-400",
-                                            onclick: move |_| {
-                                                poll_options.with_mut(|list| {
-                                                    if list.len() > 2 && index < list.len() {
-                                                        list.remove(index);
-                                                    }
-                                                });
-                                            },
-                                            "×"
-                                        }
-                                    }
-                                }
-                            }
-                            div { class: "flex items-center justify-between gap-2 flex-wrap",
-                                button {
-                                    r#type: "button",
-                                    class: "text-xs text-accent hover:underline",
-                                    onclick: move |_| {
-                                        poll_options.with_mut(|list| {
-                                            if list.len() < 10 {
-                                                list.push(String::new());
-                                            }
-                                        });
-                                    },
-                                    "+ Add option"
-                                }
-                                label { class: "flex items-center gap-1.5 text-xs text-text-muted cursor-pointer select-none",
-                                    input {
-                                        r#type: "checkbox",
-                                        checked: *poll_multiselect.read(),
-                                        onchange: move |event| poll_multiselect.set(event.checked()),
-                                    }
-                                    "Allow multiple choices"
-                                }
-                            }
-                            div { class: "flex justify-end gap-2",
-                                button {
-                                    r#type: "button",
-                                    class: "px-3 py-1.5 rounded-lg border border-border text-sm text-text",
-                                    onclick: move |_| poll_mode.set(false),
-                                    "Cancel"
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: "px-3 py-1.5 rounded-lg bg-accent text-white text-sm disabled:opacity-50",
-                                    disabled: *poll_busy.read(),
-                                    onclick: move |_| {
-                                        if *poll_busy.read() {
-                                            return;
-                                        }
-                                        let question = poll_question.read().clone();
-                                        let options = poll_options.read().clone();
-                                        let multiselect = *poll_multiselect.read();
-                                        let owner = owner;
-                                        poll_busy.set(true);
-                                        error.set(None);
-                                        spawn(async move {
-                                            match topic_contract::send_poll_reply(
-                                                owner,
-                                                topic_for_reply,
-                                                part,
-                                                question,
-                                                options,
-                                                multiselect,
-                                            )
-                                            .await
-                                            {
-                                                Ok(()) => {
-                                                    poll_question.set(String::new());
-                                                    poll_options.set(vec![String::new(), String::new()]);
-                                                    poll_multiselect.set(false);
-                                                    poll_mode.set(false);
-                                                }
-                                                Err(message) => error.set(Some(message)),
-                                            }
-                                            poll_busy.set(false);
-                                        });
-                                    },
-                                    if *poll_busy.read() { "Creating…" } else { "Create poll" }
-                                }
+                    span { class: "text-text-muted", "Page {current_reply_page + 1} of {total_reply_pages}" }
+                    button {
+                        r#type: "button",
+                        class: "px-3 py-1.5 rounded-lg border border-border bg-panel hover:bg-surface text-text disabled:opacity-40",
+                        disabled: current_reply_page + 1 >= total_reply_pages,
+                        onclick: move |_| reply_page.set((current_reply_page + 1).min(total_reply_pages - 1)),
+                        "Next ›"
+                    }
+                }
+            }
+
+            // Bottom topic bar (Back + Reply button)
+            div { class: "flex items-center justify-between gap-2 pt-1",
+                button {
+                    r#type: "button",
+                    class: "text-xs sm:text-sm text-accent hover:underline font-medium",
+                    onclick: {
+                        let branch = branch.clone();
+                        let nav = split_navigator.clone();
+                        move |_| {
+                            if let Some(sec_id) = effective_section_id {
+                                nav.push(Route::PostsInCategory {
+                                    board_id: branch.clone(),
+                                    category_id: bs58::encode(sec_id.as_bytes()).into_string(),
+                                });
+                            } else {
+                                nav.push(Route::Posts {
+                                    board_id: branch.clone(),
+                                });
                             }
                         }
+                    },
+                    if let Some(ref sec_name) = back_section_name {
+                        "← Back to {sec_name}"
                     } else {
-                        if !attachments.read().is_empty() {
-                            div { class: "flex flex-wrap gap-2",
-                                for att in attachments.read().iter() {
-                                    {
-                                        let att_id = att.id.clone();
-                                        let status_label = match &att.state {
-                                            TopicAttachmentState::Uploading => "Uploading…".to_string(),
-                                            TopicAttachmentState::Ready(_) => "Ready".to_string(),
-                                            TopicAttachmentState::Failed(msg) => format!("Failed: {msg}"),
-                                        };
-                                        let chip_class = match &att.state {
-                                            TopicAttachmentState::Failed(_) => {
-                                                "flex items-center gap-2 px-2.5 py-1 rounded-lg border border-red-500/40 bg-red-500/10 text-xs text-red-300"
-                                            }
-                                            _ => {
-                                                "flex items-center gap-2 px-2.5 py-1 rounded-lg border border-border bg-panel text-xs text-text"
-                                            }
-                                        };
-                                        rsx! {
-                                            div {
-                                                key: "{att_id}",
-                                                class: "{chip_class}",
-                                                span { class: "truncate max-w-44", "{att.name}" }
-                                                span { class: "text-[11px] text-text-muted", "{status_label}" }
-                                                button {
-                                                    r#type: "button",
-                                                    class: "text-text-muted hover:text-red-400",
-                                                    onclick: move |_| {
-                                                        attachments.with_mut(|list| {
-                                                            list.retain(|item| item.id != att_id);
-                                                        });
-                                                    },
-                                                    "×"
+                        "← Back to topics"
+                    }
+                }
+                if can_reply_here {
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1.5 px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg text-xs sm:text-sm font-medium transition-colors",
+                        title: "Open full reply editor",
+                        onclick: move |_| compose_open.set(true),
+                        Ld { icon: LdPencil, size: 14 }
+                        "Reply"
+                    }
+                }
+            }
+
+            // Classic SMF/Bitcointalk Quick Reply box at bottom of topic
+            if can_reply_here {
+                div { class: "border border-border/70 rounded-xl overflow-hidden bg-panel mt-1",
+                    button {
+                        r#type: "button",
+                        class: "w-full bg-thread-head px-3 sm:px-4 py-1.5 flex items-center gap-2 text-xs font-semibold text-left",
+                        onclick: move |_| {
+                            let next = !*quick_reply_open.peek();
+                            quick_reply_open.set(next);
+                        },
+                        span { class: "inline-flex items-center justify-center w-4 h-4 rounded border border-current/40 text-[11px] leading-none",
+                            if *quick_reply_open.read() { "−" } else { "+" }
+                        }
+                        span { "Quick Reply" }
+                    }
+                    if *quick_reply_open.read() {
+                        div { class: "p-3 flex flex-col gap-2",
+                            if *quick_preview.read() {
+                                {
+                                    let qr_html = mention_dir.render_html(&reply.read(), Some(self_id));
+                                    rsx! {
+                                        div { class: "border border-border rounded-lg bg-surface/50 px-3 py-2.5 text-sm",
+                                            div { class: "text-[11px] font-semibold text-text-muted mb-1", "Preview" }
+                                            if qr_html.is_empty() {
+                                                p { class: "text-xs text-text-muted italic", "Nothing to preview yet." }
+                                            } else {
+                                                RichMessageBody {
+                                                    html: qr_html,
+                                                    images: Vec::new(),
+                                                    auto_load: true,
                                                 }
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
-                        div { class: "relative",
                             textarea {
-                                id: "{TOPIC_REPLY_INPUT_ID}",
-                                class: "w-full min-h-24 px-3 py-2 bg-panel border border-border rounded-lg text-text",
-                                placeholder: "Write a reply…",
+                                class: "w-full min-h-[115px] px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent resize-y",
+                                dir: "auto",
+                                placeholder: "Write a quick reply…",
+                                rows: "4",
                                 value: "{reply}",
                                 oninput: move |event| {
                                     let value = event.value();
                                     reply.set(value.clone());
-                                    refresh_topic_reply_mentions(mention_autocomplete);
                                     BOARDS.with_mut(|boards| {
                                         if let Some(board) = boards.map.get_mut(&owner) {
                                             board.set_topic_draft(topic_id_value, &value);
@@ -1540,163 +2207,79 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         }
                                     });
                                 },
-                                onclick: move |_| refresh_topic_reply_mentions(mention_autocomplete),
-                                onkeyup: move |event| {
-                                    if !matches!(
-                                        event.key(),
-                                        Key::ArrowDown | Key::ArrowUp | Key::Enter | Key::Tab | Key::Escape
-                                    ) {
-                                        refresh_topic_reply_mentions(mention_autocomplete);
-                                    }
-                                },
-                                onkeydown: {
-                                    let items = mention_items.clone();
-                                    move |event: KeyboardEvent| {
-                                        let current_ctx = mention_autocomplete.read().clone();
-                                        if let Some(ctx) = current_ctx {
-                                            if !items.is_empty() {
-                                                match event.key() {
-                                                    Key::ArrowDown => {
-                                                        event.prevent_default();
-                                                        let mut next = ctx;
-                                                        next.selected = (next.selected + 1) % items.len();
-                                                        mention_autocomplete.set(Some(next));
-                                                        return;
-                                                    }
-                                                    Key::ArrowUp => {
-                                                        event.prevent_default();
-                                                        let mut next = ctx;
-                                                        next.selected = if next.selected == 0 {
-                                                            items.len() - 1
-                                                        } else {
-                                                            next.selected - 1
-                                                        };
-                                                        mention_autocomplete.set(Some(next));
-                                                        return;
-                                                    }
-                                                    Key::Enter | Key::Tab => {
-                                                        if let Some(member) = items.get(ctx.selected) {
-                                                            event.prevent_default();
-                                                            let value = crate::util::mentions::replace_context(
-                                                                TOPIC_REPLY_INPUT_ID,
-                                                                &ctx,
-                                                                member,
-                                                            );
-                                                            reply.set(value);
-                                                            mention_autocomplete.set(None);
-                                                            return;
-                                                        }
-                                                    }
-                                                    Key::Escape => {
-                                                        event.prevent_default();
-                                                        mention_autocomplete.set(None);
-                                                        return;
-                                                    }
-                                                    _ => {}
-                                                }
-                                            } else if event.key() == Key::Escape {
-                                                mention_autocomplete.set(None);
-                                            }
-                                        }
+                                onkeydown: move |event: KeyboardEvent| {
+                                    if event.key() == Key::Enter
+                                        && (event.modifiers().ctrl() || event.modifiers().meta())
+                                    {
+                                        event.prevent_default();
+                                        quick_preview.set(false);
+                                        trigger_send_reply();
                                     }
                                 },
                             }
-                            if let Some(context) = mention_context.clone() {
-                                if !mention_items.is_empty() {
-                                    div {
-                                        class: "mention-autocomplete absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto rounded-lg border border-border bg-panel shadow-xl",
-                                        for (index, member) in mention_items.iter().enumerate() {
-                                            button {
-                                                r#type: "button",
-                                                class: if index == context.selected {
-                                                    "mention-option flex w-full items-center px-3 py-2 text-left text-sm bg-accent text-white"
-                                                } else {
-                                                    "mention-option flex w-full items-center px-3 py-2 text-left text-sm text-text hover:bg-surface-hover"
-                                                },
-                                                onmousedown: move |evt| evt.prevent_default(),
-                                                onclick: {
-                                                    let member = member.clone();
-                                                    let context = context.clone();
-                                                    move |_| {
-                                                        let value = crate::util::mentions::replace_context(
-                                                            TOPIC_REPLY_INPUT_ID,
-                                                            &context,
-                                                            &member,
-                                                        );
-                                                        reply.set(value);
-                                                        mention_autocomplete.set(None);
-                                                    }
-                                                },
-                                                "@{member.name}"
-                                            }
-                                        }
-                                        div { class: "px-3 py-1.5 text-[10px] text-text-muted border-t border-border",
-                                            "↑↓ select · Enter insert · Esc close"
-                                        }
+                            if *quick_reply_info_open.read() {
+                                div { class: "rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-text-muted space-y-1.5",
+                                    p {
+                                        "With "
+                                        em { class: "text-text not-italic font-medium", "Quick Reply" }
+                                        " you can use Markdown and @mentions. Press "
+                                        kbd { class: "px-1 py-0.5 rounded bg-panel border border-border text-[11px] font-mono text-text", "Ctrl+Enter" }
+                                        " to post."
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "text-xs text-accent hover:underline font-medium",
+                                        onclick: move |_| {
+                                            quick_reply_info_open.set(false);
+                                            compose_open.set(true);
+                                        },
+                                        "Need images or a poll? Open full Reply →"
                                     }
                                 }
                             }
-                        }
-                        if let Some(message) = error.read().as_ref() {
-                            p { class: "text-sm text-red-400", "{message}" }
-                        }
-                        div { class: "flex justify-end",
-                            button {
-                                r#type: "button",
-                                disabled: *busy.read()
-                                    || has_uploading
-                                    || (reply.read().trim().is_empty() && !has_ready_images),
-                                class: "px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-sm",
-                                onclick: move |_| {
-                                    if *busy.read() {
-                                        return;
-                                    }
-                                    busy.set(true);
-                                    error.set(None);
-                                    let text = reply_text.read().clone();
-                                    let ready_images: Vec<ImageRef> = attachments
-                                        .read()
-                                        .iter()
-                                        .filter_map(|att| match &att.state {
-                                            TopicAttachmentState::Ready(img) => Some(img.clone()),
-                                            _ => None,
-                                        })
-                                        .collect();
-                                    let owner = owner;
-                                    spawn(async move {
-                                        match topic_contract::send_reply_with_images(
-                                            owner,
-                                            topic_for_reply,
-                                            part,
-                                            text,
-                                            ready_images,
-                                        )
-                                        .await
-                                        {
-                                            Ok(()) => {
-                                                reply.set(String::new());
-                                                attachments.set(Vec::new());
-                                                BOARDS.with_mut(|boards| {
-                                                    if let Some(board) = boards.map.get_mut(&owner) {
-                                                        board.set_topic_draft(topic_id_value, "");
-                                                    }
-                                                });
-                                                spawn(async {
-                                                    let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
-                                                });
-                                            }
-                                            Err(message) => error.set(Some(message)),
-                                        }
-                                        busy.set(false);
-                                    });
-                                },
-                                if *busy.read() { "Sending…" } else { "Reply" }
+                            div { class: "flex items-center justify-end gap-2 flex-wrap",
+                                button {
+                                    r#type: "button",
+                                    class: if *quick_reply_info_open.read() {
+                                        "inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent/15 text-accent border border-accent/40 transition-colors"
+                                    } else {
+                                        "inline-flex items-center justify-center w-8 h-8 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors"
+                                    },
+                                    title: "Quick Reply info",
+                                    aria_label: "Quick Reply info",
+                                    aria_expanded: "{quick_reply_info_open}",
+                                    onclick: move |_| {
+                                        let next = !*quick_reply_info_open.peek();
+                                        quick_reply_info_open.set(next);
+                                    },
+                                    Ld { icon: LdInfo, size: 15 }
+                                }
+                                button {
+                                    r#type: "button",
+                                    disabled: *busy.read() || reply.read().trim().is_empty(),
+                                    class: "px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-medium",
+                                    onclick: move |_| {
+                                        quick_preview.set(false);
+                                        trigger_send_reply();
+                                    },
+                                    if *busy.read() { "Posting…" } else { "Post" }
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium",
+                                    onclick: move |_| {
+                                        let next = !*quick_preview.peek();
+                                        quick_preview.set(next);
+                                    },
+                                    if *quick_preview.read() { "Hide Preview" } else { "Preview" }
+                                }
                             }
                         }
                     }
                 }
             }
             }
+            crate::components::app::AppFooter {}
         }
     }
 }

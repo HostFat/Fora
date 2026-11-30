@@ -3,6 +3,7 @@ mod invited_by_field;
 mod nickname_field;
 
 use crate::components::app::{BOARDS, CURRENT_BOARD, MEMBER_INFO_MODAL};
+use crate::components::icons::Ld;
 use crate::components::members::member_info_modal::ban_button::BanButton;
 use crate::components::members::member_info_modal::invited_by_field::InvitedByField;
 use crate::components::members::member_info_modal::nickname_field::NicknameField;
@@ -12,6 +13,9 @@ use crate::util::member_moderation as member_actions;
 use crate::util::message_actions::ActionContext;
 use dioxus::logger::tracing::*;
 use dioxus::prelude::*;
+use dioxus_free_icons::icons::ld_icons::{
+    LdAward, LdCrown, LdKeyRound, LdMessageSquare, LdUserCheck, LdX,
+};
 use plaza_core::board_state::member::MemberId;
 use plaza_core::board_state::reports::ReportReason;
 use plaza_core::board_state::ChatBoardParametersV1;
@@ -155,38 +159,146 @@ pub fn MemberInfoModal() -> Element {
             })
             .unwrap_or(false);
         let viewer_can_ban = viewer_is_owner || viewer_is_admin || is_downstream;
+        let viewer_can_assign_roles = viewer_is_owner
+            || crate::board_data::can_manage_access(&board_state.board_state, viewer_id);
+        let viewer_can_see_invite_tree =
+            viewer_is_owner || viewer_is_admin || viewer_can_assign_roles;
+        let (how_joined, invited_by_target) =
+            crate::util::invite_provenance_summary(&board_state, member_id);
+        let board_roles: Vec<_> = board_state
+            .board_state
+            .roles
+            .roles
+            .iter()
+            .filter(|r| !r.role.deleted)
+            .cloned()
+            .collect();
+        let can_edit_target_roles = viewer_can_assign_roles
+            && !is_owner
+            && (!viewer_is_owner || member_id != viewer_id)
+            && !board_roles.is_empty();
 
         info!(
             "Rendering MemberInfoModal for member_id: {:?} is_owner: {:?} is_downstream: {:?}",
             member_id, is_owner, is_downstream
         );
 
-        // Get the inviter's nickname and ID
+        // Get the inviter's nickname and ID.
+        // For token-joined members (`join_proof` present, where `invited_by` is
+        // the joiner itself), resolve the invite-link creator (e.g. Owner/Admin)
+        // from the board's invite tokens instead of showing the member's own name.
         let (invited_by, inviter_id) = match (member, is_owner) {
             (_, true) => ("N/A (Board Owner)".to_string(), None),
             (Some(m), false) => {
-                let inviter_id = m.member.invited_by;
-                let nickname = member_info_list
-                    .iter()
-                    .find(|mi| mi.member_info.member_id == inviter_id)
-                    .map(|mi| {
-                        match unseal_bytes_with_secrets(
-                            &mi.member_info.preferred_nickname,
-                            &board_state.secrets,
-                        ) {
-                            Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
-                            Err(_) => mi.member_info.preferred_nickname.to_string_lossy(),
-                        }
+                let resolved_inviter_id = if m.member.invited_by == member_id {
+                    if let (Some(proof), Some(owner_vk)) =
+                        (m.member.join_proof.as_ref(), owner_key_signal.as_ref())
+                    {
+                        let params = ChatBoardParametersV1 { owner: *owner_vk };
+                        board_state
+                            .board_state
+                            .invites
+                            .tokens
+                            .iter()
+                            .find(|t| t.token.id == proof.token_id)
+                            .map(|t| t.signer_id(&params))
+                            .unwrap_or_else(|| {
+                                board_state.board_state.ownership.current_owner(&params)
+                            })
+                    } else {
+                        m.member.invited_by
+                    }
+                } else {
+                    m.member.invited_by
+                };
+                let nickname = board_state
+                    .display_nickname(resolved_inviter_id)
+                    .or_else(|| {
+                        member_info_list
+                            .iter()
+                            .find(|mi| mi.member_info.member_id == resolved_inviter_id)
+                            .map(|mi| {
+                                match unseal_bytes_with_secrets(
+                                    &mi.member_info.preferred_nickname,
+                                    &board_state.secrets,
+                                ) {
+                                    Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+                                    Err(_) => mi.member_info.preferred_nickname.to_string_lossy(),
+                                }
+                            })
                     })
-                    .unwrap_or_else(|| "Unknown".to_string());
-                (nickname, Some(inviter_id))
+                    .unwrap_or_else(|| {
+                        if owner_key_signal.as_ref().is_some_and(|k| {
+                            board_state
+                                .board_state
+                                .ownership
+                                .current_owner(&ChatBoardParametersV1 { owner: *k })
+                                == resolved_inviter_id
+                        }) {
+                            "Board Owner".to_string()
+                        } else {
+                            "Unknown".to_string()
+                        }
+                    });
+                (nickname, Some(resolved_inviter_id))
             }
             _ => ("Unknown".to_string(), None),
         };
 
         // Get the member ID string to display
         let member_id_str = member_id.to_string();
+        let member_id_copy = member_id_str.clone();
         let mail_address = board_state.mail_address_for(member_id);
+        let target_nickname = match unseal_bytes_with_secrets(
+            &member_info.member_info.preferred_nickname,
+            &board_state.secrets,
+        ) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+            Err(_) => member_info.member_info.preferred_nickname.to_string_lossy(),
+        };
+        let target_role_names: Vec<String> = board_roles
+            .iter()
+            .filter(|r| {
+                board_state
+                    .board_state
+                    .roles
+                    .members_of_role(&r.role.id)
+                    .contains(&member_id)
+            })
+            .map(|r| r.role.name.clone())
+            .collect();
+        let mut authored_topics: Vec<(String, String, i64)> = board_state
+            .board_state
+            .topics
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.entry.author == member_id
+                    && !board_state.board_state.topics.is_hidden(&entry.entry.topic_id)
+                    && board_state
+                        .board_state
+                        .topics
+                        .merged_into(&entry.entry.topic_id)
+                        .is_none()
+            })
+            .map(|entry| {
+                let id = bs58::encode(entry.entry.topic_id.as_bytes()).into_string();
+                let title = crate::components::app::topic_contract::read_text(
+                    board_state,
+                    &entry.entry.title,
+                )
+                .unwrap_or_else(|| "Untitled".to_string());
+                (id, title, entry.entry.created_at)
+            })
+            .collect();
+        authored_topics.sort_by_key(|entry| std::cmp::Reverse(entry.2));
+        let topic_count = authored_topics.len();
+        authored_topics.truncate(30);
+        let board_id_b58 = owner_key_signal
+            .as_ref()
+            .map(|k| bs58::encode(k.as_bytes()).into_string())
+            .unwrap_or_default();
+        let dm_nickname = target_nickname.clone();
 
         rsx! {
             // Modal backdrop
@@ -214,7 +326,7 @@ pub fn MemberInfoModal() -> Element {
                 }
                 // Modal content
                 div {
-                    class: "relative z-10 w-full max-w-md mx-4 bg-panel rounded-xl shadow-xl border border-border",
+                    class: "relative z-10 w-full max-w-md mx-4 max-h-[90vh] overflow-y-auto bg-panel rounded-xl shadow-xl border border-border",
                     div {
                         class: "p-6",
                         h1 { class: "text-xl font-semibold text-text mb-4", "Member Info" }
@@ -223,34 +335,67 @@ pub fn MemberInfoModal() -> Element {
                         div { class: "flex flex-wrap gap-2 mb-4",
                             if is_owner {
                                 span {
-                                    class: "inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-medium bg-blue-500/20 text-blue-400",
-                                    "👑 Board Owner"
+                                    class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-sm font-medium bg-accent-soft text-accent",
+                                    Ld { icon: LdCrown, size: 14, class: "text-icon-warn" }
+                                    span { "Board Owner" }
                                 }
                             } else if is_admin {
                                 span {
-                                    class: "inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-medium bg-purple-500/20 text-purple-400",
-                                    "👑 Admin"
+                                    class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-sm font-medium bg-accent-soft text-accent",
+                                    Ld { icon: LdCrown, size: 14, class: "text-accent" }
+                                    span { "Admin" }
                                 }
                             }
                             if member_id == viewer_id {
                                 span {
-                                    class: "inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-medium bg-cyan-500/20 text-cyan-400",
-                                    "⭐ You"
+                                    class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-sm font-medium bg-accent-soft text-accent",
+                                    Ld { icon: LdUserCheck, size: 14, class: "text-accent" }
+                                    span { "You" }
                                 }
                             }
                             if is_downstream {
                                 span {
-                                    class: "inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-medium bg-green-500/20 text-green-400",
-                                    "🔑 Invited by You"
+                                    class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-sm font-medium bg-surface border border-border text-text",
+                                    Ld { icon: LdKeyRound, size: 14, class: "text-icon-success" }
+                                    span { "Invited by You" }
                                 }
                             }
                             // Check if this member invited the current user
                             if let Some(self_member) = members_list.iter().find(|m| m.member.id() == viewer_id) {
                                 if self_member.member.invited_by == member_id {
                                     span {
-                                        class: "inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-medium bg-yellow-500/20 text-yellow-400",
-                                        "🎪 Invited You"
+                                        class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-sm font-medium bg-surface border border-border text-text",
+                                        Ld { icon: LdAward, size: 14, class: "text-icon-warn" }
+                                        span { "Invited You" }
                                     }
+                                }
+                            }
+                            for rname in target_role_names.iter() {
+                                span {
+                                    class: "inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-surface border border-border text-text-muted",
+                                    "{rname}"
+                                }
+                            }
+                        }
+
+                        if member_id != viewer_id {
+                            div { class: "mb-4 flex flex-wrap gap-2",
+                                button {
+                                    r#type: "button",
+                                    class: "inline-flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors",
+                                    onclick: move |_| {
+                                        let nick = dm_nickname.clone();
+                                        MEMBER_INFO_MODAL.with_mut(|signal| signal.member = None);
+                                        wasm_bindgen_futures::spawn_local(async move {
+                                            crate::components::app::dm_inbox_contract::open_dm_with_member(
+                                                member_id,
+                                                nick,
+                                            )
+                                            .await;
+                                        });
+                                    },
+                                    Ld { icon: LdMessageSquare, size: 15 }
+                                    span { "Send DM" }
                                 }
                             }
                         }
@@ -285,10 +430,21 @@ pub fn MemberInfoModal() -> Element {
                         div {
                             class: "mb-4",
                             label { class: "block text-sm font-medium text-text-muted mb-2", "Member ID" }
-                            input {
-                                class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text font-mono text-sm",
-                                value: "{member_id_str}",
-                                readonly: true
+                            div { class: "flex items-center gap-2",
+                                input {
+                                    class: "flex-1 min-w-0 px-3 py-2 bg-surface border border-border rounded-lg text-text font-mono text-sm",
+                                    value: "{member_id_str}",
+                                    readonly: true
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "px-3 py-2 bg-surface hover:bg-surface-hover border border-border text-text text-xs rounded-lg transition-colors flex-shrink-0",
+                                    onclick: move |_| {
+                                        crate::util::copy_to_clipboard(&member_id_copy);
+                                        crate::components::app::toasts::show("Member ID copied.");
+                                    },
+                                    "Copy"
+                                }
                             }
                         }
 
@@ -329,43 +485,131 @@ pub fn MemberInfoModal() -> Element {
                                 invited_by: invited_by.clone(),
                                 inviter_id: inviter_id,
                             }
+                            if let Some(ref origin) = how_joined {
+                                p { class: "text-xs text-text-muted -mt-2 mb-3", "{origin}" }
+                            }
+                        }
 
-                            // Check if member is downstream of current user
+                        if viewer_can_see_invite_tree && !invited_by_target.is_empty() {
                             {
-                                let _current_user_id = {
-                                    current_board_data_signal.read().as_ref()
-                                        .map(|r| r.self_sk.verifying_key())
-                                        .map(|k| MemberId::from(&k))
-                                };
-
+                                let total_invited = invited_by_target.len();
+                                let banned_invited = invited_by_target.iter().filter(|(_, _, b, _)| *b).count();
+                                let suspended_invited = invited_by_target.iter().filter(|(_, _, _, s)| *s).count();
                                 rsx! {
-                                    button {
-                                        r#type: "button",
-                                        class: "mt-3 mr-2 px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-sm rounded-lg",
-                                        onclick: move |_| {
-                                            let board = CURRENT_BOARD
-                                                .read()
-                                                .owner_key
-                                                .map(|key| bs58::encode(key.as_bytes()).into_string())
-                                                .unwrap_or_default();
-                                            let target = format!(
-                                                "/board/{board}/member/{}",
-                                                member_id
-                                            );
-                                            MEMBER_INFO_MODAL.with_mut(|signal| signal.member = None);
-                                            if let Some(window) = web_sys::window() {
-                                                let _ = window.location().set_hash(&target);
+                                    div { class: "mb-4 bg-surface border border-border/70 rounded-lg p-3 space-y-1.5",
+                                        details {
+                                            summary { class: "cursor-pointer text-xs font-medium text-text flex items-center justify-between gap-2",
+                                                span { "Invited {total_invited} member(s)" }
+                                                if banned_invited > 0 || suspended_invited > 0 {
+                                                    span { class: "text-[11px] text-amber-400",
+                                                        "{banned_invited} banned · {suspended_invited} suspended"
+                                                    }
+                                                }
                                             }
-                                        },
-                                        "View profile"
+                                            div { class: "mt-2 max-h-32 overflow-y-auto space-y-1 text-xs",
+                                                for (cid, cname, cbanned, csuspended) in invited_by_target.iter() {
+                                                    div { key: "{cid}", class: "flex items-center justify-between gap-2 text-text-muted",
+                                                        span { class: "truncate text-text", "{cname}" }
+                                                        if *cbanned {
+                                                            span { class: "px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 text-[10px]", "banned" }
+                                                        } else if *csuspended {
+                                                            span { class: "px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 text-[10px]", "suspended" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
-                                    BanButton {
-                                        member_to_ban: member_id,
-                                        show_trigger: viewer_can_ban,
-                                        nickname: member_info.member_info.preferred_nickname.clone()
-                                    }
-                                    ""
                                 }
+                            }
+                        }
+
+                        if can_edit_target_roles {
+                            div { class: "mb-4 bg-surface border border-border/70 rounded-lg p-3 space-y-2",
+                                label { class: "block text-xs font-semibold text-text-muted uppercase tracking-wide",
+                                    "Roles"
+                                }
+                                div { class: "max-h-36 overflow-y-auto space-y-1.5",
+                                    for role in board_roles.iter() {
+                                        {
+                                            let role_id = role.role.id;
+                                            let role_name = role.role.name.clone();
+                                            let has_role = board_state
+                                                .board_state
+                                                .roles
+                                                .members_of_role(&role_id)
+                                                .contains(&member_id);
+                                            rsx! {
+                                                label {
+                                                    key: "{role_id:?}",
+                                                    class: "flex items-center gap-2 text-sm text-text cursor-pointer",
+                                                    input {
+                                                        r#type: "checkbox",
+                                                        checked: has_role,
+                                                        onchange: move |evt| {
+                                                            crate::util::feedback::submit(
+                                                                crate::util::access::set_role_member(
+                                                                    role_id,
+                                                                    member_id,
+                                                                    evt.checked(),
+                                                                ),
+                                                                "Role updated",
+                                                            );
+                                                        },
+                                                    }
+                                                    span { "{role_name}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Recent topics (merged from ProfileView)
+                        div { class: "mb-4 bg-surface border border-border/70 rounded-lg p-3",
+                            details {
+                                summary { class: "cursor-pointer text-xs font-semibold text-text flex items-center justify-between gap-2",
+                                    span { "Recent topics" }
+                                    span { class: "text-text-muted font-normal", "{topic_count} topic(s)" }
+                                }
+                                if authored_topics.is_empty() {
+                                    p { class: "mt-2 text-xs text-text-muted", "No topics yet." }
+                                } else {
+                                    div { class: "mt-2 max-h-48 overflow-y-auto space-y-1.5",
+                                        for (topic_id, title, created_at) in authored_topics.iter() {
+                                            {
+                                                let tid = topic_id.clone();
+                                                let bid = board_id_b58.clone();
+                                                let created_at = *created_at;
+                                                rsx! {
+                                                    button {
+                                                        key: "{tid}",
+                                                        r#type: "button",
+                                                        class: "w-full text-left px-2.5 py-1.5 rounded-md bg-panel hover:bg-surface-hover border border-border/60 transition-colors",
+                                                        onclick: move |_| {
+                                                            let target = format!("/board/{bid}/topic/{tid}");
+                                                            MEMBER_INFO_MODAL.with_mut(|signal| signal.member = None);
+                                                            if let Some(window) = web_sys::window() {
+                                                                let _ = window.location().set_hash(&target);
+                                                            }
+                                                        },
+                                                        div { class: "text-xs font-medium text-text truncate", "{title}" }
+                                                        div { class: "text-[11px] text-text-muted", "{format_utc_as_local_time(created_at)}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !is_owner {
+                            BanButton {
+                                member_to_ban: member_id,
+                                show_trigger: viewer_can_ban,
+                                nickname: target_nickname.clone()
                             }
 
                             if member_id != self_member_id().unwrap_or(member_id) {
@@ -380,7 +624,7 @@ pub fn MemberInfoModal() -> Element {
                     button {
                         class: "absolute top-3 right-3 p-1 text-text-muted hover:text-text transition-colors",
                         onclick: handle_close_modal,
-                        "✕"
+                        Ld { icon: LdX, size: 16 }
                     }
                 }
             }

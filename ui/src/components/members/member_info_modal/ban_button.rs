@@ -349,7 +349,10 @@ pub fn BanButton(
                                 button {
                                     class: "p-1 text-text-muted hover:text-text transition-colors",
                                     onclick: move |_| show_confirmation.set(false),
-                                    "✕"
+                                    crate::components::icons::Ld {
+                                        icon: dioxus_free_icons::icons::ld_icons::LdX,
+                                        size: 16,
+                                    }
                                 }
                             }
 

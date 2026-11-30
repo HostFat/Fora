@@ -29,6 +29,14 @@ pub const SEARCH_INDEX_STORAGE_KEY: &[u8] = b"search_index_data";
 /// the same reason: the queued file bytes can reach 24 MiB.
 pub const PENDING_UPLOADS_STORAGE_KEY: &[u8] = b"pending_uploads_data";
 
+/// DM read watermarks, seen inbox entries, and peer metadata persisted in the
+/// delegate so read status survives reloads inside Freenet's sandboxed iframe.
+pub const DM_UI_STATE_STORAGE_KEY: &[u8] = b"dm_ui_state_v1";
+
+/// Per-board favorite members persisted in the delegate so favorites survive
+/// reloads inside Freenet's sandboxed iframe.
+pub const MEMBER_FAVORITES_STORAGE_KEY: &[u8] = b"member_favorites_v1";
+
 /// Set by the test reset page. The deployed shell runs the app in a sandboxed
 /// frame with no same-origin storage, so a delegate key is the only place the
 /// test can persist this choice across the reload.
@@ -256,6 +264,8 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
             //
             // The response handler will process GetResponse and populate boards.
             fire_load_boards_request().await;
+            fire_load_dm_ui_state_request().await;
+            fire_load_member_favorites_request().await;
 
             // Read the test opt-out before any legacy request. The response
             // handler stores it in `SKIP_LEGACY`; the migration below runs
@@ -284,6 +294,25 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
                         Ok(_) => {}
                         Err(error) => warn!("Direct board load failed: {error}"),
                     }
+                }
+            });
+
+            // Retry auxiliary delegate reads if the initial Get raced registration,
+            // then release the startup gate so unread badges never stay hidden.
+            wasm_bindgen_futures::spawn_local(async {
+                futures_timer::Delay::new(std::time::Duration::from_millis(2000)).await;
+                if !crate::components::app::dm_inbox_contract::is_ui_state_loaded() {
+                    fire_load_dm_ui_state_request().await;
+                }
+                if !crate::components::members::is_favorites_loaded() {
+                    fire_load_member_favorites_request().await;
+                }
+                futures_timer::Delay::new(std::time::Duration::from_millis(3000)).await;
+                if !crate::components::app::dm_inbox_contract::is_ui_state_loaded() {
+                    crate::components::app::dm_inbox_contract::apply_persisted_ui_state(None);
+                }
+                if !crate::components::members::is_favorites_loaded() {
+                    crate::components::members::apply_persisted_favorites(None);
                 }
             });
 
@@ -360,6 +389,34 @@ pub(crate) async fn fire_load_pending_uploads_request() {
     .await;
 }
 
+/// Load persisted DM read watermarks / seen inbox ids / peer names from delegate.
+pub(crate) async fn fire_load_dm_ui_state_request() {
+    let _ = fire_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(DM_UI_STATE_STORAGE_KEY.to_vec()),
+    })
+    .await;
+}
+
+/// Load persisted favorite members from delegate.
+pub(crate) async fn fire_load_member_favorites_request() {
+    let _ = fire_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(MEMBER_FAVORITES_STORAGE_KEY.to_vec()),
+    })
+    .await;
+}
+
+/// Store an arbitrary auxiliary key-value blob in the chat delegate.
+pub(crate) async fn store_auxiliary_key(key: &'static [u8], value: Vec<u8>) {
+    if LOCAL_RESET.load(Ordering::SeqCst) {
+        return;
+    }
+    let _ = fire_delegate_request(ChatDelegateRequestMsg::StoreRequest {
+        key: ChatDelegateKey::new(key.to_vec()),
+        value,
+    })
+    .await;
+}
+
 /// True while a reset deletes the local stores; saves must not rewrite them.
 pub(crate) static LOCAL_RESET: AtomicBool = AtomicBool::new(false);
 
@@ -377,6 +434,8 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
         PENDING_UPLOADS_STORAGE_KEY,
         SECTION_BOARDS_STORAGE_KEY,
         SEARCH_INDEX_STORAGE_KEY,
+        DM_UI_STATE_STORAGE_KEY,
+        MEMBER_FAVORITES_STORAGE_KEY,
     ] {
         let sent = fire_delegate_request(ChatDelegateRequestMsg::DeleteRequest {
             key: ChatDelegateKey::new(key.to_vec()),

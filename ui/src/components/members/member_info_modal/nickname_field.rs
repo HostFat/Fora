@@ -1,10 +1,10 @@
 use crate::board_data::NicknameRequestStatus;
 use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::{BOARDS, CURRENT_BOARD};
+use crate::components::icons::Ld;
 use crate::util::message_actions::{self, ActionContext};
 use dioxus::prelude::*;
-use dioxus_free_icons::icons::fa_solid_icons::FaPencil;
-use dioxus_free_icons::Icon;
+use dioxus_free_icons::icons::ld_icons::LdPencil;
 use plaza_core::board_state::member::MemberId;
 use plaza_core::board_state::member_info::AuthorizedMemberInfo;
 use std::rc::Rc;
@@ -17,13 +17,46 @@ pub fn NicknameField(member_info: AuthorizedMemberInfo) -> Element {
     let board = CURRENT_BOARD
         .read()
         .owner_key
-        .and_then(|key| BOARDS.read().map.get(&key).cloned());
+        .and_then(|key| {
+            BOARDS
+                .read()
+                .map
+                .get(&key)
+                .cloned()
+                .map(|b| b.with_merged_topics())
+        });
 
     let initial_nickname = board
         .as_ref()
-        .and_then(|b| b.display_nickname(member_id))
+        .and_then(|b| {
+            b.display_nickname(member_id).or_else(|| {
+                match crate::util::ecies::unseal_bytes_with_secrets(
+                    &member_info.member_info.preferred_nickname,
+                    &b.secrets,
+                ) {
+                    Ok(bytes) => {
+                        let s = String::from_utf8_lossy(&bytes).trim().to_string();
+                        (!s.is_empty()).then_some(s)
+                    }
+                    Err(_) => {
+                        let s = member_info
+                            .member_info
+                            .preferred_nickname
+                            .to_string_lossy()
+                            .trim()
+                            .to_string();
+                        (!s.is_empty()).then_some(s)
+                    }
+                }
+            })
+        })
         .unwrap_or_else(|| "Unknown".to_string());
     let mut temp_nickname = use_signal(|| initial_nickname.clone());
+    let mut tracked_member = use_signal(|| (member_id, initial_nickname.clone()));
+    if *tracked_member.peek() != (member_id, initial_nickname.clone()) {
+        tracked_member.set((member_id, initial_nickname.clone()));
+        temp_nickname.set(initial_nickname.clone());
+    }
     let mut input_element = use_signal(|| None as Option<Rc<MountedData>>);
     let mut requesting = use_signal(|| false);
     let mut requested_name = use_signal(String::new);
@@ -192,8 +225,8 @@ pub fn NicknameField(member_info: AuthorizedMemberInfo) -> Element {
                 }
                 if can_edit {
                     span {
-                        class: "absolute right-3 top-1/2 -translate-y-1/2 text-text-muted",
-                        Icon { icon: FaPencil, width: 14, height: 14 }
+                        class: "absolute right-3 top-1/2 -translate-y-1/2 text-accent",
+                        Ld { icon: LdPencil, size: 14 }
                     }
                 }
             }

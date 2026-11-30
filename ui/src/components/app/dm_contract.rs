@@ -15,7 +15,7 @@ use freenet_stdlib::prelude::{
 };
 use plaza_dm_core::delegate::{DmDelegateRequestMsg, DmDelegateResponseMsg};
 use plaza_dm_core::{
-    decode_state, encode, DmParamsV1, DmStateDeltaV1, DmStateV1, PROTOCOL_VERSION,
+    decode_delta, decode_state, encode, DmParamsV1, DmStateDeltaV1, DmStateV1, PROTOCOL_VERSION,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -35,6 +35,12 @@ pub struct DmConversation {
 pub static DM_CONVERSATIONS: GlobalSignal<HashMap<ContractInstanceId, DmConversation>> =
     Global::new(HashMap::new);
 
+/// In-memory (RAM-only, never persisted in plaintext) cache of decrypted DM
+/// message texts, shared between `ChatPane` (including reply quote previews)
+/// and full-content search in `MessagesView`.
+pub static DM_PLAINTEXT_CACHE: GlobalSignal<HashMap<plaza_dm_core::DmMessageId, String>> =
+    Global::new(HashMap::new);
+
 pub fn contract_key_for(params: &DmParamsV1) -> ContractKey {
     let parameters = Parameters::from(to_cbor_vec(params));
     let code = ContractCode::from(DM_CONTRACT_WASM);
@@ -45,8 +51,192 @@ pub fn is_known_conversation(key: &ContractInstanceId) -> bool {
     DM_CONVERSATIONS.read().contains_key(key)
 }
 
+/// Wait until `DM_CONVERSATIONS[contract_id].synced` becomes true (Put/Update
+/// confirmed by the Freenet node), up to `timeout_ms`.
+async fn wait_for_synced(contract_id: ContractInstanceId, timeout_ms: u64) -> bool {
+    let steps = (timeout_ms / 50).max(1);
+    for _ in 0..steps {
+        let is_synced = DM_CONVERSATIONS
+            .read()
+            .get(&contract_id)
+            .map(|c| c.synced)
+            .unwrap_or(false);
+        if is_synced {
+            return true;
+        }
+        crate::util::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// True when the active local DM identity is present in `conversation.state.members`.
+pub fn is_local_member_in_conversation(contract_id: ContractInstanceId) -> bool {
+    let Some(identity) = dm_delegate::active_identity_for_ops() else {
+        return false;
+    };
+    DM_CONVERSATIONS
+        .read()
+        .get(&contract_id)
+        .map(|conv| {
+            conv.state
+                .members
+                .members
+                .iter()
+                .any(|m| m.member.identity == identity && m.member.left_at.is_none())
+        })
+        .unwrap_or(false)
+}
+
+/// Create a 1:1 conversation contract AND embed a single-use invite token into
+/// the initial `ContractRequest::Put` state, then wait for `PutResponse`.
+///
+/// This eliminates the race where a recipient fetches the contract before the
+/// invite delta has propagated (which previously caused `accept_invite` to fail
+/// and left the recipient unable to reply with `member not found`), and ensures
+/// subsequent `send_message` updates never race ahead of the initial `Put`.
+pub async fn create_conversation_with_invite(
+    peer: [u8; 32],
+    title: Option<String>,
+) -> Result<(ContractInstanceId, [u8; 32], u32, [u8; 32]), String> {
+    dm_delegate::ensure_identity_and_device().await?;
+    let identity = dm_delegate::active_identity_for_ops()
+        .ok_or_else(|| "no active profile for the DM identity".to_string())?;
+    let devices = dm_delegate::list_devices(identity).await?;
+    let device = devices
+        .into_iter()
+        .find(|device| device.revoked_at.is_none())
+        .ok_or_else(|| "the DM identity has no active device".to_string())?;
+
+    let mut conversation_id = [0u8; 32];
+    let mut contract_secret = [0u8; 32];
+    let mut conversation_key = [0u8; 32];
+    OsRng.fill_bytes(&mut conversation_id);
+    OsRng.fill_bytes(&mut contract_secret);
+    OsRng.fill_bytes(&mut conversation_key);
+    let created_at = chrono::Utc::now().timestamp_millis();
+
+    let mut state = match dm_delegate::send_request(DmDelegateRequestMsg::CreateConversation {
+        identity,
+        device_id: device.device_id,
+        conversation_id,
+        created_at,
+    })
+    .await?
+    {
+        DmDelegateResponseMsg::StateCreated { state } => state,
+        DmDelegateResponseMsg::Error { message } => return Err(message),
+        other => return Err(format!("unexpected CreateConversation response: {other:?}")),
+    };
+
+    // Embed the single-use invite directly into the initial Put state!
+    let mut token = [0u8; 32];
+    let mut invite_id = [0u8; 32];
+    OsRng.fill_bytes(&mut token);
+    OsRng.fill_bytes(&mut invite_id);
+    let invite = match dm_delegate::send_request(DmDelegateRequestMsg::CreateInvite {
+        identity,
+        invite_id,
+        token,
+        created_at,
+        expires_at: created_at + 7 * 24 * 60 * 60 * 1000,
+        bound_identity: None,
+    })
+    .await?
+    {
+        DmDelegateResponseMsg::InviteCreated { invite } => invite,
+        DmDelegateResponseMsg::Error { message } => return Err(message),
+        other => return Err(format!("unexpected CreateInvite response: {other:?}")),
+    };
+
+    let params = DmParamsV1 {
+        protocol_version: DM_PROTOCOL_VERSION,
+        contract_secret,
+    };
+    state
+        .apply_delta(
+            &params,
+            &DmStateDeltaV1 {
+                invites: Some(vec![invite]),
+                ..Default::default()
+            },
+        )
+        .map_err(|error| format!("embed initial DM invite: {error}"))?;
+    if let Err(error) = state.verify(&params) {
+        return Err(format!("creator state does not verify: {error}"));
+    }
+
+    let contract_key = contract_key_for(&params);
+    let contract_id = *contract_key.id();
+    let key_bytes: [u8; 32] = contract_id
+        .as_bytes()
+        .try_into()
+        .map_err(|_| "contract instance id is not 32 bytes".to_string())?;
+
+    match dm_delegate::send_request(DmDelegateRequestMsg::StoreConversationKey {
+        identity,
+        contract_key: key_bytes,
+        conversation_id,
+        key_version: 0,
+        key: conversation_key,
+        peer,
+        title,
+        generation: 0,
+        created_at,
+    })
+    .await?
+    {
+        DmDelegateResponseMsg::Ok => {}
+        DmDelegateResponseMsg::Error { message } => return Err(message),
+        other => return Err(format!("unexpected StoreConversationKey response: {other:?}")),
+    }
+
+    DM_CONVERSATIONS.with_mut(|conversations| {
+        conversations.insert(
+            contract_id,
+            DmConversation {
+                key: contract_key,
+                params: params.clone(),
+                state: state.clone(),
+                synced: false,
+            },
+        );
+    });
+
+    let parameters = Parameters::from(to_cbor_vec(&params));
+    let contract = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
+        Arc::new(ContractCode::from(DM_CONTRACT_WASM)),
+        parameters,
+    )));
+    let request = ContractRequest::Put {
+        contract,
+        state: WrappedState::new(to_cbor_vec(&state)),
+        related_contracts: Default::default(),
+        subscribe: true,
+        blocking_subscribe: false,
+    };
+    if let Err(error) = send_contract_request(request).await {
+        DM_CONVERSATIONS.with_mut(|conversations| conversations.remove(&contract_id));
+        return Err(error);
+    }
+
+    // Wait for PutResponse so the contract is live on Freenet before we send
+    // any follow-up message delta or notify the recipient's inbox.
+    let _ = wait_for_synced(contract_id, 6_000).await;
+    info!("Created DM conversation {contract_id} with embedded invite");
+    Ok((contract_id, token, 0, conversation_key))
+}
+
 /// Create a 1:1 conversation contract owned by the active DM identity.
 pub async fn create_conversation() -> Result<ContractInstanceId, String> {
+    create_conversation_with_meta([0u8; 32], None).await
+}
+
+/// Create a 1:1 conversation contract and persist the peer's public key bytes
+/// and display nickname in the DM delegate so names survive reloads and devices.
+pub async fn create_conversation_with_meta(
+    peer: [u8; 32],
+    title: Option<String>,
+) -> Result<ContractInstanceId, String> {
     dm_delegate::ensure_identity_and_device().await?;
     let identity = dm_delegate::active_identity_for_ops()
         .ok_or_else(|| "no active profile for the DM identity".to_string())?;
@@ -100,8 +290,8 @@ pub async fn create_conversation() -> Result<ContractInstanceId, String> {
         conversation_id,
         key_version: 0,
         key: conversation_key,
-        peer: [0u8; 32],
-        title: None,
+        peer,
+        title,
         generation: 0,
         created_at,
     })
@@ -144,7 +334,8 @@ pub async fn create_conversation() -> Result<ContractInstanceId, String> {
     Ok(contract_id)
 }
 
-/// Fetch the latest state for a conversation already present in the map.
+/// Fetch the latest state for a conversation already present in the map and
+/// keep the node subscribed for real-time message updates.
 pub async fn fetch_conversation(contract_id: ContractInstanceId) -> Result<(), String> {
     let key = DM_CONVERSATIONS
         .read()
@@ -154,7 +345,7 @@ pub async fn fetch_conversation(contract_id: ContractInstanceId) -> Result<(), S
     send_contract_request(ContractRequest::Get {
         key: *key.id(),
         return_contract_code: false,
-        subscribe: false,
+        subscribe: true,
         blocking_subscribe: false,
     })
     .await
@@ -246,12 +437,22 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         );
                         return;
                     }
-                    if conversation.state.meta.conversation_id == state.meta.conversation_id {
+                    if conversation.state.meta.conversation_id == state.meta.conversation_id
+                        && !conversation.state.members.members.is_empty()
+                    {
                         if let Err(error) = conversation.state.merge(&conversation.params, &state) {
                             dioxus::logger::tracing::warn!(
-                                "DM GetResponse merge failed ({error}); replacing with verified remote state"
+                                "DM GetResponse merge failed ({error}); keeping merged/remote state"
                             );
-                            conversation.state = state;
+                            // Prefer the remote state only if it has at least as many messages
+                            // and members so a stale Get never wipes out locally sent messages.
+                            if state.messages.messages.len()
+                                >= conversation.state.messages.messages.len()
+                                && state.members.members.len()
+                                    >= conversation.state.members.members.len()
+                            {
+                                conversation.state = state;
+                            }
                         }
                     } else {
                         conversation.state = state;
@@ -266,8 +467,96 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         ContractResponse::UpdateResponse { key, .. } => {
             mark_synced(&key);
         }
-        ContractResponse::UpdateNotification { key, .. } => {
-            if is_dm_key(&key) {
+        ContractResponse::UpdateNotification { key, update } => {
+            if !is_dm_key(&key) {
+                return Ok(());
+            }
+            // Apply the incoming delta/state immediately so messages arrive in
+            // real time without an extra full-contract Get round-trip.
+            let mut applied = false;
+            DM_CONVERSATIONS.with_mut(|conversations| {
+                let Some(conversation) = conversations.get_mut(key.id()) else {
+                    return;
+                };
+                match &update {
+                    UpdateData::State(bytes) if !bytes.as_ref().is_empty() => {
+                        if let Ok(incoming) = decode_state(bytes.as_ref()) {
+                            if incoming.verify(&conversation.params).is_ok() {
+                                if conversation.state.meta.conversation_id
+                                    == incoming.meta.conversation_id
+                                    && !conversation.state.members.members.is_empty()
+                                {
+                                    if conversation
+                                        .state
+                                        .merge(&conversation.params, &incoming)
+                                        .is_ok()
+                                    {
+                                        conversation.synced = true;
+                                        applied = true;
+                                    }
+                                } else {
+                                    conversation.state = incoming;
+                                    conversation.synced = true;
+                                    applied = true;
+                                }
+                            }
+                        }
+                    }
+                    UpdateData::Delta(bytes) if !bytes.as_ref().is_empty() => {
+                        if let Ok(delta) = decode_delta(bytes.as_ref()) {
+                            if conversation
+                                .state
+                                .apply_delta(&conversation.params, &delta)
+                                .is_ok()
+                            {
+                                conversation.synced = true;
+                                applied = true;
+                            }
+                        }
+                    }
+                    UpdateData::StateAndDelta { state, delta } => {
+                        let mut ok = false;
+                        if !state.as_ref().is_empty() {
+                            if let Ok(incoming) = decode_state(state.as_ref()) {
+                                if incoming.verify(&conversation.params).is_ok() {
+                                    if conversation.state.meta.conversation_id
+                                        == incoming.meta.conversation_id
+                                        && !conversation.state.members.members.is_empty()
+                                    {
+                                        if conversation
+                                            .state
+                                            .merge(&conversation.params, &incoming)
+                                            .is_ok()
+                                        {
+                                            ok = true;
+                                        }
+                                    } else {
+                                        conversation.state = incoming;
+                                        ok = true;
+                                    }
+                                }
+                            }
+                        }
+                        if !delta.as_ref().is_empty() {
+                            if let Ok(d) = decode_delta(delta.as_ref()) {
+                                if conversation
+                                    .state
+                                    .apply_delta(&conversation.params, &d)
+                                    .is_ok()
+                                {
+                                    ok = true;
+                                }
+                            }
+                        }
+                        if ok {
+                            conversation.synced = true;
+                            applied = true;
+                        }
+                    }
+                    _ => {}
+                }
+            });
+            if !applied {
                 fetch_conversation(*key.id()).await?;
             }
         }
@@ -303,7 +592,11 @@ pub fn conversations() -> Vec<(ContractInstanceId, DmConversation)> {
         .map(|(id, conversation)| (*id, conversation.clone()))
         .collect();
     values.sort_by_key(|(_, conversation)| {
-        std::cmp::Reverse(conversation.state.meta.created_at)
+        std::cmp::Reverse(
+            crate::components::app::dm_inbox_contract::latest_activity_for_conversation(
+                conversation,
+            ),
+        )
     });
     values
 }
@@ -316,7 +609,16 @@ pub struct DmJoinLink {
 }
 
 pub fn parse_join_link(input: &str) -> Result<DmJoinLink, String> {
-    let fragment = input.split('#').nth(1).unwrap_or(input);
+    let trimmed = input.trim();
+    // Accept `https://freenet.org/open/#<site-id>/?route=/dm/join/...`,
+    // `https://freenet.org/open#<site-id>/#/dm/join/...`, and direct `<base>#/dm/join/...` URLs.
+    let fragment = trimmed
+        .split_once("/dm/join/")
+        .map(|(_, rest)| {
+            let rest = rest.split(['&', '#']).next().unwrap_or(rest);
+            format!("dm/join/{rest}")
+        })
+        .unwrap_or_else(|| trimmed.split('#').last().unwrap_or(trimmed).to_string());
     let parts: Vec<&str> = fragment
         .trim_start_matches('#')
         .trim_start_matches('/')
@@ -356,8 +658,10 @@ pub fn parse_join_link(input: &str) -> Result<DmJoinLink, String> {
     })
 }
 
-/// Create a signed single-use invite and return the join link.
-pub async fn create_invite(contract_id: ContractInstanceId) -> Result<String, String> {
+/// Create a signed single-use invite and return its raw join components.
+pub async fn create_invite_parts(
+    contract_id: ContractInstanceId,
+) -> Result<([u8; 32], u32, [u8; 32]), String> {
     let (contract_key, identity) = conversation_identity(contract_id)?;
     let key_bytes: [u8; 32] = contract_key
         .id()
@@ -420,25 +724,17 @@ pub async fn create_invite(contract_id: ContractInstanceId) -> Result<String, St
     )
     .await?;
 
-    // Build the link from the outer shell URL, which carries the cache-busting
-    // version query. The sandboxed iframe URL does not, and a link without it
-    // can load an older cached build on the join page.
-    let href = web_sys::window()
-        .and_then(|window| window.top().ok().flatten())
-        .and_then(|top| top.location().href().ok())
-        .or_else(|| {
-            web_sys::window().and_then(|window| window.location().href().ok())
-        });
-    let base = href
-        .and_then(|href| href.split('#').next().map(str::to_string))
-        .ok_or_else(|| "cannot build the invite link".to_string())?;
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let base = format!("{base}{separator}nav={now}");
+    Ok((token, key_version, key))
+}
+
+/// Create a signed single-use invite and return the join link.
+pub async fn create_invite(contract_id: ContractInstanceId) -> Result<String, String> {
+    let (token, key_version, key) = create_invite_parts(contract_id).await?;
     let token_b58 = bs58::encode(token).into_string();
     let key_b58 = bs58::encode(key).into_string();
-    Ok(format!(
-        "{base}#/dm/join/{contract_id}/{token_b58}/{key_version}/{key_b58}"
-    ))
+    Ok(crate::util::freenet_open_url(&format!(
+        "/dm/join/{contract_id}/{token_b58}/{key_version}/{key_b58}"
+    )))
 }
 
 fn conversation_identity(
@@ -460,6 +756,17 @@ pub async fn join_conversation(
     identity: plaza_dm_core::DmIdentityId,
     key_version: u32,
     key: [u8; 32],
+) -> Result<(), String> {
+    join_conversation_with_meta(contract_id, identity, key_version, key, [0u8; 32], None).await
+}
+
+pub async fn join_conversation_with_meta(
+    contract_id: ContractInstanceId,
+    identity: plaza_dm_core::DmIdentityId,
+    key_version: u32,
+    key: [u8; 32],
+    peer: [u8; 32],
+    title: Option<String>,
 ) -> Result<(), String> {
     let code = ContractCode::from(DM_CONTRACT_WASM);
     let contract_key = ContractKey::from_id_and_code(contract_id, *code.hash());
@@ -486,8 +793,8 @@ pub async fn join_conversation(
         conversation_id: [0u8; 32],
         key_version,
         key,
-        peer: [0u8; 32],
-        title: None,
+        peer,
+        title,
         generation: 0,
         created_at: chrono::Utc::now().timestamp_millis(),
     })
@@ -575,32 +882,68 @@ pub async fn join_from_link(
     key_version: u32,
     key: [u8; 32],
 ) -> Result<(), String> {
-    dioxus::logger::tracing::info!("DM join: waiting for the active profile");
-    // The join route can load before the boards and the active profile. The
-    // delegate remembers the last initialized identity, so prefer it.
-    let identity = dm_delegate::wait_for_active_identity()
-        .await
-        .or_else(dm_delegate::identity_id_for_active_profile)
-        .ok_or_else(|| "no active DM identity on this device".to_string())?;
+    join_from_link_with_meta(contract_id, token, key_version, key, [0u8; 32], None).await
+}
+
+pub async fn join_from_link_with_meta(
+    contract_id: ContractInstanceId,
+    token: [u8; 32],
+    key_version: u32,
+    key: [u8; 32],
+    peer: [u8; 32],
+    title: Option<String>,
+) -> Result<(), String> {
+    dioxus::logger::tracing::info!("DM join: resolving active DM identity");
+    // Ensure the DM identity matches the active board profile (same identity
+    // that `send_message` uses via `active_identity_for_ops()`), falling back
+    // to `wait_for_active_identity()` only when no board is open yet.
+    let _ = dm_delegate::ensure_identity_and_device().await;
+    let identity = match dm_delegate::identity_id_for_active_profile() {
+        Some(id) => id,
+        None => dm_delegate::wait_for_active_identity()
+            .await
+            .ok_or_else(|| "no active DM identity on this device".to_string())?,
+    };
     *crate::components::app::dm_delegate::ACTIVE_IDENTITY_OVERRIDE.write() = Some(identity);
     dm_delegate::ensure_device_for_identity(identity).await?;
     dioxus::logger::tracing::info!("DM join: registering the conversation");
-    join_conversation(contract_id, identity, key_version, key).await?;
-    for _ in 0..120 {
-        let loaded = DM_CONVERSATIONS
+    join_conversation_with_meta(contract_id, identity, key_version, key, peer, title).await?;
+    let expected_hash = plaza_dm_core::token_hash(&token);
+    for attempt in 0..80u32 {
+        let ready = DM_CONVERSATIONS
             .read()
             .get(&contract_id)
-            .map(|conversation| !conversation.state.members.members.is_empty())
+            .map(|conversation| {
+                conversation
+                    .state
+                    .members
+                    .members
+                    .iter()
+                    .any(|m| m.member.identity == identity)
+                    || conversation
+                        .state
+                        .invites
+                        .invites
+                        .iter()
+                        .any(|i| i.token_hash == expected_hash && i.used_at.is_none())
+            })
             .unwrap_or(false);
-        if loaded {
+        if ready {
             break;
+        }
+        // Re-fetch every ~1.5s while waiting in case the Put/Update was still propagating.
+        if attempt > 0 && attempt % 6 == 0 {
+            let _ = fetch_conversation(contract_id).await;
         }
         crate::util::sleep(std::time::Duration::from_millis(250)).await;
     }
     dioxus::logger::tracing::info!("DM join: accepting the invite");
     let result = accept_invite(contract_id, identity, token).await;
     match &result {
-        Ok(()) => dioxus::logger::tracing::info!("DM join: accepted"),
+        Ok(()) => {
+            let _ = wait_for_synced(contract_id, 4_000).await;
+            dioxus::logger::tracing::info!("DM join: accepted");
+        }
         Err(error) => dioxus::logger::tracing::error!("DM join failed: {error}"),
     }
     result
@@ -609,6 +952,14 @@ pub async fn join_from_link(
 pub async fn send_message(
     contract_id: ContractInstanceId,
     text: String,
+) -> Result<(), String> {
+    send_message_with_reply(contract_id, text, None).await
+}
+
+pub async fn send_message_with_reply(
+    contract_id: ContractInstanceId,
+    text: String,
+    reply_to: Option<plaza_dm_core::DmMessageId>,
 ) -> Result<(), String> {
     let (contract_key, identity) = conversation_identity(contract_id)?;
     let key_bytes: [u8; 32] = contract_key
@@ -638,6 +989,7 @@ pub async fn send_message(
         .ok_or_else(|| "the DM identity has no active device".to_string())?;
     let mut nonce = [0u8; 24];
     OsRng.fill_bytes(&mut nonce);
+    let plaintext_copy = text.clone();
     let message = match dm_delegate::send_request(DmDelegateRequestMsg::EncryptMessage {
         identity,
         device_id: device.device_id,
@@ -645,7 +997,7 @@ pub async fn send_message(
         key_version,
         plaintext: text.into_bytes(),
         content_type: plaza_dm_core::CONTENT_TYPE_TEXT,
-        reply_to: None,
+        reply_to,
         created_at: chrono::Utc::now().timestamp_millis(),
         nonce,
     })
@@ -655,6 +1007,10 @@ pub async fn send_message(
         DmDelegateResponseMsg::Error { message } => return Err(message),
         other => return Err(format!("unexpected EncryptMessage response: {other:?}")),
     };
+    let msg_id = message.message.id;
+    DM_PLAINTEXT_CACHE.with_mut(|cache| {
+        cache.insert(msg_id, plaintext_copy);
+    });
     publish_delta(
         contract_id,
         DmStateDeltaV1 {
@@ -669,6 +1025,10 @@ pub async fn decrypt_message(
     contract_id: ContractInstanceId,
     message: plaza_dm_core::AuthorizedDmMessage,
 ) -> Result<String, String> {
+    if let Some(cached) = DM_PLAINTEXT_CACHE.peek().get(&message.message.id).cloned() {
+        return Ok(cached);
+    }
+    let msg_id = message.message.id;
     let (contract_key, identity) = conversation_identity(contract_id)?;
     let key_bytes: [u8; 32] = contract_key
         .id()
@@ -676,7 +1036,34 @@ pub async fn decrypt_message(
         .try_into()
         .map_err(|_| "contract instance id is not 32 bytes".to_string())?;
     let bytes = dm_delegate::decrypt_message(identity, key_bytes, message).await?;
-    Ok(String::from_utf8_lossy(&bytes).to_string())
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    DM_PLAINTEXT_CACHE.with_mut(|cache| {
+        cache.insert(msg_id, text.clone());
+    });
+    Ok(text)
+}
+
+/// Decrypt all messages in `contract_id` not yet present in `DM_PLAINTEXT_CACHE`.
+pub async fn decrypt_and_cache_conversation(contract_id: ContractInstanceId) {
+    let pending: Vec<plaza_dm_core::AuthorizedDmMessage> = {
+        let convs = DM_CONVERSATIONS.peek();
+        let cache = DM_PLAINTEXT_CACHE.peek();
+        convs
+            .get(&contract_id)
+            .map(|c| {
+                c.state
+                    .messages
+                    .messages
+                    .iter()
+                    .filter(|m| !cache.contains_key(&m.message.id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for msg in pending {
+        let _ = decrypt_message(contract_id, msg).await;
+    }
 }
 
 /// Rebuild the local conversation map from the delegate index after a reload
@@ -735,6 +1122,11 @@ pub async fn load_conversations() -> Result<(), String> {
     let mut to_fetch = Vec::new();
     for conversation in conversations {
         let contract_id = ContractInstanceId::new(conversation.contract_key);
+        crate::components::app::dm_inbox_contract::register_delegate_conversation_meta(
+            contract_id,
+            conversation.peer,
+            conversation.title.clone(),
+        );
         if !DM_CONVERSATIONS.read().contains_key(&contract_id) {
             let key = ContractKey::from_id_and_code(contract_id, *code.hash());
             DM_CONVERSATIONS.with_mut(|conversations| {

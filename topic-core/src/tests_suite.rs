@@ -277,6 +277,7 @@ pub(crate) mod tests {
                 section_chain: section.map(|id| vec![id]).unwrap_or_default(),
                 title: SealedBytes::public(b"Title".to_vec()),
                 body: SealedBytes::public(b"Body".to_vec()),
+                images: Vec::new(),
                 auto_moderated: false,
                 created_at: 1,
                 nonce: [3u8; 16],
@@ -842,6 +843,80 @@ mod phase1_policy_tests {
         ));
         state.verify(&params()).unwrap();
         assert!(state.is_deleted(target));
+    }
+
+    fn sample_image() -> ImageRef {
+        ImageRef {
+            instance: [1u8; 32],
+            sha256: [2u8; 32],
+            mime: "image/webp".to_string(),
+            width: 800,
+            height: 600,
+            bytes: 12_345,
+            alt: "sample".to_string(),
+            display: 0,
+            sealed: false,
+            animated: false,
+            nsfw: false,
+            thumb: None,
+            placement: plaza_core::board_state::images::ImagePlacement::After,
+            align: plaza_core::board_state::images::ImageAlign::Center,
+        }
+    }
+
+    #[test]
+    fn header_images_verify_within_limit_and_policy() {
+        let mut state = base_state();
+        let header = state.header.as_mut().unwrap();
+        header.header.images = vec![sample_image(), sample_image()];
+        header.signature = sign_struct(&header.header, &owner());
+        state.verify(&params()).unwrap();
+    }
+
+    #[test]
+    fn header_rejects_too_many_images() {
+        let mut state = base_state();
+        let header = state.header.as_mut().unwrap();
+        header.header.images = (0..=MAX_IMAGES_PER_POST).map(|_| sample_image()).collect();
+        header.signature = sign_struct(&header.header, &owner());
+        assert!(state.verify(&params()).is_err());
+    }
+
+    #[test]
+    fn header_images_blocked_by_policy() {
+        let mut state = base_state();
+        let mut policy = state.authority.policy().clone();
+        policy.images_allowed = false;
+        state.authority.policy = Some(AuthorizedTopicPolicyV1::new(policy, &owner()));
+        let header = state.header.as_mut().unwrap();
+        header.header.images = vec![sample_image()];
+        header.signature = sign_struct(&header.header, &owner());
+        assert!(state.verify(&params()).is_err());
+    }
+
+    #[test]
+    fn header_images_blocked_by_section() {
+        let mut state = base_state();
+        let sec_id = MessageId::from_bytes([42u8; 32]);
+        let snapshot = SectionSnapshotV1 {
+            section: sec_id,
+            parent: None,
+            chain: vec![sec_id],
+            allowed_roles: Vec::new(),
+            sealed_name: None,
+            hidden: false,
+            images_allowed: false,
+            auto_moderated_topics: None,
+            generation: 1,
+            signed_at: 1,
+        };
+        state.section = Some(AuthorizedSectionSnapshotV1::new(snapshot, &owner(), None));
+        let header = state.header.as_mut().unwrap();
+        header.header.section = Some(sec_id);
+        header.header.section_chain = vec![sec_id];
+        header.header.images = vec![sample_image()];
+        header.signature = sign_struct(&header.header, &owner());
+        assert!(state.verify(&params()).is_err());
     }
 
     #[test]

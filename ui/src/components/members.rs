@@ -3,11 +3,15 @@ use crate::components::app::sync_info::SYNC_INFO;
 use crate::components::app::{
     mark_needs_sync, BOARDS, CURRENT_BOARD, MEMBER_INFO_MODAL,
 };
+use crate::components::icons::{BackHomeIcons, Ld, StarFilledIcon};
 use crate::util::ecies::unseal_bytes_with_secrets;
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
-use dioxus_free_icons::icons::fa_solid_icons::{FaFileExport, FaUserPlus, FaUsers};
-use dioxus_free_icons::Icon;
+use dioxus_free_icons::icons::ld_icons::{
+    LdArrowDownAZ, LdArrowUpZA, LdAward, LdBan, LdCheck, LdCopy, LdCrown, LdEllipsisVertical,
+    LdFilter, LdGlobe, LdInfo, LdKeyRound, LdMail, LdMessageSquare, LdStar, LdTag, LdUserCheck,
+    LdUserPlus, LdUsers, LdX,
+};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
 use plaza_core::board_state::identity::IdentityExport;
@@ -92,37 +96,65 @@ fn did_you_invite_member(member_id: MemberId, members: &MembersV1, self_id: Memb
         .unwrap_or(false)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum MemberTag {
+    Owner,
+    Admin,
+    SelfUser,
+    InvitedByYou,
+    InYourNetwork,
+    InvitedYou,
+    InYourInviteChain,
+}
+
+impl MemberTag {
+    fn tooltip(self) -> &'static str {
+        match self {
+            MemberTag::Owner => "Board Owner",
+            MemberTag::Admin => "Admin",
+            MemberTag::SelfUser => "You",
+            MemberTag::InvitedByYou => "Invited by You",
+            MemberTag::InYourNetwork => "In Your Network",
+            MemberTag::InvitedYou => "Invited You",
+            MemberTag::InYourInviteChain => "In Your Invite Chain",
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct MemberRow {
     nickname: String,
-    tags: Vec<(&'static str, &'static str)>,
+    tags: Vec<MemberTag>,
     short_id: Option<String>,
     member_id: MemberId,
+    is_owner: bool,
     is_deactivated: bool,
     is_self: bool,
+    can_ban: bool,
+    assigned_roles: Vec<plaza_core::board_state::roles::RoleId>,
     mail_address: Option<String>,
 }
 
-fn member_display_tags(member: &MemberDisplay) -> Vec<(&'static str, &'static str)> {
-    let mut tags: Vec<(&'static str, &'static str)> = Vec::new();
+fn member_display_tags(member: &MemberDisplay) -> Vec<MemberTag> {
+    let mut tags: Vec<MemberTag> = Vec::new();
 
     if member.is_owner {
-        tags.push(("👑", "Board Owner"));
+        tags.push(MemberTag::Owner);
     } else if member.is_admin {
-        tags.push(("👑", "Admin"));
+        tags.push(MemberTag::Admin);
     }
     if member.is_self {
-        tags.push(("⭐", "You"));
+        tags.push(MemberTag::SelfUser);
     }
     if member.invited_by_you {
-        tags.push(("🔑", "Invited by You"));
+        tags.push(MemberTag::InvitedByYou);
     } else if member.in_your_network {
-        tags.push(("🌐", "In Your Network"));
+        tags.push(MemberTag::InYourNetwork);
     }
     if member.invited_you {
-        tags.push(("🎪", "Invited You"));
+        tags.push(MemberTag::InvitedYou);
     } else if member.sponsored_you {
-        tags.push(("🔭", "In Your Invite Chain"));
+        tags.push(MemberTag::InYourInviteChain);
     }
 
     tags
@@ -167,10 +199,161 @@ fn invite_tree_order(owner_id: MemberId, members: &MembersV1) -> Vec<MemberId> {
     ordered
 }
 
+const FAVORITES_STORAGE_KEY: &str = "plaza_member_favorites_v1";
+
+fn load_favorites() -> HashMap<String, HashSet<String>> {
+    let Some(raw) = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(FAVORITES_STORAGE_KEY).ok().flatten())
+    else {
+        return HashMap::new();
+    };
+    freenet_stdlib::prelude::serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_favorites(map: &HashMap<String, HashSet<String>>) {
+    if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(map) {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(FAVORITES_STORAGE_KEY, &json);
+        }
+    }
+}
+
+static MEMBER_FAVORITES: GlobalSignal<HashMap<String, HashSet<String>>> =
+    Global::new(load_favorites);
+static FAVORITES_LOADED: GlobalSignal<bool> = Global::new(|| cfg!(feature = "no-sync"));
+static FAVORITES_DIRTY: GlobalSignal<bool> = Global::new(|| false);
+
+pub fn is_favorites_loaded() -> bool {
+    *FAVORITES_LOADED.peek()
+}
+
+fn schedule_persist_favorites() {
+    if !*FAVORITES_LOADED.peek() {
+        *FAVORITES_DIRTY.write() = true;
+        return;
+    }
+    let snapshot = MEMBER_FAVORITES.peek().clone();
+    if let Ok(bytes) = freenet_stdlib::prelude::serde_json::to_vec(&snapshot) {
+        crate::util::safe_spawn_local(async move {
+            crate::components::app::chat_delegate::store_auxiliary_key(
+                crate::components::app::chat_delegate::MEMBER_FAVORITES_STORAGE_KEY,
+                bytes,
+            )
+            .await;
+        });
+    }
+}
+
+/// Apply persisted favorite members restored from the chat delegate (survives
+/// reloads inside Freenet's sandboxed iframe where localStorage is unavailable).
+pub fn apply_persisted_favorites(raw: Option<Vec<u8>>) {
+    let loaded: HashMap<String, HashSet<String>> = raw
+        .and_then(|bytes| freenet_stdlib::prelude::serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let had_dirty = *FAVORITES_DIRTY.peek();
+    MEMBER_FAVORITES.with_mut(|map| {
+        for (board_id, ids) in loaded {
+            let entry = map.entry(board_id).or_default();
+            for id in ids {
+                entry.insert(id);
+            }
+        }
+        save_favorites(map);
+    });
+    *FAVORITES_LOADED.write() = true;
+    *FAVORITES_DIRTY.write() = false;
+    if had_dirty {
+        schedule_persist_favorites();
+    }
+}
+
+fn toggle_favorite(board_id: &str, member_id: MemberId) -> bool {
+    let id_str = member_id.to_string();
+    let mut added = false;
+    MEMBER_FAVORITES.with_mut(|map| {
+        let entry = map.entry(board_id.to_string()).or_default();
+        if entry.contains(&id_str) {
+            entry.remove(&id_str);
+            added = false;
+        } else {
+            entry.insert(id_str);
+            added = true;
+        }
+        save_favorites(map);
+    });
+    schedule_persist_favorites();
+    added
+}
+
+fn set_favorites_batch(board_id: &str, member_ids: &[MemberId], add: bool) {
+    MEMBER_FAVORITES.with_mut(|map| {
+        let entry = map.entry(board_id.to_string()).or_default();
+        for mid in member_ids {
+            let id_str = mid.to_string();
+            if add {
+                entry.insert(id_str);
+            } else {
+                entry.remove(&id_str);
+            }
+        }
+        save_favorites(map);
+    });
+    schedule_persist_favorites();
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BulkRoleChoice {
+    Unchecked,
+    Checked,
+    Mixed(usize, usize),
+}
+
+fn bump_hold_seq(mut sig: Signal<u64>) -> u64 {
+    let next = sig.peek().wrapping_add(1);
+    sig.set(next);
+    next
+}
+
 #[component]
 pub fn MembersView() -> Element {
     let mut invite_modal_active = use_signal(|| false);
-    let mut export_modal_active = use_signal(|| false);
+    let mut search_query = use_signal(String::new);
+    let mut role_filter = use_signal(|| None::<plaza_core::board_state::roles::RoleId>);
+    let mut favorites_only = use_signal(|| false);
+    let mut sort_name_asc = use_signal(|| true);
+
+    // Selection state (persists across searches; Owner and self are never selectable)
+    let mut selected_members = use_signal(HashSet::<MemberId>::new);
+    // True when entered via long-press so all members stay visible with checkboxes
+    let mut browse_selection_mode = use_signal(|| false);
+
+    // Per-row ⋮ dropdown, top search-bar ⋮ dropdown, and role filter popover
+    let mut open_row_menu = use_signal(|| None::<MemberId>);
+    let mut top_menu_open = use_signal(|| false);
+    let mut role_menu_open = use_signal(|| false);
+
+    // Long-press state for activating browse selection mode
+    let hold_seq = use_signal(|| 0u64);
+    let mut hold_start_y = use_signal(|| 0.0f64);
+    let mut suppress_next_click = use_signal(|| false);
+
+    // Roles modal (used for both single-member and multi-member role editing)
+    let mut roles_modal_targets = use_signal(Vec::<MemberId>::new);
+    let mut roles_modal_choices =
+        use_signal(HashMap::<plaza_core::board_state::roles::RoleId, BulkRoleChoice>::new);
+    let mut roles_modal_title = use_signal(String::new);
+
+    // Ban modal (single-member or bulk ban with duration selector)
+    let mut ban_modal_targets = use_signal(Vec::<MemberId>::new);
+    let mut ban_modal_single_name = use_signal(|| None::<String>);
+    let mut ban_duration_days = use_signal(|| 0i64);
+    let mut ban_busy = use_signal(|| false);
+
+    // Group DM compose modal (for 2+ selected members)
+    let mut dm_modal_targets = use_signal(Vec::<(MemberId, String)>::new);
+    let mut dm_draft = use_signal(String::new);
+    let mut dm_sending = use_signal(|| false);
 
     // Load all member and profile shard buckets lazily when the Members list is open.
     use_effect(move || {
@@ -220,10 +403,24 @@ pub fn MembersView() -> Element {
             let is_admin = admin_ids.contains(&member_id);
             let is_deactivated = board_state.ownership.is_deactivated_now(&member_id);
 
-            let nickname = member_info
+            let info_entry = member_info
                 .member_info
                 .iter()
-                .find(|mi| mi.member_info.member_id == member_id)
+                .find(|mi| mi.member_info.member_id == member_id);
+
+            // On boards created with a separate profile key, the founding
+            // owner key is an administrative root key (not a human profile in
+            // `members` or `member_info`). Keep it as the invite-tree root for
+            // traversal, but do not render a phantom "Unknown" row for it.
+            if is_owner
+                && member_id != self_member_id
+                && info_entry.is_none()
+                && !members.members.iter().any(|m| m.member.id() == member_id)
+            {
+                continue;
+            }
+
+            let nickname = info_entry
                 .map(|mi| {
                     match unseal_bytes_with_secrets(
                         &mi.member_info.preferred_nickname,
@@ -235,42 +432,76 @@ pub fn MembersView() -> Element {
                 })
                 .unwrap_or_else(|| "Unknown".to_string());
 
+            let effective_is_owner =
+                is_owner || (member_id == self_member_id && board_data.is_active_owner());
+
             let member_display = MemberDisplay {
                 nickname,
                 _member_id: member_id,
-                is_owner,
+                is_owner: effective_is_owner,
                 is_admin,
                 is_self: member_id == self_member_id,
                 invited_you: members.is_inviter_of(member_id, self_member_id, &params),
-                sponsored_you: if is_owner {
+                sponsored_you: if effective_is_owner {
                     false
                 } else {
                     is_member_sponsor(member_id, members, self_member_id, &params)
                 },
-                invited_by_you: if is_owner {
+                invited_by_you: if effective_is_owner {
                     false
                 } else {
                     did_you_invite_member(member_id, members, self_member_id)
                 },
-                in_your_network: if is_owner {
+                in_your_network: if effective_is_owner {
                     false
                 } else {
                     is_in_your_network(member_id, members, self_member_id)
                 },
             };
 
+            let viewer_is_owner = board_data.is_active_owner();
+            let viewer_is_admin = admin_ids.contains(&self_member_id);
+            let target_is_downstream = !effective_is_owner
+                && member_id != self_member_id
+                && members
+                    .members
+                    .iter()
+                    .find(|m| m.member.id() == member_id)
+                    .and_then(|m| members.get_invite_chain(m, &params).ok())
+                    .is_some_and(|chain| chain.iter().any(|e| e.member.id() == self_member_id));
+            let already_banned = board_state
+                .bans
+                .0
+                .iter()
+                .any(|b| b.ban.banned_user == member_id);
+            let can_ban = !effective_is_owner
+                && member_id != self_member_id
+                && !already_banned
+                && (viewer_is_owner || viewer_is_admin || target_is_downstream);
+            let assigned_roles: Vec<plaza_core::board_state::roles::RoleId> = board_state
+                .roles
+                .roles
+                .iter()
+                .filter(|r| !r.role.deleted)
+                .filter(|r| board_state.roles.members_of_role(&r.role.id).contains(&member_id))
+                .map(|r| r.role.id)
+                .collect();
+
             let tags = member_display_tags(&member_display);
-            let short_id = boards_read.client_features.show_member_ids.then(|| {
-                let short = member_id.to_string();
-                short[..short.len().min(8)].to_string()
-            });
+            let short_id = boards_read
+                .client_features
+                .show_member_ids
+                .then(|| crate::util::format_short_member_id(&member_id.to_string()));
             all_members.push(MemberRow {
                 nickname: member_display.nickname,
                 tags,
                 short_id,
                 member_id,
+                is_owner: effective_is_owner,
                 is_deactivated,
                 is_self: member_id == self_member_id,
+                can_ban,
+                assigned_roles,
                 mail_address: board_data.mail_address_for(member_id),
             });
         }
@@ -339,78 +570,887 @@ pub fn MembersView() -> Element {
         return rsx! {};
     }
 
+    let (viewer_can_assign_roles, viewer_is_owner, personal_invites_enabled, board_roles) = {
+        CURRENT_BOARD
+            .read()
+            .owner_key
+            .and_then(|key| {
+                BOARDS.read().map.get(&key).map(|board_data| {
+                    let self_id = MemberId::from(&board_data.self_sk.verifying_key());
+                    let is_owner = board_data.is_active_owner();
+                    let can_assign = is_owner
+                        || crate::board_data::can_manage_access(&board_data.board_state, self_id);
+                    let personal_invites = board_data
+                        .board_state
+                        .configuration
+                        .configuration
+                        .personal_invites_enabled;
+                    let roles: Vec<(plaza_core::board_state::roles::RoleId, String)> = board_data
+                        .board_state
+                        .roles
+                        .roles
+                        .iter()
+                        .filter(|r| !r.role.deleted)
+                        .map(|r| (r.role.id, r.role.name.clone()))
+                        .collect();
+                    (can_assign, is_owner, personal_invites, roles)
+                })
+            })
+            .unwrap_or((false, false, false, Vec::new()))
+    };
+
+    let back_board_id = CURRENT_BOARD
+        .read()
+        .owner_key
+        .map(|key| bs58::encode(key.as_bytes()).into_string())
+        .unwrap_or_default();
+
+    // Per-board favorites (never includes Owner or self).
+    let board_favorites: HashSet<String> = MEMBER_FAVORITES
+        .read()
+        .get(&back_board_id)
+        .cloned()
+        .unwrap_or_default();
+    let favorites_count = members
+        .iter()
+        .filter(|r| !r.is_owner && !r.is_self && board_favorites.contains(&r.member_id.to_string()))
+        .count();
+    let active_role_filter = *role_filter.read();
+    let only_favorites = *favorites_only.read();
+
+    // Keep selected set pruned to currently existing, selectable members (never Owner or self).
+    let selectable_ids: HashSet<MemberId> = members
+        .iter()
+        .filter(|row| !row.is_owner && !row.is_self)
+        .map(|row| row.member_id)
+        .collect();
+    let current_selected_set: HashSet<MemberId> = selected_members
+        .read()
+        .iter()
+        .copied()
+        .filter(|id| selectable_ids.contains(id))
+        .collect();
+    let selected_rows: Vec<MemberRow> = members
+        .iter()
+        .filter(|row| current_selected_set.contains(&row.member_id))
+        .cloned()
+        .collect();
+    let selected_count = selected_rows.len();
+    let has_selection = selected_count > 0;
+    let in_browse_mode = *browse_selection_mode.read();
+    let show_master_checkbox = has_selection || in_browse_mode;
+
+    let query_raw = search_query.read().clone();
+    let query = query_raw.trim().to_lowercase();
+    let has_query = !query.is_empty();
+    let show_row_checkboxes = has_query || has_selection || in_browse_mode;
+
+    // Visibility rules (works together with Role and Favorites filters):
+    // - Role / Favorites filters always apply first.
+    // - Searching: show matching members (with checkboxes on selectable members).
+    // - Long-press browse selection mode (search empty): show ALL matching-filter members (none hidden).
+    // - Search-accumulated selection (search empty, not browse mode): show ONLY selected members.
+    // - Normal mode (search empty, no selection): show ALL matching-filter members, no checkboxes.
+    let mut filtered_members: Vec<(MemberRow, String)> = members
+        .iter()
+        .filter(|row| {
+            if let Some(rid) = active_role_filter {
+                if !row.assigned_roles.contains(&rid) {
+                    return false;
+                }
+            }
+            if only_favorites {
+                if row.is_owner || row.is_self || !board_favorites.contains(&row.member_id.to_string()) {
+                    return false;
+                }
+            }
+            true
+        })
+        .filter_map(|row| {
+            let full_id = row.member_id.to_string();
+            let short_formatted = crate::util::format_short_member_id(&full_id);
+            if has_query {
+                let name_match = row.nickname.to_lowercase().contains(&query);
+                let id_match = full_id.to_lowercase().contains(&query);
+                if name_match || id_match {
+                    let id_display = if id_match && !name_match {
+                        full_id
+                    } else {
+                        short_formatted
+                    };
+                    Some((row.clone(), id_display))
+                } else {
+                    None
+                }
+            } else if has_selection && !in_browse_mode {
+                if current_selected_set.contains(&row.member_id) {
+                    Some((row.clone(), short_formatted))
+                } else {
+                    None
+                }
+            } else {
+                Some((row.clone(), short_formatted))
+            }
+        })
+        .collect();
+    let name_asc = *sort_name_asc.read();
+    filtered_members.sort_by(|(a, _), (b, _)| {
+        let ord = a
+            .nickname
+            .to_lowercase()
+            .cmp(&b.nickname.to_lowercase())
+            .then_with(|| a.member_id.to_string().cmp(&b.member_id.to_string()));
+        if name_asc { ord } else { ord.reverse() }
+    });
+
+    // Helper closure builder for opening the Roles modal for one or more members.
+    let all_members_for_roles = members.clone();
+    let board_roles_for_modal = board_roles.clone();
+    let open_roles_modal = move |targets: Vec<MemberId>, title: String| {
+        let mut choices = HashMap::new();
+        let total = targets.len();
+        for (rid, _) in board_roles_for_modal.iter() {
+            let have_count = targets
+                .iter()
+                .filter(|tid| {
+                    all_members_for_roles
+                        .iter()
+                        .find(|r| r.member_id == **tid)
+                        .is_some_and(|r| r.assigned_roles.contains(rid))
+                })
+                .count();
+            let choice = if have_count == 0 {
+                BulkRoleChoice::Unchecked
+            } else if have_count == total {
+                BulkRoleChoice::Checked
+            } else {
+                BulkRoleChoice::Mixed(have_count, total)
+            };
+            choices.insert(*rid, choice);
+        }
+        roles_modal_targets.set(targets);
+        roles_modal_choices.set(choices);
+        roles_modal_title.set(title);
+    };
+
+    // Precompute top selection ⋮ menu capabilities
+    let single_selected = if selected_rows.len() == 1 {
+        selected_rows.first().cloned()
+    } else {
+        None
+    };
+    let all_selected_are_favorites = !selected_rows.is_empty()
+        && selected_rows
+            .iter()
+            .all(|r| board_favorites.contains(&r.member_id.to_string()));
+    let selected_ids_for_fav: Vec<MemberId> = selected_rows.iter().map(|r| r.member_id).collect();
+    let fav_board_id_top = back_board_id.clone();
+    let fav_board_id_rows = back_board_id.clone();
+    let board_roles_for_select = board_roles.clone();
+    let current_role_select_value = active_role_filter
+        .and_then(|rid| board_roles.iter().position(|(id, _)| *id == rid))
+        .map(|idx| idx.to_string())
+        .unwrap_or_default();
+    let top_can_assign_roles =
+        viewer_can_assign_roles && !board_roles.is_empty() && !selected_rows.is_empty();
+    let bannable_selected_ids: Vec<MemberId> = selected_rows
+        .iter()
+        .filter(|r| r.can_ban)
+        .map(|r| r.member_id)
+        .collect();
+    let top_can_ban = !bannable_selected_ids.is_empty();
+    let copy_selected_payload: String = selected_rows
+        .iter()
+        .map(|r| format!("{},{}", r.nickname, r.member_id))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dm_selected_list: Vec<(MemberId, String)> = selected_rows
+        .iter()
+        .map(|r| (r.member_id, r.nickname.clone()))
+        .collect();
+    let role_selected_ids: Vec<MemberId> = selected_rows.iter().map(|r| r.member_id).collect();
+    let all_members_for_apply = members.clone();
+
     rsx! {
         div { class: "flex-1 flex flex-col bg-bg overflow-hidden",
-            // Header with action buttons
-            div { class: "px-4 py-3 border-b border-border flex items-center justify-between flex-shrink-0",
-                h2 { class: "text-lg font-semibold text-text flex items-center gap-2",
-                    Icon { icon: FaUsers, width: 20, height: 20 }
-                    span { "Members" }
-                }
-                // Action buttons
-                div { class: "flex gap-2",
+            // Header with back-to-board, Members title & Personal invite
+            div { class: "px-4 py-3 border-b border-border flex flex-wrap items-center justify-between gap-2 flex-shrink-0",
+                div { class: "flex flex-wrap items-center gap-2",
                     button {
-                        class: "flex items-center gap-2 px-3 py-2 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors",
-                        onclick: move |_| invite_modal_active.set(true),
-                        Icon { icon: FaUserPlus, width: 14, height: 14 }
-                        span { "Invite" }
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
+                        title: "Back to board",
+                        onclick: move |_| {
+                            let target = format!("/board/{back_board_id}");
+                            if let Some(window) = web_sys::window() {
+                                let _ = window.location().set_hash(&target);
+                            }
+                        },
+                        BackHomeIcons { size: 14 }
+                        span { class: "hidden md:inline", "Board" }
                     }
+                    h2 { class: "text-lg font-semibold text-text flex items-center gap-1.5",
+                        Ld { icon: LdUsers, size: 18, class: "text-accent" }
+                        span { "Members" }
+                    }
+                }
+                if personal_invites_enabled {
+                    div { class: "flex gap-2",
+                        button {
+                            r#type: "button",
+                            class: "flex items-center gap-2 px-3 py-1.5 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors",
+                            onclick: move |_| invite_modal_active.set(true),
+                            Ld { icon: LdUserPlus, size: 14 }
+                            span { "Personal invite" }
+                        }
+                    }
+                }
+            }
+
+            // Member search bar: [selection checkbox] [A-Z sort] [Search input] [Role filter] [Favorites star] [group ⋮]
+            div { class: "px-4 py-2.5 border-b border-border/60 bg-panel/40 flex-shrink-0",
+                div { class: "flex items-center gap-1.5 sm:gap-2 max-w-xl",
+                    if show_master_checkbox {
+                        label {
+                            class: "inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-surface border border-border cursor-pointer flex-shrink-0",
+                            title: "Clear selection",
+                            input {
+                                r#type: "checkbox",
+                                class: "w-4 h-4 accent-accent cursor-pointer",
+                                checked: true,
+                                onchange: move |_| {
+                                    selected_members.write().clear();
+                                    browse_selection_mode.set(false);
+                                    top_menu_open.set(false);
+                                },
+                            }
+                            if selected_count > 0 {
+                                span { class: "text-xs font-medium text-accent", "{selected_count}" }
+                            }
+                        }
+                    }
+                    // Alphabetical sort icon button (left of search)
                     button {
-                        class: "flex items-center gap-1.5 px-2 py-1.5 bg-surface hover:bg-surface-hover text-text-muted text-xs font-medium rounded-lg transition-colors border border-border",
-                        onclick: move |_| export_modal_active.set(true),
-                        Icon { icon: FaFileExport, width: 12, height: 12 }
-                        span { "Export ID" }
+                        r#type: "button",
+                        class: "w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors",
+                        title: if name_asc { "Sorted A–Z (click for Z–A)" } else { "Sorted Z–A (click for A–Z)" },
+                        aria_label: if name_asc { "Sort Z to A" } else { "Sort A to Z" },
+                        onclick: move |_| {
+                            let next = !*sort_name_asc.peek();
+                            sort_name_asc.set(next);
+                        },
+                        if name_asc {
+                            Ld { icon: LdArrowDownAZ, size: 16, class: "text-accent" }
+                        } else {
+                            Ld { icon: LdArrowUpZA, size: 16, class: "text-accent" }
+                        }
+                    }
+                    input {
+                        r#type: "text",
+                        class: "flex-1 min-w-0 px-3 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50",
+                        placeholder: "Search members by name or ID…",
+                        value: "{query_raw}",
+                        oninput: move |evt| search_query.set(evt.value()),
+                    }
+                    // Role filter icon button + popover (right of search)
+                    {
+                        let active_role = *role_filter.read();
+                        let active_role_name = active_role.and_then(|rid| {
+                            board_roles
+                                .iter()
+                                .find(|(id, _)| *id == rid)
+                                .map(|(_, name)| name.clone())
+                        });
+                        let filter_title = match active_role_name {
+                            Some(ref name) => format!("Filtered by role: {name}"),
+                            None => "Filter by role".to_string(),
+                        };
+                        let filter_btn_class = if active_role.is_some() {
+                            "w-9 h-9 rounded-lg bg-accent-soft border border-accent/60 flex items-center justify-center flex-shrink-0 transition-colors"
+                        } else {
+                            "w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors"
+                        };
+                        let _unused = &current_role_select_value;
+                        let _unused_roles = &board_roles_for_select;
+                        rsx! {
+                            div { class: "relative flex-shrink-0",
+                                button {
+                                    r#type: "button",
+                                    class: "{filter_btn_class}",
+                                    title: "{filter_title}",
+                                    aria_label: "Filter by role",
+                                    onclick: move |evt| {
+                                        evt.stop_propagation();
+                                        top_menu_open.set(false);
+                                        open_row_menu.set(None);
+                                        let next = !*role_menu_open.peek();
+                                        role_menu_open.set(next);
+                                    },
+                                    Ld {
+                                        icon: LdFilter,
+                                        size: 16,
+                                        class: if active_role.is_some() { "text-accent" } else { "text-text-muted" },
+                                    }
+                                }
+                                if *role_menu_open.read() {
+                                    div {
+                                        class: "fixed inset-0 z-40",
+                                        onclick: move |_| role_menu_open.set(false),
+                                    }
+                                    div {
+                                        class: "absolute right-0 top-full mt-1 w-48 max-h-64 overflow-y-auto bg-panel border border-border rounded-xl shadow-xl z-50 py-1",
+                                        onclick: move |evt| evt.stop_propagation(),
+                                        button {
+                                            r#type: "button",
+                                            class: "w-full flex items-center justify-between gap-2 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                            onclick: move |_| {
+                                                role_filter.set(None);
+                                                role_menu_open.set(false);
+                                            },
+                                            span { "All roles" }
+                                            if active_role.is_none() {
+                                                Ld { icon: LdCheck, size: 14, class: "text-accent" }
+                                            }
+                                        }
+                                        for (rid, rname) in board_roles.iter() {
+                                            {
+                                                let rid = *rid;
+                                                let is_active = active_role == Some(rid);
+                                                rsx! {
+                                                    button {
+                                                        key: "{rid:?}",
+                                                        r#type: "button",
+                                                        class: "w-full flex items-center justify-between gap-2 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                        onclick: move |_| {
+                                                            role_filter.set(Some(rid));
+                                                            role_menu_open.set(false);
+                                                        },
+                                                        span { class: "truncate", "{rname}" }
+                                                        if is_active {
+                                                            Ld { icon: LdCheck, size: 14, class: "text-accent" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Favorites star-only toggle button (right of search, empty or filled star)
+                    button {
+                        r#type: "button",
+                        class: if only_favorites {
+                            "w-9 h-9 rounded-lg bg-accent-soft border border-accent/60 flex items-center justify-center flex-shrink-0 transition-colors"
+                        } else {
+                            "w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors"
+                        },
+                        title: if only_favorites {
+                            format!("Showing Favorites ({favorites_count}) — click to show all")
+                        } else if favorites_count > 0 {
+                            format!("Show Favorites ({favorites_count})")
+                        } else {
+                            "Show Favorites".to_string()
+                        },
+                        aria_label: "Toggle Favorites filter",
+                        onclick: move |_| {
+                            let next = !*favorites_only.peek();
+                            favorites_only.set(next);
+                        },
+                        if only_favorites {
+                            StarFilledIcon { size: 16, class: "text-accent" }
+                        } else {
+                            Ld { icon: LdStar, size: 16, class: "text-text-muted" }
+                        }
+                    }
+                    if has_selection {
+                        div { class: "relative flex-shrink-0",
+                            button {
+                                r#type: "button",
+                                class: "w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text flex items-center justify-center text-lg leading-none transition-colors",
+                                title: "Actions for selected members",
+                                aria_label: "Actions for selected members",
+                                onclick: move |evt| {
+                                    evt.stop_propagation();
+                                    open_row_menu.set(None);
+                                    let next = !*top_menu_open.peek();
+                                    top_menu_open.set(next);
+                                },
+                                Ld { icon: LdEllipsisVertical, size: 16 }
+                            }
+                            if *top_menu_open.read() {
+                                div {
+                                    class: "fixed inset-0 z-40",
+                                    onclick: move |_| top_menu_open.set(false),
+                                }
+                                div {
+                                    class: "absolute right-0 top-full mt-1 w-48 bg-panel border border-border rounded-xl shadow-xl z-50 overflow-hidden py-1",
+                                    onclick: move |evt| evt.stop_propagation(),
+                                    // Info & Freenet Mail ONLY when exactly 1 member is selected
+                                    if let Some(ref only_row) = single_selected {
+                                        {
+                                            let only_id = only_row.member_id;
+                                            let only_mail = only_row.mail_address.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                    onclick: move |_| {
+                                                        top_menu_open.set(false);
+                                                        handle_member_click(only_id);
+                                                    },
+                                                    Ld { icon: LdInfo, size: 15, class: "text-accent" }
+                                                    span { "Info" }
+                                                }
+                                                if let Some(mail_addr) = only_mail {
+                                                    a {
+                                                        href: "{crate::util::mail::app_url()}",
+                                                        target: "_blank",
+                                                        rel: "noopener noreferrer",
+                                                        class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                        onclick: move |_| {
+                                                            top_menu_open.set(false);
+                                                            crate::util::copy_to_clipboard(&mail_addr);
+                                                            crate::components::app::toasts::show(
+                                                                "Mail address copied. Opening Freenet Mail…",
+                                                            );
+                                                        },
+                                                        Ld { icon: LdMail, size: 15, class: "text-accent" }
+                                                        span { "Freenet Mail" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // DM
+                                    {
+                                        let dm_targets = dm_selected_list.clone();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                onclick: move |_| {
+                                                    top_menu_open.set(false);
+                                                    if dm_targets.len() == 1 {
+                                                        let (mid, nick) = dm_targets[0].clone();
+                                                        wasm_bindgen_futures::spawn_local(async move {
+                                                            crate::components::app::dm_inbox_contract::open_dm_with_member(mid, nick).await;
+                                                        });
+                                                    } else {
+                                                        dm_draft.set(String::new());
+                                                        dm_modal_targets.set(dm_targets.clone());
+                                                    }
+                                                },
+                                                Ld { icon: LdMessageSquare, size: 15, class: "text-accent" }
+                                                span { "DM" }
+                                            }
+                                        }
+                                    }
+                                    // Copy ID
+                                    {
+                                        let payload = copy_selected_payload.clone();
+                                        let count = selected_count;
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                onclick: move |_| {
+                                                    top_menu_open.set(false);
+                                                    crate::util::copy_to_clipboard(&payload);
+                                                    crate::components::app::toasts::show(if count == 1 {
+                                                        "Copied 1 member ID.".to_string()
+                                                    } else {
+                                                        format!("Copied {count} member IDs.")
+                                                    });
+                                                },
+                                                Ld { icon: LdCopy, size: 15, class: "text-text-muted" }
+                                                span { "Copy ID" }
+                                            }
+                                        }
+                                    }
+                                    // Favorites (if not all selected are favorites -> add all; if all are favorites -> remove all)
+                                    {
+                                        let fav_ids = selected_ids_for_fav.clone();
+                                        let bid = fav_board_id_top.clone();
+                                        let all_fav = all_selected_are_favorites;
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                onclick: move |_| {
+                                                    top_menu_open.set(false);
+                                                    let add = !all_fav;
+                                                    set_favorites_batch(&bid, &fav_ids, add);
+                                                    crate::components::app::toasts::show(if add {
+                                                        "Added to Favorites.".to_string()
+                                                    } else {
+                                                        "Removed from Favorites.".to_string()
+                                                    });
+                                                },
+                                                if all_fav {
+                                                    StarFilledIcon { size: 15, class: "text-accent" }
+                                                    span { "Remove Favorites" }
+                                                } else {
+                                                    Ld { icon: LdStar, size: 15, class: "text-text-muted" }
+                                                    span { "Favorites" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // Roles
+                                    if top_can_assign_roles {
+                                        {
+                                            let targets = role_selected_ids.clone();
+                                            let mut open_roles = open_roles_modal.clone();
+                                            let title = if targets.len() == 1 {
+                                                single_selected
+                                                    .as_ref()
+                                                    .map(|r| format!("Roles for {}", r.nickname))
+                                                    .unwrap_or_else(|| "Roles".to_string())
+                                            } else {
+                                                format!("Roles for {} selected members", targets.len())
+                                            };
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                    onclick: move |_| {
+                                                        top_menu_open.set(false);
+                                                        open_roles(targets.clone(), title.clone());
+                                                    },
+                                                    Ld { icon: LdTag, size: 15, class: "text-accent" }
+                                                    span { "Roles" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // Ban user
+                                    if top_can_ban {
+                                        {
+                                            let targets = bannable_selected_ids.clone();
+                                            let single_name = if targets.len() == 1 {
+                                                single_selected.as_ref().map(|r| r.nickname.clone())
+                                            } else {
+                                                None
+                                            };
+                                            rsx! {
+                                                div { class: "border-t border-border/60 my-1" }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-icon-danger hover:bg-red-500/10 transition-colors text-left",
+                                                    onclick: move |_| {
+                                                        top_menu_open.set(false);
+                                                        ban_duration_days.set(0);
+                                                        ban_modal_single_name.set(single_name.clone());
+                                                        ban_modal_targets.set(targets.clone());
+                                                    },
+                                                    Ld { icon: LdBan, size: 15, class: "text-icon-danger" }
+                                                    span { "Ban user" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
 
             // Member list - scrollable
-            ul { class: "flex-1 px-4 py-4 space-y-1 overflow-y-auto",
-                for MemberRow {
+            div { class: "flex-1 overflow-y-auto flex flex-col",
+            ul { class: "flex-1 px-4 py-4 space-y-1.5",
+                if filtered_members.is_empty() {
+                    li { class: "text-sm text-text-muted px-2 py-4",
+                        "No matching members."
+                    }
+                }
+                for (MemberRow {
                     nickname,
                     tags,
-                    short_id,
                     member_id,
+                    is_owner: row_is_owner,
                     is_deactivated,
+                    is_self,
+                    can_ban,
                     mail_address,
                     ..
-                } in members {
-                    li { key: "{member_id}", class: "flex items-center gap-2",
-                        button {
-                            class: "flex-1 text-left px-4 py-2 rounded-lg text-text hover:bg-surface transition-colors",
-                            title: "Member ID: {member_id}",
-                            onclick: move |_| handle_member_click(member_id),
-                            span {
-                                "{nickname}"
-                                for (icon, tooltip) in tags.iter() {
-                                    " "
-                                    span { class: "member-icon", title: "{tooltip}", "{icon}" }
-                                }
-                                if let Some(short_id) = &short_id {
-                                    " "
-                                    span { class: "text-xs text-text-muted", "· {short_id}" }
-                                }
-                            }
-                            if is_deactivated {
-                                span { class: "ml-2 text-xs uppercase tracking-wide text-text-muted",
-                                    "deactivated"
-                                }
-                            }
-                        }
-                        if let Some(address) = mail_address {
-                            a {
-                                href: "{crate::util::mail::app_url()}",
-                                target: "_blank",
-                                rel: "noopener noreferrer",
-                                class: "px-2 py-2 rounded-lg text-text-muted hover:text-accent hover:bg-surface transition-colors",
-                                title: "Open Freenet Mail for {address}",
-                                onclick: move |_| {
-                                    crate::util::copy_to_clipboard(&address);
-                                    crate::components::app::toasts::show(
-                                        "Mail address copied. Opening Freenet Mail…",
-                                    );
+                }, displayed_id) in filtered_members {
+                    {
+                        let selectable = !row_is_owner && !is_self;
+                        let is_selected = current_selected_set.contains(&member_id);
+                        let row_menu_open = *open_row_menu.read() == Some(member_id);
+                        let show_row_roles = viewer_can_assign_roles
+                            && !row_is_owner
+                            && (!viewer_is_owner || !is_self)
+                            && !board_roles.is_empty();
+                        let dm_nick = nickname.clone();
+                        let roles_nick = nickname.clone();
+                        let ban_nick = nickname.clone();
+                        let copy_id_str = member_id.to_string();
+                        let is_fav = selectable && board_favorites.contains(&copy_id_str);
+                        let fav_bid = fav_board_id_rows.clone();
+                        let mut open_roles_single = open_roles_modal.clone();
+                        rsx! {
+                            li {
+                                key: "{member_id}",
+                                class: if is_selected || row_menu_open {
+                                    "rounded-lg border border-accent/50 bg-accent/10 transition-colors"
+                                } else {
+                                    "rounded-lg border border-transparent hover:border-border/60 transition-colors"
                                 },
-                                "✉"
+                                div { class: "flex items-center gap-1.5 sm:gap-2 pr-1",
+                                    if show_row_checkboxes && selectable {
+                                        label {
+                                            class: "pl-2.5 py-2 flex items-center cursor-pointer flex-shrink-0",
+                                            onclick: move |evt| evt.stop_propagation(),
+                                            input {
+                                                r#type: "checkbox",
+                                                class: "w-4 h-4 accent-accent cursor-pointer",
+                                                checked: is_selected,
+                                                onchange: move |evt| {
+                                                    let checked = evt.checked();
+                                                    let mut next_empty = false;
+                                                    selected_members.with_mut(|set| {
+                                                        if checked {
+                                                            set.insert(member_id);
+                                                        } else {
+                                                            set.remove(&member_id);
+                                                        }
+                                                        next_empty = set.is_empty();
+                                                    });
+                                                    if next_empty {
+                                                        browse_selection_mode.set(false);
+                                                    }
+                                                },
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "flex-1 min-w-0 text-left px-3 sm:px-4 py-2 rounded-lg text-text hover:bg-surface transition-colors select-none",
+                                        title: "Member ID: {member_id}",
+                                        onpointerdown: move |evt| {
+                                            if !selectable || *browse_selection_mode.peek() {
+                                                return;
+                                            }
+                                            let seq = bump_hold_seq(hold_seq);
+                                            hold_start_y.set(evt.client_coordinates().y);
+                                            spawn(async move {
+                                                crate::util::sleep(std::time::Duration::from_millis(500)).await;
+                                                if *hold_seq.peek() == seq {
+                                                    open_row_menu.set(None);
+                                                    browse_selection_mode.set(true);
+                                                    selected_members.with_mut(|set| {
+                                                        set.insert(member_id);
+                                                    });
+                                                    suppress_next_click.set(true);
+                                                }
+                                            });
+                                        },
+                                        onpointermove: move |evt| {
+                                            if (evt.client_coordinates().y - *hold_start_y.peek()).abs() > 8.0 {
+                                                bump_hold_seq(hold_seq);
+                                            }
+                                        },
+                                        onpointerup: move |_| {
+                                            bump_hold_seq(hold_seq);
+                                        },
+                                        onpointercancel: move |_| {
+                                            bump_hold_seq(hold_seq);
+                                        },
+                                        onclick: move |_| {
+                                            bump_hold_seq(hold_seq);
+                                            if *suppress_next_click.peek() {
+                                                suppress_next_click.set(false);
+                                                return;
+                                            }
+                                            if *browse_selection_mode.peek() && selectable {
+                                                let mut next_empty = false;
+                                                selected_members.with_mut(|set| {
+                                                    if set.contains(&member_id) {
+                                                        set.remove(&member_id);
+                                                    } else {
+                                                        set.insert(member_id);
+                                                    }
+                                                    next_empty = set.is_empty();
+                                                });
+                                                if next_empty {
+                                                    browse_selection_mode.set(false);
+                                                }
+                                            } else {
+                                                handle_member_click(member_id);
+                                            }
+                                        },
+                                        span { class: "font-medium", "{nickname}" }
+                                        for tag in tags.iter().copied() {
+                                            " "
+                                            span { class: "member-icon inline-flex items-center align-middle", title: "{tag.tooltip()}",
+                                                match tag {
+                                                    MemberTag::Owner => rsx! { Ld { icon: LdCrown, size: 13, class: "text-icon-warn" } },
+                                                    MemberTag::Admin => rsx! { Ld { icon: LdCrown, size: 13, class: "text-accent" } },
+                                                    MemberTag::SelfUser => rsx! { Ld { icon: LdUserCheck, size: 13, class: "text-accent" } },
+                                                    MemberTag::InvitedByYou => rsx! { Ld { icon: LdKeyRound, size: 13, class: "text-icon-success" } },
+                                                    MemberTag::InYourNetwork => rsx! { Ld { icon: LdGlobe, size: 13, class: "text-accent" } },
+                                                    MemberTag::InvitedYou => rsx! { Ld { icon: LdAward, size: 13, class: "text-icon-warn" } },
+                                                    MemberTag::InYourInviteChain => rsx! { Ld { icon: LdUsers, size: 13, class: "text-text-muted" } },
+                                                }
+                                            }
+                                        }
+                                        if is_fav {
+                                            " "
+                                            span { class: "inline-flex items-center align-middle", title: "Favorite",
+                                                StarFilledIcon { size: 13, class: "text-accent" }
+                                            }
+                                        }
+                                        " "
+                                        span { class: "text-xs font-mono text-text-muted break-all", "· {displayed_id}" }
+                                        if is_deactivated {
+                                            span { class: "ml-2 text-xs uppercase tracking-wide text-text-muted",
+                                                "deactivated"
+                                            }
+                                        }
+                                    }
+
+                                    // Per-member ⋮ menu (hidden during browse selection mode so actions stay in top ⋮)
+                                    if !in_browse_mode {
+                                        div { class: "relative flex-shrink-0",
+                                            button {
+                                                r#type: "button",
+                                                class: "px-2 py-1.5 rounded-md text-text-muted hover:text-text hover:bg-surface transition-colors inline-flex items-center justify-center",
+                                                title: "Member options",
+                                                aria_label: "Member options",
+                                                onclick: move |evt| {
+                                                    evt.stop_propagation();
+                                                    top_menu_open.set(false);
+                                                    let next = if *open_row_menu.peek() == Some(member_id) {
+                                                        None
+                                                    } else {
+                                                        Some(member_id)
+                                                    };
+                                                    open_row_menu.set(next);
+                                                },
+                                                Ld { icon: LdEllipsisVertical, size: 16 }
+                                            }
+                                            if row_menu_open {
+                                                div {
+                                                    class: "fixed inset-0 z-40",
+                                                    onclick: move |_| open_row_menu.set(None),
+                                                }
+                                                div {
+                                                    class: "absolute right-0 top-full mt-1 w-44 bg-panel border border-border rounded-xl shadow-xl z-50 overflow-hidden py-1",
+                                                    onclick: move |evt| evt.stop_propagation(),
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                        onclick: move |_| {
+                                                            open_row_menu.set(None);
+                                                            handle_member_click(member_id);
+                                                        },
+                                                        Ld { icon: LdInfo, size: 15, class: "text-accent" }
+                                                        span { "Info" }
+                                                    }
+                                                    if !is_self {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                            onclick: move |_| {
+                                                                open_row_menu.set(None);
+                                                                let nick = dm_nick.clone();
+                                                                wasm_bindgen_futures::spawn_local(async move {
+                                                                    crate::components::app::dm_inbox_contract::open_dm_with_member(member_id, nick).await;
+                                                                });
+                                                            },
+                                                            Ld { icon: LdMessageSquare, size: 15, class: "text-accent" }
+                                                            span { "DM" }
+                                                        }
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                        onclick: move |_| {
+                                                            open_row_menu.set(None);
+                                                            crate::util::copy_to_clipboard(&copy_id_str);
+                                                            crate::components::app::toasts::show("Member ID copied.");
+                                                        },
+                                                        Ld { icon: LdCopy, size: 15, class: "text-text-muted" }
+                                                        span { "Copy ID" }
+                                                    }
+                                                    if let Some(address) = mail_address {
+                                                        a {
+                                                            href: "{crate::util::mail::app_url()}",
+                                                            target: "_blank",
+                                                            rel: "noopener noreferrer",
+                                                            class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                            onclick: move |_| {
+                                                                open_row_menu.set(None);
+                                                                crate::util::copy_to_clipboard(&address);
+                                                                crate::components::app::toasts::show(
+                                                                    "Mail address copied. Opening Freenet Mail…",
+                                                                );
+                                                            },
+                                                            Ld { icon: LdMail, size: 15, class: "text-accent" }
+                                                            span { "Freenet Mail" }
+                                                        }
+                                                    }
+                                                    if selectable {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                            onclick: move |_| {
+                                                                open_row_menu.set(None);
+                                                                let added = toggle_favorite(&fav_bid, member_id);
+                                                                crate::components::app::toasts::show(if added {
+                                                                    "Added to Favorites."
+                                                                } else {
+                                                                    "Removed from Favorites."
+                                                                });
+                                                            },
+                                                            if is_fav {
+                                                                StarFilledIcon { size: 15, class: "text-accent" }
+                                                                span { "Favorite" }
+                                                            } else {
+                                                                Ld { icon: LdStar, size: 15, class: "text-text-muted" }
+                                                                span { "Favorite" }
+                                                            }
+                                                        }
+                                                    }
+                                                    if show_row_roles {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-text hover:bg-surface transition-colors text-left",
+                                                            onclick: move |_| {
+                                                                open_row_menu.set(None);
+                                                                open_roles_single(
+                                                                    vec![member_id],
+                                                                    format!("Roles for {}", roles_nick),
+                                                                );
+                                                            },
+                                                            Ld { icon: LdTag, size: 15, class: "text-accent" }
+                                                            span { "Roles" }
+                                                        }
+                                                    }
+                                                    if can_ban {
+                                                        div { class: "border-t border-border/60 my-1" }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-icon-danger hover:bg-red-500/10 transition-colors text-left",
+                                                            onclick: move |_| {
+                                                                open_row_menu.set(None);
+                                                                ban_duration_days.set(0);
+                                                                ban_modal_single_name.set(Some(ban_nick.clone()));
+                                                                ban_modal_targets.set(vec![member_id]);
+                                                            },
+                                                            Ld { icon: LdBan, size: 15, class: "text-icon-danger" }
+                                                            span { "Ban user" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -424,13 +1464,382 @@ pub fn MembersView() -> Element {
                     }
                 }
             }
+            crate::components::app::AppFooter {}
+            }
         }
+
+        // Roles modal (single or multi-member)
+        if !roles_modal_targets.read().is_empty() {
+            div {
+                class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                div {
+                    class: "absolute inset-0 bg-black/50",
+                    onclick: move |_| roles_modal_targets.set(Vec::new()),
+                }
+                div {
+                    class: "relative z-10 w-full max-w-md bg-panel rounded-xl shadow-xl border border-border overflow-hidden",
+                    onclick: move |evt| evt.stop_propagation(),
+                    div { class: "px-5 py-4 border-b border-border flex items-center justify-between",
+                        h3 { class: "text-base font-semibold text-text", "{roles_modal_title}" }
+                        button {
+                            r#type: "button",
+                            class: "p-1 text-text-muted hover:text-text",
+                            onclick: move |_| roles_modal_targets.set(Vec::new()),
+                            Ld { icon: LdX, size: 16 }
+                        }
+                    }
+                    div { class: "px-5 py-4 max-h-72 overflow-y-auto space-y-2",
+                        p { class: "text-xs text-text-muted mb-2",
+                            "Checked roles will be assigned, unchecked roles will be removed. Partially assigned roles stay unchanged unless toggled."
+                        }
+                        for (rid, rname) in board_roles.iter() {
+                            {
+                                let rid = *rid;
+                                let choice = roles_modal_choices
+                                    .read()
+                                    .get(&rid)
+                                    .copied()
+                                    .unwrap_or(BulkRoleChoice::Unchecked);
+                                let is_checked = matches!(choice, BulkRoleChoice::Checked);
+                                let mixed_badge = match choice {
+                                    BulkRoleChoice::Mixed(have, total) => {
+                                        Some(format!("{have}/{total} currently have this"))
+                                    }
+                                    _ => None,
+                                };
+                                rsx! {
+                                    button {
+                                        key: "{rid:?}",
+                                        r#type: "button",
+                                        class: "w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-surface hover:bg-surface-hover border border-border text-left transition-colors",
+                                        onclick: move |_| {
+                                            let next = match choice {
+                                                BulkRoleChoice::Unchecked => BulkRoleChoice::Checked,
+                                                BulkRoleChoice::Mixed(_, _) => BulkRoleChoice::Checked,
+                                                BulkRoleChoice::Checked => BulkRoleChoice::Unchecked,
+                                            };
+                                            roles_modal_choices.with_mut(|map| {
+                                                map.insert(rid, next);
+                                            });
+                                        },
+                                        div { class: "flex items-center gap-2.5 min-w-0",
+                                            span {
+                                                class: match choice {
+                                                    BulkRoleChoice::Checked => "w-4 h-4 rounded border border-accent bg-accent text-white flex items-center justify-center text-[11px] font-bold flex-shrink-0",
+                                                    BulkRoleChoice::Mixed(_, _) => "w-4 h-4 rounded border border-amber-400 bg-amber-500/20 text-amber-300 flex items-center justify-center text-[11px] font-bold flex-shrink-0",
+                                                    BulkRoleChoice::Unchecked => "w-4 h-4 rounded border border-border bg-bg flex items-center justify-center text-[11px] flex-shrink-0",
+                                                },
+                                                if is_checked {
+                                                    Ld { icon: LdCheck, size: 11 }
+                                                } else if mixed_badge.is_some() {
+                                                    "–"
+                                                } else {
+                                                    ""
+                                                }
+                                            }
+                                            span { class: "text-sm text-text truncate", "{rname}" }
+                                        }
+                                        if let Some(badge) = mixed_badge {
+                                            span { class: "text-[11px] text-amber-400 flex-shrink-0", "{badge}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "px-5 py-3.5 border-t border-border flex justify-end gap-2",
+                        button {
+                            r#type: "button",
+                            class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text text-sm rounded-lg border border-border transition-colors",
+                            onclick: move |_| roles_modal_targets.set(Vec::new()),
+                            "Cancel"
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors",
+                            onclick: move |_| {
+                                let targets = roles_modal_targets.read().clone();
+                                let choices = roles_modal_choices.read().clone();
+                                let mut changes = Vec::new();
+                                for (rid, choice) in choices {
+                                    match choice {
+                                        BulkRoleChoice::Checked => {
+                                            for &mid in &targets {
+                                                let already = all_members_for_apply
+                                                    .iter()
+                                                    .find(|r| r.member_id == mid)
+                                                    .is_some_and(|r| r.assigned_roles.contains(&rid));
+                                                if !already {
+                                                    changes.push((rid, mid, true));
+                                                }
+                                            }
+                                        }
+                                        BulkRoleChoice::Unchecked => {
+                                            for &mid in &targets {
+                                                let already = all_members_for_apply
+                                                    .iter()
+                                                    .find(|r| r.member_id == mid)
+                                                    .is_some_and(|r| r.assigned_roles.contains(&rid));
+                                                if already {
+                                                    changes.push((rid, mid, false));
+                                                }
+                                            }
+                                        }
+                                        BulkRoleChoice::Mixed(_, _) => {}
+                                    }
+                                }
+                                roles_modal_targets.set(Vec::new());
+                                if !changes.is_empty() {
+                                    crate::util::feedback::submit(
+                                        crate::util::access::set_roles_for_members(changes),
+                                        "Roles updated",
+                                    );
+                                }
+                            },
+                            "OK"
+                        }
+                    }
+                }
+            }
+        }
+
+        // Ban confirmation modal (single or multi-member, with duration selector)
+        if !ban_modal_targets.read().is_empty() {
+            {
+                let target_count = ban_modal_targets.read().len();
+                let single_name = ban_modal_single_name.read().clone();
+                rsx! {
+                    div {
+                        class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                        div {
+                            class: "absolute inset-0 bg-black/50",
+                            onclick: move |_| {
+                                if !*ban_busy.peek() {
+                                    ban_modal_targets.set(Vec::new());
+                                }
+                            },
+                        }
+                        div {
+                            class: "relative z-10 w-full max-w-md bg-panel rounded-xl shadow-xl border border-border overflow-hidden",
+                            onclick: move |evt| evt.stop_propagation(),
+                            div { class: "px-5 py-4 border-b border-border flex items-center justify-between",
+                                h3 { class: "text-base font-semibold text-text", "Confirm Ban" }
+                                button {
+                                    r#type: "button",
+                                    class: "p-1 text-text-muted hover:text-text",
+                                    onclick: move |_| {
+                                        if !*ban_busy.peek() {
+                                            ban_modal_targets.set(Vec::new());
+                                        }
+                                    },
+                                    Ld { icon: LdX, size: 16 }
+                                }
+                            }
+                            div { class: "px-5 py-4 space-y-3",
+                                if let Some(name) = single_name {
+                                    p { class: "text-sm text-text",
+                                        "Are you sure you want to ban "
+                                        span { class: "font-semibold", "{name}" }
+                                        "? They will be removed from the board. You can lift the ban later from Manage → Banned."
+                                    }
+                                } else {
+                                    p { class: "text-sm text-text",
+                                        "Are you sure you want to ban all "
+                                        span { class: "font-semibold", "{target_count}" }
+                                        " selected members? They will be removed from the board. You can lift bans later from Manage → Banned."
+                                    }
+                                }
+                                div { class: "flex flex-wrap items-center gap-2 text-sm",
+                                    span { class: "text-text-muted", "Duration" }
+                                    for (label, days) in [
+                                        ("Permanent", 0i64),
+                                        ("1 day", 1),
+                                        ("7 days", 7),
+                                        ("30 days", 30),
+                                    ] {
+                                        button {
+                                            r#type: "button",
+                                            class: if *ban_duration_days.read() == days {
+                                                "px-2.5 py-1 rounded bg-accent text-white text-xs font-medium"
+                                            } else {
+                                                "px-2.5 py-1 rounded bg-surface text-text-muted hover:text-text text-xs border border-border"
+                                            },
+                                            onclick: move |_| ban_duration_days.set(days),
+                                            "{label}"
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "px-5 py-3.5 border-t border-border flex justify-end gap-2",
+                                button {
+                                    r#type: "button",
+                                    class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text text-sm rounded-lg border border-border transition-colors",
+                                    disabled: *ban_busy.read(),
+                                    onclick: move |_| ban_modal_targets.set(Vec::new()),
+                                    "Cancel"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "px-4 py-2 bg-red-500 hover:bg-red-600 disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors",
+                                    disabled: *ban_busy.read(),
+                                    onclick: move |_| {
+                                        let targets = ban_modal_targets.read().clone();
+                                        let days = *ban_duration_days.read();
+                                        let duration = if days > 0 { Some(days) } else { None };
+                                        ban_busy.set(true);
+                                        wasm_bindgen_futures::spawn_local(async move {
+                                            let mut banned = 0usize;
+                                            let mut failed = 0usize;
+                                            for mid in &targets {
+                                                match crate::components::members::member_info_modal::ban_button::ban_member(*mid, duration).await {
+                                                    Ok(()) => {
+                                                        banned += 1;
+                                                        selected_members.with_mut(|set| {
+                                                            set.remove(mid);
+                                                        });
+                                                    }
+                                                    Err(_) => failed += 1,
+                                                }
+                                            }
+                                            if selected_members.peek().is_empty() {
+                                                browse_selection_mode.set(false);
+                                            }
+                                            ban_busy.set(false);
+                                            ban_modal_targets.set(Vec::new());
+                                            if failed == 0 {
+                                                crate::components::app::toasts::show(if banned == 1 {
+                                                    "Member banned.".to_string()
+                                                } else {
+                                                    format!("Banned {banned} members.")
+                                                });
+                                            } else {
+                                                crate::components::app::toasts::show_error(format!(
+                                                    "Banned {banned}, failed {failed}."
+                                                ));
+                                            }
+                                        });
+                                    },
+                                    if *ban_busy.read() { "Banning…" } else { "OK" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Group DM compose modal
+        if !dm_modal_targets.read().is_empty() {
+            {
+                let count = dm_modal_targets.read().len();
+                rsx! {
+                    div {
+                        class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                        div {
+                            class: "absolute inset-0 bg-black/50",
+                            onclick: move |_| {
+                                if !*dm_sending.peek() {
+                                    dm_modal_targets.set(Vec::new());
+                                }
+                            },
+                        }
+                        div {
+                            class: "relative z-10 w-full max-w-md bg-panel rounded-xl shadow-xl border border-border overflow-hidden",
+                            onclick: move |evt| evt.stop_propagation(),
+                            div { class: "px-5 py-4 border-b border-border flex items-center justify-between",
+                                h3 { class: "text-base font-semibold text-text", "Send DM to {count} members" }
+                                button {
+                                    r#type: "button",
+                                    class: "p-1 text-text-muted hover:text-text",
+                                    onclick: move |_| {
+                                        if !*dm_sending.peek() {
+                                            dm_modal_targets.set(Vec::new());
+                                        }
+                                    },
+                                    Ld { icon: LdX, size: 16 }
+                                }
+                            }
+                            div { class: "px-5 py-4 space-y-3",
+                                p { class: "text-xs text-text-muted",
+                                    "Each selected member will receive this message in their own private 1:1 DM conversation."
+                                }
+                                textarea {
+                                    class: "w-full h-32 px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 resize-none",
+                                    placeholder: "Write your direct message…",
+                                    value: "{dm_draft}",
+                                    oninput: move |evt| dm_draft.set(evt.value()),
+                                }
+                            }
+                            div { class: "px-5 py-3.5 border-t border-border flex justify-end gap-2",
+                                button {
+                                    r#type: "button",
+                                    class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text text-sm rounded-lg border border-border transition-colors",
+                                    disabled: *dm_sending.read(),
+                                    onclick: move |_| dm_modal_targets.set(Vec::new()),
+                                    "Cancel"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "px-4 py-2 bg-accent hover:bg-accent-hover disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors",
+                                    disabled: *dm_sending.read() || dm_draft.read().trim().is_empty(),
+                                    onclick: move |_| {
+                                        let text = dm_draft.read().trim().to_string();
+                                        if text.is_empty() || *dm_sending.peek() {
+                                            return;
+                                        }
+                                        let targets = dm_modal_targets.read().clone();
+                                        dm_sending.set(true);
+                                        wasm_bindgen_futures::spawn_local(async move {
+                                            let (sent, failed) =
+                                                crate::components::app::dm_inbox_contract::send_dm_to_members(
+                                                    targets, text,
+                                                )
+                                                .await;
+                                            dm_sending.set(false);
+                                            dm_modal_targets.set(Vec::new());
+                                            dm_draft.set(String::new());
+                                            if failed == 0 {
+                                                crate::components::app::toasts::show(format!(
+                                                    "Sent DM to {sent} member(s)."
+                                                ));
+                                            } else {
+                                                crate::components::app::toasts::show_error(format!(
+                                                    "Sent DM to {sent}, failed {failed}."
+                                                ));
+                                            }
+                                        });
+                                    },
+                                    if *dm_sending.read() { "Sending…" } else { "Send" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         InviteMemberModal {
             is_active: invite_modal_active
         }
-        ExportIdentityModal {
-            is_active: export_modal_active
+    }
+}
+
+/// Globally mounted wrapper for `ExportIdentityModal` opened from "This device" -> Identities.
+#[component]
+pub fn GlobalExportIdentityModal() -> Element {
+    let mut is_active = use_signal(|| false);
+    let global_open = *crate::components::app::EXPORT_ID_MODAL.read();
+    if *is_active.peek() != global_open {
+        is_active.set(global_open);
+    }
+    use_effect(move || {
+        let local = *is_active.read();
+        if !local && *crate::components::app::EXPORT_ID_MODAL.peek() {
+            *crate::components::app::EXPORT_ID_MODAL.write() = false;
         }
+    });
+    rsx! {
+        ExportIdentityModal { is_active }
     }
 }
 
@@ -655,7 +2064,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                     topic_drafts: HashMap::new(),
                     pending_uploads: Vec::new(),
                     subscribed_categories: Vec::new(),
-                    notification_mode: crate::board_data::NotificationMode::All,
+                    notification_mode: crate::board_data::NotificationMode::MentionsAndReplies,
                     mail_visibility: crate::util::mail::MailVisibility::Hidden,
                     nickname_requests: Vec::new(),
                     current_secret_version: export.current_board_secret,
@@ -822,6 +2231,31 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                 }
                 p { class: "text-sm text-text-muted mb-3",
                     "Paste an identity token to restore a board with its keys, or a board ID (owner public key) to open it read-only."
+                }
+                div { class: "mb-3 p-3 rounded-lg bg-surface border border-border text-xs text-text-muted space-y-2",
+                    div {
+                        span { class: "font-semibold text-text", "Where to find an Identity Token (full access): " }
+                        "Open the board → "
+                        span { class: "font-medium text-text", "Members" }
+                        " → "
+                        span { class: "font-medium text-text", "Export ID" }
+                        " → "
+                        span { class: "font-medium text-text", "Copy to Clipboard" }
+                        ". "
+                        span { class: "text-amber-400 font-medium",
+                            "Keep it private: it contains your secret signing key — never share it publicly."
+                        }
+                    }
+                    div {
+                        span { class: "font-semibold text-text", "Where to find a Board ID (read-only): " }
+                        "Open the board menu → "
+                        span { class: "font-medium text-text", "Edit Board" }
+                        " → "
+                        span { class: "font-medium text-text", "Board Public Key" }
+                        ", or copy the key right after "
+                        code { class: "font-mono text-text", "#/board/" }
+                        " in the browser URL."
+                    }
                 }
                 textarea {
                     class: "w-full h-40 bg-surface border border-border rounded-lg p-3 text-xs font-mono text-text resize-none",

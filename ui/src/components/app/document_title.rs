@@ -120,29 +120,7 @@ pub fn count_unread_messages_in_board(board_owner: &ed25519_dalek::VerifyingKey)
         return 0;
     }
     let board = board_data.clone().with_merged_topics();
-    board
-        .board_state
-        .topics
-        .entries
-        .iter()
-        .filter(|entry| {
-            !board.board_state.topics.is_hidden(&entry.entry.topic_id)
-                && board
-                    .board_state
-                    .topics
-                    .merged_into(&entry.entry.topic_id)
-                    .is_none()
-        })
-        .filter(|entry| {
-            let last_at = board
-                .board_state
-                .topics
-                .activity_for(&entry.entry.topic_id)
-                .map(|activity| activity.activity.last_activity)
-                .unwrap_or(entry.entry.created_at);
-            last_at > board.topic_last_read(&entry.entry.topic_id)
-        })
-        .count()
+    crate::util::notifications::count_unread_topics(&board)
 }
 
 /// Count total unread topics across all boards

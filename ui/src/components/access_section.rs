@@ -11,15 +11,9 @@ fn nickname_of(data: &BoardData, id: MemberId) -> String {
     data.display_nickname(id).unwrap_or_else(|| format!("{id}"))
 }
 
-/// Full pasteable invite URL: current page base plus the join route.
+/// Universal Freenet share URL (`https://freenet.org/open#<contract-id>/#/join/<token>`).
 fn full_join_link(token: &str) -> String {
-    web_sys::window()
-        .and_then(|window| window.location().href().ok())
-        .map(|href| {
-            let base = href.split('#').next().unwrap_or("");
-            format!("{base}#/join/{token}")
-        })
-        .unwrap_or_else(|| token.to_string())
+    crate::util::freenet_open_url(&format!("/join/{token}"))
 }
 
 fn role_id_of(text: &str) -> Option<RoleId> {
@@ -95,7 +89,7 @@ pub fn RolesSection() -> Element {
     let mut role_pin = use_signal(|| false);
     let mut role_move = use_signal(|| false);
     let mut role_scope = use_signal(|| Vec::<plaza_core::board_state::message::MessageId>::new());
-    let mut assign_indices = use_signal(std::collections::HashMap::<RoleId, usize>::new);
+    let mut assign_search = use_signal(std::collections::HashMap::<RoleId, String>::new);
     let mut error = use_signal(|| None::<String>);
 
     let Some(data) = board.read().clone() else {
@@ -161,56 +155,67 @@ pub fn RolesSection() -> Element {
                     value: "{role_name}",
                     oninput: move |evt| role_name.set(evt.value()),
                 }
-                div { class: "flex items-center gap-1",
+                div { class: "flex items-center gap-1.5 flex-wrap",
                     label {
-                        class: "flex items-center gap-2 text-sm text-text-muted",
-                        title: "Members with this role can create invite links and assign roles to other members.",
+                        class: "flex items-center gap-2 text-sm text-text-muted cursor-pointer",
+                        title: "Members with this role can create/revoke invite links and assign roles to other members.",
                         input {
                             r#type: "checkbox",
                             checked: *role_manages.read(),
                             onchange: move |evt| role_manages.set(evt.checked()),
                         }
-                        "can manage access"
+                        span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium",
+                            "invites & roles"
+                        }
+                        span { "Can create invite links & assign roles" }
                     }
                     InfoHint {
-                        text: "Members with this role can create invite links and assign roles to other members.".to_string(),
+                        text: "Members with this role can create/revoke invite links and assign roles to other members (only the owner can define or delete roles).".to_string(),
                     }
                 }
-                div { class: "flex items-center gap-1",
+                div { class: "flex items-center gap-1.5 flex-wrap",
                     label {
-                        class: "flex items-center gap-2 text-sm text-text-muted",
-                        title: "Members with this role can send the keys of restricted categories to members who lack them, even when the owner is offline.",
+                        class: "flex items-center gap-2 text-sm text-text-muted cursor-pointer",
+                        title: "Members with this role automatically share restricted-section decryption keys with authorized members even when the owner is offline.",
                         input {
                             r#type: "checkbox",
                             checked: *role_distributes.read(),
                             onchange: move |evt| role_distributes.set(evt.checked()),
                         }
-                        "can distribute category keys"
+                        span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium",
+                            "shares section keys"
+                        }
+                        span { "Can share restricted-section keys (when owner is offline)" }
                     }
                     InfoHint {
-                        text: "Members with this role can send the keys of restricted categories to members who lack them, even when the owner is offline.".to_string(),
+                        text: "Members with this role automatically share restricted-section decryption keys with authorized members even when the owner is offline.".to_string(),
                     }
                 }
                 div { class: "w-full flex flex-wrap items-center gap-3 text-sm text-text-muted",
-                    label { class: "flex items-center gap-1",
+                    label { class: "flex items-center gap-1.5 cursor-pointer",
                         input { r#type: "checkbox", checked: *role_edit.read(), onchange: move |e| role_edit.set(e.checked()) }
-                        "edit posts"
+                        span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium", "edit" }
+                        span { class: "text-xs", "Edit posts" }
                     }
-                    label { class: "flex items-center gap-1",
+                    label { class: "flex items-center gap-1.5 cursor-pointer",
                         input { r#type: "checkbox", checked: *role_delete.read(), onchange: move |e| role_delete.set(e.checked()) }
-                        "delete posts"
+                        span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium", "delete" }
+                        span { class: "text-xs", "Delete posts" }
                     }
-                    label { class: "flex items-center gap-1",
+                    label { class: "flex items-center gap-1.5 cursor-pointer",
                         input { r#type: "checkbox", checked: *role_close.read(), onchange: move |e| role_close.set(e.checked()) }
-                        "close posts"
+                        span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium", "close" }
+                        span { class: "text-xs", "Close/lock topics" }
                     }
-                    label { class: "flex items-center gap-1",
+                    label { class: "flex items-center gap-1.5 cursor-pointer",
                         input { r#type: "checkbox", checked: *role_pin.read(), onchange: move |e| role_pin.set(e.checked()) }
-                        "pin posts"
+                        span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium", "pin" }
+                        span { class: "text-xs", "Pin topics" }
                     }
-                    label { class: "flex items-center gap-1",
+                    label { class: "flex items-center gap-1.5 cursor-pointer",
                         input { r#type: "checkbox", checked: *role_move.read(), onchange: move |e| role_move.set(e.checked()) }
-                        "move posts"
+                        span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium", "move" }
+                        span { class: "text-xs", "Move topics" }
                     }
                 }
                 div { class: "w-full",
@@ -317,26 +322,38 @@ pub fn RolesSection() -> Element {
                         let assigned = data.board_state.roles.members_of_role(&role_id);
                         rsx! {
                             div { class: "bg-surface rounded-lg p-3",
-                                div { class: "flex items-center gap-2 mb-2",
-                                    span { class: "text-text font-medium", "{role_name}" }
+                                div { class: "flex flex-wrap items-center gap-1.5 mb-2",
+                                    span { class: "text-text font-medium mr-1", "{role_name}" }
                                     if manages {
-                                        span { class: "text-xs text-accent", "manages access" }
+                                        span {
+                                            class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium",
+                                            title: "Can create invite links & assign roles",
+                                            "invites & roles"
+                                        }
                                     }
                                     if distributes {
-                                        span { class: "text-xs text-accent", "distributes keys" }
+                                        span {
+                                            class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium",
+                                            title: "Can share restricted-section keys (when owner is offline)",
+                                            "shares section keys"
+                                        }
                                     }
-                                    for (enabled, label) in [
-                                        (can_edit_posts, "edit"),
-                                        (can_delete_posts, "delete"),
-                                        (can_close_posts, "close"),
-                                        (can_pin_posts, "pin"),
-                                        (can_move_posts, "move"),
-                                        (role.role.can_manage_trash, "trash"),
-                                        (role.role.can_attach_images, "images"),
-                                        (role.role.can_retire_images, "retire"),
+                                    for (enabled, label, tooltip) in [
+                                        (can_edit_posts, "edit", "Can edit posts"),
+                                        (can_delete_posts, "delete", "Can delete posts"),
+                                        (can_close_posts, "close", "Can close/lock topics"),
+                                        (can_pin_posts, "pin", "Can pin topics"),
+                                        (can_move_posts, "move", "Can move topics"),
+                                        (role.role.can_manage_trash, "trash", "Can view and restore trashed items"),
+                                        (role.role.can_attach_images, "images", "Can attach images to posts"),
+                                        (role.role.can_retire_images, "retire", "Can retire images board-wide"),
                                     ] {
                                         if enabled {
-                                            span { class: "text-xs text-accent", "{label}" }
+                                            span {
+                                                class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium",
+                                                title: "{tooltip}",
+                                                "{label}"
+                                            }
                                         }
                                     }
                                     span { class: "text-xs text-text-muted",
@@ -524,41 +541,116 @@ pub fn RolesSection() -> Element {
                                     }
                                 }
                                 {
-                                    let role_assign_index = assign_indices
+                                    let founding_owner_id = MemberId::from(&data.owner_vk);
+                                    let current_owner_id = data.current_owner_id();
+                                    let assignable: Vec<(MemberId, String, String)> = members
+                                        .iter()
+                                        .copied()
+                                        .filter(|id| {
+                                            *id != founding_owner_id
+                                                && *id != current_owner_id
+                                                && (!is_owner || *id != self_id)
+                                                && !assigned.contains(id)
+                                        })
+                                        .map(|id| (id, nickname_of(&data, id), id.to_string()))
+                                        .collect();
+                                    let query_raw = assign_search
                                         .read()
                                         .get(&role_id)
-                                        .copied()
-                                        .unwrap_or(0);
-                                    let role_selected_member =
-                                        members.get(role_assign_index).copied();
-                                    rsx! {
-                                        div { class: "flex items-center gap-2",
-                                            select {
-                                                class: "flex-1 px-2 py-1 bg-panel border border-border rounded text-sm text-text",
-                                                value: "{role_assign_index}",
-                                                onchange: move |evt| {
-                                                    if let Ok(index) = evt.value().parse::<usize>() {
-                                                        assign_indices.with_mut(|map| {
-                                                            map.insert(role_id, index);
-                                                        });
-                                                    }
-                                                },
-                                                for (index, member_id) in members.iter().enumerate() {
-                                                    option { value: "{index}", "{nickname_of(&data, *member_id)}" }
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    let query = query_raw.trim().to_lowercase();
+                                    let matches: Vec<(MemberId, String, String, bool)> = if query.is_empty() {
+                                        Vec::new()
+                                    } else {
+                                        assignable
+                                            .iter()
+                                            .filter_map(|(id, name, id_str)| {
+                                                let name_match = name.to_lowercase().contains(&query);
+                                                let id_match = id_str.to_lowercase().contains(&query);
+                                                if name_match || id_match {
+                                                    // Show short `first4...last4` when searching by username;
+                                                    // show full ID only when query matches ID specifically.
+                                                    let show_full_id = id_match && !name_match;
+                                                    Some((*id, name.clone(), id_str.clone(), show_full_id))
+                                                } else {
+                                                    None
                                                 }
+                                            })
+                                            .take(8)
+                                            .collect()
+                                    };
+                                    rsx! {
+                                        if assignable.is_empty() {
+                                            p { class: "text-xs text-text-muted mt-2",
+                                                "No unassigned members available to add to this role."
                                             }
-                                            button {
-                                                r#type: "button",
-                                                class: "px-3 py-1 bg-accent hover:bg-accent/80 text-white text-xs rounded",
-                                                onclick: move |_| {
-                                                    if let Some(member_id) = role_selected_member {
-                                                        match access::set_role_member(role_id, member_id, true) {
-                                                            Ok(()) => error.set(None),
-                                                            Err(e) => error.set(Some(e)),
+                                        } else {
+                                            div { class: "mt-2 space-y-1.5",
+                                                input {
+                                                    r#type: "text",
+                                                    class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded text-sm text-text placeholder-text-muted",
+                                                    placeholder: "Assign member: search by name or ID…",
+                                                    value: "{query_raw}",
+                                                    oninput: move |evt| {
+                                                        let val = evt.value();
+                                                        assign_search.with_mut(|map| {
+                                                            if val.is_empty() {
+                                                                map.remove(&role_id);
+                                                            } else {
+                                                                map.insert(role_id, val);
+                                                            }
+                                                        });
+                                                    },
+                                                }
+                                                if !query.is_empty() {
+                                                    if matches.is_empty() {
+                                                        p { class: "text-xs text-text-muted px-1",
+                                                            "No matching unassigned members."
+                                                        }
+                                                    } else {
+                                                        div { class: "max-h-40 overflow-y-auto border border-border rounded bg-panel divide-y divide-border/50",
+                                                            for (mid, mname, mid_str, show_full_id) in matches.iter() {
+                                                                {
+                                                                    let mid = *mid;
+                                                                    let id_label = if *show_full_id {
+                                                                        mid_str.clone()
+                                                                    } else {
+                                                                        crate::util::format_short_member_id(mid_str)
+                                                                    };
+                                                                    rsx! {
+                                                                        div { class: "flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs",
+                                                                            div { class: "min-w-0 flex-1",
+                                                                                span { class: "text-text font-medium mr-1.5", "{mname}" }
+                                                                                span {
+                                                                                    class: "font-mono text-text-muted break-all",
+                                                                                    title: "{mid_str}",
+                                                                                    "{id_label}"
+                                                                                }
+                                                                            }
+                                                                            button {
+                                                                                r#type: "button",
+                                                                                class: "px-2.5 py-1 bg-accent hover:bg-accent/80 text-white text-xs rounded flex-shrink-0",
+                                                                                onclick: move |_| {
+                                                                                    match access::set_role_member(role_id, mid, true) {
+                                                                                        Ok(()) => {
+                                                                                            assign_search.with_mut(|map| {
+                                                                                                map.remove(&role_id);
+                                                                                            });
+                                                                                            error.set(None);
+                                                                                        }
+                                                                                        Err(e) => error.set(Some(e)),
+                                                                                    }
+                                                                                },
+                                                                                "Add"
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
-                                                },
-                                                "Add"
+                                                }
                                             }
                                         }
                                     }
@@ -602,6 +694,11 @@ pub fn InviteLinksSection() -> Element {
     }
 
     let roles = data.board_state.roles.roles.clone();
+    let has_restricted_categories = !data.restricted_categories().is_empty();
+    let roles_url = format!(
+        "/board/{}/admin/roles",
+        bs58::encode(data.owner_vk.as_bytes()).into_string()
+    );
     let tokens = data
         .board_state
         .invites
@@ -617,6 +714,26 @@ pub fn InviteLinksSection() -> Element {
             }
         }
 
+        if roles.is_empty() {
+            div { class: "bg-surface border border-border rounded-lg p-4 mb-3 space-y-2.5",
+                p { class: "text-sm font-medium text-text",
+                    "Create at least one role first"
+                }
+                p { class: "text-xs sm:text-sm text-text-muted",
+                    "Every invite link assigns a role to people who join with it. You need to define at least one role before generating invite links."
+                }
+                button {
+                    r#type: "button",
+                    class: "inline-flex items-center gap-1.5 px-3.5 py-2 bg-accent hover:bg-accent/80 text-white text-sm font-medium rounded-lg transition-colors",
+                    onclick: move |_| {
+                        if let Some(win) = web_sys::window() {
+                            let _ = win.location().set_hash(&roles_url);
+                        }
+                    },
+                    "Go to Roles →"
+                }
+            }
+        } else {
         div { class: "bg-surface rounded-lg p-3 mb-3 flex flex-wrap items-center gap-2",
             select {
                 class: "flex-1 min-w-40 px-3 py-2 bg-panel border border-border rounded-lg text-text text-sm",
@@ -643,18 +760,20 @@ pub fn InviteLinksSection() -> Element {
                 value: "{link_label}",
                 oninput: move |evt| link_label.set(evt.value()),
             }
-            div { class: "flex items-center gap-1 w-full",
-                label {
-                    class: "flex items-center gap-2 text-sm text-text-muted",
-                    input {
-                        r#type: "checkbox",
-                        checked: *link_includes_keys.read(),
-                        onchange: move |evt| link_includes_keys.set(evt.checked()),
+            if has_restricted_categories {
+                div { class: "flex items-center gap-1 w-full",
+                    label {
+                        class: "flex items-center gap-2 text-sm text-text-muted",
+                        input {
+                            r#type: "checkbox",
+                            checked: *link_includes_keys.read(),
+                            onchange: move |evt| link_includes_keys.set(evt.checked()),
+                        }
+                        "Embed restricted-section decryption keys in the link (works while key holders are offline)"
                     }
-                    "Include the category keys this role can read (works while key holders are offline)"
-                }
-                InfoHint {
-                    text: "Put the keys of the restricted categories this role can read into the link itself. The new member can open them even if no key holder is online; anyone with the link can read them.".to_string(),
+                    InfoHint {
+                        text: "Includes the decryption keys of restricted sections this role can read directly inside the invite link. New members can read them immediately even if no key holder is online, but anyone who gets this link can read those sections.".to_string(),
+                    }
                 }
             }
             button {
@@ -667,7 +786,7 @@ pub fn InviteLinksSection() -> Element {
                         return;
                     };
                     let max = link_max.read().trim().parse::<u32>().ok();
-                    let include_keys = *link_includes_keys.read();
+                    let include_keys = has_restricted_categories && *link_includes_keys.read();
                     let label = link_label.read().clone();
                     match access::create_invite_link(role_id, max, include_keys, label) {
                         Ok(link) => {
@@ -685,6 +804,7 @@ pub fn InviteLinksSection() -> Element {
                 },
                 "Create link"
             }
+        }
         }
 
         if let Some((_link, url, includes_keys, key_count)) = created_link.read().as_ref() {

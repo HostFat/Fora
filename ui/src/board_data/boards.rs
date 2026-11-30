@@ -202,6 +202,25 @@ impl Boards {
         self.board_order = keys;
     }
 
+    /// Move one visible (non-archived) board directly to `to_index`.
+    pub fn reorder_board(&mut self, key: VerifyingKey, to_index: usize) {
+        let mut keys: Vec<VerifyingKey> = self
+            .ordered_keys()
+            .into_iter()
+            .filter(|candidate| !self.is_archived(*candidate))
+            .collect();
+        let Some(from_index) = keys.iter().position(|candidate| *candidate == key) else {
+            return;
+        };
+        let clamped = to_index.min(keys.len().saturating_sub(1));
+        if from_index == clamped {
+            return;
+        }
+        let item = keys.remove(from_index);
+        keys.insert(clamped, item);
+        self.board_order = keys;
+    }
+
     pub fn set_archived(&mut self, key: VerifyingKey, archived: bool) {
         if archived {
             if !self.archived.contains(&key) {
@@ -593,57 +612,8 @@ impl Boards {
             (PrivacyMode::Public, None, None)
         };
 
-        // New section-sharded boards start with a General section. The owner
-        // signs the section record; topics created in it carry an owner-signed
-        // snapshot.
-        let mut general_section: Option<
-            plaza_core::board_state::sections::AuthorizedSectionV1,
-        > = None;
-        if board_state.mode == plaza_core::board_state::BoardModeV1::SectionedTopicIndex {
-            use plaza_core::board_state::message::MessageId;
-            use plaza_core::board_state::privacy::SealedBytes;
-            use plaza_core::board_state::sections::{
-                AuthorizedSectionV1, SectionV1,
-            };
-            use rand::RngCore;
-            let mut section_bytes = [0u8; 32];
-            rand::rngs::OsRng.fill_bytes(&mut section_bytes);
-            let version = board_secret_version.unwrap_or(0);
-            let sealed_name = board_secret.map(|secret| {
-                let (ciphertext, nonce) =
-                    crate::util::ecies::encrypt_with_symmetric_key(
-                        &secret, b"General", version,
-                    );
-                SealedBytes::private(ciphertext, nonce, version, 7)
-            });
-            let section_id = MessageId::from_bytes(section_bytes);
-            let child_contract = Some(*crate::components::app::section_contract::section_key(
-                owner_vk,
-                section_id,
-            )
-            .id());
-            let section = SectionV1 {
-                id: section_id,
-                parent: None,
-                name: "General".to_string(),
-                description: None,
-                icon: None,
-                color: "#6366f1".to_string(),
-                allowed_roles: Vec::new(),
-                sealed_name,
-                hidden: false,
-                is_group: false,
-                images_allowed: true,
-                auto_moderated_topics: None,
-                generation: 1,
-                deleted: false,
-                contract: child_contract,
-                signed_at: get_current_system_time(),
-            };
-            let authorized = AuthorizedSectionV1::new(section, &owner_sk, None);
-            board_state.sections.sections.push(authorized.clone());
-            general_section = Some(authorized);
-        }
+        // New boards start with no default sections so the owner defines the
+        // board structure from scratch.
 
         // Set initial configuration with privacy mode
         info!("🟢 Creating configuration...");
@@ -773,7 +743,7 @@ impl Boards {
             topic_drafts: HashMap::new(),
             pending_uploads: Vec::new(),
             subscribed_categories: Vec::new(),
-            notification_mode: NotificationMode::All,
+            notification_mode: NotificationMode::MentionsAndReplies,
             mail_visibility: MailVisibility::Hidden,
             nickname_requests: Vec::new(),
         };
@@ -787,39 +757,6 @@ impl Boards {
         info!("🟢 Inserting board into map...");
         self.removed.retain(|vk| *vk != owner_vk);
         self.map.insert(owner_vk, board_data);
-        if let Some(section) = general_section {
-            if let Some(state) = self
-                .map
-                .get(&owner_vk)
-                .map(|board| board.board_state.clone())
-            {
-                let topic_pages = self.map.get(&owner_vk).map(|board| {
-                    plaza_core::board_state::pages::AuthorizedTopicPageListV1::new(
-                        section.section.id,
-                        Vec::new(),
-                        crate::components::app::section_contract::current_topic_page_size(),
-                        board.owner_key(),
-                        plaza_core::board_state::rate_limit::system_time_ms(
-                            get_current_system_time(),
-                        ),
-                    )
-                });
-                crate::util::safe_spawn_local(async move {
-                    if let Err(error) = crate::components::app::section_contract::create_section_board(
-                        owner_vk,
-                        &section,
-                        &state,
-                        topic_pages,
-                    )
-                    .await
-                    {
-                        dioxus::logger::tracing::warn!(
-                            "General section child was not created: {error}"
-                        );
-                    }
-                });
-            }
-        }
         info!("🟢 create_new_board_with_name completed successfully, returning owner_vk");
         owner_vk
     }

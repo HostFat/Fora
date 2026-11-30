@@ -262,22 +262,31 @@ fn TopicSearchView() -> Element {
 
     rsx! {
         div { class: "flex-1 flex flex-col min-w-0 min-h-0 bg-bg",
-            div { class: "flex items-center gap-2 px-6 py-3 border-b border-border",
+            div { class: "flex items-center gap-2 px-4 sm:px-6 py-3 border-b border-border",
                 button {
                     r#type: "button",
-                    class: "text-accent hover:text-accent/80 text-sm font-medium",
+                    class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
+                    title: "Back to board",
                     onclick: move |_| {
                         let target = format!("/board/{board_id}");
                         if let Some(window) = web_sys::window() {
                             let _ = window.location().set_hash(&target);
                         }
                     },
-                    "← Back to topics"
+                    crate::components::icons::BackHomeIcons { size: 14 }
+                    span { class: "hidden md:inline", "Board" }
                 }
-                h1 { class: "text-lg font-semibold text-text ml-2", "Search" }
+                h1 { class: "text-lg font-semibold text-text ml-1 inline-flex items-center gap-2",
+                    crate::components::icons::Ld {
+                        icon: dioxus_free_icons::icons::ld_icons::LdSearch,
+                        size: 18,
+                        class: "text-accent",
+                    }
+                    span { "Search" }
+                }
             }
-            div { class: "flex-1 overflow-y-auto",
-                div { class: "max-w-4xl mx-auto px-4 py-6",
+            div { class: "flex-1 overflow-y-auto flex flex-col",
+                div { class: "{crate::components::app::READING_WIDTH.read().container_class()} py-4 sm:py-6 flex-1",
                     div { class: "flex flex-wrap gap-2 mb-4",
                         input {
                             class: "flex-1 min-w-48 px-3 py-2 bg-panel border border-border rounded-lg text-text placeholder-text-muted",
@@ -429,6 +438,7 @@ fn TopicSearchView() -> Element {
                         }
                     }
                 }
+                crate::components::app::AppFooter {}
             }
         }
     }

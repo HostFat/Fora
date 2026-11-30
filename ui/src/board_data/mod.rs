@@ -157,8 +157,8 @@ pub struct OwnedImage {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
 pub enum NotificationMode {
-    #[default]
     All,
+    #[default]
     MentionsAndReplies,
     Muted,
 }
@@ -766,8 +766,11 @@ impl BoardData {
     }
 
     /// The nickname to show for a member from their published member info.
+    /// Falls back to `self_member_info` for the current user so profile-shard
+    /// loading delays never flash `"You"` or `"Unknown"`.
     pub fn display_nickname(&self, member_id: MemberId) -> Option<String> {
-        self.board_state
+        let from_state = self
+            .board_state
             .member_info
             .member_info
             .iter()
@@ -781,6 +784,26 @@ impl BoardData {
                     Err(_) => info.member_info.preferred_nickname.to_string_lossy(),
                 }
             })
+            .filter(|s| !s.trim().is_empty());
+        if from_state.is_some() {
+            return from_state;
+        }
+        let self_id = MemberId::from(&self.self_sk.verifying_key());
+        if member_id == self_id {
+            if let Some(info) = self.self_member_info.as_ref() {
+                let fallback = match crate::util::ecies::unseal_bytes_with_secrets(
+                    &info.member_info.preferred_nickname,
+                    &self.secrets,
+                ) {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+                    Err(_) => info.member_info.preferred_nickname.to_string_lossy(),
+                };
+                if !fallback.trim().is_empty() {
+                    return Some(fallback);
+                }
+            }
+        }
+        None
     }
 
     /// The member's published Freenet Mail address on this board, if any.

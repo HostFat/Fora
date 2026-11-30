@@ -1,31 +1,80 @@
-//! Topic list for index boards. The discussions live in separate contracts,
-//! so this view only reads the board index.
+//! Classic forum board home & section view (`TopicIndexView`) backed by
+//! `SectionedTopicIndex` contracts.
 
+use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::topic_contract;
-use crate::components::app::{Route, BOARDS, CURRENT_BOARD};
-use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
+use crate::components::app::{
+    set_reading_width, QuoteRequest, Route, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD,
+    QUOTE_COLLECTION, READING_WIDTH,
+};
+use crate::components::category_card::CategoryCard;
+use crate::components::compose_modal::ComposeTopicModal;
+use crate::components::conversation::image_composer::TopicThumb;
+use crate::components::icons::Ld;
+use crate::components::structure_modal::{StructureModal, StructureRequest};
+use crate::util::avatar::get_avatar;
 use dioxus::prelude::*;
+use dioxus_free_icons::icons::ld_icons::{
+    LdCheck, LdEllipsisVertical, LdFlag, LdHome, LdLink, LdLock, LdMegaphone, LdPencil, LdPin,
+    LdPlus, LdQuote, LdShieldCheck,
+};
 use plaza_core::board_state::message::MessageId;
+use plaza_core::board_state::reports::ReportReason;
+use plaza_core::board_state::topics::TopicFlagKind;
 use plaza_core::board_state::BoardModeV1;
 
-const TOPIC_BODY_INPUT_ID: &str = "topic-body-input";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortMode {
+    RecentActivity,
+    Newest,
+}
+
+#[derive(Clone, PartialEq)]
+struct BreadcrumbItem {
+    id: Option<MessageId>,
+    name: String,
+    is_group: bool,
+}
+
+fn decode_section_id(raw: &str) -> Option<MessageId> {
+    let bytes = bs58::decode(raw).into_vec().ok()?;
+    let bytes: [u8; 32] = bytes.try_into().ok()?;
+    Some(MessageId::from_bytes(bytes))
+}
 
 #[component]
-pub fn TopicIndexView(board_id: String) -> Element {
+pub fn TopicIndexView(
+    board_id: String,
+    #[props(default)] initial_section_id: Option<String>,
+) -> Element {
     let mut page = use_signal(|| 0usize);
-    let mut title = use_signal(String::new);
-    let mut body = use_signal(String::new);
-    let mut auto_moderated = use_signal(|| false);
-    let mut busy = use_signal(|| false);
-    let mut error = use_signal(|| None::<String>);
-    let mut section_choice = use_signal(|| None::<Option<MessageId>>);
-    let mut active_section_filter = use_signal(|| None::<MessageId>);
-    let mut new_section_name = use_signal(String::new);
-    let mut section_busy = use_signal(|| false);
-    let mut section_error = use_signal(|| None::<String>);
+    let mut active_section_filter = use_signal(|| {
+        initial_section_id
+            .as_deref()
+            .and_then(decode_section_id)
+    });
+    let mut sort_mode = use_signal(|| SortMode::RecentActivity);
     let mut loading_more = use_signal(|| false);
-    let mut mention_autocomplete = use_signal(|| None::<MentionAutocomplete>);
+    let mut compose_open = use_signal(|| false);
+    let mut structure_open = use_signal(|| None::<StructureRequest>);
+    let mut mod_menu_topic = use_signal(|| None::<MessageId>);
     let navigator = navigator();
+
+    let mut last_initial_section = use_signal(|| initial_section_id.clone());
+    if *last_initial_section.peek() != initial_section_id {
+        last_initial_section.set(initial_section_id.clone());
+        active_section_filter.set(initial_section_id.as_deref().and_then(decode_section_id));
+        page.set(0);
+    }
+
+    let mut last_compose_req = use_signal(|| *COMPOSE_REQUEST.read());
+    use_effect(move || {
+        let req = *COMPOSE_REQUEST.read();
+        if req != *last_compose_req.peek() {
+            last_compose_req.set(req);
+            compose_open.set(true);
+        }
+    });
 
     let board = use_memo(move || {
         let current = CURRENT_BOARD.read();
@@ -45,15 +94,14 @@ pub fn TopicIndexView(board_id: String) -> Element {
         let current_key = CURRENT_BOARD.read().owner_key;
         if *last_board_key.peek() != current_key {
             last_board_key.set(current_key);
-            section_choice.set(None);
             active_section_filter.set(None);
             page.set(0);
+            QUOTE_COLLECTION.write().clear();
         }
     });
 
-    // Lazily load only the member and profile shard buckets for authors visible
-    // in the loaded topic index, and keep the persistent local search archive
-    // updated with every loaded page.
+    // Lazily load member and profile shard buckets for visible topic authors
+    // and keep the persistent local search archive updated.
     use_effect(move || {
         let Some(board_data) = board.read().clone() else {
             return;
@@ -93,6 +141,7 @@ pub fn TopicIndexView(board_id: String) -> Element {
         };
     }
 
+    let owner = board_data.owner_vk;
     let all_topics: Vec<_> = board_data
         .board_state
         .topics
@@ -100,7 +149,7 @@ pub fn TopicIndexView(board_id: String) -> Element {
         .iter()
         .filter(|entry| !board_data.board_state.topics.is_hidden(&entry.entry.topic_id))
         .filter(|entry| {
-            topic_contract::topic_head(board_data.owner_vk, entry.entry.topic_id)
+            topic_contract::topic_head(owner, entry.entry.topic_id)
                 .and_then(|head| {
                     head.header
                         .as_ref()
@@ -118,9 +167,20 @@ pub fn TopicIndexView(board_id: String) -> Element {
         .cloned()
         .collect();
 
-    let is_owner = !crate::components::app::view_as_member()
+    let as_member = crate::components::app::view_as_member();
+    let is_owner = !as_member && !board_data.spectator && board_data.is_active_owner();
+    let self_id = plaza_core::board_state::member::MemberId::from(&board_data.self_sk.verifying_key());
+    let is_admin = !as_member
         && !board_data.spectator
-        && board_data.is_active_owner();
+        && board_data
+            .board_state
+            .admin
+            .admins
+            .iter()
+            .any(|a| a.admin.id() == self_id);
+    let can_manage_sections = is_owner || is_admin;
+    let can_compose = !board_data.spectator && board_data.may_write_content();
+
     let sections: Vec<_> = board_data
         .board_state
         .sections
@@ -129,25 +189,142 @@ pub fn TopicIndexView(board_id: String) -> Element {
         .filter(|entry| !entry.section.deleted)
         .cloned()
         .collect();
-    let default_section = sections.first().map(|entry| entry.section.id);
-    let active_filter = *active_section_filter.read();
-    let selected_section = section_choice
-        .read()
-        .unwrap_or(active_filter.or(default_section));
-    let selected_value = selected_section
-        .map(|id| bs58::encode(id.as_bytes()).into_string())
-        .unwrap_or_default();
 
-    let auto_moderated_allowed = selected_section
-        .and_then(|id| board_data.board_state.sections.section(&id))
-        .and_then(|section| section.auto_moderated_topics)
-        .unwrap_or(
-            board_data
+    let active_filter = (*active_section_filter.read()).filter(|id| {
+        sections
+            .iter()
+            .any(|entry| entry.section.id == *id && !entry.section.is_group)
+    });
+
+    let groups: Vec<_> = sections
+        .iter()
+        .filter(|entry| entry.section.is_group && entry.section.parent.is_none())
+        .cloned()
+        .collect();
+    let group_choices: Vec<(MessageId, String)> = groups
+        .iter()
+        .map(|g| {
+            let label = topic_contract::section_name(&board_data, &g.section.id)
+                .unwrap_or_else(|| g.section.name.clone());
+            (g.section.id, label)
+        })
+        .collect();
+    let ungrouped: Vec<_> = sections
+        .iter()
+        .filter(|entry| !entry.section.is_group && entry.section.parent.is_none())
+        .cloned()
+        .collect();
+    let topic_sections: Vec<(MessageId, String)> = sections
+        .iter()
+        .filter(|entry| !entry.section.is_group)
+        .map(|entry| {
+            let label = topic_contract::section_name(&board_data, &entry.section.id)
+                .unwrap_or_else(|| "Section".to_string());
+            (entry.section.id, label)
+        })
+        .collect();
+    let initial_section = active_filter
+        .filter(|id| topic_sections.iter().any(|(section_id, _)| section_id == id))
+        .or_else(|| topic_sections.first().map(|(id, _)| *id));
+
+    // Helper closures for section stats (topic count, unread count, last activity, child boards)
+    let section_stats = |sec_id: MessageId| -> (usize, usize, Option<(String, String)>, Vec<(MessageId, String)>) {
+        let mut count = 0usize;
+        let mut unread = 0usize;
+        let mut newest_ts = 0i64;
+        let mut newest_author = String::new();
+        for entry in &all_topics {
+            let (sec, chain) = board_data
                 .board_state
-                .configuration
-                .configuration
-                .auto_moderated_topics,
-        );
+                .topics
+                .section_of(&entry.entry.topic_id);
+            if sec == Some(sec_id) || chain.contains(&sec_id) {
+                count += 1;
+                let last_at = board_data
+                    .board_state
+                    .topics
+                    .activity_for(&entry.entry.topic_id)
+                    .map(|a| a.activity.last_activity)
+                    .unwrap_or(entry.entry.created_at);
+                if last_at > board_data.topic_last_read(&entry.entry.topic_id) {
+                    unread += 1;
+                }
+                if last_at > newest_ts {
+                    newest_ts = last_at;
+                    newest_author = board_data
+                        .display_nickname(entry.entry.author)
+                        .unwrap_or_else(|| short_id(entry.entry.author));
+                }
+            }
+        }
+        let last_activity = if newest_ts > 0 {
+            Some((newest_author, format_time(newest_ts)))
+        } else {
+            None
+        };
+        let children: Vec<(MessageId, String)> = sections
+            .iter()
+            .filter(|e| !e.section.is_group && e.section.parent == Some(sec_id))
+            .map(|e| {
+                let name = topic_contract::section_name(&board_data, &e.section.id)
+                    .unwrap_or_else(|| e.section.name.clone());
+                (e.section.id, name)
+            })
+            .collect();
+        (count, unread, last_activity, children)
+    };
+
+    // Build breadcrumbs for active section
+    let breadcrumbs: Vec<BreadcrumbItem> = {
+        let mut crumbs = vec![BreadcrumbItem {
+            id: None,
+            name: "Home".to_string(),
+            is_group: false,
+        }];
+        if let Some(sec_id) = active_filter {
+            let mut chain = Vec::new();
+            let mut cur = Some(sec_id);
+            let mut guard = 0;
+            while let Some(id) = cur {
+                guard += 1;
+                if guard > 16 {
+                    break;
+                }
+                if let Some(entry) = sections.iter().find(|s| s.section.id == id) {
+                    let name = topic_contract::section_name(&board_data, &id)
+                        .unwrap_or_else(|| entry.section.name.clone());
+                    chain.push(BreadcrumbItem {
+                        id: Some(id),
+                        name,
+                        is_group: entry.section.is_group,
+                    });
+                    cur = entry.section.parent;
+                } else {
+                    break;
+                }
+            }
+            chain.reverse();
+            crumbs.extend(chain);
+        }
+        crumbs
+    };
+
+    // Announcements in scope (announced topics)
+    let announcements: Vec<_> = all_topics
+        .iter()
+        .filter(|entry| board_data.board_state.topics.is_announced(&entry.entry.topic_id))
+        .filter(|entry| match active_filter {
+            None => true,
+            Some(filter_id) => {
+                let (sec, chain) = board_data
+                    .board_state
+                    .topics
+                    .section_of(&entry.entry.topic_id);
+                sec == Some(filter_id) || chain.contains(&filter_id)
+            }
+        })
+        .cloned()
+        .collect();
 
     let mut topics: Vec<_> = all_topics
         .iter()
@@ -164,125 +341,206 @@ pub fn TopicIndexView(board_id: String) -> Element {
         .cloned()
         .collect();
 
+    let current_sort = *sort_mode.read();
     topics.sort_by(|left, right| {
         let left_pinned = board_data.board_state.topics.is_pinned(&left.entry.topic_id);
         let right_pinned = board_data.board_state.topics.is_pinned(&right.entry.topic_id);
         right_pinned
             .cmp(&left_pinned)
-            .then_with(|| {
-                let left_at = board_data
-                    .board_state
-                    .topics
-                    .activity_for(&left.entry.topic_id)
-                    .map(|activity| activity.activity.last_activity)
-                    .unwrap_or(left.entry.created_at);
-                let right_at = board_data
-                    .board_state
-                    .topics
-                    .activity_for(&right.entry.topic_id)
-                    .map(|activity| activity.activity.last_activity)
-                    .unwrap_or(right.entry.created_at);
-                right_at.cmp(&left_at)
+            .then_with(|| match current_sort {
+                SortMode::RecentActivity => {
+                    let left_at = board_data
+                        .board_state
+                        .topics
+                        .activity_for(&left.entry.topic_id)
+                        .map(|activity| activity.activity.last_activity)
+                        .unwrap_or(left.entry.created_at);
+                    let right_at = board_data
+                        .board_state
+                        .topics
+                        .activity_for(&right.entry.topic_id)
+                        .map(|activity| activity.activity.last_activity)
+                        .unwrap_or(right.entry.created_at);
+                    right_at.cmp(&left_at)
+                }
+                SortMode::Newest => right.entry.created_at.cmp(&left.entry.created_at),
             })
             .then_with(|| left.entry.topic_id.cmp(&right.entry.topic_id))
     });
 
-    let total_all = all_topics.len();
+    let per_page = (*crate::components::app::TOPICS_PER_PAGE.read()).max(1);
     let total = topics.len();
-    let pages = total.div_ceil(20).max(1);
+    let pages = total.div_ceil(per_page).max(1);
     let current_page = (*page.read()).min(pages.saturating_sub(1));
     let visible: Vec<_> = topics
         .iter()
-        .skip(current_page * 20)
-        .take(20)
+        .skip(current_page * per_page)
+        .take(per_page)
         .cloned()
         .collect();
 
-    let mention_dir = MentionDirectory::from_board(&board_data);
-    let mention_context = mention_autocomplete.read().clone();
-    let mention_items = mention_context
-        .as_ref()
-        .map(|ctx| mention_dir.search(&ctx.query))
-        .unwrap_or_default();
-
-    let owner = board_data.owner_vk;
-    let submit_title = title.clone();
-    let submit_body = body.clone();
+    let is_following = active_filter
+        .is_some_and(|id| board_data.subscribed_categories.contains(&id));
+    let reading_width = *READING_WIDTH.read();
+    let width_class = reading_width.container_class();
+    let composing = *compose_open.read();
 
     rsx! {
-        div { class: "flex-1 min-h-0 w-full overflow-y-auto",
-            div { class: "max-w-4xl mx-auto px-4 py-6 flex flex-col gap-5",
-            div { class: "flex items-center justify-between gap-3 flex-wrap",
-                h1 { class: "text-xl font-semibold text-text", "Topics" }
-                span { class: "text-xs text-text-muted", "{total} discussions" }
+        div { class: "flex-1 min-h-0 w-full overflow-y-auto flex flex-col",
+            // Keep ComposeTopicModal mounted in the scroll root so A2 fills the page cleanly
+            // without leaking the window paste listener on open/close.
+            ComposeTopicModal {
+                open: compose_open,
+                owner,
+                board_id: board_id.clone(),
+                sections: topic_sections.clone(),
+                initial_section,
             }
+            div { class: if composing { "hidden" } else { "{width_class} py-3 sm:py-5 flex flex-col gap-4 flex-1" },
 
-            if !sections.is_empty() {
-                div { class: "flex flex-wrap items-stretch gap-2",
-                    button {
-                        r#type: "button",
-                        class: if active_filter.is_none() {
-                            "px-3 py-2 rounded-xl border border-accent bg-accent/15 text-left transition-colors"
-                        } else {
-                            "px-3 py-2 rounded-xl border border-border bg-surface hover:border-accent/60 text-left transition-colors"
-                        },
-                        onclick: move |_| {
-                            active_section_filter.set(None);
-                            page.set(0);
-                        },
-                        div { class: "flex items-center gap-2",
-                            span { class: "text-sm font-medium text-text", "All sections" }
-                            span { class: "text-xs text-text-muted", "{total_all}" }
+                // --- SECTION INNER VIEW HEADER (Breadcrumb + New Topic + Follow + Subsection) ---
+                if let Some(section_id) = active_filter {
+                    div { class: "flex items-center justify-between gap-3 flex-wrap",
+                        // Breadcrumb trail: 🏠 Home / Group / Section
+                        nav { class: "flex items-center gap-1.5 text-sm flex-wrap",
+                            for (idx, crumb) in breadcrumbs.iter().enumerate() {
+                                if idx > 0 {
+                                    span { class: "text-text-muted", "/" }
+                                }
+                                if idx + 1 == breadcrumbs.len() {
+                                    span { class: "font-semibold text-text", "{crumb.name}" }
+                                } else if crumb.is_group {
+                                    span { class: "text-text-muted", "{crumb.name}" }
+                                } else {
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1 text-text-muted hover:text-accent transition-colors",
+                                        onclick: {
+                                            let target = crumb.id;
+                                            move |_| {
+                                                active_section_filter.set(target);
+                                                page.set(0);
+                                            }
+                                        },
+                                        if crumb.id.is_none() {
+                                            Ld { icon: LdHome, size: 14, class: "text-accent" }
+                                            span { "Home" }
+                                        } else {
+                                            "{crumb.name}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        div { class: "flex items-center gap-2 flex-wrap",
+                            if can_compose {
+                                button {
+                                    r#type: "button",
+                                    class: "flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs font-medium rounded-lg transition-colors",
+                                    onclick: move |_| compose_open.set(true),
+                                    Ld { icon: LdPencil, size: 13 }
+                                    span { "New Topic" }
+                                }
+                            }
+                            if !board_data.spectator {
+                                button {
+                                    r#type: "button",
+                                    class: if is_following {
+                                        "inline-flex items-center gap-1 px-3 py-1.5 text-xs rounded-lg bg-accent/15 border border-accent/50 text-accent"
+                                    } else {
+                                        "inline-flex items-center gap-1 px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text"
+                                    },
+                                    onclick: move |_| {
+                                        BOARDS.with_mut(|boards| {
+                                            if let Some(board) = boards.map.get_mut(&owner) {
+                                                if let Some(pos) = board
+                                                    .subscribed_categories
+                                                    .iter()
+                                                    .position(|id| *id == section_id)
+                                                {
+                                                    board.subscribed_categories.remove(pos);
+                                                } else {
+                                                    board.subscribed_categories.push(section_id);
+                                                }
+                                            }
+                                        });
+                                        spawn(async {
+                                            let _ = save_boards_to_delegate().await;
+                                        });
+                                    },
+                                    if is_following {
+                                        Ld { icon: LdCheck, size: 13, class: "text-accent" }
+                                        span { "Following" }
+                                    } else {
+                                        Ld { icon: LdPlus, size: 13, class: "text-accent" }
+                                        span { "Follow" }
+                                    }
+                                }
+                            }
+                            if can_manage_sections {
+                                button {
+                                    r#type: "button",
+                                    class: "px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text",
+                                    title: "Create a subsection inside this section",
+                                    onclick: move |_| {
+                                        structure_open.set(Some(StructureRequest {
+                                            is_group: false,
+                                            parent: Some(section_id),
+                                            parent_is_group: false,
+                                            lock_parent: true,
+                                        }));
+                                    },
+                                    "+ Subsection"
+                                }
+                            }
                         }
                     }
-                    for section in sections.iter() {
-                        {
-                            let id = section.section.id;
-                            let label = topic_contract::section_name(&board_data, &id)
-                                .unwrap_or_else(|| "Section".to_string());
-                            let description = section.section.description.clone().unwrap_or_default();
-                            let color = if section.section.color.trim().is_empty() {
-                                "#6366f1".to_string()
-                            } else {
-                                section.section.color.clone()
-                            };
-                            let count = all_topics
-                                .iter()
-                                .filter(|entry| {
-                                    let (sec, chain) = board_data
-                                        .board_state
-                                        .topics
-                                        .section_of(&entry.entry.topic_id);
-                                    sec == Some(id) || chain.contains(&id)
-                                })
-                                .count();
-                            let is_active = active_filter == Some(id);
-                            let card_class = if is_active {
-                                "px-3 py-2 rounded-xl border border-accent bg-accent/15 text-left transition-colors"
-                            } else {
-                                "px-3 py-2 rounded-xl border border-border bg-surface hover:border-accent/60 text-left transition-colors"
-                            };
-                            rsx! {
-                                button {
-                                    key: "{id}",
-                                    r#type: "button",
-                                    class: "{card_class}",
-                                    onclick: move |_| {
-                                        active_section_filter.set(Some(id));
-                                        section_choice.set(Some(Some(id)));
-                                        page.set(0);
-                                    },
-                                    div { class: "flex items-center gap-2",
-                                        span {
-                                            class: "inline-block h-2.5 w-2.5 rounded-full shrink-0",
-                                            style: "background-color: {color};",
-                                        }
-                                        span { class: "text-sm font-medium text-text", "{label}" }
-                                        span { class: "text-xs text-text-muted", "{count}" }
-                                    }
-                                    if !description.trim().is_empty() {
-                                        p { class: "mt-0.5 text-xs text-text-muted line-clamp-1 max-w-xs",
-                                            "{description}"
+
+                    // Child Boards inside this section (rendered as full CategoryCards!)
+                    {
+                        let child_rows: Vec<_> = sections
+                            .iter()
+                            .filter(|entry| {
+                                entry.section.parent == Some(section_id) && !entry.section.is_group
+                            })
+                            .cloned()
+                            .collect();
+                        rsx! {
+                            if !child_rows.is_empty() {
+                                div {
+                                    h2 { class: "text-sm font-semibold text-text-muted uppercase tracking-wide mb-2", "Child Boards" }
+                                    div { class: "space-y-2.5",
+                                        for child in child_rows.iter() {
+                                            {
+                                                let cid = child.section.id;
+                                                let cname = topic_contract::section_name(&board_data, &cid)
+                                                    .unwrap_or_else(|| child.section.name.clone());
+                                                let (cnt, unr, last_act, grand) = section_stats(cid);
+                                                rsx! {
+                                                    CategoryCard {
+                                                        key: "{cid}",
+                                                        owner,
+                                                        section: child.section.clone(),
+                                                        display_name: cname,
+                                                        post_count: cnt,
+                                                        unread_count: unr,
+                                                        last_activity: last_act,
+                                                        child_boards: grand,
+                                                        can_edit: can_manage_sections,
+                                                        groups: group_choices.clone(),
+                                                        allow_group_change: false,
+                                                        on_child_click: move |target: MessageId| {
+                                                            active_section_filter.set(Some(target));
+                                                            page.set(0);
+                                                        },
+                                                        on_click: move |_| {
+                                                            active_section_filter.set(Some(cid));
+                                                            page.set(0);
+                                                        },
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -290,424 +548,745 @@ pub fn TopicIndexView(board_id: String) -> Element {
                         }
                     }
                 }
-            }
 
-            if is_owner {
-                div { class: "bg-surface border border-border rounded-xl p-4 flex flex-col gap-3",
-                    h2 { class: "text-sm font-semibold text-text", "Sections" }
-                    div { class: "flex flex-wrap items-center gap-2",
-                        input {
-                            class: "flex-1 min-w-40 px-3 py-2 bg-panel border border-border rounded-lg text-text",
-                            placeholder: "New section name",
-                            value: "{new_section_name}",
-                            oninput: move |event| new_section_name.set(event.value()),
+                // --- BOARD HOME VIEW (Groups + Section Cards) ---
+                if active_filter.is_none() {
+                    div { class: "space-y-4",
+                        div { class: "flex items-center justify-between gap-2 flex-wrap",
+                            h2 { class: "text-lg font-semibold text-text-muted", "Sections" }
+                            div { class: "flex items-center gap-2 flex-wrap",
+                                button {
+                                    r#type: "button",
+                                    class: "hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-panel hover:bg-surface text-xs text-text-muted hover:text-text transition-colors",
+                                    title: "Switch reading width (Full / Wide / Compact)",
+                                    onclick: move |_| set_reading_width(reading_width.next()),
+                                    "Width: {reading_width.label()}"
+                                }
+                                if can_compose && !topic_sections.is_empty() {
+                                    button {
+                                        r#type: "button",
+                                        class: "flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs font-medium rounded-lg transition-colors",
+                                        onclick: move |_| compose_open.set(true),
+                                        Ld { icon: LdPencil, size: 13 }
+                                        span { "New Topic" }
+                                    }
+                                }
+                                if can_manage_sections {
+                                    button {
+                                        r#type: "button",
+                                        class: "px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                        onclick: move |_| {
+                                            structure_open.set(Some(StructureRequest {
+                                                is_group: true,
+                                                parent: None,
+                                                parent_is_group: false,
+                                                lock_parent: false,
+                                            }));
+                                        },
+                                        "+ Group"
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                        onclick: move |_| {
+                                            structure_open.set(Some(StructureRequest {
+                                                is_group: false,
+                                                parent: None,
+                                                parent_is_group: false,
+                                                lock_parent: false,
+                                            }));
+                                        },
+                                        "+ Section"
+                                    }
+                                }
+                            }
+                        }
+
+                        if groups.is_empty() && ungrouped.is_empty() {
+                            p { class: "text-sm text-text-muted", "No sections yet." }
+                        }
+
+                        // Expandable / collapsible groups with full CategoryCard children
+                        for group in groups.iter() {
+                            {
+                                let gid = group.section.id;
+                                let gname = topic_contract::section_name(&board_data, &gid)
+                                    .unwrap_or_else(|| group.section.name.clone());
+                                let collapsed = board_data.collapsed_groups.contains(&gid);
+                                let children: Vec<_> = sections
+                                    .iter()
+                                    .filter(|entry| {
+                                        !entry.section.is_group && entry.section.parent == Some(gid)
+                                    })
+                                    .cloned()
+                                    .collect();
+                                rsx! {
+                                    div { key: "{gid}", class: "space-y-2.5",
+                                        CategoryCard {
+                                            owner,
+                                            section: group.section.clone(),
+                                            display_name: gname,
+                                            can_edit: can_manage_sections,
+                                            collapsed,
+                                            on_toggle_collapsed: move |_| {
+                                                BOARDS.with_mut(|boards| {
+                                                    if let Some(board) = boards.map.get_mut(&owner) {
+                                                        if let Some(pos) = board
+                                                            .collapsed_groups
+                                                            .iter()
+                                                            .position(|id| *id == gid)
+                                                        {
+                                                            board.collapsed_groups.remove(pos);
+                                                        } else {
+                                                            board.collapsed_groups.push(gid);
+                                                        }
+                                                    }
+                                                });
+                                                spawn(async {
+                                                    let _ = save_boards_to_delegate().await;
+                                                });
+                                            },
+                                            on_new_section: if can_manage_sections {
+                                                Some(EventHandler::new(move |_| {
+                                                    structure_open.set(Some(StructureRequest {
+                                                        is_group: false,
+                                                        parent: Some(gid),
+                                                        parent_is_group: true,
+                                                        lock_parent: true,
+                                                    }));
+                                                }))
+                                            } else {
+                                                None
+                                            },
+                                            on_click: move |_| {},
+                                        }
+                                        if !collapsed && !children.is_empty() {
+                                            div { class: "ml-3 pl-3 border-l-2 border-border/60 space-y-2.5",
+                                                for child in children.iter() {
+                                                    {
+                                                        let cid = child.section.id;
+                                                        let cname = topic_contract::section_name(&board_data, &cid)
+                                                            .unwrap_or_else(|| child.section.name.clone());
+                                                        let (cnt, unr, last_act, grand) = section_stats(cid);
+                                                        rsx! {
+                                                            CategoryCard {
+                                                                key: "{cid}",
+                                                                owner,
+                                                                section: child.section.clone(),
+                                                                display_name: cname,
+                                                                post_count: cnt,
+                                                                unread_count: unr,
+                                                                last_activity: last_act,
+                                                                child_boards: grand,
+                                                                can_edit: can_manage_sections,
+                                                                groups: group_choices.clone(),
+                                                                allow_group_change: true,
+                                                                on_child_click: move |target: MessageId| {
+                                                                    active_section_filter.set(Some(target));
+                                                                    page.set(0);
+                                                                },
+                                                                on_click: move |_| {
+                                                                    active_section_filter.set(Some(cid));
+                                                                    page.set(0);
+                                                                },
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Ungrouped sections rendered as full CategoryCards
+                        if !ungrouped.is_empty() {
+                            div { class: "space-y-2.5",
+                                if !groups.is_empty() {
+                                    h3 { class: "text-sm font-semibold text-text-muted pt-1", "Ungrouped" }
+                                }
+                                for sec in ungrouped.iter() {
+                                    {
+                                        let sid = sec.section.id;
+                                        let sname = topic_contract::section_name(&board_data, &sid)
+                                            .unwrap_or_else(|| sec.section.name.clone());
+                                        let (cnt, unr, last_act, grand) = section_stats(sid);
+                                        rsx! {
+                                            CategoryCard {
+                                                key: "{sid}",
+                                                owner,
+                                                section: sec.section.clone(),
+                                                display_name: sname,
+                                                post_count: cnt,
+                                                unread_count: unr,
+                                                last_activity: last_act,
+                                                child_boards: grand,
+                                                can_edit: can_manage_sections,
+                                                groups: group_choices.clone(),
+                                                allow_group_change: true,
+                                                on_child_click: move |target: MessageId| {
+                                                    active_section_filter.set(Some(target));
+                                                    page.set(0);
+                                                },
+                                                on_click: move |_| {
+                                                    active_section_filter.set(Some(sid));
+                                                    page.set(0);
+                                                },
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // --- ANNOUNCEMENTS BANNER ---
+                if !announcements.is_empty() {
+                    div { class: "bg-amber-500/10 border border-amber-500/30 rounded-xl px-4 py-3 space-y-1.5",
+                        div { class: "inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-icon-warn",
+                            Ld { icon: LdMegaphone, size: 14, class: "text-icon-warn" }
+                            span { "Announcements" }
+                        }
+                        for ann in announcements.iter() {
+                            {
+                                let tid = bs58::encode(ann.entry.topic_id.as_bytes()).into_string();
+                                let ttitle = topic_contract::read_text(&board_data, &ann.entry.title)
+                                    .unwrap_or_else(|| "Announcement".to_string());
+                                let bid = board_id.clone();
+                                let nav = navigator.clone();
+                                rsx! {
+                                    button {
+                                        key: "ann-{tid}",
+                                        r#type: "button",
+                                        class: "flex items-center gap-1.5 text-left text-sm font-medium text-text hover:text-accent transition-colors",
+                                        onclick: move |_| {
+                                            nav.push(Route::Topic {
+                                                board_id: bid.clone(),
+                                                topic_id: tid.clone(),
+                                            });
+                                        },
+                                        Ld { icon: LdMegaphone, size: 13, class: "text-icon-warn" }
+                                        span { "{ttitle}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // --- TOPICS LIST HEADER + SORT TOGGLE ---
+                div { class: "flex items-center justify-between gap-3 flex-wrap pt-1",
+                    h2 { class: "text-base font-semibold text-text",
+                        if active_filter.is_some() {
+                            "Topics ({total})"
+                        } else {
+                            "Recent Topics ({total})"
+                        }
+                    }
+                    div { class: "flex items-center gap-1 text-xs",
+                        button {
+                            r#type: "button",
+                            class: if current_sort == SortMode::RecentActivity {
+                                "px-2.5 py-1 rounded-md bg-accent/20 text-accent font-medium"
+                            } else {
+                                "px-2.5 py-1 rounded-md bg-surface text-text-muted hover:text-text"
+                            },
+                            onclick: move |_| sort_mode.set(SortMode::RecentActivity),
+                            "Recent activity"
                         }
                         button {
                             r#type: "button",
-                            class: "px-3 py-2 rounded-lg bg-accent text-white text-sm disabled:opacity-50",
-                            disabled: *section_busy.read() || new_section_name.read().trim().is_empty(),
+                            class: if current_sort == SortMode::Newest {
+                                "px-2.5 py-1 rounded-md bg-accent/20 text-accent font-medium"
+                            } else {
+                                "px-2.5 py-1 rounded-md bg-surface text-text-muted hover:text-text"
+                            },
+                            onclick: move |_| sort_mode.set(SortMode::Newest),
+                            "Newest"
+                        }
+                    }
+                }
+
+                // --- FORUM-STYLE TOPIC ROWS (PostRow) ---
+                if visible.is_empty() {
+                    p { class: "text-text-muted text-sm", "No topics yet. Use New Topic to start the first discussion." }
+                } else {
+                    div { class: "flex flex-col gap-2",
+                        for entry in visible {
+                            {
+                                let entry_value = entry.entry.clone();
+                                let topics_idx = &board_data.board_state.topics;
+                                let tid_val = entry_value.topic_id;
+                                let title = topic_contract::read_text(&board_data, &entry_value.title)
+                                    .unwrap_or_else(|| "Untitled".to_string());
+                                let preview = topic_contract::read_text(&board_data, &entry_value.preview)
+                                    .map(|raw| crate::util::mentions::readable_mentions(&raw))
+                                    .unwrap_or_default();
+                                let author = board_data
+                                    .display_nickname(entry_value.author)
+                                    .unwrap_or_else(|| short_id(entry_value.author));
+                                let avatar = get_avatar(&entry_value.author);
+                                let section_label = topics_idx
+                                    .section_of(&tid_val)
+                                    .0
+                                    .and_then(|id| topic_contract::section_name(&board_data, &id));
+                                let pinned = topics_idx.is_pinned(&tid_val);
+                                let closed = topics_idx.is_closed(&tid_val);
+                                let announced = topics_idx.is_announced(&tid_val);
+                                let part = topics_idx.part_of(&tid_val);
+                                let cached_head = topic_contract::topic_head(owner, tid_val);
+                                let auto_mod = cached_head
+                                    .as_ref()
+                                    .and_then(|h| h.header.as_ref())
+                                    .is_some_and(|h| h.header.auto_moderated);
+                                let thumb_image = cached_head
+                                    .as_ref()
+                                    .and_then(|h| h.header.as_ref())
+                                    .and_then(|h| {
+                                        h.header
+                                            .images
+                                            .iter()
+                                            .find(|img| img.thumb.is_some())
+                                            .cloned()
+                                    });
+                                let reply_count = topics_idx
+                                    .activity_for(&tid_val)
+                                    .map(|activity| activity.activity.reply_count)
+                                    .unwrap_or(0);
+                                let pending = topics_idx
+                                    .activity_for(&tid_val)
+                                    .map(|activity| activity.activity.pending_approvals)
+                                    .unwrap_or(0);
+                                let last_at = topics_idx
+                                    .activity_for(&tid_val)
+                                    .map(|activity| activity.activity.last_activity)
+                                    .unwrap_or(entry_value.created_at);
+                                let unread = last_at > board_data.topic_last_read(&tid_val);
+                                let topic_id_str = bs58::encode(tid_val.as_bytes()).into_string();
+                                let is_quoted = QUOTE_COLLECTION
+                                    .read()
+                                    .iter()
+                                    .any(|q| q.target == tid_val);
+                                let bid_nav = board_id.clone();
+                                let tid_nav = topic_id_str.clone();
+                                let nav = navigator.clone();
+                                let bid_link = board_id.clone();
+                                let tid_link = topic_id_str.clone();
+                                let author_quote = author.clone();
+                                let body_quote = if preview.is_empty() {
+                                    title.clone()
+                                } else {
+                                    preview.clone()
+                                };
+
+                                rsx! {
+                                    div {
+                                        key: "{topic_id_str}",
+                                        class: "bg-panel border border-border/70 rounded-xl px-4 py-3 hover:border-accent/50 hover:bg-surface/30 transition-colors cursor-pointer",
+                                        title: "{preview}",
+                                        onclick: move |_| {
+                                            nav.push(Route::Topic {
+                                                board_id: bid_nav.clone(),
+                                                topic_id: tid_nav.clone(),
+                                            });
+                                        },
+                                        div { class: "flex items-center gap-3",
+                                            if let Some(img) = thumb_image {
+                                                TopicThumb { image: img }
+                                            }
+                                            img {
+                                                src: "{avatar}",
+                                                class: "w-8 h-8 rounded-full flex-shrink-0",
+                                                alt: "",
+                                            }
+                                            div { class: "flex-1 min-w-0",
+                                                div { class: "flex flex-wrap items-center gap-x-2 gap-y-0.5",
+                                                    if pinned {
+                                                        span { class: "inline-flex items-center", title: "Pinned",
+                                                            Ld { icon: LdPin, size: 13, class: "text-accent" }
+                                                        }
+                                                    }
+                                                    if closed {
+                                                        span { class: "inline-flex items-center", title: "Closed",
+                                                            Ld { icon: LdLock, size: 13, class: "text-icon-warn" }
+                                                        }
+                                                    }
+                                                    if announced {
+                                                        span { class: "inline-flex items-center", title: "Announcement",
+                                                            Ld { icon: LdMegaphone, size: 13, class: "text-icon-warn" }
+                                                        }
+                                                    }
+                                                    if auto_mod {
+                                                        span { class: "inline-flex items-center", title: "Auto-moderated: the author can delete replies",
+                                                            Ld { icon: LdShieldCheck, size: 13, class: "text-accent" }
+                                                        }
+                                                    }
+                                                    if pending > 0 {
+                                                        span { class: "text-xs text-amber-400", "{pending} pending" }
+                                                    }
+                                                    span { class: "text-base font-semibold text-text truncate", "{title}" }
+                                                    if unread {
+                                                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent", "New" }
+                                                    }
+                                                    if active_filter.is_none() {
+                                                        if let Some(sec_name) = section_label.as_ref() {
+                                                            span { class: "text-[10px] px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted",
+                                                                "{sec_name}"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-text-muted",
+                                                    span { "by {author}" }
+                                                    span { "·" }
+                                                    span {
+                                                        title: "{format_full_time(entry_value.created_at)}",
+                                                        "{format_time(entry_value.created_at)}"
+                                                    }
+                                                    span { "·" }
+                                                    span {
+                                                        if reply_count == 1 { "1 reply" } else { "{reply_count} replies" }
+                                                    }
+                                                    if last_at > entry_value.created_at {
+                                                        span { "·" }
+                                                        span {
+                                                            title: "{format_full_time(last_at)}",
+                                                            "last {format_time(last_at)}"
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Quick action buttons (quote, copy link, report, mod flags)
+                                            div {
+                                                class: "flex items-center gap-1 flex-shrink-0",
+                                                onclick: move |evt| evt.stop_propagation(),
+                                                if can_compose {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: if is_quoted {
+                                                            "hidden md:inline-flex p-1.5 text-xs rounded bg-accent/20 text-accent"
+                                                        } else {
+                                                            "hidden md:inline-flex p-1.5 text-xs rounded text-text-muted hover:text-text hover:bg-surface"
+                                                        },
+                                                        title: "Quote this topic",
+                                                        onclick: {
+                                                            let author_quote = author_quote.clone();
+                                                            let body_quote = body_quote.clone();
+                                                            move |_| {
+                                                                QUOTE_COLLECTION.with_mut(|list| {
+                                                                    if let Some(pos) = list.iter().position(|q| q.target == tid_val) {
+                                                                        list.remove(pos);
+                                                                    } else {
+                                                                        list.push(QuoteRequest {
+                                                                            target: tid_val,
+                                                                            author: author_quote.clone(),
+                                                                            body: body_quote.clone(),
+                                                                        });
+                                                                    }
+                                                                });
+                                                            }
+                                                        },
+                                                        Ld { icon: LdQuote, size: 14, class: if is_quoted { "text-accent" } else { "" } }
+                                                    }
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "p-1.5 text-xs rounded text-text-muted hover:text-accent hover:bg-surface inline-flex items-center justify-center",
+                                                    title: "Copy link",
+                                                    onclick: move |_| {
+                                                        let url = crate::util::freenet_open_url(&format!(
+                                                            "/board/{bid_link}/topic/{tid_link}"
+                                                        ));
+                                                        crate::util::copy_to_clipboard(&url);
+                                                        crate::components::app::toasts::show("Link copied");
+                                                    },
+                                                    Ld { icon: LdLink, size: 14 }
+                                                }
+                                                if can_compose {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "hidden md:inline-flex p-1.5 text-xs rounded text-text-muted hover:text-icon-danger hover:bg-surface items-center justify-center",
+                                                        title: "Report topic",
+                                                        onclick: move |_| {
+                                                            let reason = web_sys::window().and_then(|w| {
+                                                                w.prompt_with_message("Why are you reporting this topic?")
+                                                                    .ok()
+                                                                    .flatten()
+                                                            });
+                                                            if let Some(reason) = reason {
+                                                                spawn(async move {
+                                                                    let _ = topic_contract::report_post(
+                                                                        owner,
+                                                                        tid_val,
+                                                                        None,
+                                                                        ReportReason::Other,
+                                                                        reason,
+                                                                    )
+                                                                    .await;
+                                                                });
+                                                            }
+                                                        },
+                                                        Ld { icon: LdFlag, size: 14 }
+                                                    }
+                                                }
+                                                {
+                                                    let can_pin_role = !as_member
+                                                        && !board_data.spectator
+                                                        && (can_manage_sections
+                                                            || board_data
+                                                                .board_state
+                                                                .roles
+                                                                .roles
+                                                                .iter()
+                                                                .any(|r| {
+                                                                    !r.role.deleted
+                                                                        && r.role.can_pin_posts
+                                                                        && board_data
+                                                                            .board_state
+                                                                            .roles
+                                                                            .members_of_role(&r.role.id)
+                                                                            .contains(&self_id)
+                                                                }));
+                                                    let can_close_role = !as_member
+                                                        && !board_data.spectator
+                                                        && (can_manage_sections
+                                                            || board_data
+                                                                .board_state
+                                                                .roles
+                                                                .roles
+                                                                .iter()
+                                                                .any(|r| {
+                                                                    !r.role.deleted
+                                                                        && r.role.can_close_posts
+                                                                        && board_data
+                                                                            .board_state
+                                                                            .roles
+                                                                            .members_of_role(&r.role.id)
+                                                                            .contains(&self_id)
+                                                                }));
+                                                    let has_mod_actions = can_manage_sections || can_pin_role || can_close_role;
+                                                    let show_dots_desktop = has_mod_actions;
+                                                    let show_dots_mobile = has_mod_actions || can_compose;
+                                                    let dots_visibility_class = if show_dots_desktop {
+                                                        "relative"
+                                                    } else {
+                                                        "relative md:hidden"
+                                                    };
+                                                    let menu_is_open = *mod_menu_topic.read() == Some(tid_val);
+                                                    rsx! {
+                                                        if show_dots_mobile {
+                                                            div { class: "{dots_visibility_class}",
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: if menu_is_open {
+                                                                        "px-2 py-1 text-sm leading-none rounded bg-accent/15 text-accent"
+                                                                    } else {
+                                                                        "px-2 py-1 text-sm leading-none rounded text-text-muted hover:text-text hover:bg-surface"
+                                                                    },
+                                                                    title: "Topic actions",
+                                                                    aria_label: "Topic actions",
+                                                                    onclick: move |_| {
+                                                                        let next = if *mod_menu_topic.peek() == Some(tid_val) {
+                                                                            None
+                                                                        } else {
+                                                                            Some(tid_val)
+                                                                        };
+                                                                        mod_menu_topic.set(next);
+                                                                    },
+                                                                    Ld { icon: LdEllipsisVertical, size: 15 }
+                                                                }
+                                                                if menu_is_open {
+                                                                    div {
+                                                                        class: "fixed inset-0 z-30",
+                                                                        onclick: move |_| mod_menu_topic.set(None),
+                                                                    }
+                                                                    div {
+                                                                        class: "absolute right-0 top-full mt-1 z-40 w-44 rounded-lg border border-border bg-panel shadow-xl overflow-hidden text-xs",
+                                                                        onclick: move |evt| evt.stop_propagation(),
+                                                                        if can_compose {
+                                                                            button {
+                                                                                r#type: "button",
+                                                                                class: "md:hidden w-full flex items-center gap-2 px-3 py-2 text-left text-text hover:bg-surface transition-colors",
+                                                                                onclick: {
+                                                                                    let author_quote = author_quote.clone();
+                                                                                    let body_quote = body_quote.clone();
+                                                                                    move |_| {
+                                                                                        mod_menu_topic.set(None);
+                                                                                        QUOTE_COLLECTION.with_mut(|list| {
+                                                                                            if let Some(pos) = list.iter().position(|q| q.target == tid_val) {
+                                                                                                list.remove(pos);
+                                                                                            } else {
+                                                                                                list.push(QuoteRequest {
+                                                                                                    target: tid_val,
+                                                                                                    author: author_quote.clone(),
+                                                                                                    body: body_quote.clone(),
+                                                                                                });
+                                                                                            }
+                                                                                        });
+                                                                                    }
+                                                                                },
+                                                                                Ld { icon: LdQuote, size: 14, class: "text-accent" }
+                                                                                span { if is_quoted { "Remove quote" } else { "Quote topic" } }
+                                                                            }
+                                                                            button {
+                                                                                r#type: "button",
+                                                                                class: "md:hidden w-full flex items-center gap-2 px-3 py-2 text-left text-icon-danger hover:bg-surface transition-colors border-t border-border/50",
+                                                                                onclick: move |_| {
+                                                                                    mod_menu_topic.set(None);
+                                                                                    let reason = web_sys::window().and_then(|w| {
+                                                                                        w.prompt_with_message("Why are you reporting this topic?")
+                                                                                            .ok()
+                                                                                            .flatten()
+                                                                                    });
+                                                                                    if let Some(reason) = reason {
+                                                                                        spawn(async move {
+                                                                                            let _ = topic_contract::report_post(
+                                                                                                owner,
+                                                                                                tid_val,
+                                                                                                None,
+                                                                                                ReportReason::Other,
+                                                                                                reason,
+                                                                                            )
+                                                                                            .await;
+                                                                                        });
+                                                                                    }
+                                                                                },
+                                                                                Ld { icon: LdFlag, size: 14, class: "text-icon-danger" }
+                                                                                span { "Report" }
+                                                                            }
+                                                                        }
+                                                                        if can_pin_role {
+                                                                            button {
+                                                                                r#type: "button",
+                                                                                class: "w-full flex items-center gap-2 px-3 py-2 text-left text-text hover:bg-surface transition-colors border-t border-border/50 first:border-t-0",
+                                                                                onclick: move |_| {
+                                                                                    mod_menu_topic.set(None);
+                                                                                    spawn(async move {
+                                                                                        let _ = topic_contract::set_flag(
+                                                                                            owner,
+                                                                                            tid_val,
+                                                                                            part,
+                                                                                            TopicFlagKind::Pinned,
+                                                                                            !pinned,
+                                                                                        )
+                                                                                        .await;
+                                                                                    });
+                                                                                },
+                                                                                Ld { icon: LdPin, size: 14, class: "text-accent" }
+                                                                                span { if pinned { "Unpin topic" } else { "Pin topic" } }
+                                                                            }
+                                                                        }
+                                                                        if can_close_role {
+                                                                            button {
+                                                                                r#type: "button",
+                                                                                class: "w-full flex items-center gap-2 px-3 py-2 text-left text-text hover:bg-surface transition-colors border-t border-border/50",
+                                                                                onclick: move |_| {
+                                                                                    mod_menu_topic.set(None);
+                                                                                    spawn(async move {
+                                                                                        let _ = topic_contract::set_flag(
+                                                                                            owner,
+                                                                                            tid_val,
+                                                                                            part,
+                                                                                            TopicFlagKind::Closed,
+                                                                                            !closed,
+                                                                                        )
+                                                                                        .await;
+                                                                                    });
+                                                                                },
+                                                                                Ld { icon: LdLock, size: 14, class: "text-icon-warn" }
+                                                                                span { if closed { "Reopen topic" } else { "Close topic" } }
+                                                                            }
+                                                                        }
+                                                                        if can_manage_sections {
+                                                                            button {
+                                                                                r#type: "button",
+                                                                                class: "w-full flex items-center gap-2 px-3 py-2 text-left text-text hover:bg-surface transition-colors border-t border-border/50",
+                                                                                onclick: move |_| {
+                                                                                    mod_menu_topic.set(None);
+                                                                                    spawn(async move {
+                                                                                        let _ = topic_contract::set_flag(
+                                                                                            owner,
+                                                                                            tid_val,
+                                                                                            part,
+                                                                                            TopicFlagKind::Announced,
+                                                                                            !announced,
+                                                                                        )
+                                                                                        .await;
+                                                                                    });
+                                                                                },
+                                                                                Ld { icon: LdMegaphone, size: 14, class: "text-icon-warn" }
+                                                                                span { if announced { "Unannounce" } else { "Announce" } }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // --- PAGINATION ---
+                if pages > 1 {
+                    div { class: "flex items-center justify-center gap-3",
+                        button {
+                            r#type: "button",
+                            class: "px-3 py-1.5 rounded-lg border border-border text-sm text-text disabled:opacity-40",
+                            disabled: current_page == 0,
+                            onclick: move |_| page.set(current_page.saturating_sub(1)),
+                            "Previous"
+                        }
+                        span { class: "text-xs text-text-muted", "Page {current_page + 1} of {pages}" }
+                        button {
+                            r#type: "button",
+                            class: "px-3 py-1.5 rounded-lg border border-border text-sm text-text disabled:opacity-40",
+                            disabled: current_page + 1 >= pages,
+                            onclick: move |_| page.set((current_page + 1).min(pages - 1)),
+                            "Next"
+                        }
+                    }
+                }
+
+                if crate::components::app::section_contract::has_more_pages(owner) {
+                    div { class: "flex items-center justify-center",
+                        button {
+                            r#type: "button",
+                            class: "px-4 py-2 rounded-lg border border-border text-sm text-text disabled:opacity-50",
+                            disabled: *loading_more.read(),
                             onclick: move |_| {
-                                if *section_busy.read() {
+                                if *loading_more.read() {
                                     return;
                                 }
-                                let name = new_section_name.read().trim().to_string();
-                                section_busy.set(true);
-                                section_error.set(None);
-                                let owner = board_data.owner_vk;
+                                loading_more.set(true);
                                 spawn(async move {
-                                    match topic_contract::create_section(owner, name).await {
-                                        Ok(id) => {
-                                            new_section_name.set(String::new());
-                                            section_choice.set(Some(Some(id)));
-                                        }
-                                        Err(message) => section_error.set(Some(message)),
-                                    }
-                                    section_busy.set(false);
+                                    let _ = crate::components::app::section_contract::load_next_pages(
+                                        owner, 4,
+                                    )
+                                    .await;
+                                    loading_more.set(false);
                                 });
                             },
-                            if *section_busy.read() { "Creating…" } else { "Create section" }
+                            if *loading_more.read() { "Loading older topics…" } else { "Load older topics" }
                         }
                     }
-                    if let Some(message) = section_error.read().as_ref() {
-                        p { class: "text-sm text-red-400", "{message}" }
-                    }
                 }
-            }
 
-            div { class: "bg-surface border border-border rounded-xl p-4 flex flex-col gap-3",
-                h2 { class: "text-sm font-semibold text-text", "New topic" }
-                select {
-                    class: "w-full px-3 py-2 bg-panel border border-border rounded-lg text-text",
-                    value: "{selected_value}",
-                    onchange: move |event| {
-                        let value = event.value();
-                        let parsed = if value.is_empty() {
-                            None
-                        } else {
-                            bs58::decode(&value)
-                                .into_vec()
-                                .ok()
-                                .and_then(|bytes| bytes.try_into().ok())
-                                .map(MessageId::from_bytes)
-                        };
-                        section_choice.set(Some(parsed));
-                    },
-                    for section in sections.iter() {
-                        {
-                            let id = section.section.id;
-                            let value = bs58::encode(id.as_bytes()).into_string();
-                            let label = topic_contract::section_name(&board_data, &id)
-                                .unwrap_or_else(|| "Section".to_string());
-                            rsx! {
-                                option {
-                                    value: "{value}",
-                                    "data-contract": section
-                                        .section
-                                        .contract
-                                        .map(|id| id.to_string())
-                                        .unwrap_or_default(),
-                                    "data-pages": crate::components::app::section_contract::pages_for(
-                                        board_data.owner_vk,
-                                        id,
-                                    )
-                                    .len()
-                                    .to_string(),
-                                    "data-page-size": crate::components::app::section_contract::page_size_for(
-                                        board_data.owner_vk,
-                                        id,
-                                    )
-                                    .map(|size| size.to_string())
-                                    .unwrap_or_default(),
-                                    "{label}"
-                                }
-                            }
-                        }
-                    }
-                }
-                input {
-                    class: "w-full px-3 py-2 bg-panel border border-border rounded-lg text-text",
-                    placeholder: "Title",
-                    maxlength: 200,
-                    value: "{title}",
-                    oninput: move |event| title.set(event.value()),
-                }
-                div { class: "relative",
-                    textarea {
-                        id: "{TOPIC_BODY_INPUT_ID}",
-                        class: "w-full min-h-24 px-3 py-2 bg-panel border border-border rounded-lg text-text",
-                        placeholder: "Write the first message…",
-                        value: "{body}",
-                        oninput: move |event| {
-                            body.set(event.value());
-                            refresh_topic_body_mentions(mention_autocomplete);
-                        },
-                        onclick: move |_| refresh_topic_body_mentions(mention_autocomplete),
-                        onkeyup: move |event| {
-                            if !matches!(
-                                event.key(),
-                                Key::ArrowDown | Key::ArrowUp | Key::Enter | Key::Tab | Key::Escape
-                            ) {
-                                refresh_topic_body_mentions(mention_autocomplete);
-                            }
-                        },
-                        onkeydown: {
-                            let items = mention_items.clone();
-                            move |event: KeyboardEvent| {
-                                let current_ctx = mention_autocomplete.read().clone();
-                                let Some(ctx) = current_ctx else {
-                                    return;
-                                };
-                                if items.is_empty() {
-                                    if event.key() == Key::Escape {
-                                        mention_autocomplete.set(None);
-                                    }
-                                    return;
-                                }
-                                match event.key() {
-                                    Key::ArrowDown => {
-                                        event.prevent_default();
-                                        let mut next = ctx;
-                                        next.selected = (next.selected + 1) % items.len();
-                                        mention_autocomplete.set(Some(next));
-                                    }
-                                    Key::ArrowUp => {
-                                        event.prevent_default();
-                                        let mut next = ctx;
-                                        next.selected = if next.selected == 0 {
-                                            items.len() - 1
-                                        } else {
-                                            next.selected - 1
-                                        };
-                                        mention_autocomplete.set(Some(next));
-                                    }
-                                    Key::Enter | Key::Tab => {
-                                        if let Some(member) = items.get(ctx.selected) {
-                                            event.prevent_default();
-                                            let value = crate::util::mentions::replace_context(
-                                                TOPIC_BODY_INPUT_ID,
-                                                &ctx,
-                                                member,
-                                            );
-                                            body.set(value);
-                                            mention_autocomplete.set(None);
-                                        }
-                                    }
-                                    Key::Escape => {
-                                        event.prevent_default();
-                                        mention_autocomplete.set(None);
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        },
-                    }
-                    if let Some(context) = mention_context.clone() {
-                        if !mention_items.is_empty() {
-                            div {
-                                class: "mention-autocomplete absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto rounded-lg border border-border bg-panel shadow-xl",
-                                for (index, member) in mention_items.iter().enumerate() {
-                                    button {
-                                        r#type: "button",
-                                        class: if index == context.selected {
-                                            "mention-option flex w-full items-center px-3 py-2 text-left text-sm bg-accent text-white"
-                                        } else {
-                                            "mention-option flex w-full items-center px-3 py-2 text-left text-sm text-text hover:bg-surface-hover"
-                                        },
-                                        onmousedown: move |evt| evt.prevent_default(),
-                                        onclick: {
-                                            let member = member.clone();
-                                            let context = context.clone();
-                                            move |_| {
-                                                let value = crate::util::mentions::replace_context(
-                                                    TOPIC_BODY_INPUT_ID,
-                                                    &context,
-                                                    &member,
-                                                );
-                                                body.set(value);
-                                                mention_autocomplete.set(None);
-                                            }
-                                        },
-                                        "@{member.name}"
-                                    }
-                                }
-                                div { class: "px-3 py-1.5 text-[10px] text-text-muted border-t border-border",
-                                    "↑↓ select · Enter insert · Esc close"
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some(message) = error.read().as_ref() {
-                    p { class: "text-sm text-red-400", "{message}" }
-                }
-                div { class: "flex items-center justify-between gap-3 flex-wrap",
-                    if auto_moderated_allowed {
-                        label { class: "flex items-center gap-2 text-xs text-text-muted cursor-pointer select-none",
-                            input {
-                                r#type: "checkbox",
-                                class: "rounded border-border",
-                                checked: *auto_moderated.read(),
-                                onchange: move |event| auto_moderated.set(event.checked()),
-                            }
-                            "Moderate replies"
-                        }
-                    } else {
-                        div {}
-                    }
-                    button {
-                        r#type: "button",
-                        disabled: *busy.read() || title.read().trim().is_empty(),
-                        class: "px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-sm",
-                        onclick: move |_| {
-                            if *busy.read() {
-                                return;
-                            }
-                            busy.set(true);
-                            error.set(None);
-                            let title = submit_title.read().trim().to_string();
-                            let body = submit_body.read().clone();
-                            let is_auto_mod = *auto_moderated.read() && auto_moderated_allowed;
-                            let section = selected_section;
-                            let navigator = navigator.clone();
-                            let board_id = board_id.clone();
-                            spawn(async move {
-                                match topic_contract::create_topic_with_options(
-                                    owner,
-                                    title,
-                                    body,
-                                    section,
-                                    is_auto_mod,
-                                )
-                                .await
-                                {
-                                    Ok(topic_id) => {
-                                        auto_moderated.set(false);
-                                        let topic = bs58::encode(topic_id.as_bytes()).into_string();
-                                        navigator.push(Route::Topic {
-                                            board_id,
-                                            topic_id: topic,
-                                        });
-                                    }
-                                    Err(message) => error.set(Some(message)),
-                                }
-                                busy.set(false);
-                            });
-                        },
-                        if *busy.read() { "Publishing…" } else { "Create topic" }
-                    }
-                }
+                StructureModal { open: structure_open, owner }
             }
-
-            if visible.is_empty() {
-                p { class: "text-text-muted text-sm", "No topics yet. Write the first one above." }
-            } else {
-                div { class: "flex flex-col gap-2",
-                    for entry in visible {
-                        {
-                            let entry_value = entry.entry.clone();
-                            let topics = board_data.board_state.topics.clone();
-                            let board = &board_data;
-                            let title = topic_contract::read_text(board, &entry_value.title)
-                                .unwrap_or_else(|| "Untitled".to_string());
-                            let preview = topic_contract::read_text(board, &entry_value.preview)
-                                .map(|raw| crate::util::mentions::readable_mentions(&raw))
-                                .unwrap_or_default();
-                            let author = board
-                                .display_nickname(entry_value.author)
-                                .unwrap_or_else(|| short_id(entry_value.author));
-                            let section_label = topics
-                                .section_of(&entry_value.topic_id)
-                                .0
-                                .and_then(|id| topic_contract::section_name(board, &id));
-                            let pinned = topics.is_pinned(&entry_value.topic_id);
-                            let closed = topics.is_closed(&entry_value.topic_id);
-                            let reply_count = topics
-                                .activity_for(&entry_value.topic_id)
-                                .map(|activity| activity.activity.reply_count)
-                                .unwrap_or(0);
-                            let pending = topics
-                                .activity_for(&entry_value.topic_id)
-                                .map(|activity| activity.activity.pending_approvals)
-                                .unwrap_or(0);
-                            let last_at = topics
-                                .activity_for(&entry_value.topic_id)
-                                .map(|activity| activity.activity.last_activity)
-                                .unwrap_or(entry_value.created_at);
-                            let unread =
-                                last_at > board.topic_last_read(&entry_value.topic_id);
-                            let topic_id = bs58::encode(entry_value.topic_id.as_bytes()).into_string();
-                            let board_id = board_id.clone();
-                            let navigator = navigator.clone();
-                            rsx! {
-                                button {
-                                    key: "{topic_id}",
-                                    r#type: "button",
-                                    class: "w-full text-left bg-surface border border-border rounded-xl px-4 py-3 hover:border-accent/60 transition-colors",
-                                    onclick: move |_| {
-                                        navigator.push(Route::Topic {
-                                            board_id: board_id.clone(),
-                                            topic_id: topic_id.clone(),
-                                        });
-                                    },
-                                    div { class: "flex items-center gap-2 flex-wrap",
-                                        if pinned {
-                                            span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent", "Pinned" }
-                                        }
-                                        if closed {
-                                            span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-red-300", "Closed" }
-                                        }
-                                        span { class: "text-text font-medium flex-1 min-w-40", "{title}" }
-                                        if unread {
-                                            span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent", "New" }
-                                        }
-                                        if pending > 0 {
-                                            span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300", "{pending} pending" }
-                                        }
-                                        span { class: "text-xs text-text-muted", "{reply_count} replies" }
-                                    }
-                                    if let Some(section) = section_label.as_ref() {
-                                        span {
-                                            class: "inline-block mt-1 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted",
-                                            "{section}"
-                                        }
-                                    }
-                                    if !preview.trim().is_empty() {
-                                        p { class: "mt-1 text-sm text-text-muted line-clamp-2", "{preview}" }
-                                    }
-                                    div { class: "mt-1 flex items-center gap-2 text-[11px] text-text-muted",
-                                        span { "{author}" }
-                                        span { "·" }
-                                        span {
-                                            title: "{format_full_time(last_at)}",
-                                            "{format_time(last_at)}"
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if pages > 1 {
-                div { class: "flex items-center justify-center gap-3",
-                    button {
-                        r#type: "button",
-                        class: "px-3 py-1.5 rounded-lg border border-border text-sm text-text disabled:opacity-40",
-                        disabled: current_page == 0,
-                        onclick: move |_| page.set(current_page.saturating_sub(1)),
-                        "Previous"
-                    }
-                    span { class: "text-xs text-text-muted", "Page {current_page + 1} of {pages}" }
-                    button {
-                        r#type: "button",
-                        class: "px-3 py-1.5 rounded-lg border border-border text-sm text-text disabled:opacity-40",
-                        disabled: current_page + 1 >= pages,
-                        onclick: move |_| page.set((current_page + 1).min(pages - 1)),
-                        "Next"
-                    }
-                }
-            }
-
-            // Extra index pages load on demand; page 0 is enough for the
-            // first topics of every section.
-            if crate::components::app::section_contract::has_more_pages(owner) {
-                div { class: "flex items-center justify-center",
-                    button {
-                        r#type: "button",
-                        class: "px-4 py-2 rounded-lg border border-border text-sm text-text disabled:opacity-50",
-                        disabled: *loading_more.read(),
-                        onclick: move |_| {
-                            if *loading_more.read() {
-                                return;
-                            }
-                            loading_more.set(true);
-                            spawn(async move {
-                                let _ = crate::components::app::section_contract::load_next_pages(
-                                    owner, 4,
-                                )
-                                .await;
-                                loading_more.set(false);
-                            });
-                        },
-                        if *loading_more.read() { "Loading older topics…" } else { "Load older topics" }
-                    }
-                }
-            }
+            if !composing {
+                crate::components::app::AppFooter {}
             }
         }
-    }
-}
-
-fn refresh_topic_body_mentions(mut mention_autocomplete: Signal<Option<MentionAutocomplete>>) {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let next = crate::util::mentions::textarea_context(TOPIC_BODY_INPUT_ID);
-        mention_autocomplete.set(next);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = &mut mention_autocomplete;
     }
 }
 

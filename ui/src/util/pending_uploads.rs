@@ -82,6 +82,96 @@ pub fn mark_dirty() {
     PENDING_UPLOADS_DIRTY.store(true, Ordering::SeqCst);
 }
 
+fn persist_async() {
+    mark_dirty();
+    crate::util::safe_spawn_local(async {
+        if let Err(err) = save_if_dirty().await {
+            warn!("Could not save pending uploads: {err}");
+        }
+    });
+}
+
+/// Return queued pending uploads for `board`.
+pub fn list_for(board: VerifyingKey) -> Vec<PendingUpload> {
+    BOARDS
+        .read()
+        .map
+        .get(&board)
+        .map(|b| b.pending_uploads.clone())
+        .unwrap_or_default()
+}
+
+/// Insert or update a pending upload record for `board` and persist it.
+pub fn upsert(board: VerifyingKey, record: PendingUpload) {
+    {
+        let mut removed = lock_removed();
+        if let Some(set) = removed.get_mut(&board) {
+            set.remove(&record.id);
+        }
+    }
+    BOARDS.with_mut(|boards| {
+        if let Some(b) = boards.map.get_mut(&board) {
+            if let Some(slot) = b.pending_uploads.iter_mut().find(|p| p.id == record.id) {
+                *slot = record;
+            } else {
+                let total: usize = b.pending_uploads.iter().map(|p| p.bytes.len()).sum();
+                if total + record.bytes.len() <= MAX_PENDING_BYTES {
+                    b.pending_uploads.push(record);
+                }
+            }
+        }
+    });
+    persist_async();
+}
+
+/// Record the completed `ImageRef` on a queued upload so it survives reloads
+/// until the message is sent.
+pub fn mark_uploaded(board: VerifyingKey, id: &str, image: plaza_core::board_state::images::ImageRef) {
+    BOARDS.with_mut(|boards| {
+        if let Some(b) = boards.map.get_mut(&board) {
+            if let Some(slot) = b.pending_uploads.iter_mut().find(|p| p.id == id) {
+                slot.image = Some(image);
+            }
+        }
+    });
+    persist_async();
+}
+
+/// Remove a single queued upload and record its tombstone so cross-tab merges
+/// do not resurrect it.
+pub fn remove(board: VerifyingKey, id: &str) {
+    {
+        let mut removed = lock_removed();
+        removed.entry(board).or_default().insert(id.to_string());
+    }
+    BOARDS.with_mut(|boards| {
+        if let Some(b) = boards.map.get_mut(&board) {
+            b.pending_uploads.retain(|p| p.id != id);
+        }
+    });
+    persist_async();
+}
+
+/// Remove multiple queued uploads (e.g. after sending a topic or reply).
+pub fn remove_many(board: VerifyingKey, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    {
+        let mut removed = lock_removed();
+        let set = removed.entry(board).or_default();
+        for id in ids {
+            set.insert(id.clone());
+        }
+    }
+    BOARDS.with_mut(|boards| {
+        if let Some(b) = boards.map.get_mut(&board) {
+            b.pending_uploads.retain(|p| !ids.contains(&p.id));
+        }
+    });
+    persist_async();
+}
+
 /// Note that the board blob carried a queue (older versions).
 pub fn note_legacy(has_entries: bool) {
     if has_entries {

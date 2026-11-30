@@ -54,7 +54,7 @@ pub fn JoinScreen(token: String) -> Element {
                         textarea {
                             id: "invite-recovery-input",
                             class: "w-full h-24 px-3 py-2 bg-surface border border-border rounded-lg text-xs font-mono text-text resize-none",
-                            placeholder: "https://…/#/join/…",
+                            placeholder: "https://freenet.org/open/#…/?route=/join/…",
                             value: "{typed}",
                             oninput: move |evt| pasted_link.set(evt.value()),
                         }
@@ -229,7 +229,13 @@ pub fn JoinScreen(token: String) -> Element {
                                     "The board did not arrive from your Freenet node. Check that the node has peers, then retry."
                                 }
                                 p { class: "text-xs text-text-muted",
-                                    "Node dashboard: 127.0.0.1:7509 · version and peer count are on the home page."
+                                    {
+                                        let host = web_sys::window()
+                                            .and_then(|w| w.location().host().ok())
+                                            .filter(|h| !h.is_empty())
+                                            .unwrap_or_else(|| "127.0.0.1:7509".to_string());
+                                        format!("Node dashboard: {host} · version and peer count are on the home page.")
+                                    }
                                 }
                                 button {
                                     r#type: "button",

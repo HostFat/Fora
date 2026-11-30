@@ -1,6 +1,7 @@
 pub mod chat_delegate;
 pub mod dm_contract;
 pub mod dm_delegate;
+pub mod dm_inbox_contract;
 pub mod activity_contract;
 pub mod moderation_contract;
 pub mod profile_contract;
@@ -26,7 +27,7 @@ use crate::components::board_list::edit_board_modal::EditBoardModal;
 use crate::components::board_list::receive_invitation_modal::ReceiveInvitationModal;
 use crate::components::members::member_info_modal::MemberInfoModal;
 use crate::components::members::Invitation;
-use crate::components::messages_view::{DM_JOIN_PREFILL, MESSAGES_OPEN};
+use crate::components::messages_view::{MessagesView, DM_SELECTED};
 use crate::components::notifications_view::NotificationsView;
 use crate::components::profile_view::ProfileView;
 use crate::components::search_view::SearchView;
@@ -37,6 +38,7 @@ use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::client_api::{ClientRequest, WebApi};
 use plaza_core::board_state::member::MemberId;
+use plaza_core::board_state::message::MessageId;
 use std::rc::Rc;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::window;
@@ -110,8 +112,12 @@ pub enum Route {
     AdminLinks { board_id: String },
     #[route("/board/:board_id/admin/ownership")]
     AdminOwnership { board_id: String },
+    #[route("/board/:board_id/admin/settings")]
+    AdminSettings { board_id: String },
     #[route("/board/:board_id/members")]
     Members { board_id: String },
+    #[route("/board/:board_id/messages")]
+    Messages { board_id: String },
     #[route("/board/:board_id/search")]
     Search { board_id: String },
     #[route("/board/:board_id/notifications")]
@@ -124,6 +130,249 @@ pub enum Route {
     #[route("/:..route")]
     NotFound { route: Vec<String> },
 }
+
+/// Preferred reading width for board pages and topic threads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadingWidth {
+    /// Classic forum full-bleed width (~96-98% of viewport, like SMF/Bitcointalk).
+    Full,
+    /// Wide centered container (max 1440px).
+    Wide,
+    /// Compact centered column (max 896px).
+    Compact,
+}
+
+impl ReadingWidth {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::Wide => "Wide",
+            Self::Compact => "Compact",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Full => Self::Wide,
+            Self::Wide => Self::Compact,
+            Self::Compact => Self::Full,
+        }
+    }
+
+    pub fn container_class(self) -> &'static str {
+        match self {
+            Self::Full => "w-full px-2 sm:px-4 lg:px-6",
+            Self::Wide => "w-full max-w-[1440px] mx-auto px-2 sm:px-4 lg:px-6",
+            Self::Compact => "w-full max-w-4xl mx-auto px-2 sm:px-4",
+        }
+    }
+
+    fn storage_value(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Wide => "wide",
+            Self::Compact => "compact",
+        }
+    }
+}
+
+fn load_reading_width() -> ReadingWidth {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(val) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("plaza-reading-width").ok().flatten())
+        {
+            return match val.as_str() {
+                "wide" => ReadingWidth::Wide,
+                "compact" => ReadingWidth::Compact,
+                _ => ReadingWidth::Full,
+            };
+        }
+    }
+    ReadingWidth::Full
+}
+
+pub fn set_reading_width(width: ReadingWidth) {
+    *READING_WIDTH.write() = width;
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item("plaza-reading-width", width.storage_value());
+        }
+    }
+}
+
+/// Selectable UI theme (Dark Hacker D1–D3 and Light L1–L3). Default: D1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppTheme {
+    D1,
+    D2,
+    D3,
+    L1,
+    L2,
+    L3,
+}
+
+impl AppTheme {
+    pub const DARK: [Self; 3] = [Self::D1, Self::D2, Self::D3];
+    pub const LIGHT: [Self; 3] = [Self::L1, Self::L2, Self::L3];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::D1 => "d1",
+            Self::D2 => "d2",
+            Self::D3 => "d3",
+            Self::L1 => "l1",
+            Self::L2 => "l2",
+            Self::L3 => "l3",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::D1 => "D1 · Terminal Emerald",
+            Self::D2 => "D2 · Cyber Cyan",
+            Self::D3 => "D3 · Amber Phosphor",
+            Self::L1 => "L1 · Classic Forum Steel",
+            Self::L2 => "L2 · Crisp Hacker Mint",
+            Self::L3 => "L3 · Warm Paper",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::D1 => "Emerald",
+            Self::D2 => "Cyan",
+            Self::D3 => "Amber",
+            Self::L1 => "Steel",
+            Self::L2 => "Mint",
+            Self::L3 => "Paper",
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        matches!(self, Self::D1 | Self::D2 | Self::D3)
+    }
+
+    pub fn swatches(self) -> (&'static str, &'static str) {
+        match self {
+            Self::D1 => ("#070a08", "#10b981"),
+            Self::D2 => ("#06090f", "#22d3ee"),
+            Self::D3 => ("#0a0907", "#f59e0b"),
+            Self::L1 => ("#e7ecf2", "#0265e7"),
+            Self::L2 => ("#eef3f0", "#059669"),
+            Self::L3 => ("#f2ede2", "#1d4ed8"),
+        }
+    }
+
+    pub fn from_code(code: &str) -> Self {
+        match code {
+            "d2" => Self::D2,
+            "d3" => Self::D3,
+            "l1" => Self::L1,
+            "l2" => Self::L2,
+            "l3" => Self::L3,
+            _ => Self::D1,
+        }
+    }
+}
+
+pub fn apply_theme_to_dom(theme: AppTheme) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(root) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.document_element())
+        {
+            let _ = root.set_attribute("data-theme", theme.code());
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = theme;
+    }
+}
+
+fn load_app_theme() -> AppTheme {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(val) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("plaza-theme").ok().flatten())
+        {
+            return AppTheme::from_code(&val);
+        }
+    }
+    AppTheme::D1
+}
+
+pub fn set_app_theme(theme: AppTheme) {
+    *APP_THEME.write() = theme;
+    apply_theme_to_dom(theme);
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item("plaza-theme", theme.code());
+        }
+    }
+}
+
+fn load_page_size(key: &str, default: usize) -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(val) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item(key).ok().flatten())
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            if matches!(val, 10 | 20 | 30 | 50) {
+                return val;
+            }
+        }
+    }
+    let _ = key;
+    default
+}
+
+pub fn set_topics_per_page(value: usize) {
+    let clamped = if matches!(value, 10 | 20 | 30 | 50) {
+        value
+    } else {
+        20
+    };
+    *TOPICS_PER_PAGE.write() = clamped;
+    #[cfg(target_arch = "wasm32")]
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = storage.set_item("plaza-topics-per-page", &clamped.to_string());
+    }
+}
+
+pub fn set_replies_per_page(value: usize) {
+    let clamped = if matches!(value, 10 | 20 | 30 | 50) {
+        value
+    } else {
+        20
+    };
+    *REPLIES_PER_PAGE.write() = clamped;
+    #[cfg(target_arch = "wasm32")]
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = storage.set_item("plaza-replies-per-page", &clamped.to_string());
+    }
+}
+
+pub static APP_THEME: GlobalSignal<AppTheme> = Global::new(load_app_theme);
+pub static TOPICS_PER_PAGE: GlobalSignal<usize> =
+    Global::new(|| load_page_size("plaza-topics-per-page", 20));
+pub static REPLIES_PER_PAGE: GlobalSignal<usize> =
+    Global::new(|| load_page_size("plaza-replies-per-page", 20));
+pub static READING_WIDTH: GlobalSignal<ReadingWidth> = Global::new(load_reading_width);
+pub static WIP_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
+/// Shared confirmation modal for removing a board from this device (type board name).
+pub static REMOVE_BOARD_MODAL: GlobalSignal<Option<(ed25519_dalek::VerifyingKey, String)>> =
+    Global::new(|| None);
+/// Shared modal for exporting the current board's single-board portable identity token.
+pub static EXPORT_ID_MODAL: GlobalSignal<bool> = Global::new(|| false);
 
 pub static BOARDS: GlobalSignal<Boards> = Global::new(initial_boards);
 
@@ -193,6 +442,20 @@ pub static LIGHTBOX: GlobalSignal<Option<LightboxState>> = Global::new(|| None);
 
 /// Current hash route, used to highlight the active top-bar tab.
 pub static CURRENT_HASH: GlobalSignal<String> = Global::new(String::new);
+
+/// One quoted message collected from the topic list or topic view, waiting to
+/// be inserted into the next reply.
+#[derive(Clone, PartialEq, Debug)]
+pub struct QuoteRequest {
+    pub target: MessageId,
+    pub author: String,
+    pub body: String,
+}
+
+pub static QUOTE_COLLECTION: GlobalSignal<Vec<QuoteRequest>> = Global::new(Vec::new);
+pub static COMPOSE_REQUEST: GlobalSignal<u64> = Global::new(|| 0);
+pub static UPLOAD_PROGRESS: GlobalSignal<std::collections::HashMap<String, (usize, usize)>> =
+    Global::new(std::collections::HashMap::new);
 
 /// Mark a board as needing sync, deferred via setTimeout(0).
 ///
@@ -450,6 +713,20 @@ pub fn App() -> Element {
         }
     });
 
+    // Subscribe to the user's personal DM inbox contract(s) so incoming DM
+    // invites are accepted automatically without touching the board state.
+    use_effect(move || {
+        let _owner = CURRENT_BOARD.read().owner_key;
+        let _loaded = *BOARDS_LOADED.read();
+        let _tick = *SYNC_TICK.read();
+        if WEB_API.read().is_none() {
+            return;
+        }
+        crate::util::safe_spawn_local(async {
+            crate::components::app::dm_inbox_contract::ensure_own_inbox_loaded().await;
+        });
+    });
+
     // If a GET or a restore sets CURRENT_BOARD before the delegate map is
     // loaded, the value may be the current owner or profile key. Once the map
     // arrives, resolve it back to the map key so the board renders.
@@ -512,7 +789,33 @@ pub fn App() -> Element {
                     board_id
                 );
                 if let Some(window) = window() {
-                    if let Err(e) = window.location().set_hash(&format!("#/board/{}", board_id)) {
+                    let target_hash = format!("#/board/{}", board_id);
+                    // On initial root/empty hash redirect, replace history in-place
+                    // so we do not push a conflicting iframe history entry.
+                    let is_root_hash = window
+                        .location()
+                        .hash()
+                        .map(|h| h.is_empty() || h == "#" || h == "#/")
+                        .unwrap_or(true);
+                    let replaced = is_root_hash
+                        && window
+                            .history()
+                            .ok()
+                            .and_then(|hist| {
+                                hist.replace_state_with_url(
+                                    &wasm_bindgen::JsValue::NULL,
+                                    "",
+                                    Some(&target_hash),
+                                )
+                                .ok()
+                            })
+                            .is_some();
+                    if replaced {
+                        *CURRENT_HASH.write() = target_hash;
+                        if let Ok(evt) = web_sys::Event::new("hashchange") {
+                            let _ = window.dispatch_event(&evt);
+                        }
+                    } else if let Err(e) = window.location().set_hash(&target_hash) {
                         error!("Failed to navigate to board: {:?}", e);
                     }
                 }
@@ -572,6 +875,12 @@ pub fn App() -> Element {
         info!("FreenetSynchronizer setup complete");
     }
 
+    use_effect(move || {
+        apply_theme_to_dom(*APP_THEME.read());
+    });
+
+    let active_theme = *APP_THEME.read();
+
     rsx! {
         // Favicon
         Link { rel: "icon", r#type: "image/svg+xml", href: asset!("/assets/plaza_logo.svg") }
@@ -579,7 +888,9 @@ pub fn App() -> Element {
         Stylesheet { href: asset!("/assets/styles.css") }
 
         // Main layout with router - app-root fixes iOS Safari viewport issues
-        div { class: "flex flex-col bg-bg overflow-hidden app-root",
+        div {
+            class: "flex flex-col bg-bg overflow-hidden app-root",
+            "data-theme": "{active_theme.code()}",
             // Top bar with board selector (full width)
             BoardList {}
             // User profile bar with post input
@@ -596,49 +907,188 @@ pub fn App() -> Element {
                     }
                 }
             }
-            // Development warning, visible on every page including boards.
-            div { class: "flex-shrink-0 bg-amber-500/10 border-y border-amber-500/30 px-4 py-1 text-center text-xs text-amber-200",
-                "Work in progress: features and data can break without notice, there is no support. Avoid creating boards you plan to keep long term."
+            // Development warning, dismissible to maximize reading height.
+            if !*WIP_BANNER_DISMISSED.read() {
+                div { class: "flex-shrink-0 flex items-center justify-center gap-2 bg-amber-500/10 border-y border-amber-500/30 px-3 py-0.5 text-center text-[11px] text-amber-200",
+                    span { "Work in progress: features and data can break without notice, there is no support. Avoid creating boards you plan to keep long term." }
+                    button {
+                        r#type: "button",
+                        class: "px-1.5 text-amber-200/80 hover:text-amber-100 rounded",
+                        title: "Dismiss notice",
+                        aria_label: "Dismiss notice",
+                        onclick: move |_| *WIP_BANNER_DISMISSED.write() = true,
+                        "×"
+                    }
+                }
             }
-            // Main content area (router)
-            // The routed views use `flex-1` roots with their own scroll area.
-            // Without a flex column here those roots have no bounded height and
-            // the content is clipped by overflow-hidden instead of scrolling.
-            div { class: "flex-1 min-h-0 overflow-hidden flex flex-col",
-                Router::<Route> {}
+            // Main content area (router; on mobile, "This device" opens inline here instead of a full-screen overlay)
+            {
+                let device_open = crate::components::device_drawer::DEVICE_DRAWER.read().is_some();
+                rsx! {
+                    div { class: "flex-1 min-h-0 overflow-hidden flex flex-col",
+                        if device_open {
+                            crate::components::device_drawer::DeviceDrawerMobileView {}
+                        }
+                        div {
+                            class: if device_open {
+                                "hidden md:flex flex-1 min-h-0 overflow-hidden flex-col"
+                            } else {
+                                "flex-1 min-h-0 overflow-hidden flex flex-col"
+                            },
+                            Router::<Route> {}
+                        }
+                    }
+                }
             }
             toasts::ToastContainer {}
             crate::components::lightbox::Lightbox {}
-            // Brand footer, centered under the board content. It opens the
-            // About panel on every page, including the home page.
-            div { class: "flex-shrink-0 px-4 py-2 border-t border-border bg-bg",
-                button {
-                    r#type: "button",
-                    class: "mx-auto flex w-full max-w-md items-center gap-3 rounded-full border border-border bg-panel px-4 py-2 text-left hover:border-accent/60 hover:bg-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60",
-                    title: "About, build and backup",
-                    aria_label: "About, build and backup",
-                    onclick: move |_| *ABOUT_MODAL.write() = true,
-                    img {
-                        src: asset!("/assets/plaza_logo.svg"),
-                        class: "w-7 h-7 flex-shrink-0",
-                        alt: "",
-                    }
-                    div { class: "flex flex-1 flex-col leading-tight text-left",
-                        span { class: "text-sm font-semibold text-text", "FreeTalk Plaza" }
-                        span { class: "text-[10px] uppercase tracking-wide text-text-muted",
-                            "About, build and backup"
-                        }
-                    }
-                    span { class: "text-text-muted text-lg", "›" }
-                }
-            }
             EditBoardModal {}
             MemberInfoModal {}
             CreateBoardModal {}
             AboutModal {}
+            crate::components::members::GlobalExportIdentityModal {}
             crate::components::device_drawer::DeviceDrawer {}
-            crate::components::messages_view::MessagesModal {}
             DocumentTitleUpdater {}
+        }
+    }
+}
+
+/// Compact classic-forum footer placed at the bottom of scrollable views:
+/// `[logo] FreeTalk Plaza · About · [Theme ▾]`.
+#[component]
+pub fn AppFooter() -> Element {
+    let mut open = use_signal(|| false);
+    let current = *APP_THEME.read();
+
+    rsx! {
+        footer { class: "mt-auto w-full border-t border-border/60 bg-bg/60 px-4 py-3 text-xs text-text-muted",
+            div { class: "flex flex-wrap items-center justify-center gap-2",
+                span { class: "inline-flex items-center gap-1.5 text-text-muted",
+                    img {
+                        src: asset!("/assets/plaza_logo.svg"),
+                        class: "w-4 h-4 flex-shrink-0",
+                        alt: "",
+                    }
+                    span { class: "font-medium text-text", "FreeTalk Plaza" }
+                }
+                span { class: "text-border", "–" }
+                button {
+                    r#type: "button",
+                    class: "hover:text-text hover:underline transition-colors",
+                    onclick: move |_| *ABOUT_MODAL.write() = true,
+                    "About"
+                }
+                span { class: "text-border", "–" }
+                div { class: "relative inline-block",
+                    if *open.read() {
+                        div {
+                            class: "fixed inset-0 z-30",
+                            onclick: move |_| open.set(false),
+                        }
+                        div {
+                            class: "absolute right-0 sm:left-1/2 sm:-translate-x-1/2 bottom-full mb-2 z-40 w-60 rounded-xl border border-border bg-panel shadow-2xl p-2.5 space-y-2 text-xs text-left",
+                            onclick: move |evt| evt.stop_propagation(),
+                            div { class: "space-y-1",
+                                div { class: "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-text-muted",
+                                    "Dark Hacker"
+                                }
+                                for theme in AppTheme::DARK {
+                                    {
+                                        let (bg_sw, ac_sw) = theme.swatches();
+                                        let selected = theme == current;
+                                        rsx! {
+                                            button {
+                                                key: "{theme.code()}",
+                                                r#type: "button",
+                                                class: if selected {
+                                                    "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg bg-accent-soft border border-accent text-text font-semibold text-left"
+                                                } else {
+                                                    "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-surface text-text text-left transition-colors"
+                                                },
+                                                onclick: move |_| {
+                                                    set_app_theme(theme);
+                                                    open.set(false);
+                                                },
+                                                span { class: "inline-flex items-center gap-0.5 flex-shrink-0",
+                                                    span {
+                                                        class: "w-3 h-3 rounded-sm border border-border",
+                                                        style: "background-color: {bg_sw};",
+                                                    }
+                                                    span {
+                                                        class: "w-3 h-3 rounded-sm border border-border",
+                                                        style: "background-color: {ac_sw};",
+                                                    }
+                                                }
+                                                span { class: "truncate", "{theme.label()}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "border-t border-border pt-2 space-y-1",
+                                div { class: "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-text-muted",
+                                    "Light Themes"
+                                }
+                                for theme in AppTheme::LIGHT {
+                                    {
+                                        let (bg_sw, ac_sw) = theme.swatches();
+                                        let selected = theme == current;
+                                        rsx! {
+                                            button {
+                                                key: "{theme.code()}",
+                                                r#type: "button",
+                                                class: if selected {
+                                                    "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg bg-accent-soft border border-accent text-text font-semibold text-left"
+                                                } else {
+                                                    "w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-surface text-text text-left transition-colors"
+                                                },
+                                                onclick: move |_| {
+                                                    set_app_theme(theme);
+                                                    open.set(false);
+                                                },
+                                                span { class: "inline-flex items-center gap-0.5 flex-shrink-0",
+                                                    span {
+                                                        class: "w-3 h-3 rounded-sm border border-border",
+                                                        style: "background-color: {bg_sw};",
+                                                    }
+                                                    span {
+                                                        class: "w-3 h-3 rounded-sm border border-border",
+                                                        style: "background-color: {ac_sw};",
+                                                    }
+                                                }
+                                                span { class: "truncate", "{theme.label()}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
+                        title: "Choose theme",
+                        onclick: move |_| {
+                            let next = !*open.peek();
+                            open.set(next);
+                        },
+                        if current.is_dark() {
+                            crate::components::icons::Ld {
+                                icon: dioxus_free_icons::icons::ld_icons::LdMoon,
+                                size: 13,
+                                class: "text-accent",
+                            }
+                        } else {
+                            crate::components::icons::Ld {
+                                icon: dioxus_free_icons::icons::ld_icons::LdSun,
+                                size: 13,
+                                class: "text-accent",
+                            }
+                        }
+                        span { "{current.short_label()}" }
+                    }
+                }
+            }
         }
     }
 }
@@ -647,18 +1097,21 @@ pub fn App() -> Element {
 #[component]
 fn Home() -> Element {
     rsx! {
-        div { class: "flex-1 flex flex-col items-center justify-center px-6 py-10 text-text-muted",
-            div { class: "flex items-center gap-3",
-                img {
-                    src: asset!("/assets/plaza_logo.svg"),
-                    class: "w-14 h-14 flex-shrink-0",
-                    alt: "",
+        div { class: "flex-1 flex flex-col overflow-y-auto",
+            div { class: "flex-1 flex flex-col items-center justify-center px-6 py-10 text-text-muted",
+                div { class: "flex items-center gap-3",
+                    img {
+                        src: asset!("/assets/plaza_logo.svg"),
+                        class: "w-14 h-14 flex-shrink-0",
+                        alt: "",
+                    }
+                    h1 { class: "text-3xl font-semibold text-text", "FreeTalk Plaza" }
                 }
-                h1 { class: "text-3xl font-semibold text-text", "FreeTalk Plaza" }
+                p { class: "text-sm mt-1 mb-4", "Forums on Freenet" }
+                p { class: "text-xl", "Select a board above or create one" }
+                p { class: "text-sm mt-2", "Topics will appear here" }
             }
-            p { class: "text-sm mt-1 mb-4", "Forums on Freenet" }
-            p { class: "text-xl", "Select a board above or create one" }
-            p { class: "text-sm mt-2", "Topics will appear here" }
+            AppFooter {}
         }
     }
 }
@@ -826,9 +1279,25 @@ fn DmJoin(
         let href = web_sys::window()
             .and_then(|window| window.location().href().ok())
             .unwrap_or_default();
-        *DM_JOIN_PREFILL.write() = Some(href);
-        *MESSAGES_OPEN.write() = true;
-        navigator().replace(Route::Home);
+        if let Ok(parsed) = dm_contract::parse_join_link(&href) {
+            wasm_bindgen_futures::spawn_local(async move {
+                if dm_contract::join_from_link(
+                    parsed.contract_id,
+                    parsed.token,
+                    parsed.key_version,
+                    parsed.key,
+                )
+                .await
+                .is_ok()
+                {
+                    let _ = dm_contract::subscribe_conversation(parsed.contract_id).await;
+                    *DM_SELECTED.write() = Some(parsed.contract_id);
+                    dm_inbox_contract::navigate_to_messages_page();
+                }
+            });
+        } else {
+            navigator().replace(Route::Home);
+        }
     });
 
     rsx! {
@@ -1089,8 +1558,13 @@ fn Topic(board_id: String, topic_id: String) -> Element {
 
 /// The board home always uses the section-sharded topic index view.
 #[component]
-fn BoardPosts(board_id: String) -> Element {
-    rsx! { crate::components::topic_index_view::TopicIndexView { board_id } }
+fn BoardPosts(board_id: String, #[props(default)] initial_section_id: Option<String>) -> Element {
+    rsx! {
+        crate::components::topic_index_view::TopicIndexView {
+            board_id,
+            initial_section_id,
+        }
+    }
 }
 
 #[component]
@@ -1103,11 +1577,18 @@ fn BoardPost(board_id: String, post_id: String) -> Element {
     }
 }
 
-/// Legacy category route: opens the board's topic index view.
+/// Category/section route: opens the topic index filtered directly to `category_id`.
 #[component]
 fn PostsInCategory(board_id: String, category_id: String) -> Element {
-    let _ = category_id;
-    rsx! { BoardGate { board_id: board_id.clone(), BoardPosts { board_id } } }
+    rsx! {
+        BoardGate {
+            board_id: board_id.clone(),
+            BoardPosts {
+                board_id,
+                initial_section_id: Some(category_id),
+            }
+        }
+    }
 }
 
 /// Route component for local search
@@ -1212,10 +1693,24 @@ fn AdminOwnership(board_id: String) -> Element {
     }
 }
 
+/// Admin view, board settings tab
+#[component]
+fn AdminSettings(board_id: String) -> Element {
+    rsx! {
+        BoardGate { board_id: board_id.clone(), AdminView { tab: "settings".to_string() } }
+    }
+}
+
 /// Route component for members view
 #[component]
 fn Members(board_id: String) -> Element {
     rsx! { BoardGate { board_id: board_id.clone(), MembersView {} } }
+}
+
+/// Route component for integrated Messages (DM) view
+#[component]
+fn Messages(board_id: String) -> Element {
+    rsx! { BoardGate { board_id: board_id.clone(), MessagesView {} } }
 }
 
 /// Route component for 404 not found

@@ -1,0 +1,19 @@
+[package]
+name = "plaza-dm-inbox-contract"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0"
+
+[dependencies]
+ciborium.workspace = true
+freenet-stdlib.workspace = true
+plaza-core.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["freenet-main-contract"]
+contract = ["freenet-stdlib/contract"]
+freenet-main-contract = []
+trace = ["freenet-stdlib/trace"]

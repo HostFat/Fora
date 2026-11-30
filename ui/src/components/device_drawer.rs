@@ -176,30 +176,90 @@ fn tab_class(active: bool) -> &'static str {
     }
 }
 
+/// Desktop slide-over drawer (hidden on mobile, where `DeviceDrawerMobileView`
+/// renders inline inside the main page area below the top board bar).
 #[component]
 pub fn DeviceDrawer() -> Element {
+    let Some(active) = *DEVICE_DRAWER.read() else {
+        return rsx! {};
+    };
+    let dismiss = move || close();
+    rsx! {
+        div { class: "hidden md:block",
+            div {
+                class: "fixed inset-0 z-50 bg-black/50",
+                onclick: move |_| dismiss(),
+            }
+            div {
+                class: "device-drawer fixed inset-y-0 right-0 z-50 w-full sm:max-w-xl bg-bg shadow-2xl flex flex-col",
+                role: "dialog",
+                aria_modal: "true",
+                aria_label: "This device",
+                tabindex: "0",
+                onkeydown: move |evt: KeyboardEvent| {
+                    if evt.key() == Key::Escape {
+                        evt.prevent_default();
+                        dismiss();
+                    }
+                },
+                onclick: move |event| event.stop_propagation(),
+
+                div { class: "flex items-start justify-between gap-4 px-5 py-4 border-b border-border",
+                    div { class: "min-w-0",
+                        h2 { class: "text-lg font-semibold text-text", "This device" }
+                        p { class: "text-xs text-text-muted mt-0.5",
+                            "Identities, Freenet Mail and backups stored by this browser."
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg transition-colors",
+                        aria_label: "Close",
+                        onclick: move |_| dismiss(),
+                        "Close"
+                    }
+                }
+                DeviceDrawerBody { active, show_footer: false }
+            }
+        }
+    }
+}
+
+/// Mobile-only inline view for "This device" (Identities / Mail / Backup),
+/// matching Manage/Members layout with `← 🏠 This device` and no Close button.
+#[component]
+pub fn DeviceDrawerMobileView() -> Element {
+    let Some(active) = *DEVICE_DRAWER.read() else {
+        return rsx! {};
+    };
+    rsx! {
+        div { class: "md:hidden flex-1 min-h-0 flex flex-col bg-bg overflow-hidden",
+            div { class: "flex items-center gap-2.5 px-4 py-3 border-b border-border flex-shrink-0",
+                button {
+                    r#type: "button",
+                    class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs font-medium transition-colors",
+                    title: "Back to board",
+                    onclick: move |_| close(),
+                    crate::components::icons::BackHomeIcons { size: 14 }
+                }
+                h2 { class: "text-lg font-semibold text-text", "This device" }
+            }
+            DeviceDrawerBody { active, show_footer: true }
+        }
+    }
+}
+
+#[component]
+fn DeviceDrawerBody(active: DeviceTab, show_footer: bool) -> Element {
     let mut renaming = use_signal(|| None::<String>);
     let mut rename_text = use_signal(String::new);
     let mut forget_confirm = use_signal(|| None::<String>);
+    let mut identities_info_open = use_signal(|| false);
     let mut backup_name = use_signal(|| None::<String>);
     let mut backup_error = use_signal(|| None::<String>);
     let mut backup_passphrase = use_signal(String::new);
     let mut backup_confirm = use_signal(String::new);
     let mut restore_passphrase = use_signal(String::new);
-
-    let Some(active) = *DEVICE_DRAWER.read() else {
-        return rsx! {};
-    };
-
-    let mut dismiss = move || {
-        renaming.set(None);
-        forget_confirm.set(None);
-        backup_error.set(None);
-        backup_passphrase.set(String::new());
-        backup_confirm.set(String::new());
-        restore_passphrase.set(String::new());
-        close();
-    };
 
     let mail_profile_id = {
         let boards = BOARDS.read();
@@ -209,87 +269,59 @@ pub fn DeviceDrawer() -> Element {
             .and_then(|board| boards.profile_for_board(board))
             .map(|profile| profile.id.clone())
     };
+    let on_identities = active != DeviceTab::Backup;
 
     rsx! {
-        div {
-            class: "fixed inset-0 z-50 bg-black/50",
-            onclick: move |_| dismiss(),
-        }
-        div {
-            class: "device-drawer fixed inset-y-0 right-0 z-50 w-full sm:max-w-xl bg-bg shadow-2xl flex flex-col",
-            role: "dialog",
-            aria_modal: "true",
-            aria_label: "This device",
-            tabindex: "0",
-            onkeydown: move |evt: KeyboardEvent| {
-                if evt.key() == Key::Escape {
-                    evt.prevent_default();
-                    dismiss();
-                }
-            },
-            onclick: move |event| event.stop_propagation(),
-
-            div { class: "flex items-start justify-between gap-4 px-5 py-4 border-b border-border",
-                div { class: "min-w-0",
-                    h2 { class: "text-lg font-semibold text-text", "This device" }
-                    p { class: "text-xs text-text-muted mt-0.5",
-                        "Identities, Freenet Mail and backups stored by this browser."
-                    }
-                }
-                button {
-                    r#type: "button",
-                    class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg transition-colors",
-                    aria_label: "Close",
-                    onclick: move |_| dismiss(),
-                    "Close"
-                }
-            }
-
-            div { class: "flex gap-2 px-5 py-3 border-b border-border", role: "tablist",
+            div { class: "flex gap-2 px-4 sm:px-5 py-3 border-b border-border flex-shrink-0", role: "tablist",
                 button {
                     r#type: "button",
                     role: "tab",
-                    aria_selected: if active == DeviceTab::Identities { "true" } else { "false" },
-                    class: tab_class(active == DeviceTab::Identities),
+                    aria_selected: if on_identities { "true" } else { "false" },
+                    class: tab_class(on_identities),
                     onclick: move |_| open(DeviceTab::Identities),
                     "Identities"
                 }
                 button {
                     r#type: "button",
                     role: "tab",
-                    aria_selected: if active == DeviceTab::Mail { "true" } else { "false" },
-                    class: tab_class(active == DeviceTab::Mail),
-                    onclick: move |_| open(DeviceTab::Mail),
-                    "Mail"
-                }
-                button {
-                    r#type: "button",
-                    role: "tab",
-                    aria_selected: if active == DeviceTab::Backup { "true" } else { "false" },
-                    class: tab_class(active == DeviceTab::Backup),
+                    aria_selected: if !on_identities { "true" } else { "false" },
+                    class: tab_class(!on_identities),
                     onclick: move |_| open(DeviceTab::Backup),
                     "Backup"
                 }
             }
 
-            div { class: "flex-1 min-h-0 overflow-y-auto px-5 py-4",
-                match active {
-                    DeviceTab::Identities => rsx! {
+            div { class: "flex-1 min-h-0 overflow-y-auto flex flex-col",
+                div { class: "flex-1 px-4 sm:px-5 py-4",
+                    if on_identities {
                         section { class: "space-y-4",
-                            div { class: "rounded-xl border border-border bg-panel p-4 space-y-2",
-                                h3 { class: "text-sm font-semibold text-text", "Your identities" }
-                                p { class: "text-xs text-text-muted",
-                                    "A profile is a local key. Reusing it on several boards shows the same member on each; a separate profile keeps the boards unlinked."
+                            div { class: "flex items-center justify-between gap-2",
+                                div { class: "flex items-center gap-1.5",
+                                    h3 { class: "text-sm font-semibold text-text", "Your identities" }
+                                    button {
+                                        r#type: "button",
+                                        class: "p-1 rounded-md text-accent hover:bg-surface transition-colors inline-flex items-center justify-center",
+                                        title: "How identities work",
+                                        aria_label: "How identities work",
+                                        onclick: move |_| {
+                                            let next = !*identities_info_open.peek();
+                                            identities_info_open.set(next);
+                                        },
+                                        crate::components::icons::Ld {
+                                            icon: dioxus_free_icons::icons::ld_icons::LdInfo,
+                                            size: 15,
+                                            class: "text-accent",
+                                        }
+                                    }
                                 }
-                                details { class: "text-xs text-text-muted",
-                                    summary { class: "cursor-pointer text-text", "How links work" }
-                                    div { class: "mt-2 space-y-2",
-                                        p {
-                                            "Two different profiles cannot be merged: merging would link their keys and defeat the separation. To use one identity on another board, join or rejoin that board with it."
-                                        }
-                                        p {
-                                            "Keys and nicknames are separate: the same nickname on two boards can still link you even when the keys differ. On a private board a derived key keeps the key link hidden."
-                                        }
+                            }
+                            if *identities_info_open.read() {
+                                div { class: "rounded-xl border border-border bg-panel p-3.5 text-xs text-text-muted space-y-2",
+                                    p {
+                                        "A profile is a local key. Reusing it on several boards shows the same member on each; a separate profile keeps the boards unlinked."
+                                    }
+                                    p {
+                                        "Two different profiles cannot be merged. Keys and nicknames are separate: using the same nickname on two boards can still link you even when keys differ. On a private board a derived key keeps the key link hidden."
                                     }
                                 }
                             }
@@ -486,93 +518,87 @@ pub fn DeviceDrawer() -> Element {
                                 }
                             }
 
-                            div { class: "rounded-xl border border-border bg-panel p-4",
-                                label { class: "flex items-start gap-3 text-sm text-text cursor-pointer",
-                                    input {
-                                        r#type: "checkbox",
-                                        class: "mt-0.5",
-                                        checked: BOARDS.read().client_features.show_member_ids,
-                                        onchange: move |event| {
-                                            let show = event.checked();
-                                            BOARDS.with_mut(|boards| {
-                                                boards.client_features.show_member_ids = show;
-                                            });
-                                            persist_profiles();
-                                        },
-                                    }
-                                    div { class: "flex flex-col",
-                                        span { "Show member IDs in the member list" }
-                                        span { class: "text-[11px] text-text-muted",
-                                            "Useful when comparing identities across boards."
+                            if let Some(profile_id) = mail_profile_id.clone() {
+                                details {
+                                    class: "rounded-xl border border-border bg-panel p-4",
+                                    open: active == DeviceTab::Mail,
+                                    summary { class: "text-sm font-medium text-text cursor-pointer inline-flex items-center gap-2",
+                                        crate::components::icons::Ld {
+                                            icon: dioxus_free_icons::icons::ld_icons::LdMail,
+                                            size: 15,
+                                            class: "text-accent",
                                         }
+                                        span { "Freenet Mail (active profile)" }
+                                    }
+                                    div { class: "mt-3",
+                                        MailTab { key: "{profile_id}", profile_id }
                                     }
                                 }
                             }
 
                             details { class: "rounded-xl border border-border bg-panel p-4",
-                                summary { class: "text-sm text-text cursor-pointer", "Developer" }
-                                p { class: "text-xs text-text-muted mt-2",
-                                    "Local developer controls for this tab."
-                                }
-                                div { class: "flex flex-wrap gap-2 mt-2",
-                                    button {
-                                        r#type: "button",
-                                        class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg transition-colors",
-                                        onclick: move |_| {
-                                            *crate::components::app::TEST_VIEW_MEMBER.write() = true;
-                                            close();
-                                            crate::components::app::toasts::show(
-                                                "Member preview enabled. Use Exit preview in the banner to return.",
-                                            );
-                                        },
-                                        "Preview member view"
+                                summary { class: "text-xs text-text-muted cursor-pointer hover:text-text", "Developer" }
+                                div { class: "mt-3 space-y-3",
+                                    label { class: "flex items-start gap-2.5 text-xs text-text cursor-pointer",
+                                        input {
+                                            r#type: "checkbox",
+                                            class: "mt-0.5",
+                                            checked: BOARDS.read().client_features.show_member_ids,
+                                            onchange: move |event| {
+                                                let show = event.checked();
+                                                BOARDS.with_mut(|boards| {
+                                                    boards.client_features.show_member_ids = show;
+                                                });
+                                                persist_profiles();
+                                            },
+                                        }
+                                        span { "Show full member IDs in the member list" }
                                     }
-                                    button {
-                                        r#type: "button",
-                                        class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg transition-colors",
-                                        onclick: move |_| {
-                                            let Some(window) = window() else { return; };
-                                            let confirmed = window
-                                                .confirm_with_message(
-                                                    "Reset the DM delegate identity, devices and conversation keys on this device?",
-                                                )
-                                                .ok()
-                                                .unwrap_or(false);
-                                            if !confirmed {
-                                                return;
-                                            }
-                                            wasm_bindgen_futures::spawn_local(async {
-                                                match crate::components::app::dm_delegate::reset().await {
-                                                    Ok(()) => crate::components::app::toasts::show(
-                                                        "DM delegate reset. Select a board to initialize the active profile.",
-                                                    ),
-                                                    Err(error) => crate::components::app::toasts::show_error(
-                                                        format!("Could not reset the DM delegate: {error}"),
-                                                    ),
+                                    div { class: "flex flex-wrap gap-2",
+                                        button {
+                                            r#type: "button",
+                                            class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg transition-colors",
+                                            onclick: move |_| {
+                                                *crate::components::app::TEST_VIEW_MEMBER.write() = true;
+                                                close();
+                                                crate::components::app::toasts::show(
+                                                    "Member preview enabled. Use Exit preview in the banner to return.",
+                                                );
+                                            },
+                                            "Preview member view"
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg transition-colors",
+                                            onclick: move |_| {
+                                                let Some(window) = window() else { return; };
+                                                let confirmed = window
+                                                    .confirm_with_message(
+                                                        "Reset the DM delegate identity, devices and conversation keys on this device?",
+                                                    )
+                                                    .ok()
+                                                    .unwrap_or(false);
+                                                if !confirmed {
+                                                    return;
                                                 }
-                                            });
-                                        },
-                                        "Reset DM delegate"
+                                                wasm_bindgen_futures::spawn_local(async {
+                                                    match crate::components::app::dm_delegate::reset().await {
+                                                        Ok(()) => crate::components::app::toasts::show(
+                                                            "DM delegate reset. Select a board to initialize the active profile.",
+                                                        ),
+                                                        Err(error) => crate::components::app::toasts::show_error(
+                                                            format!("Could not reset the DM delegate: {error}"),
+                                                        ),
+                                                    }
+                                                });
+                                            },
+                                            "Reset DM delegate"
+                                        }
                                     }
                                 }
                             }
                         }
-                    },
-                    DeviceTab::Mail => rsx! {
-                        if let Some(profile_id) = mail_profile_id.clone() {
-                            MailTab { key: "{profile_id}", profile_id }
-                        } else {
-                            section { class: "space-y-4",
-                                div { class: "rounded-xl border border-border bg-panel p-4 space-y-2",
-                                    h3 { class: "text-sm font-semibold text-text", "Freenet Mail" }
-                                    p { class: "text-xs text-text-muted",
-                                        "Open a board and choose the active profile to set its Freenet Mail address."
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    DeviceTab::Backup => rsx! {
+                    } else {
                         section { class: "space-y-4",
                             div { class: "rounded-xl border border-border bg-panel p-4 space-y-2",
                                 h3 { class: "text-sm font-semibold text-text", "Backup and restore" }
@@ -709,11 +735,37 @@ pub fn DeviceDrawer() -> Element {
                                     "Restore now"
                                 }
                             }
+
+                            if CURRENT_BOARD.read().owner_key.is_some() {
+                                details { class: "rounded-xl border border-border bg-panel p-4",
+                                    summary { class: "text-sm font-medium text-text cursor-pointer",
+                                        "Export single-board identity token"
+                                    }
+                                    div { class: "mt-3 flex flex-wrap items-center justify-between gap-3",
+                                        p { class: "text-xs text-text-muted flex-1 min-w-0",
+                                            "Copy a portable identity token for only the currently open board to import it on another device."
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium rounded-lg transition-colors flex-shrink-0",
+                                            onclick: move |_| {
+                                                close();
+                                                *crate::components::app::EXPORT_ID_MODAL.write() = true;
+                                            },
+                                            "Export ID"
+                                        }
+                                    }
+                                }
+                            }
+
+                            crate::components::audit_view::LocalDeviceMediaSection {}
                         }
-                    },
+                    }
+                }
+                if show_footer {
+                    crate::components::app::AppFooter {}
                 }
             }
-        }
     }
 }
 

@@ -1,0 +1,1050 @@
+//! Full-width in-page "Start new topic" composer (A2 + B1, SMF/Bitcointalk style):
+//! Breadcrumb + Back button, live full-width Preview above the textarea,
+//! single-row mobile-scrollable Markdown toolbar + Emoji + `📷 Image`, tall
+//! resizable textarea, `@mention` autocomplete, `Ctrl+Enter`, `auto_send`,
+//! and collapsible `+ Additional Options...` (Images, Poll with duration &
+//! visibility, Saved Drafts, Moderate replies).
+
+use crate::components::app::chat_delegate::save_boards_to_delegate;
+use crate::components::app::topic_contract;
+use crate::components::app::{Route, BOARDS, QUOTE_COLLECTION, READING_WIDTH};
+use crate::components::conversation::emoji_picker::EmojiPicker;
+use crate::components::conversation::image_composer::{
+    open_file_input, restore_pending_uploads, ComposerAttachment, ComposerAttachmentState,
+    ImageComposerPanel, MarkdownToolbar, RichMessageBody,
+};
+use crate::util::image_processing::ImageMode;
+use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
+use dioxus::prelude::*;
+use ed25519_dalek::VerifyingKey;
+use freenet_stdlib::prelude::serde_json;
+use plaza_core::board_state::content::PollResultsVisibility;
+use plaza_core::board_state::images::ImageRef;
+use plaza_core::board_state::member::MemberId;
+use plaza_core::board_state::message::MessageId;
+use serde::{Deserialize, Serialize};
+
+const COMPOSE_BODY_ID: &str = "compose-topic-body";
+const COMPOSE_IMAGE_INPUT_ID: &str = "compose-topic-image-input";
+
+/// Sentinel key in `BoardData::topic_drafts` for saved new-topic drafts.
+fn saved_drafts_key() -> MessageId {
+    let mut b = [0u8; 32];
+    b[31] = 1;
+    MessageId::from_bytes(b)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct SavedTopicDraft {
+    title: String,
+    body: String,
+    saved_at: i64,
+}
+
+fn load_saved_drafts(owner: VerifyingKey) -> Vec<SavedTopicDraft> {
+    let raw = BOARDS
+        .read()
+        .map
+        .get(&owner)
+        .map(|b| b.topic_draft(&saved_drafts_key()))
+        .unwrap_or_default();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn persist_saved_drafts(owner: VerifyingKey, drafts: &[SavedTopicDraft]) {
+    let encoded = if drafts.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(drafts).unwrap_or_default()
+    };
+    BOARDS.with_mut(|boards| {
+        if let Some(board) = boards.map.get_mut(&owner) {
+            board.set_topic_draft(saved_drafts_key(), &encoded);
+        }
+    });
+    spawn(async {
+        let _ = save_boards_to_delegate().await;
+    });
+}
+
+#[component]
+pub fn ComposeTopicModal(
+    open: Signal<bool>,
+    owner: VerifyingKey,
+    board_id: String,
+    sections: Vec<(MessageId, String)>,
+    initial_section: Option<MessageId>,
+) -> Element {
+    let mut title = use_signal(String::new);
+    let mut body = use_signal(String::new);
+    let mut section_value = use_signal(String::new);
+    let mut auto_moderated = use_signal(|| false);
+    let mut show_preview = use_signal(|| false);
+    let mut show_emoji = use_signal(|| false);
+    let mut additional_open = use_signal(|| false);
+    let mut poll_enabled = use_signal(|| false);
+    let mut poll_options = use_signal(|| vec![String::new(), String::new()]);
+    let mut poll_multiselect = use_signal(|| false);
+    let mut poll_days = use_signal(|| "0".to_string());
+    let mut poll_results = use_signal(|| PollResultsVisibility::Always);
+    let mut attachments = use_signal(Vec::<ComposerAttachment>::new);
+    let next_att_id = use_signal(|| 0u64);
+    let image_mode = use_signal(|| ImageMode::StripMetadata);
+    let mut busy = use_signal(|| false);
+    let mut auto_send = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut mention_autocomplete = use_signal(|| None::<MentionAutocomplete>);
+    let mut primed = use_signal(|| false);
+    let mut section_signal = use_signal(|| initial_section);
+    let navigator = navigator();
+
+    let starting_section = initial_section
+        .map(|id| bs58::encode(id.as_bytes()).into_string())
+        .or_else(|| {
+            sections
+                .first()
+                .map(|(id, _)| bs58::encode(id.as_bytes()).into_string())
+        })
+        .unwrap_or_default();
+
+    let mut trigger_publish = {
+        let board_id = board_id.clone();
+        let navigator = navigator.clone();
+        let has_sections = !sections.is_empty();
+        move || {
+            if *busy.peek() || !has_sections {
+                return;
+            }
+            let title_text = title.peek().trim().to_string();
+            if title_text.is_empty() {
+                error.set(Some("Add a title before sending.".to_string()));
+                return;
+            }
+            let Some(section) = decode_id(&section_value.peek()) else {
+                error.set(Some("Choose a section for the topic.".to_string()));
+                return;
+            };
+            let with_poll = *poll_enabled.peek();
+            let opts: Vec<String> = poll_options
+                .peek()
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if with_poll && opts.len() < 2 {
+                error.set(Some("A poll needs at least two options.".to_string()));
+                return;
+            }
+            let still_uploading = attachments
+                .peek()
+                .iter()
+                .any(|att| matches!(att.state, ComposerAttachmentState::Uploading));
+            if still_uploading {
+                error.set(None);
+                auto_send.set(true);
+                return;
+            }
+            let multiselect = *poll_multiselect.peek();
+            let days = poll_days
+                .peek()
+                .trim()
+                .parse::<i64>()
+                .unwrap_or(0)
+                .clamp(0, 365);
+            let closes_at = if days > 0 {
+                let now_ms = plaza_core::board_state::rate_limit::system_time_ms(
+                    crate::util::get_current_system_time(),
+                );
+                Some(now_ms + days * 86_400_000)
+            } else {
+                None
+            };
+            let results_visibility = *poll_results.peek();
+            let section_auto_allowed = BOARDS
+                .peek()
+                .map
+                .get(&owner)
+                .map(|b| {
+                    b.board_state
+                        .sections
+                        .section(&section)
+                        .and_then(|s| s.auto_moderated_topics)
+                        .unwrap_or(b.board_state.configuration.configuration.auto_moderated_topics)
+                })
+                .unwrap_or(false);
+            let is_auto = *auto_moderated.peek() && section_auto_allowed;
+            let body_text = body.peek().clone();
+            let ready_images: Vec<ImageRef> = attachments
+                .peek()
+                .iter()
+                .filter_map(ComposerAttachment::ready_image)
+                .collect();
+            let sent_ids: Vec<String> = attachments.peek().iter().map(|a| a.id.clone()).collect();
+            auto_send.set(false);
+            busy.set(true);
+            error.set(None);
+            let navigator = navigator.clone();
+            let board_id = board_id.clone();
+            spawn(async move {
+                match topic_contract::create_topic_with_options(
+                    owner,
+                    title_text.clone(),
+                    body_text,
+                    Some(section),
+                    is_auto,
+                    ready_images,
+                )
+                .await
+                {
+                    Ok(topic_id) => {
+                        if with_poll {
+                            let _ = topic_contract::send_poll_reply_with_options(
+                                owner,
+                                topic_id,
+                                0,
+                                title_text,
+                                opts,
+                                multiselect,
+                                closes_at,
+                                results_visibility,
+                            )
+                            .await;
+                        }
+                        crate::util::pending_uploads::remove_many(owner, &sent_ids);
+                        attachments.set(Vec::new());
+                        open.set(false);
+                        navigator.push(Route::Topic {
+                            board_id,
+                            topic_id: bs58::encode(topic_id.as_bytes()).into_string(),
+                        });
+                    }
+                    Err(message) => error.set(Some(message)),
+                }
+                busy.set(false);
+            });
+        }
+    };
+
+    use_effect(move || {
+        let is_open = *open.read();
+        if is_open && !*primed.peek() {
+            primed.set(true);
+            title.set(String::new());
+            let quotes = QUOTE_COLLECTION.read().clone();
+            if !quotes.is_empty() {
+                let mut quoted_text = String::new();
+                for q in &quotes {
+                    quoted_text.push_str(&format!("> {}: {}\n\n", q.author, q.body));
+                }
+                body.set(quoted_text);
+                QUOTE_COLLECTION.write().clear();
+            } else {
+                body.set(String::new());
+            }
+            auto_moderated.set(false);
+            show_preview.set(false);
+            show_emoji.set(false);
+            additional_open.set(false);
+            poll_enabled.set(false);
+            poll_options.set(vec![String::new(), String::new()]);
+            poll_multiselect.set(false);
+            poll_days.set("0".to_string());
+            poll_results.set(PollResultsVisibility::Always);
+            auto_send.set(false);
+            attachments.set(Vec::new());
+            restore_pending_uploads(owner, attachments);
+            error.set(None);
+            mention_autocomplete.set(None);
+            section_value.set(starting_section.clone());
+            section_signal.set(decode_id(&starting_section));
+        }
+        if !is_open {
+            primed.set(false);
+            auto_send.set(false);
+        }
+    });
+
+    // Auto-expand Additional Options whenever attachments are added (paste/drop/restore).
+    use_effect(move || {
+        if !attachments.read().is_empty() && !*additional_open.peek() {
+            additional_open.set(true);
+        }
+    });
+
+    // Auto-send once all pending image uploads finish cleanly.
+    use_effect({
+        let mut trigger_publish = trigger_publish.clone();
+        move || {
+            let waiting = *auto_send.read();
+            let is_open = *open.read();
+            let list = attachments.read();
+            if !waiting || !is_open {
+                return;
+            }
+            let any_failed = list
+                .iter()
+                .any(|att| matches!(att.state, ComposerAttachmentState::Failed(_)));
+            if any_failed {
+                drop(list);
+                auto_send.set(false);
+                error.set(Some(
+                    "An image failed to upload. Retry or remove it before sending.".to_string(),
+                ));
+                return;
+            }
+            let any_uploading = list
+                .iter()
+                .any(|att| matches!(att.state, ComposerAttachmentState::Uploading));
+            drop(list);
+            if !any_uploading {
+                auto_send.set(false);
+                trigger_publish();
+            }
+        }
+    });
+
+    // Install Ctrl+V image paste handler while mounted.
+    #[cfg(target_arch = "wasm32")]
+    {
+        use_hook(move || {
+            let listener = crate::components::conversation::image_composer::install_paste_listener(
+                open,
+                owner,
+                section_signal,
+                image_mode,
+                attachments,
+                next_att_id,
+            );
+            if let Some(closure) = listener {
+                closure.forget();
+            }
+        });
+    }
+
+    if !*open.read() {
+        return rsx! {};
+    }
+
+    let width_class = READING_WIDTH.read().container_class();
+    let board = BOARDS.read().map.get(&owner).cloned();
+    let max_title = board
+        .as_ref()
+        .map(|b| b.board_state.configuration.configuration.max_title_size)
+        .unwrap_or(200);
+    let max_message = board
+        .as_ref()
+        .map(|b| b.board_state.configuration.configuration.max_message_size)
+        .unwrap_or(10_000);
+    let self_id = board
+        .as_ref()
+        .map(|b| MemberId::from(&b.self_sk.verifying_key()));
+
+    let mention_dir = board.as_ref().map(MentionDirectory::from_board);
+    let mention_context = mention_autocomplete.read().clone();
+    let mention_items = mention_dir
+        .as_ref()
+        .and_then(|dir| mention_context.as_ref().map(|ctx| dir.search(&ctx.query)))
+        .unwrap_or_default();
+
+    let selected_section = decode_id(&section_value.read());
+    let selected_section_name = selected_section.and_then(|id| {
+        sections
+            .iter()
+            .find(|(sec_id, _)| *sec_id == id)
+            .map(|(_, label)| label.clone())
+    });
+    let section_record = selected_section.and_then(|id| {
+        board
+            .as_ref()
+            .and_then(|b| b.board_state.sections.section(&id).cloned())
+    });
+    let auto_allowed = section_record
+        .as_ref()
+        .and_then(|s| s.auto_moderated_topics)
+        .unwrap_or_else(|| {
+            board
+                .as_ref()
+                .map(|b| b.board_state.configuration.configuration.auto_moderated_topics)
+                .unwrap_or(false)
+        });
+    let images_allowed = section_record
+        .as_ref()
+        .map(|s| s.images_allowed)
+        .unwrap_or(true)
+        && board.as_ref().is_some_and(|b| b.may_write_content());
+
+    let att_count = attachments.read().len();
+    let show_extra = *additional_open.read() || att_count > 0 || *poll_enabled.read();
+    let saved_drafts = load_saved_drafts(owner);
+
+    let preview_images: Vec<ImageRef> = attachments
+        .read()
+        .iter()
+        .filter_map(ComposerAttachment::ready_image)
+        .collect();
+    let preview_html = if *show_preview.read() {
+        mention_dir
+            .as_ref()
+            .map(|dir| dir.render_html(&body.read(), self_id))
+            .unwrap_or_else(|| crate::util::markdown::text_to_html(&body.read()))
+    } else {
+        String::new()
+    };
+
+    // A2 + B1: Dedicated full-width in-page "Start new topic" view.
+    rsx! {
+        div { class: "{width_class} py-3 sm:py-4 flex flex-col gap-3",
+            // Breadcrumb bar (SMF style)
+            div { class: "flex items-center justify-between gap-2 flex-wrap text-xs sm:text-sm",
+                div { class: "flex items-center gap-1.5 text-text-muted min-w-0 flex-wrap",
+                    span { class: "inline-flex items-center gap-1",
+                        crate::components::icons::Ld {
+                            icon: dioxus_free_icons::icons::ld_icons::LdHome,
+                            size: 14,
+                            class: "text-accent",
+                        }
+                        span { "Home" }
+                    }
+                    if let Some(ref sec_label) = selected_section_name {
+                        span { "›" }
+                        span { "{sec_label}" }
+                    }
+                    span { "›" }
+                    span { class: "text-text font-medium", "Start new topic" }
+                }
+                button {
+                    r#type: "button",
+                    class: "text-xs sm:text-sm text-accent hover:underline flex-shrink-0",
+                    onclick: move |_| {
+                        auto_send.set(false);
+                        open.set(false);
+                    },
+                    "← Back to board"
+                }
+            }
+
+            // Live full-width Preview above the composer (matches real reading width)
+            if *show_preview.read() {
+                div { class: "border border-border rounded-lg overflow-hidden bg-panel",
+                    div { class: "px-3 sm:px-4 py-2 bg-surface/60 border-b border-border flex items-center justify-between text-xs",
+                        span { class: "font-semibold text-text truncate",
+                            if title.read().trim().is_empty() {
+                                "Preview — (Untitled topic)"
+                            } else {
+                                "Preview — {title}"
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "text-text-muted hover:text-text flex-shrink-0",
+                            onclick: move |_| show_preview.set(false),
+                            "Hide preview"
+                        }
+                    }
+                    div { class: "px-3 sm:px-4 py-3.5 min-h-[72px]",
+                        if !title.read().trim().is_empty() {
+                            h1 { class: "text-lg font-semibold text-text mb-2", "{title}" }
+                        }
+                        if preview_html.is_empty() && preview_images.is_empty() {
+                            p { class: "text-xs text-text-muted italic", "Nothing to preview yet." }
+                        } else {
+                            RichMessageBody {
+                                html: preview_html,
+                                images: preview_images,
+                                auto_load: true,
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Main full-width composer container
+            div { class: "border border-border rounded-none sm:rounded-lg overflow-hidden bg-panel flex flex-col",
+                div { class: "px-3 sm:px-4 py-2 bg-surface/70 border-b border-border flex items-center justify-between gap-2",
+                    span { class: "text-sm font-semibold text-text", "Start new topic" }
+                    span {
+                        class: if body.read().len() > max_message {
+                            "text-xs text-red-400"
+                        } else {
+                            "text-xs text-text-muted"
+                        },
+                        "{body.read().len()}/{max_message}"
+                    }
+                }
+
+                div { class: "p-3 sm:p-4 flex flex-col gap-3",
+                    // Section + Title fields (compact 2-column label/input on desktop, stacked on mobile)
+                    if sections.is_empty() {
+                        p { class: "text-sm text-text-muted",
+                            "Create a section before opening a topic."
+                        }
+                    } else {
+                        div { class: "grid grid-cols-1 sm:grid-cols-[88px_1fr] items-center gap-1.5 sm:gap-3",
+                            label { class: "text-xs font-semibold text-text-muted", "Section:" }
+                            select {
+                                class: "w-full sm:max-w-md px-3 py-1.5 bg-surface border border-border rounded-lg text-sm text-text",
+                                value: "{section_value}",
+                                onchange: move |event| {
+                                    let v = event.value();
+                                    section_signal.set(decode_id(&v));
+                                    section_value.set(v);
+                                },
+                                for (id, label) in sections.iter() {
+                                    option {
+                                        key: "{id}",
+                                        value: "{bs58::encode(id.as_bytes()).into_string()}",
+                                        "{label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    div { class: "grid grid-cols-1 sm:grid-cols-[88px_1fr] items-center gap-1.5 sm:gap-3",
+                        div { class: "flex items-center justify-between sm:block",
+                            label { class: "text-xs font-semibold text-text-muted", "Subject:" }
+                            span {
+                                class: if title.read().len() > max_title {
+                                    "sm:hidden text-[11px] text-red-400"
+                                } else {
+                                    "sm:hidden text-[11px] text-text-muted"
+                                },
+                                "{title.read().len()}/{max_title}"
+                            }
+                        }
+                        div { class: "flex items-center gap-2",
+                            input {
+                                class: "flex-1 px-3 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent",
+                                dir: "auto",
+                                placeholder: "Add a title...",
+                                maxlength: max_title as i64,
+                                value: "{title}",
+                                oninput: move |event| {
+                                    let v = event.value().replace(['\n', '\r'], "");
+                                    title.set(v);
+                                },
+                            }
+                            span {
+                                class: if title.read().len() > max_title {
+                                    "hidden sm:inline text-xs text-red-400 flex-shrink-0"
+                                } else {
+                                    "hidden sm:inline text-xs text-text-muted flex-shrink-0"
+                                },
+                                "{title.read().len()}/{max_title}"
+                            }
+                        }
+                    }
+
+                    // Single-row scrollable toolbar on mobile, wraps cleanly on desktop
+                    div { class: "flex items-center gap-1.5 flex-nowrap overflow-x-auto sm:flex-wrap pb-0.5",
+                        div { class: "flex items-center gap-1 flex-shrink-0",
+                            MarkdownToolbar {
+                                textarea_id: COMPOSE_BODY_ID.to_string(),
+                                text: body,
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "inline-flex items-center justify-center px-2 py-1 text-xs rounded bg-surface hover:bg-surface-hover text-text flex-shrink-0",
+                            title: "Insert emoji",
+                            onclick: move |_| {
+                                let next = !*show_emoji.peek();
+                                show_emoji.set(next);
+                            },
+                            crate::components::icons::Ld {
+                                icon: dioxus_free_icons::icons::ld_icons::LdSmile,
+                                size: 15,
+                                class: "text-accent",
+                            }
+                        }
+                        if images_allowed {
+                            button {
+                                r#type: "button",
+                                class: if att_count > 0 {
+                                    "inline-flex items-center gap-1 px-2 py-1 text-xs rounded bg-accent/20 text-accent border border-accent/50 flex-shrink-0"
+                                } else {
+                                    "inline-flex items-center gap-1 px-2 py-1 text-xs rounded bg-surface hover:bg-surface-hover border border-border text-text flex-shrink-0"
+                                },
+                                title: "Attach image",
+                                onclick: move |_| {
+                                    additional_open.set(true);
+                                    open_file_input(COMPOSE_IMAGE_INPUT_ID);
+                                },
+                                crate::components::icons::Ld {
+                                    icon: dioxus_free_icons::icons::ld_icons::LdCamera,
+                                    size: 14,
+                                    class: "text-accent",
+                                }
+                                if att_count > 0 {
+                                    span { "Image ({att_count})" }
+                                } else {
+                                    span { "Image" }
+                                }
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            class: if *show_preview.read() {
+                                "ml-auto px-2.5 py-1 text-xs rounded bg-accent/20 text-accent border border-accent/50 flex-shrink-0"
+                            } else {
+                                "ml-auto px-2.5 py-1 text-xs rounded bg-surface hover:bg-surface-hover text-accent flex-shrink-0"
+                            },
+                            onclick: move |_| {
+                                let next = !*show_preview.peek();
+                                show_preview.set(next);
+                            },
+                            if *show_preview.read() { "Hide Preview" } else { "Preview" }
+                        }
+                    }
+
+                    // Emoji popover + large resizable full-width textarea
+                    div { class: "relative",
+                        if *show_emoji.read() {
+                            div {
+                                class: "fixed inset-0 z-40",
+                                onclick: move |_| show_emoji.set(false),
+                            }
+                            div { class: "absolute left-0 top-0 z-50",
+                                EmojiPicker {
+                                    on_select: move |emoji: String| {
+                                        body.with_mut(|text| text.push_str(&emoji));
+                                        show_emoji.set(false);
+                                    },
+                                    on_close: move |_| show_emoji.set(false),
+                                }
+                            }
+                        }
+                        textarea {
+                            id: "{COMPOSE_BODY_ID}",
+                            class: "w-full px-3 sm:px-4 py-2.5 bg-surface border border-border rounded-lg text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent resize-y min-h-[240px] sm:min-h-[340px] text-sm leading-relaxed",
+                            dir: "auto",
+                            placeholder: "Type your message...",
+                            rows: "12",
+                            value: "{body}",
+                            oninput: move |event| {
+                                body.set(event.value());
+                                refresh_mentions(mention_autocomplete);
+                            },
+                            onclick: move |_| refresh_mentions(mention_autocomplete),
+                            onkeyup: move |event| {
+                                if !matches!(
+                                    event.key(),
+                                    Key::ArrowDown | Key::ArrowUp | Key::Enter | Key::Tab | Key::Escape
+                                ) {
+                                    refresh_mentions(mention_autocomplete);
+                                }
+                            },
+                            onkeydown: {
+                                let items = mention_items.clone();
+                                let mut trigger_publish = trigger_publish.clone();
+                                move |event: KeyboardEvent| {
+                                    let current_ctx = mention_autocomplete.read().clone();
+                                    if let Some(ctx) = current_ctx {
+                                        if !items.is_empty() {
+                                            match event.key() {
+                                                Key::ArrowDown => {
+                                                    event.prevent_default();
+                                                    let mut next = ctx;
+                                                    next.selected = (next.selected + 1) % items.len();
+                                                    mention_autocomplete.set(Some(next));
+                                                    return;
+                                                }
+                                                Key::ArrowUp => {
+                                                    event.prevent_default();
+                                                    let mut next = ctx;
+                                                    next.selected = if next.selected == 0 {
+                                                        items.len() - 1
+                                                    } else {
+                                                        next.selected - 1
+                                                    };
+                                                    mention_autocomplete.set(Some(next));
+                                                    return;
+                                                }
+                                                Key::Enter | Key::Tab => {
+                                                    if let Some(member) = items.get(ctx.selected) {
+                                                        event.prevent_default();
+                                                        let value = crate::util::mentions::replace_context(
+                                                            COMPOSE_BODY_ID,
+                                                            &ctx,
+                                                            member,
+                                                        );
+                                                        body.set(value);
+                                                        mention_autocomplete.set(None);
+                                                        return;
+                                                    }
+                                                }
+                                                Key::Escape => {
+                                                    event.prevent_default();
+                                                    mention_autocomplete.set(None);
+                                                    return;
+                                                }
+                                                _ => {}
+                                            }
+                                        } else if event.key() == Key::Escape {
+                                            mention_autocomplete.set(None);
+                                            return;
+                                        }
+                                    }
+                                    if event.key() == Key::Enter
+                                        && (event.modifiers().ctrl() || event.modifiers().meta())
+                                    {
+                                        event.prevent_default();
+                                        trigger_publish();
+                                    }
+                                }
+                            },
+                        }
+                        if let Some(context) = mention_context.clone() {
+                            if !mention_items.is_empty() {
+                                div {
+                                    class: "mention-autocomplete absolute left-0 right-0 top-full z-50 mt-1 max-h-64 overflow-y-auto rounded-lg border border-border bg-panel shadow-xl",
+                                    for (index, member) in mention_items.iter().enumerate() {
+                                        button {
+                                            r#type: "button",
+                                            class: if index == context.selected {
+                                                "mention-option flex w-full items-center px-3 py-2 text-left text-sm bg-accent text-white"
+                                            } else {
+                                                "mention-option flex w-full items-center px-3 py-2 text-left text-sm text-text hover:bg-surface-hover"
+                                            },
+                                            onmousedown: move |event| event.prevent_default(),
+                                            onclick: {
+                                                let member = member.clone();
+                                                let context = context.clone();
+                                                move |_| {
+                                                    let value = crate::util::mentions::replace_context(
+                                                        COMPOSE_BODY_ID,
+                                                        &context,
+                                                        &member,
+                                                    );
+                                                    body.set(value);
+                                                    mention_autocomplete.set(None);
+                                                }
+                                            },
+                                            "@{member.name}"
+                                        }
+                                    }
+                                    div { class: "px-3 py-1.5 text-[10px] text-text-muted border-t border-border",
+                                        "↑↓ select · Enter insert · Esc close"
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Collapsible "+ Additional Options..." (B1: Images, Poll, Drafts, Moderate replies)
+                    div { class: "pt-1",
+                        button {
+                            r#type: "button",
+                            class: "inline-flex items-center gap-1.5 text-xs font-semibold text-accent hover:underline",
+                            onclick: move |_| {
+                                let next = !*additional_open.peek();
+                                additional_open.set(next);
+                            },
+                            if show_extra { "− Additional Options..." } else { "+ Additional Options..." }
+                            if !show_extra {
+                                span { class: "font-normal text-text-muted",
+                                    {if auto_allowed {
+                                        format!("(Images, Poll, Drafts ({}), Moderate replies)", saved_drafts.len())
+                                    } else {
+                                        format!("(Images, Poll, Drafts ({}))", saved_drafts.len())
+                                    }}
+                                }
+                            }
+                        }
+
+                        // Keep ImageComposerPanel mounted so 📷 Image opens the file picker on first click.
+                        if images_allowed {
+                            div { class: if show_extra { "mt-2" } else { "hidden" },
+                                ImageComposerPanel {
+                                    input_id: COMPOSE_IMAGE_INPUT_ID.to_string(),
+                                    owner,
+                                    section_id: selected_section,
+                                    attachments,
+                                    next_id: next_att_id,
+                                    image_mode,
+                                    body_text: body,
+                                }
+                            }
+                        }
+
+                        if show_extra {
+                            div { class: "mt-3 pt-3 border-t border-border space-y-3",
+                                // Checkboxes row (SMF style)
+                                div { class: "flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-text",
+                                    label { class: "inline-flex items-center gap-1.5 cursor-pointer select-none",
+                                        input {
+                                            r#type: "checkbox",
+                                            checked: *poll_enabled.read(),
+                                            onchange: move |e| poll_enabled.set(e.checked()),
+                                        }
+                                        "Attach a poll"
+                                    }
+                                    if auto_allowed {
+                                        label {
+                                            class: "inline-flex items-center gap-1.5 cursor-pointer select-none",
+                                            title: "Let this topic's author delete replies. Off by default.",
+                                            input {
+                                                r#type: "checkbox",
+                                                checked: *auto_moderated.read(),
+                                                onchange: move |event| auto_moderated.set(event.checked()),
+                                            }
+                                            "Self-moderated (moderate replies)"
+                                        }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "px-2.5 py-1 text-xs rounded bg-surface hover:bg-surface-hover border border-border text-text",
+                                        onclick: move |_| {
+                                            let t = title.read().trim().to_string();
+                                            let b = body.read().trim().to_string();
+                                            if t.is_empty() && b.is_empty() {
+                                                crate::components::app::toasts::show_error(
+                                                    "Write something before saving a draft.",
+                                                );
+                                                return;
+                                            }
+                                            let mut list = load_saved_drafts(owner);
+                                            let now = plaza_core::board_state::rate_limit::system_time_ms(
+                                                crate::util::get_current_system_time(),
+                                            );
+                                            list.insert(
+                                                0,
+                                                SavedTopicDraft {
+                                                    title: title.read().clone(),
+                                                    body: body.read().clone(),
+                                                    saved_at: now,
+                                                },
+                                            );
+                                            list.truncate(15);
+                                            persist_saved_drafts(owner, &list);
+                                            crate::components::app::toasts::show("Draft saved.");
+                                        },
+                                        "Save as draft"
+                                    }
+                                }
+
+                                // Saved drafts list
+                                if !saved_drafts.is_empty() {
+                                    div { class: "rounded-lg border border-border bg-surface/50 p-2.5 space-y-1.5",
+                                        div { class: "text-[11px] font-medium text-text-muted",
+                                            "Saved drafts ({saved_drafts.len()})"
+                                        }
+                                        for (idx, draft) in saved_drafts.iter().enumerate() {
+                                            {
+                                                let d_title = draft.title.clone();
+                                                let d_body = draft.body.clone();
+                                                let label = if !d_title.trim().is_empty() {
+                                                    d_title.clone()
+                                                } else {
+                                                    d_body.chars().take(60).collect()
+                                                };
+                                                rsx! {
+                                                    div {
+                                                        key: "draft-{idx}-{draft.saved_at}",
+                                                        class: "flex items-center justify-between gap-2 px-2 py-1 rounded bg-panel border border-border text-xs",
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "flex-1 text-left text-text hover:text-accent truncate",
+                                                            onclick: move |_| {
+                                                                title.set(d_title.clone());
+                                                                body.set(d_body.clone());
+                                                            },
+                                                            "{label}"
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "text-text-muted hover:text-red-400 px-1",
+                                                            title: "Delete draft",
+                                                            onclick: move |_| {
+                                                                let mut list = load_saved_drafts(owner);
+                                                                if idx < list.len() {
+                                                                    list.remove(idx);
+                                                                    persist_saved_drafts(owner, &list);
+                                                                }
+                                                            },
+                                                            "×"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Optional poll attached to the new topic
+                                if *poll_enabled.read() {
+                                    div { class: "border border-border rounded-lg bg-surface/50 p-3 space-y-2",
+                                        div { class: "flex items-center justify-between",
+                                            span { class: "text-xs font-semibold text-text", "Poll options" }
+                                            span { class: "text-[11px] text-text-muted", "The subject is the question" }
+                                        }
+                                        for (index, opt) in poll_options.read().iter().enumerate() {
+                                            div { key: "topic-poll-opt-{index}", class: "flex items-center gap-2",
+                                                input {
+                                                    class: "flex-1 px-3 py-1.5 bg-panel border border-border rounded-lg text-sm text-text placeholder-text-muted",
+                                                    placeholder: "Option {index + 1}",
+                                                    value: "{opt}",
+                                                    oninput: move |event| {
+                                                        let val = event.value();
+                                                        poll_options.with_mut(|list| {
+                                                            if let Some(slot) = list.get_mut(index) {
+                                                                *slot = val;
+                                                            }
+                                                        });
+                                                    },
+                                                }
+                                                if poll_options.read().len() > 2 {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2 py-1 text-xs text-text-muted hover:text-red-400",
+                                                        onclick: move |_| {
+                                                            poll_options.with_mut(|list| {
+                                                                if list.len() > 2 && index < list.len() {
+                                                                    list.remove(index);
+                                                                }
+                                                            });
+                                                        },
+                                                        "×"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                            button {
+                                                r#type: "button",
+                                                class: "text-xs text-accent hover:underline",
+                                                onclick: move |_| {
+                                                    poll_options.with_mut(|list| {
+                                                        if list.len() < 10 {
+                                                            list.push(String::new());
+                                                        }
+                                                    });
+                                                },
+                                                "+ Add option"
+                                            }
+                                            label { class: "flex items-center gap-1.5 text-xs text-text-muted cursor-pointer",
+                                                input {
+                                                    r#type: "checkbox",
+                                                    checked: *poll_multiselect.read(),
+                                                    onchange: move |e| poll_multiselect.set(e.checked()),
+                                                }
+                                                "Allow multiple choices"
+                                            }
+                                        }
+                                        div { class: "flex flex-wrap items-center gap-3 text-xs text-text-muted",
+                                            label { class: "flex items-center gap-1.5",
+                                                "Closes in"
+                                                input {
+                                                    r#type: "number",
+                                                    min: "0",
+                                                    max: "365",
+                                                    class: "w-16 px-2 py-1 bg-panel border border-border rounded text-xs text-text",
+                                                    value: "{poll_days}",
+                                                    oninput: move |e| poll_days.set(e.value()),
+                                                }
+                                                "days (0 = never)"
+                                            }
+                                            label { class: "flex items-center gap-1.5",
+                                                "Results"
+                                                select {
+                                                    class: "px-2 py-1 bg-panel border border-border rounded text-xs text-text",
+                                                    value: match *poll_results.read() {
+                                                        PollResultsVisibility::Always => "always",
+                                                        PollResultsVisibility::AfterVote => "after_vote",
+                                                        PollResultsVisibility::AfterClose => "after_close",
+                                                    },
+                                                    onchange: move |e| {
+                                                        let vis = match e.value().as_str() {
+                                                            "after_vote" => PollResultsVisibility::AfterVote,
+                                                            "after_close" => PollResultsVisibility::AfterClose,
+                                                            _ => PollResultsVisibility::Always,
+                                                        };
+                                                        poll_results.set(vis);
+                                                    },
+                                                    option { value: "always", "Always" }
+                                                    option { value: "after_vote", "After voting" }
+                                                    option { value: "after_close", "After close" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if *auto_send.read() {
+                        p { class: "text-xs text-accent",
+                            "Uploading, the post will be published automatically."
+                        }
+                    }
+                    if let Some(message) = error.read().as_ref() {
+                        p { class: "text-sm text-red-400", "{message}" }
+                    }
+                }
+
+                // Footer bar (SMF style + mobile-friendly)
+                div { class: "px-3 sm:px-4 py-2.5 bg-surface/60 border-t border-border flex items-center justify-between gap-2",
+                    span { class: "hidden md:inline text-xs text-text-muted",
+                        "Press Ctrl+Enter to send"
+                    }
+                    div { class: "flex items-center gap-2 ml-auto",
+                        button {
+                            r#type: "button",
+                            class: "px-3 py-1.5 rounded-lg border border-border text-xs sm:text-sm text-text hover:bg-surface",
+                            onclick: move |_| {
+                                auto_send.set(false);
+                                open.set(false);
+                            },
+                            "Cancel"
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-3 py-1.5 rounded-lg border border-border text-xs sm:text-sm text-text hover:bg-surface",
+                            onclick: move |_| {
+                                let next = !*show_preview.peek();
+                                show_preview.set(next);
+                            },
+                            if *show_preview.read() { "Hide Preview" } else { "Preview" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-medium",
+                            disabled: *busy.read()
+                                || title.read().trim().is_empty()
+                                || sections.is_empty(),
+                            onclick: move |_| trigger_publish(),
+                            if *busy.read() {
+                                "Publishing…"
+                            } else if *auto_send.read() {
+                                "Waiting for upload…"
+                            } else {
+                                "Send Topic"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn decode_id(value: &str) -> Option<MessageId> {
+    let bytes = bs58::decode(value).into_vec().ok()?;
+    let bytes = <[u8; 32]>::try_from(bytes).ok()?;
+    Some(MessageId::from_bytes(bytes))
+}
+
+fn refresh_mentions(mut mention_autocomplete: Signal<Option<MentionAutocomplete>>) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        mention_autocomplete.set(crate::util::mentions::textarea_context(COMPOSE_BODY_ID));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = &mut mention_autocomplete;
+    }
+}

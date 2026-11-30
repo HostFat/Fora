@@ -582,6 +582,69 @@ pub fn set_role_member(role_id: RoleId, member_id: MemberId, grant: bool) -> Res
     })
 }
 
+/// Apply multiple `(role_id, member_id, grant)` changes in a single atomic board delta.
+pub fn set_roles_for_members(changes: Vec<(RoleId, MemberId, bool)>) -> Result<(), String> {
+    if changes.is_empty() {
+        return Ok(());
+    }
+    with_manager_board(|data, signing_key, board_key, signer_id| {
+        let mut assignments = Vec::with_capacity(changes.len());
+        let mut materialized = Vec::new();
+        let mut materialized_seen = std::collections::HashSet::new();
+        let mut next_gens: std::collections::HashMap<(RoleId, MemberId), u64> =
+            std::collections::HashMap::new();
+
+        for (role_id, member_id, grant) in changes {
+            let gen_entry = next_gens.entry((role_id, member_id)).or_insert_with(|| {
+                data.board_state
+                    .roles
+                    .next_assignment_generation(&role_id, &member_id)
+            });
+            let generation = *gen_entry;
+            *gen_entry += 1;
+
+            let assignment = RoleAssignment {
+                role_id,
+                member_id,
+                generation,
+                revoked: !grant,
+                signed_at: crate::util::get_current_system_time(),
+            };
+            assignments.push(authorized_role_assignment(
+                data,
+                assignment,
+                &signing_key,
+                signer_id,
+            ));
+
+            if grant && materialized_seen.insert(member_id) {
+                let recs = crate::components::app::member_contract::records_for_parent_board(
+                    board_key,
+                    &data.board_state,
+                    member_id,
+                );
+                materialized.extend(recs);
+            }
+        }
+
+        let delta = ChatBoardStateV1Delta {
+            roles: Some(RolesDelta {
+                roles: vec![],
+                assignments,
+            }),
+            members: if materialized.is_empty() {
+                None
+            } else {
+                Some(plaza_core::board_state::member::MembersDelta::new(
+                    materialized,
+                ))
+            },
+            ..Default::default()
+        };
+        apply_and_sync(board_key, &data.board_state.clone(), delta)
+    })
+}
+
 /// Category keys this link would carry: every restricted category that the
 /// role can read and whose key this client holds.
 fn category_keys_for_role(data: &BoardData, role_id: RoleId) -> Vec<(MessageId, [u8; 32])> {

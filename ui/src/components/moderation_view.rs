@@ -2,14 +2,21 @@
 //! and restricted section key rotation.
 
 use crate::components::app::{BOARDS, CURRENT_BOARD};
+use crate::components::members::member_info_modal::ban_button::lift_ban;
 use crate::util::message_actions::ActionContext;
 use crate::util::moderation_queue;
+use crate::util::{format_short_member_id, format_utc_as_local_time};
 use dioxus::prelude::*;
 use plaza_core::board_state::member::MemberId;
 use wasm_bindgen_futures::spawn_local;
 
 #[component]
-pub fn ModerationView() -> Element {
+pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
+    let mut subtab = use_signal(move || match initial_tab.as_str() {
+        "audit" => "audit".to_string(),
+        "bans" => "bans".to_string(),
+        _ => "queue".to_string(),
+    });
     let mut error = use_signal(|| None::<String>);
     let board = use_memo(move || {
         CURRENT_BOARD.read().owner_key.and_then(|key| {
@@ -132,7 +139,139 @@ pub fn ModerationView() -> Element {
     }
 
     rsx! {
-        div { class: "flex flex-col gap-6",
+        div { class: "flex flex-col gap-5",
+            // Sub-tabs: Queue | Banned | Audit log
+            div { class: "flex gap-1 bg-surface rounded-lg p-1 w-fit",
+                button {
+                    r#type: "button",
+                    class: if *subtab.read() == "queue" {
+                        "px-3 py-1.5 rounded-md text-xs sm:text-sm bg-accent text-white font-medium"
+                    } else {
+                        "px-3 py-1.5 rounded-md text-xs sm:text-sm text-text-muted hover:text-text"
+                    },
+                    onclick: move |_| subtab.set("queue".to_string()),
+                    "Queue"
+                }
+                button {
+                    r#type: "button",
+                    class: if *subtab.read() == "bans" {
+                        "px-3 py-1.5 rounded-md text-xs sm:text-sm bg-accent text-white font-medium"
+                    } else {
+                        "px-3 py-1.5 rounded-md text-xs sm:text-sm text-text-muted hover:text-text"
+                    },
+                    onclick: move |_| subtab.set("bans".to_string()),
+                    {
+                        let ban_count = board.board_state.bans.0.len();
+                        if ban_count > 0 {
+                            format!("Banned ({ban_count})")
+                        } else {
+                            "Banned".to_string()
+                        }
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: if *subtab.read() == "audit" {
+                        "px-3 py-1.5 rounded-md text-xs sm:text-sm bg-accent text-white font-medium"
+                    } else {
+                        "px-3 py-1.5 rounded-md text-xs sm:text-sm text-text-muted hover:text-text"
+                    },
+                    onclick: move |_| subtab.set("audit".to_string()),
+                    "Audit log"
+                }
+            }
+
+            if *subtab.read() == "audit" {
+                crate::components::audit_view::AuditView {}
+            } else if *subtab.read() == "bans" {
+                {
+                    let banned_users = board.board_state.bans.0.clone();
+                    let nick_of = |mid: MemberId| -> String {
+                        board
+                            .display_nickname(mid)
+                            .unwrap_or_else(|| format_short_member_id(&mid.to_string()))
+                    };
+                    rsx! {
+                        div { class: "space-y-3",
+                            p { class: "text-xs text-text-muted",
+                                "To ban a member, open Members → ⋮ → Ban user."
+                            }
+                            if banned_users.is_empty() {
+                                div { class: "bg-surface rounded-lg p-4 text-text-muted text-sm",
+                                    "No users have been banned."
+                                }
+                            } else {
+                                div { class: "space-y-2",
+                                    for ban in banned_users.iter() {
+                                        {
+                                            let ban_id = ban.id();
+                                            let banned_user = ban.ban.banned_user;
+                                            let banned_nick = nick_of(banned_user);
+                                            let banned_by_nick = nick_of(ban.banned_by);
+                                            let initial = banned_nick.chars().next().unwrap_or('?').to_string();
+                                            let short_id = format_short_member_id(&banned_user.to_string());
+                                            let expires_ms = ban
+                                                .ban
+                                                .expires_at
+                                                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                                                .map(|duration| duration.as_millis() as i64);
+                                            let expired = expires_ms
+                                                .map(|until| until <= chrono::Utc::now().timestamp_millis())
+                                                .unwrap_or(false);
+                                            rsx! {
+                                                div { class: "bg-surface rounded-lg p-3 flex items-center gap-3",
+                                                    div { class: "w-8 h-8 bg-red-500/20 rounded-full flex items-center justify-center text-red-400 text-sm flex-shrink-0",
+                                                        "{initial}"
+                                                    }
+                                                    div { class: "flex-1 min-w-0",
+                                                        p { class: "text-text font-medium truncate", "{banned_nick}" }
+                                                        p { class: "text-text-muted text-xs font-mono", "{short_id}" }
+                                                    }
+                                                    div { class: "text-right text-xs text-text-muted flex-shrink-0",
+                                                        p { "By {banned_by_nick}" }
+                                                        if let Some(until) = expires_ms {
+                                                            p { class: if expired { "text-amber-400" } else { "" },
+                                                                if expired {
+                                                                    "Expired {format_utc_as_local_time(until)}"
+                                                                } else {
+                                                                    "Until {format_utc_as_local_time(until)}"
+                                                                }
+                                                            }
+                                                        } else {
+                                                            p { "Permanent" }
+                                                        }
+                                                    }
+                                                    if is_owner {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "px-3 py-1.5 bg-panel hover:bg-surface-hover border border-border text-text text-xs rounded-lg flex-shrink-0",
+                                                            onclick: move |_| {
+                                                                match lift_ban(ban_id.clone(), banned_user) {
+                                                                    Ok(()) => {
+                                                                        crate::components::app::toasts::show(
+                                                                            "Ban lifted. Syncing with the network…",
+                                                                        );
+                                                                    }
+                                                                    Err(e) => {
+                                                                        crate::components::app::toasts::show_error(format!(
+                                                                            "Could not lift the ban: {e}"
+                                                                        ));
+                                                                    }
+                                                                }
+                                                            },
+                                                            "Lift"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
             if let Some(message) = error.read().as_ref() {
                 div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 text-red-300 text-sm",
                     "{message}"
@@ -364,6 +503,7 @@ pub fn ModerationView() -> Element {
                         }
                     }
                 }
+            }
             }
         }
     }

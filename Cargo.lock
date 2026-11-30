@@ -5076,6 +5076,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "plaza-dm-inbox-contract"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "freenet-stdlib",
+ "plaza-core",
+]
+
+[[package]]
 name = "plaza-member-contract"
 version = "0.1.0"
 dependencies = [

@@ -88,14 +88,27 @@ pub fn is_document_visible() -> bool {
     true
 }
 
+fn has_notification_api() -> bool {
+    web_sys::window()
+        .and_then(|win| js_sys::Reflect::get(&win, &JsValue::from_str("Notification")).ok())
+        .map(|val| !val.is_undefined() && !val.is_null())
+        .unwrap_or(false)
+}
+
 /// Get current notification permission status
 pub fn get_permission() -> NotificationPermission {
+    if !has_notification_api() {
+        return NotificationPermission::Denied;
+    }
     Notification::permission()
 }
 
 /// Request notification permission from the user
 /// Returns true if permission was granted
 pub async fn request_permission() -> bool {
+    if !has_notification_api() {
+        return false;
+    }
     match Notification::request_permission() {
         Ok(promise) => match JsFuture::from(promise).await {
             Ok(result) => {

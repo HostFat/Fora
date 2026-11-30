@@ -168,7 +168,13 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                     // Warning banner
                     div { class: "bg-amber-500/20 border border-amber-500/50 rounded-lg p-4 mb-4",
                         div { class: "flex items-start gap-3",
-                            span { class: "text-amber-500 text-xl", "⚠" }
+                            span { class: "inline-flex items-center flex-shrink-0 mt-0.5",
+                                crate::components::icons::Ld {
+                                    icon: dioxus_free_icons::icons::ld_icons::LdTriangleAlert,
+                                    size: 20,
+                                    class: "text-icon-warn",
+                                }
+                            }
                             div {
                                 p { class: "text-amber-200 font-semibold", "Admins get board-wide powers" }
                                 p { class: "text-amber-200/80 text-sm mt-1",
@@ -231,7 +237,10 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                 button {
                     class: "absolute top-3 right-3 p-1 text-text-muted hover:text-text transition-colors",
                     onclick: move |_| on_close.call(()),
-                    "✕"
+                    crate::components::icons::Ld {
+                        icon: dioxus_free_icons::icons::ld_icons::LdX,
+                        size: 16,
+                    }
                 }
             }
         }

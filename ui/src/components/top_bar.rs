@@ -1,13 +1,17 @@
 //! Top bar component showing user profile, admin controls, and post input.
 
 use crate::board_data::SendMessageError;
-use crate::components::app::{ABOUT_MODAL, BOARDS, CURRENT_BOARD, CURRENT_HASH};
+use crate::components::app::{
+    ABOUT_MODAL, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, CURRENT_HASH, QUOTE_COLLECTION,
+};
 use crate::components::board_sync_chip::BoardSyncChip;
 use crate::components::device_drawer::{open as open_device, DeviceTab};
-use crate::components::messages_view::MESSAGES_OPEN;
+use crate::components::icons::Ld;
 use crate::util::avatar::get_avatar;
 use dioxus::prelude::*;
-use dioxus_free_icons::{icons::fa_solid_icons::FaBars, Icon};
+use dioxus_free_icons::icons::ld_icons::{
+    LdBell, LdCrown, LdHome, LdInfo, LdMessageSquare, LdQuote, LdSearch, LdSettings, LdUsers,
+};
 use plaza_core::board_state::member::MemberId;
 
 /// Top bar component displaying the current user's profile and navigation controls.
@@ -33,12 +37,19 @@ pub fn TopBar() -> Element {
         });
     });
 
-    // Get current board data
+    // Get current board data (with merged profile shards so display_nickname resolves)
     let current_board_data = use_memo(move || {
         CURRENT_BOARD
             .read()
             .owner_key
-            .and_then(|key| BOARDS.read().map.get(&key).cloned())
+            .and_then(|key| {
+                BOARDS
+                    .read()
+                    .map
+                    .get(&key)
+                    .cloned()
+                    .map(|board| board.with_merged_topics())
+            })
     });
 
     // Bans, roles, suspensions and the policy are mirrored inside each topic
@@ -75,32 +86,7 @@ pub fn TopBar() -> Element {
             return 0;
         };
         let board = board.clone().with_merged_topics();
-        if board.notification_mode == crate::board_data::NotificationMode::Muted {
-            return 0;
-        }
-        board
-            .board_state
-            .topics
-            .entries
-            .iter()
-            .filter(|entry| {
-                !board.board_state.topics.is_hidden(&entry.entry.topic_id)
-                    && board
-                        .board_state
-                        .topics
-                        .merged_into(&entry.entry.topic_id)
-                        .is_none()
-            })
-            .filter(|entry| {
-                let last_at = board
-                    .board_state
-                    .topics
-                    .activity_for(&entry.entry.topic_id)
-                    .map(|activity| activity.activity.last_activity)
-                    .unwrap_or(entry.entry.created_at);
-                last_at > board.topic_last_read(&entry.entry.topic_id)
-            })
-            .count()
+        crate::util::notifications::count_unread_topics(&board)
     });
 
     // Don't render if no board is selected
@@ -145,14 +131,12 @@ pub fn TopBar() -> Element {
     // navigation and set the hash instead: inside the Freenet gateway's sandboxed
     // iframe a real anchor navigation reloads the whole app (white flash).
     let nav_posts = format!("/board/{board_id}");
+    let nav_messages = format!("/board/{board_id}/messages");
     let nav_members = format!("/board/{board_id}/members");
     let nav_search = format!("/board/{board_id}/search");
     let nav_notifications = format!("/board/{board_id}/notifications");
     let nav_admin = format!("/board/{board_id}/admin");
-    let nav_posts_mobile = nav_posts.clone();
-    let nav_members_mobile = nav_members.clone();
-    let nav_search_mobile = nav_search.clone();
-    let nav_notifications_mobile = nav_notifications.clone();
+    let unread_dms = crate::components::app::dm_inbox_contract::total_unread_dms();
 
     // Highlight the tab matching the current hash route.
     let active_hash = CURRENT_HASH.read().trim_start_matches('#').to_string();
@@ -160,305 +144,234 @@ pub fn TopBar() -> Element {
         || (active_hash.starts_with(&format!("/board/{board_id}"))
             && !active_hash.contains("/admin")
             && !active_hash.contains("/members")
+            && !active_hash.contains("/messages")
             && !active_hash.contains("/search")
             && !active_hash.contains("/notifications"));
+    let messages_active = active_hash.contains("/messages");
     let notifications_active = active_hash.contains("/notifications");
     let search_active = active_hash.contains("/search");
     let members_active = active_hash.contains("/members");
     let admin_active = active_hash.contains("/admin");
     let tab_class = move |active: bool| {
         if active {
-            "flex items-center gap-2 px-4 py-2.5 bg-accent hover:bg-accent/80 text-white font-medium rounded-xl transition-colors"
+            "flex items-center gap-1.5 px-2.5 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs sm:text-sm font-medium rounded-lg transition-colors"
         } else {
-            "flex items-center gap-2 px-4 py-2.5 bg-surface hover:bg-surface-hover text-text font-medium rounded-xl transition-colors"
+            "flex items-center gap-1.5 px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs sm:text-sm font-medium rounded-lg transition-colors"
         }
     };
-    let nav_admin_mobile = nav_admin.clone();
+    let tab_icon_class = |active: bool| {
+        if active {
+            "".to_string()
+        } else {
+            "text-accent".to_string()
+        }
+    };
 
     rsx! {
-        div { class: "flex justify-between",
-            // Profile header. Clicking it opens the identities drawer, the
-            // place where profiles are switched and managed.
-            button {
-                r#type: "button",
-                class: "flex items-center gap-3 px-4 md:px-6 py-4 cursor-pointer hover:bg-surface/50 transition-colors text-left",
-                title: "Identities and backup",
-                aria_label: "Open identities",
-                onclick: move |_| open_device(DeviceTab::Identities),
-                img {
-                    src: "{self_avatar}",
-                    alt: "Your avatar",
-                    class: "w-16 h-16 rounded-full"
-                }
-                span { class: "text-3xl font-medium text-text",
-                    "{self_nickname}"
-                }
-                if is_owner {
-                    span { class: "text-lg", title: "Board Owner", "👑" }
-                } else if is_admin {
-                    span { class: "text-lg", title: "Admin", "👑" }
-                }
-                span { class: "text-text-muted text-xl ml-1", "›" }
-            }
-
-            // Right side: navigation buttons and post input
-            div { class: "flex items-center gap-3 pr-4",
-                BoardSyncChip { board: board_data.owner_vk }
-                // Desktop navigation buttons (hidden on mobile)
-                div { class: "hidden md:flex items-center gap-3",
-                    // Board button
-                    button {
-                        r#type: "button",
-                        class: tab_class(board_active),
-                        title: "View Board",
-                        onclick: move |ev: MouseEvent| {
-                            ev.prevent_default();
-                            if let Some(win) = web_sys::window() {
-                                let _ = win.location().set_hash(&nav_posts);
-                            }
-                        },
-                        span { "📝" }
-                        span { "Board" }
+        div { class: "hidden md:block border-b border-border bg-bg/80",
+            div { class: "flex items-center justify-between gap-2",
+                // Profile header. Clicking it opens the identities drawer, the
+                // place where profiles are switched and managed.
+                button {
+                    r#type: "button",
+                    class: "flex items-center gap-2 px-3 sm:px-4 py-1.5 cursor-pointer hover:bg-surface/50 transition-colors text-left min-w-0",
+                    title: "Identities and backup",
+                    aria_label: "Open identities",
+                    onclick: move |_| open_device(DeviceTab::Identities),
+                    img {
+                        src: "{self_avatar}",
+                        alt: "Your avatar",
+                        class: "w-8 h-8 sm:w-9 sm:h-9 rounded-full flex-shrink-0"
                     }
-                    // Direct messages
-                    button {
-                        r#type: "button",
-                        title: "Messages",
-                        aria_label: "Messages",
-                        class: tab_class(false),
-                        onclick: move |_| *MESSAGES_OPEN.write() = true,
-                        span { "💬" }
-                        span { "Messages" }
+                    span { class: "text-base sm:text-lg font-medium text-text truncate",
+                        "{self_nickname}"
                     }
-                    // Notifications button
-                    button {
-                        r#type: "button",
-                        title: "Notifications",
-                        class: tab_class(notifications_active),
-                        onclick: move |ev: MouseEvent| {
-                            ev.prevent_default();
-                            if let Some(win) = web_sys::window() {
-                                let _ = win.location().set_hash(&nav_notifications);
-                            }
-                        },
-                        span { class: "relative",
-                            span { "🔔" }
-                            if unread_notifications() > 0 {
-                                span {
-                                    class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-accent text-white text-[10px] leading-4 text-center",
-                                    "{unread_notifications()}"
-                                }
-                            }
+                    if is_owner {
+                        span { class: "flex-shrink-0 inline-flex items-center", title: "Board Owner",
+                            Ld { icon: LdCrown, size: 15, class: "text-icon-warn" }
                         }
-                        span { "Notifications" }
+                    } else if is_admin {
+                        span { class: "flex-shrink-0 inline-flex items-center", title: "Admin",
+                            Ld { icon: LdCrown, size: 15, class: "text-accent" }
+                        }
                     }
-                    // Search button
-                    button {
-                        r#type: "button",
-                        title: "Search this board",
-                        class: tab_class(search_active),
-                        onclick: move |ev: MouseEvent| {
-                            ev.prevent_default();
-                            if let Some(win) = web_sys::window() {
-                                let _ = win.location().set_hash(&nav_search);
-                            }
-                        },
-                        span { "🔍" }
-                        span { "Search" }
-                    }
-                    // Members button
-                    button {
-                        r#type: "button",
-                        title: "View Members",
-                        class: tab_class(members_active),
-                        onclick: move |ev: MouseEvent| {
-                            ev.prevent_default();
-                            if let Some(win) = web_sys::window() {
-                                let _ = win.location().set_hash(&nav_members);
-                            }
-                        },
-                        span { "👥" }
-                        span { "Members" }
-                    }
-                    // Manage button for owners, admins and trash managers.
-                    if can_open_manage {
+                    span { class: "text-text-muted text-sm ml-0.5 flex-shrink-0", "›" }
+                }
+
+                // Right side: desktop sync chip and navigation buttons
+                div { class: "flex items-center gap-2 pr-2 sm:pr-4 py-1",
+                    BoardSyncChip { board: board_data.owner_vk }
+                    div { class: "flex items-center gap-1.5",
+                        // Board button
                         button {
                             r#type: "button",
-                            title: "Manage",
-                            class: tab_class(admin_active),
+                            class: tab_class(board_active),
+                            title: "View Board",
                             onclick: move |ev: MouseEvent| {
                                 ev.prevent_default();
                                 if let Some(win) = web_sys::window() {
-                                    let _ = win.location().set_hash(&nav_admin);
+                                    let _ = win.location().set_hash(&nav_posts);
                                 }
                             },
-                            span { "⚙" }
-                            span { "Manage" }
+                            Ld { icon: LdHome, size: 15, class: tab_icon_class(board_active) }
+                            span { "Board" }
                         }
-                    }
-                    // About and build details. Visible for every member.
-                    button {
-                        r#type: "button",
-                        title: "About, build and backup",
-                        aria_label: "About FreeTalk Plaza",
-                        class: tab_class(false),
-                        onclick: move |_| *ABOUT_MODAL.write() = true,
-                        span { "ⓘ" }
-                        span { "About" }
-                    }
-                }
-
-                // Mobile hamburger menu (hidden on desktop)
-                div { class: "relative md:hidden",
-                    button {
-                        class: "p-3 bg-surface hover:bg-surface-hover text-text rounded-xl transition-colors",
-                        title: "Menu",
-                        aria_label: "Menu",
-                        onclick: move |_| menu_open.set(!menu_open()),
-                        Icon { width: 24, height: 24, icon: FaBars }
-                    }
-
-                    // Mobile dropdown menu
-                    if menu_open() {
-                        // Backdrop
-                        div {
-                            class: "fixed inset-0 z-10",
-                            onclick: move |_| menu_open.set(false)
+                        // Direct messages
+                        button {
+                            r#type: "button",
+                            title: "Messages",
+                            aria_label: "Messages",
+                            class: tab_class(messages_active),
+                            onclick: move |ev: MouseEvent| {
+                                ev.prevent_default();
+                                if let Some(win) = web_sys::window() {
+                                    let _ = win.location().set_hash(&nav_messages);
+                                }
+                            },
+                            span { class: "relative inline-flex items-center",
+                                Ld { icon: LdMessageSquare, size: 15, class: tab_icon_class(messages_active) }
+                                if unread_dms > 0 {
+                                    span {
+                                        class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] leading-4 text-center font-semibold",
+                                        "{unread_dms}"
+                                    }
+                                }
+                            }
+                            span { "Messages" }
                         }
-                        // Menu
-                        div { class: "absolute right-0 top-full mt-2 bg-panel shadow-lg rounded-xl overflow-hidden z-20 min-w-48",
-                            button {
-                                r#type: "button",
-                                class: "flex items-center gap-3 px-4 py-3 text-text hover:bg-surface transition-colors w-full text-left",
-                                onclick: move |_| {
-                                    menu_open.set(false);
-                                    if let Some(win) = web_sys::window() {
-                                        let _ = win.location().set_hash(&nav_posts_mobile);
-                                    }
-                                },
-                                span { "📝" }
-                                span { "Board" }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "flex items-center gap-3 px-4 py-3 text-text hover:bg-surface transition-colors w-full text-left",
-                                onclick: move |_| {
-                                    menu_open.set(false);
-                                    *MESSAGES_OPEN.write() = true;
-                                },
-                                span { "💬" }
-                                span { "Messages" }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "flex items-center gap-3 px-4 py-3 text-text hover:bg-surface transition-colors w-full text-left",
-                                onclick: move |_| {
-                                    menu_open.set(false);
-                                    if let Some(win) = web_sys::window() {
-                                        let _ = win.location().set_hash(&nav_notifications_mobile);
-                                    }
-                                },
-                                span { "🔔" }
-                                span { "Notifications" }
+                        // Notifications button
+                        button {
+                            r#type: "button",
+                            title: "Notifications",
+                            class: tab_class(notifications_active),
+                            onclick: move |ev: MouseEvent| {
+                                ev.prevent_default();
+                                if let Some(win) = web_sys::window() {
+                                    let _ = win.location().set_hash(&nav_notifications);
+                                }
+                            },
+                            span { class: "relative inline-flex items-center",
+                                Ld { icon: LdBell, size: 15, class: tab_icon_class(notifications_active) }
                                 if unread_notifications() > 0 {
                                     span {
-                                        class: "ml-auto min-w-5 h-5 px-1.5 rounded-full bg-accent text-white text-[11px] leading-5 text-center",
+                                        class: "absolute -top-2 -right-2 min-w-4 h-4 px-1 rounded-full bg-accent text-white text-[10px] leading-4 text-center",
                                         "{unread_notifications()}"
                                     }
                                 }
                             }
+                            span { "Notifications" }
+                        }
+                        // Search button
+                        button {
+                            r#type: "button",
+                            title: "Search this board",
+                            class: tab_class(search_active),
+                            onclick: move |ev: MouseEvent| {
+                                ev.prevent_default();
+                                if let Some(win) = web_sys::window() {
+                                    let _ = win.location().set_hash(&nav_search);
+                                }
+                            },
+                            Ld { icon: LdSearch, size: 15, class: tab_icon_class(search_active) }
+                            span { "Search" }
+                        }
+                        // Members button
+                        button {
+                            r#type: "button",
+                            title: "View Members",
+                            class: tab_class(members_active),
+                            onclick: move |ev: MouseEvent| {
+                                ev.prevent_default();
+                                if let Some(win) = web_sys::window() {
+                                    let _ = win.location().set_hash(&nav_members);
+                                }
+                            },
+                            Ld { icon: LdUsers, size: 15, class: tab_icon_class(members_active) }
+                            span { "Members" }
+                        }
+                        // Manage button for owners, admins and trash managers.
+                        if can_open_manage {
                             button {
                                 r#type: "button",
-                                class: "flex items-center gap-3 px-4 py-3 text-text hover:bg-surface transition-colors w-full text-left",
-                                onclick: move |_| {
-                                    menu_open.set(false);
+                                title: "Manage",
+                                class: tab_class(admin_active),
+                                onclick: move |ev: MouseEvent| {
+                                    ev.prevent_default();
                                     if let Some(win) = web_sys::window() {
-                                        let _ = win.location().set_hash(&nav_search_mobile);
+                                        let _ = win.location().set_hash(&nav_admin);
                                     }
                                 },
-                                span { "🔍" }
-                                span { "Search" }
-                            }
-                            button {
-                                r#type: "button",
-                                class: "flex items-center gap-3 px-4 py-3 text-text hover:bg-surface transition-colors w-full text-left",
-                                onclick: move |_| {
-                                    menu_open.set(false);
-                                    if let Some(win) = web_sys::window() {
-                                        let _ = win.location().set_hash(&nav_members_mobile);
-                                    }
-                                },
-                                span { "👥" }
-                                span { "Members" }
-                            }
-                            if can_open_manage {
-                                button {
-                                    r#type: "button",
-                                    class: "flex items-center gap-3 px-4 py-3 text-text hover:bg-surface transition-colors w-full text-left",
-                                    onclick: move |_| {
-                                        menu_open.set(false);
-                                        if let Some(win) = web_sys::window() {
-                                            let _ = win.location().set_hash(&nav_admin_mobile);
-                                        }
-                                    },
-                                    span { "⚙" }
-                                    span { "Manage" }
-                                }
-                            }
-                            div { class: "border-t border-border",
-                                button {
-                                    r#type: "button",
-                                    class: "flex items-center gap-3 px-4 py-3 text-text hover:bg-surface transition-colors w-full text-left",
-                                    onclick: move |_| {
-                                        menu_open.set(false);
-                                        open_device(DeviceTab::Identities);
-                                    },
-                                    span { "👤" }
-                                    span { "Identities and backup" }
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: "flex items-center gap-3 px-4 py-3 text-text hover:bg-surface transition-colors w-full text-left",
-                                    onclick: move |_| {
-                                        menu_open.set(false);
-                                        *ABOUT_MODAL.write() = true;
-                                    },
-                                    span { "ⓘ" }
-                                    span { "About FreeTalk Plaza" }
-                                }
+                                Ld { icon: LdSettings, size: 15, class: tab_icon_class(admin_active) }
+                                span { "Manage" }
                             }
                         }
+                        // About and build details. Visible for every member.
+                        button {
+                            r#type: "button",
+                            title: "About, build and backup",
+                            aria_label: "About FreeTalk Plaza",
+                            class: tab_class(false),
+                            onclick: move |_| *ABOUT_MODAL.write() = true,
+                            Ld { icon: LdInfo, size: 15, class: "text-accent" }
+                            span { "About" }
+                        }
+                    }
+
+                    // Participation status hint
+                    match can_participate {
+                        Ok(()) => {
+                            if let Some(until) = suspended_until {
+                                rsx! {
+                                    div { class: "px-4 py-2 bg-error-bg text-red-700 dark:text-red-400 rounded-lg text-sm",
+                                        "You are suspended until {crate::util::format_utc_as_local_time(until)} and cannot post."
+                                    }
+                                }
+                            } else {
+                                rsx! {}
+                            }
+                        }
+                        Err(SendMessageError::UserNotMember) => rsx! {},
+                        Err(SendMessageError::UserSuspended) => rsx! {
+                            div { class: "px-4 py-2 bg-error-bg text-red-700 dark:text-red-400 rounded-lg text-sm",
+                                "You are suspended and cannot post."
+                            }
+                        },
+                        Err(SendMessageError::UserBanned) => rsx! {
+                            div { class: "px-4 py-2 bg-error-bg text-red-700 dark:text-red-400 rounded-lg text-sm",
+                                "You have been banned from this board."
+                            }
+                        },
                     }
                 }
+            }
+        }
 
-                // Participation status hint
-                match can_participate {
-                    Ok(()) => {
-                        if let Some(until) = suspended_until {
-                            rsx! {
-                                div { class: "px-4 py-2 bg-error-bg text-red-700 dark:text-red-400 rounded-lg text-sm",
-                                    "You are suspended until {crate::util::format_utc_as_local_time(until)} and cannot post."
-                                }
-                            }
-                        } else {
-                            rsx! {
-                                div { class: "px-4 py-2 bg-surface border border-border rounded-lg text-xs text-text-muted",
-                                    "Open a topic to reply, or create one from the board page."
-                                }
-                            }
+        if !QUOTE_COLLECTION.read().is_empty() {
+            {
+                let count = QUOTE_COLLECTION.read().len();
+                rsx! {
+                    div { class: "fixed bottom-14 right-3 z-40 flex items-center gap-3 bg-panel border border-border shadow-xl rounded-xl px-4 py-3",
+                        span { class: "inline-flex items-center gap-1.5 text-sm text-text",
+                            Ld { icon: LdQuote, size: 15, class: "text-accent" }
+                            span { "{count} quoted" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-3 py-1.5 bg-accent hover:bg-accent-hover text-white text-xs font-medium rounded-lg transition-colors",
+                            onclick: move |_| {
+                                *COMPOSE_REQUEST.write() += 1;
+                            },
+                            "Quote in reply"
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-2 py-1.5 text-text-muted hover:text-text text-xs transition-colors",
+                            onclick: move |_| {
+                                QUOTE_COLLECTION.write().clear();
+                            },
+                            "Clear"
                         }
                     }
-                    Err(SendMessageError::UserNotMember) => rsx! {},
-                    Err(SendMessageError::UserSuspended) => rsx! {
-                        div { class: "px-4 py-2 bg-error-bg text-red-700 dark:text-red-400 rounded-lg text-sm",
-                            "You are suspended and cannot post."
-                        }
-                    },
-                    Err(SendMessageError::UserBanned) => rsx! {
-                        div { class: "px-4 py-2 bg-error-bg text-red-700 dark:text-red-400 rounded-lg text-sm",
-                            "You have been banned from this board."
-                        }
-                    },
                 }
             }
         }

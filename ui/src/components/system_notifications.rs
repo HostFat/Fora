@@ -117,6 +117,14 @@ pub(crate) fn show_notification(
 ) {
     use wasm_bindgen::JsCast;
 
+    let has_notification_api = web_sys::window()
+        .and_then(|win| js_sys::Reflect::get(&win, &wasm_bindgen::JsValue::from_str("Notification")).ok())
+        .map(|val| !val.is_undefined() && !val.is_null())
+        .unwrap_or(false);
+    if !has_notification_api {
+        return;
+    }
+
     if web_sys::Notification::permission() != web_sys::NotificationPermission::Granted {
         return;
     }

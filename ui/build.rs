@@ -47,6 +47,13 @@ fn main() {
     println!("cargo:rustc-env=GIT_COMMIT_COUNT={}", git_count);
     println!("cargo:rustc-env=GIT_COMMIT_DATE={}", git_date);
 
+    let deploy_version = std::env::var("WEB_CONTAINER_VERSION")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
+    println!("cargo:rustc-env=WEB_CONTAINER_VERSION={}", deploy_version);
+
     generate_legacy_delegates();
 
     // Note: We intentionally do NOT use cargo:rerun-if-changed here.

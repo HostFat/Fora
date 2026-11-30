@@ -245,6 +245,16 @@ impl TopicStateV1 {
             }
         }
 
+        if header.header.images.len() > MAX_IMAGES_PER_POST {
+            return Err("too many images in topic header".to_string());
+        }
+        if !header.header.images.is_empty() && !self.authority.policy().images_allowed {
+            return Err("images are disabled by the topic policy".to_string());
+        }
+        if !header.header.images.is_empty() && !self.section_images_allowed() {
+            return Err("images are disabled in this section".to_string());
+        }
+
         if header.header.auto_moderated {
             let allowed = self
                 .section

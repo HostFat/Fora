@@ -359,6 +359,71 @@ pub fn is_post_edited(state: &TopicPartState, post_id: MessageId) -> bool {
         || state.latest_action(post_id, TopicActionKind::EditPoll).is_some()
 }
 
+/// Chronological versions of a topic header `(timestamp_ms, title, body)`,
+/// starting with the original header followed by each Edit action.
+pub fn topic_versions(board: &BoardData, state: &TopicStateV1) -> Vec<(i64, String, String)> {
+    let Some(header) = state.header.as_ref() else {
+        return Vec::new();
+    };
+    let target = header.header.id();
+    let orig_title = read_text(board, &header.header.title).unwrap_or_default();
+    let orig_body = read_text(board, &header.header.body).unwrap_or_default();
+    let mut versions = vec![(header.header.created_at, orig_title, orig_body)];
+    let mut edits: Vec<_> = state
+        .actions
+        .iter()
+        .filter(|entry| entry.action.target == target && entry.action.kind == TopicActionKind::Edit)
+        .collect();
+    edits.sort_by_key(|entry| (entry.action.generation, entry.action.created_at));
+    for entry in edits {
+        let Some(bytes) = open_action_payload(board, &entry.action.payload) else {
+            continue;
+        };
+        let Ok(edit) = ciborium::de::from_reader::<TopicEditV1, _>(bytes.as_slice()) else {
+            continue;
+        };
+        let title = read_text(board, &edit.title).unwrap_or_default();
+        let body = read_text(board, &edit.body).unwrap_or_default();
+        versions.push((entry.action.created_at, title, body));
+    }
+    versions
+}
+
+/// Chronological text versions of a reply `(timestamp_ms, body)`, starting
+/// with the original post followed by each Edit action.
+pub fn post_versions(
+    board: &BoardData,
+    state: &TopicPartState,
+    post_id: MessageId,
+) -> Vec<(i64, String)> {
+    let Some(post) = state.posts().get(&post_id) else {
+        return Vec::new();
+    };
+    let orig = match read_post_content(board, &post.post.content) {
+        Some(TopicPostContentV1::Text(text)) => text,
+        _ => return Vec::new(),
+    };
+    let mut versions = vec![(post.post.created_at, orig)];
+    let mut edits: Vec<_> = state
+        .all_actions()
+        .into_iter()
+        .filter(|entry| entry.action.target == post_id && entry.action.kind == TopicActionKind::Edit)
+        .collect();
+    edits.sort_by_key(|entry| (entry.action.generation, entry.action.created_at));
+    for entry in edits {
+        let Some(bytes) = open_action_payload(board, &entry.action.payload) else {
+            continue;
+        };
+        let Ok(edit) = ciborium::de::from_reader::<PostEditV1, _>(bytes.as_slice()) else {
+            continue;
+        };
+        if let Some(TopicPostContentV1::Text(text)) = read_post_content(board, &edit.content) {
+            versions.push((entry.action.created_at, text));
+        }
+    }
+    versions
+}
+
 pub fn effective_post_content(
     board: &BoardData,
     state: &TopicPartState,

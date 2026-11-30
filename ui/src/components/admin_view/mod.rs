@@ -4,15 +4,14 @@ mod add_admin_modal;
 mod ownership_view;
 
 use add_admin_modal::AddAdminModal;
-use ownership_view::OwnershipView;
+pub(crate) use ownership_view::OwnershipView;
 
 use crate::board_data::BoardData;
 use crate::components::access_section::{InviteLinksSection, RolesSection};
-use crate::components::app::{BOARDS, CURRENT_BOARD, EDIT_BOARD_MODAL};
-use crate::components::audit_view::AuditView;
-use crate::components::members::member_info_modal::ban_button::{lift_ban, BanButton};
+use crate::components::app::{BOARDS, CURRENT_BOARD};
+use crate::components::board_list::edit_board_modal::BoardSettingsContent;
 use crate::components::moderation_view::ModerationView;
-use crate::util::format_utc_as_local_time;
+use crate::util::format_short_member_id;
 use dioxus::prelude::*;
 use plaza_core::board_state::member::MemberId;
 
@@ -25,6 +24,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
             "roles" => format!("/board/{board_id}/admin/roles"),
             "links" => format!("/board/{board_id}/admin/links"),
             "ownership" => format!("/board/{board_id}/admin/ownership"),
+            "settings" => format!("/board/{board_id}/admin/settings"),
             "moderation" => format!("/board/{board_id}/admin/moderation"),
             "structure" => format!("/board/{board_id}/admin/structure"),
             "audit" => format!("/board/{board_id}/admin/audit"),
@@ -69,7 +69,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
     });
 
     let active = if tab.is_empty() {
-        "admins".to_string()
+        "moderation".to_string()
     } else {
         tab.clone()
     };
@@ -81,8 +81,6 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
 
     let mut show_add_admin_modal = use_signal(|| false);
     let mut admin_error = use_signal(|| None::<String>);
-    let mut ban_index = use_signal(|| 0usize);
-    let mut ban_search = use_signal(String::new);
 
     // Check if current user is the owner
     let is_owner = use_memo(move || {
@@ -122,75 +120,20 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
             .unwrap_or_default()
     });
 
-    // Get list of banned users
-    let banned_users = use_memo(move || {
-        current_board_data
-            .read()
-            .as_ref()
-            .map(|board_data| board_data.board_state.bans.0.clone())
-            .unwrap_or_default()
-    });
-
-    // Members that can still be banned: everyone except the owner and the
-    // already-banned users.
-    let ban_candidates = use_memo(move || {
-        current_board_data
-            .read()
-            .as_ref()
-            .map(|board_data| {
-                let owner_id = MemberId::from(&board_data.owner_vk);
-                let banned: std::collections::HashSet<MemberId> = board_data
-                    .board_state
-                    .bans
-                    .0
-                    .iter()
-                    .map(|ban| ban.ban.banned_user)
-                    .collect();
-                board_data
-                    .board_state
-                    .members
-                    .members
-                    .iter()
-                    .map(|member| member.member.id())
-                    .filter(|id| *id != owner_id && !banned.contains(id))
-                    .map(|id| {
-                        let name = board_data
-                            .board_state
-                            .member_info
-                            .member_info
-                            .iter()
-                            .find(|info| info.member_info.member_id == id)
-                            .map(|info| info.member_info.preferred_nickname.to_string_lossy())
-                            .unwrap_or_else(|| format!("{id}"));
-                        (id, name)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    });
-
     // Helper to get nickname for a member
     let get_nickname = move |member_id: MemberId| -> String {
         current_board_data
             .read()
             .as_ref()
-            .and_then(|board_data| {
-                board_data
-                    .board_state
-                    .member_info
-                    .member_info
-                    .iter()
-                    .find(|info| info.member_info.member_id == member_id)
-                    .map(|info| info.member_info.preferred_nickname.to_string_lossy())
-            })
-            .unwrap_or_else(|| format!("{}", member_id))
+            .and_then(|board_data| board_data.display_nickname(member_id))
+            .unwrap_or_else(|| format_short_member_id(&member_id.to_string()))
     };
 
     // If no board selected, show message
     if current_board_data.read().is_none() {
         return rsx! {
             div { class: "flex-1 flex items-center justify-center p-4",
-                p { class: "text-text-muted", "Select a board to manage admins" }
+                p { class: "text-text-muted", "Select a board to manage" }
             }
         };
     }
@@ -203,322 +146,204 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
         };
     }
 
-    let tab_board_admins = board_id_for_tabs.clone();
-    let tab_board_bans = board_id_for_tabs.clone();
     let tab_board_moderation = board_id_for_tabs.clone();
     let tab_board_roles = board_id_for_tabs.clone();
     let tab_board_links = board_id_for_tabs.clone();
-    let tab_board_ownership = board_id_for_tabs.clone();
+    let tab_board_settings = board_id_for_tabs.clone();
+    let back_board_id = board_id_for_tabs.clone();
+    let is_mod_tab = matches!(active.as_str(), "moderation" | "bans" | "audit" | "structure");
+    let is_roles_tab = matches!(active.as_str(), "roles" | "admins");
+    let is_settings_tab = active == "settings";
+    let current_owner_vk = CURRENT_BOARD.read().owner_key;
     rsx! {
-        div { class: "flex-1 flex flex-col p-6 overflow-y-auto",
-            // Header
-            h1 { class: "text-2xl font-bold text-text mb-4", "Manage" }
+        div { class: "flex-1 flex flex-col overflow-y-auto",
+        div { class: "flex-1 flex flex-col p-3 sm:p-6",
+            // Header with Back to Board button
+            div { class: "flex items-center gap-2.5 mb-3 sm:mb-4",
+                button {
+                    r#type: "button",
+                    class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
+                    title: "Back to board",
+                    onclick: move |_| {
+                        let target = format!("/board/{back_board_id}");
+                        if let Some(window) = web_sys::window() {
+                            let _ = window.location().set_hash(&target);
+                        }
+                    },
+                    crate::components::icons::BackHomeIcons { size: 14 }
+                    span { class: "hidden md:inline", "Board" }
+                }
+                h1 { class: "text-xl sm:text-2xl font-bold text-text inline-flex items-center gap-2",
+                    crate::components::icons::Ld {
+                        icon: dioxus_free_icons::icons::ld_icons::LdSettings,
+                        size: 20,
+                        class: "text-accent",
+                    }
+                    span { "Manage" }
+                }
+            }
 
-            // Tabs and admin actions on one row
-            div { class: "flex flex-wrap items-center justify-between gap-3 mb-6",
-                div { class: "flex gap-1 bg-surface rounded-lg p-1 w-fit",
+            // Streamlined 4-tab bar: Moderation | Roles & Admins | Invite links | Board Settings
+            div { class: "flex flex-wrap items-center gap-1.5 mb-5 sm:mb-6",
+                div { class: "flex flex-wrap gap-1 bg-surface rounded-lg p-1 w-full sm:w-fit",
                     button {
                         r#type: "button",
-                        class: if active == "admins" {
-                            "px-4 py-2 rounded-md text-sm bg-accent text-white"
+                        class: if is_mod_tab {
+                            "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm bg-accent text-white font-medium"
                         } else {
-                            "px-4 py-2 rounded-md text-sm text-text-muted hover:text-text"
-                        },
-                        onclick: move |_| navigate_admin_tab(&tab_board_admins, "admins"),
-                        "Admins"
-                    }
-                    button {
-                        r#type: "button",
-                        class: if active == "bans" {
-                            "px-4 py-2 rounded-md text-sm bg-accent text-white"
-                        } else {
-                            "px-4 py-2 rounded-md text-sm text-text-muted hover:text-text"
-                        },
-                        onclick: move |_| navigate_admin_tab(&tab_board_bans, "bans"),
-                        "Banned"
-                    }
-                    button {
-                        r#type: "button",
-                        class: if active == "moderation" {
-                            "px-4 py-2 rounded-md text-sm bg-accent text-white"
-                        } else {
-                            "px-4 py-2 rounded-md text-sm text-text-muted hover:text-text"
+                            "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm text-text-muted hover:text-text"
                         },
                         onclick: move |_| navigate_admin_tab(&tab_board_moderation, "moderation"),
                         "Moderation"
                     }
                     button {
                         r#type: "button",
-                        class: if active == "audit" {
-                            "px-4 py-2 rounded-md text-sm bg-accent text-white"
+                        class: if is_roles_tab {
+                            "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm bg-accent text-white font-medium"
                         } else {
-                            "px-4 py-2 rounded-md text-sm text-text-muted hover:text-text"
-                        },
-                        onclick: {
-                            let board = board_id_for_tabs.clone();
-                            move |_| navigate_admin_tab(&board, "audit")
-                        },
-                        "Audit"
-                    }
-                    button {
-                        r#type: "button",
-                        class: if active == "roles" {
-                            "px-4 py-2 rounded-md text-sm bg-accent text-white"
-                        } else {
-                            "px-4 py-2 rounded-md text-sm text-text-muted hover:text-text"
+                            "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm text-text-muted hover:text-text"
                         },
                         onclick: move |_| navigate_admin_tab(&tab_board_roles, "roles"),
-                        "Roles"
+                        "Roles & Admins"
                     }
                     button {
                         r#type: "button",
                         class: if active == "links" {
-                            "px-4 py-2 rounded-md text-sm bg-accent text-white"
+                            "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm bg-accent text-white font-medium"
                         } else {
-                            "px-4 py-2 rounded-md text-sm text-text-muted hover:text-text"
+                            "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm text-text-muted hover:text-text"
                         },
                         onclick: move |_| navigate_admin_tab(&tab_board_links, "links"),
                         "Invite links"
                     }
-                    if *is_owner.read() || *is_admin.read() {
+                    if *is_owner.read() {
                         button {
                             r#type: "button",
-                            class: if active == "ownership" {
-                                "px-4 py-2 rounded-md text-sm bg-accent text-white"
+                            title: "Board Settings",
+                            aria_label: "Board Settings",
+                            class: if is_settings_tab {
+                                "px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm bg-accent text-white font-medium inline-flex items-center justify-center transition-colors"
                             } else {
-                                "px-4 py-2 rounded-md text-sm text-text-muted hover:text-text"
+                                "px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm text-text-muted hover:text-text inline-flex items-center justify-center transition-colors"
                             },
-                            onclick: move |_| navigate_admin_tab(&tab_board_ownership, "ownership"),
-                            "Ownership"
-                        }
-                    }
-                }
-
-                if *is_owner.read() {
-                    div { class: "flex gap-3",
-                        button {
-                            class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text rounded-lg transition-colors flex items-center gap-2",
-                            onclick: move |_| {
-                                if let Some(owner_key) = CURRENT_BOARD.read().owner_key {
-                                    EDIT_BOARD_MODAL.write().board = Some(owner_key);
-                                }
-                            },
-                            span { "⚙" }
-                            span { "Board Settings" }
-                        }
-                        button {
-                            class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg transition-colors flex items-center gap-2",
-                            onclick: move |_| show_add_admin_modal.set(true),
-                            span { "+" }
-                            span { "Add Admin" }
-                        }
-                    }
-                }
-            }
-
-            if active == "admins" {
-
-            // Action buttons row (owner only)
-            // (kept in the tab row above)
-
-            // Current admins section
-            div { class: "mb-6",
-                h2 { class: "text-lg font-semibold text-text mb-3", "Current Admins" }
-
-                if let Some(err) = admin_error.read().as_ref() {
-                    div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 mb-3 text-red-300 text-sm",
-                        "{err}"
-                    }
-                }
-
-                if admins.read().is_empty() {
-                    div { class: "bg-surface rounded-lg p-4 text-text-muted",
-                        "No admins have been added yet. The board owner has full admin privileges by default."
-                    }
-                } else {
-                    div { class: "space-y-2",
-                        for admin in admins.read().iter() {
-                            {
-                            let member_id = admin.admin.member_id;
-                            let nickname = get_nickname(member_id);
-                            let initial = nickname.chars().next().unwrap_or('?').to_string();
-                            rsx! {
-                            div { class: "bg-surface rounded-lg p-3 flex items-center gap-3",
-                                div { class: "w-8 h-8 bg-accent/20 rounded-full flex items-center justify-center text-accent text-sm",
-                                    "{initial}"
-                                }
-                                div { class: "flex-1",
-                                    p { class: "text-text font-medium", "{nickname}" }
-                                    p { class: "text-text-muted text-xs", "{member_id}" }
-                                }
-                                if *is_owner.read() {
-                                    button {
-                                        r#type: "button",
-                                        class: "px-3 py-1.5 text-xs text-red-400 hover:bg-red-500/10 rounded-lg transition-colors",
-                                        onclick: move |_| {
-                                            match crate::util::messaging::revoke_admin(member_id) {
-                                                Ok(()) => {
-                                                    admin_error.set(None);
-                                                    crate::components::app::toasts::show(
-                                                        "Admin removed. Syncing with the network…",
-                                                    );
-                                                }
-                                                Err(e) => {
-                                                    crate::components::app::toasts::show_error(
-                                                        format!("Could not remove the admin: {e}"),
-                                                    );
-                                                    admin_error.set(Some(e));
-                                                }
-                                            }
-                                        },
-                                        "Remove"
-                                    }
-                                }
-                            }
-                            }
+                            onclick: move |_| navigate_admin_tab(&tab_board_settings, "settings"),
+                            crate::components::icons::Ld {
+                                icon: dioxus_free_icons::icons::ld_icons::LdSettings,
+                                size: 16,
                             }
                         }
                     }
                 }
             }
 
-            // Non-owner message
-            if !*is_owner.read() {
-                div { class: "bg-surface rounded-lg p-4",
-                    p { class: "text-text-muted text-sm",
-                        "Only the board owner can add admins and modify board settings."
-                    }
-                }
-            }
-            } else if active == "bans" {
+            if is_mod_tab {
                 {
-                    let query = ban_search.read().trim().to_lowercase();
-                    let candidates: Vec<(MemberId, String)> = ban_candidates
-                        .read()
-                        .iter()
-                        .filter(|(member_id, name)| {
-                            query.is_empty()
-                                || name.to_lowercase().contains(&query)
-                                || member_id.to_string().to_lowercase().contains(&query)
-                        })
-                        .cloned()
-                        .collect();
-                    let selected = candidates
-                        .get(*ban_index.read())
-                        .cloned()
-                        .or_else(|| candidates.first().cloned());
-                    rsx! {
-                        div { class: "bg-surface rounded-lg p-3 mb-6",
-                            h2 { class: "text-lg font-semibold text-text mb-1", "Ban a member" }
-                            p { class: "text-text-muted text-sm mb-3",
-                                "Choose one of the members currently on this board. Banned members lose access immediately."
-                            }
-                            if candidates.is_empty() {
-                                p { class: "text-text-muted text-sm",
-                                    "No members are available to ban. The owner cannot be banned, and already-banned members are not listed."
-                                }
-                            } else {
-                                div { class: "flex flex-wrap items-center gap-2",
-                                    input {
-                                        class: "w-56 px-3 py-2 bg-panel border border-border rounded-lg text-text text-sm",
-                                        placeholder: "Search name or ID",
-                                        value: "{ban_search}",
-                                        oninput: move |evt| {
-                                            ban_search.set(evt.value());
-                                            ban_index.set(0);
-                                        },
-                                    }
-                                    select {
-                                        class: "flex-1 min-w-48 px-3 py-2 bg-panel border border-border rounded-lg text-text text-sm",
-                                        value: "{(*ban_index.read()).min(candidates.len().saturating_sub(1))}",
-                                        onchange: move |evt| {
-                                            if let Ok(index) = evt.value().parse::<usize>() {
-                                                ban_index.set(index);
-                                            }
-                                        },
-                                        for (index, (member_id, name)) in candidates.iter().enumerate() {
-                                            option { value: "{index}", "{name} ({member_id})" }
-                                        }
-                                    }
-                                    if let Some((member_id, name)) = selected {
-                                        BanButton {
-                                            member_to_ban: member_id,
-                                            show_trigger: true,
-                                            nickname: name,
-                                        }
-                                    }
-                                }
+                    let initial = match active.as_str() {
+                        "bans" => "bans",
+                        "audit" => "audit",
+                        _ => "queue",
+                    };
+                    rsx! { ModerationView { key: "{initial}", initial_tab: initial.to_string() } }
+                }
+            } else if is_roles_tab {
+                // Unified Roles & Admins tab
+                div { class: "mb-6",
+                    div { class: "flex items-center justify-between gap-3 mb-3 flex-wrap",
+                        h2 { class: "text-lg font-semibold text-text", "Admins" }
+                        if *is_owner.read() {
+                            button {
+                                r#type: "button",
+                                class: "px-3.5 py-2 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors flex items-center gap-1.5",
+                                onclick: move |_| show_add_admin_modal.set(true),
+                                span { "+" }
+                                span { "Add Admin" }
                             }
                         }
                     }
-                }
 
-                div { class: "mb-6",
-                    h2 { class: "text-lg font-semibold text-text mb-3", "Banned Users" }
+                    if let Some(err) = admin_error.read().as_ref() {
+                        div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 mb-3 text-red-300 text-sm",
+                            "{err}"
+                        }
+                    }
 
-                    if banned_users.read().is_empty() {
-                        div { class: "bg-surface rounded-lg p-4 text-text-muted",
-                            "No users have been banned."
+                    if admins.read().is_empty() {
+                        div { class: "bg-surface rounded-lg p-4 text-text-muted text-sm",
+                            "No admins have been added yet. The board owner has full admin privileges by default."
                         }
                     } else {
                         div { class: "space-y-2",
-                            for ban in banned_users.read().iter() {
+                            for admin in admins.read().iter() {
                                 {
-                                    let ban_id = ban.id();
-                                    let banned_user = ban.ban.banned_user;
-                                    let expires_ms = ban
-                                        .ban
-                                        .expires_at
-                                        .and_then(|time| {
-                                            time.duration_since(std::time::UNIX_EPOCH).ok()
-                                        })
-                                        .map(|duration| duration.as_millis() as i64);
-                                    let expired = expires_ms
-                                        .map(|until| until <= chrono::Utc::now().timestamp_millis())
-                                        .unwrap_or(false);
+                                    let member_id = admin.admin.member_id;
+                                    let nickname = get_nickname(member_id);
+                                    let initial = nickname.chars().next().unwrap_or('?').to_string();
+                                    let full_id = member_id.to_string();
+                                    let short_id = format_short_member_id(&full_id);
+                                    let is_owner_row = current_board_data.read().as_ref().is_some_and(|b| {
+                                        let founding = MemberId::from(&b.owner_vk);
+                                        let current = b.current_owner_id();
+                                        let self_id = MemberId::from(&b.self_sk.verifying_key());
+                                        member_id == founding
+                                            || member_id == current
+                                            || (b.is_active_owner() && member_id == self_id)
+                                    });
                                     rsx! {
-                                        div { class: "bg-surface rounded-lg p-3 flex items-center gap-3",
-                                            div { class: "w-8 h-8 bg-red-500/20 rounded-full flex items-center justify-center text-red-400 text-sm",
-                                                {get_nickname(banned_user).chars().next().unwrap_or('?').to_string()}
+                                        div { class: "bg-surface rounded-lg p-3 flex items-center gap-3 min-w-0",
+                                            div { class: "w-8 h-8 bg-accent/20 rounded-full flex items-center justify-center text-accent text-sm flex-shrink-0",
+                                                "{initial}"
                                             }
-                                            div { class: "flex-1",
-                                                p { class: "text-text font-medium", "{get_nickname(banned_user)}" }
-                                                p { class: "text-text-muted text-xs", "{banned_user}" }
-                                            }
-                                            div { class: "text-right text-xs text-text-muted",
-                                                p { "Banned by: {get_nickname(ban.banned_by)}" }
-                                                if let Some(until) = expires_ms {
-                                                    p { class: if expired { "text-amber-400" } else { "" },
-                                                        if expired {
-                                                            "Expired {format_utc_as_local_time(until)}"
-                                                        } else {
-                                                            "Until {format_utc_as_local_time(until)}"
+                                            div { class: "flex-1 min-w-0",
+                                                div { class: "flex items-center gap-1.5 min-w-0",
+                                                    p { class: "text-text font-medium truncate", "{nickname}" }
+                                                    if is_owner_row {
+                                                        span { class: "px-1.5 py-0.5 text-[10px] uppercase tracking-wide rounded bg-accent/15 text-accent flex-shrink-0",
+                                                            "Owner"
                                                         }
                                                     }
-                                                } else {
-                                                    p { "Permanent" }
+                                                }
+                                                div { class: "flex items-center gap-1.5 mt-0.5",
+                                                    span {
+                                                        class: "text-text-muted text-xs font-mono",
+                                                        title: "{full_id}",
+                                                        "{short_id}"
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-1.5 py-0.5 text-[11px] rounded bg-panel hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors",
+                                                        title: "Copy member ID",
+                                                        onclick: {
+                                                            let copy_id = full_id.clone();
+                                                            move |_| {
+                                                                crate::util::copy_to_clipboard(&copy_id);
+                                                                crate::components::app::toasts::show("Member ID copied.");
+                                                            }
+                                                        },
+                                                        "Copy"
+                                                    }
                                                 }
                                             }
-                                            if *is_owner.read() {
+                                            if *is_owner.read() && !is_owner_row {
                                                 button {
                                                     r#type: "button",
-                                                    class: "px-3 py-1.5 bg-panel hover:bg-surface-hover text-text text-xs rounded-lg",
+                                                    class: "px-3 py-1.5 text-xs text-red-400 hover:bg-red-500/10 rounded-lg transition-colors flex-shrink-0",
                                                     onclick: move |_| {
-                                                        match lift_ban(ban_id.clone(), banned_user) {
+                                                        match crate::util::messaging::revoke_admin(member_id) {
                                                             Ok(()) => {
+                                                                admin_error.set(None);
                                                                 crate::components::app::toasts::show(
-                                                                    "Ban lifted. Syncing with the network…",
+                                                                    "Admin removed. Syncing with the network…",
                                                                 );
                                                             }
                                                             Err(e) => {
-                                                                error!("Failed to lift ban: {}", e);
-                                                                crate::components::app::toasts::show_error(format!(
-                                                                    "Could not lift the ban: {e}"
-                                                                ));
+                                                                crate::components::app::toasts::show_error(
+                                                                    format!("Could not remove the admin: {e}"),
+                                                                );
+                                                                admin_error.set(Some(e));
                                                             }
                                                         }
                                                     },
-                                                    "Lift"
+                                                    "Remove"
                                                 }
                                             }
                                         }
@@ -528,17 +353,18 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                         }
                     }
                 }
-            } else if active == "moderation" || active == "structure" {
-                ModerationView {}
-            } else if active == "audit" {
-                AuditView {}
-            } else if active == "roles" {
                 RolesSection {}
+            } else if is_settings_tab {
+                if let Some(board_vk) = current_owner_vk {
+                    BoardSettingsContent { board_vk, is_modal: false }
+                }
             } else if active == "ownership" {
                 OwnershipView {}
             } else {
                 InviteLinksSection {}
             }
+        }
+        crate::components::app::AppFooter {}
         }
 
         // Add Admin Modal

@@ -160,9 +160,12 @@ pub fn Lightbox() -> Element {
             }
             button {
                 r#type: "button",
-                class: "absolute top-4 right-4 px-3 py-1.5 rounded-lg bg-white/10 text-white hover:bg-white/20 text-sm",
+                class: "absolute top-4 right-4 px-3 py-1.5 rounded-lg bg-white/10 text-white hover:bg-white/20 text-sm inline-flex items-center justify-center",
                 onclick: move |_| close(),
-                "✕"
+                crate::components::icons::Ld {
+                    icon: dioxus_free_icons::icons::ld_icons::LdX,
+                    size: 16,
+                }
             }
         }
     }

@@ -1,42 +1,18 @@
 use crate::board_data::BoardData;
 use crate::components::app::{BOARDS, CURRENT_BOARD};
+use crate::components::icons::Ld;
 use crate::components::members::Invitation;
 use crate::util::ecies::unseal_bytes_with_secrets;
 use dioxus::prelude::*;
-use dioxus_free_icons::icons::fa_solid_icons::{FaArrowsRotate, FaCopy, FaXmark};
-use dioxus_free_icons::Icon;
+use dioxus_free_icons::icons::ld_icons::{LdCopy, LdRefreshCw, LdX};
 use ed25519_dalek::SigningKey;
 use plaza_core::board_state::member::{AuthorizedMember, Member};
 use std::rc::Rc;
 
-/// Fallback URL for non-browser environments or when window.location is unavailable.
-///
-/// This is the FreeTalk Plaza web-container contract. In the browser the link is
-/// derived from `window.location`, so this value only matters for tests and
-/// native builds; update it if the site is republished under a new id.
-const FALLBACK_BASE_URL: &str =
-    "http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/";
-
-/// Get the base URL for invitation links.
-/// Derives from the current window.location so invitations work on any host/port.
-/// Returns the base URL without trailing hash or query, suitable for appending #/invite/{code}
-fn get_invitation_base_url() -> String {
-    #[cfg(target_arch = "wasm32")]
-    {
-        if let Some(window) = web_sys::window() {
-            let location = window.location();
-            // Get origin (protocol + host + port) and pathname separately
-            let origin = location.origin().unwrap_or_default();
-            let pathname = location.pathname().unwrap_or_default();
-            format!("{}{}", origin, pathname)
-        } else {
-            FALLBACK_BASE_URL.to_string()
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        FALLBACK_BASE_URL.to_string()
-    }
+/// Build a universal `https://freenet.org/open` invitation link so recipients
+/// on any local Freenet port can open it directly.
+fn build_invitation_url(invite_code: &str) -> String {
+    crate::util::freenet_open_url(&format!("/invite/{invite_code}"))
 }
 
 #[component]
@@ -122,11 +98,11 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
 
                 // Header
                 div { class: "px-6 py-4 border-b border-border flex items-center justify-between",
-                    h2 { class: "text-lg font-semibold text-text", "Invite Member" }
+                    h2 { class: "text-lg font-semibold text-text", "Personal Invite" }
                     button {
                         class: "p-1 text-text-muted hover:text-text transition-colors",
                         onclick: move |_| is_active.set(false),
-                        Icon { icon: FaXmark, width: 14, height: 14 }
+                        Ld { icon: LdX, size: 16 }
                     }
                 }
 
@@ -145,8 +121,7 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
                                 .unwrap_or_else(|| "this chat board".to_string());
 
                             let invite_code = invitation.to_encoded_string();
-                            let base_url = get_invitation_base_url();
-                            let invite_url = format!("{}#/invite/{}", base_url, invite_code);
+                            let invite_url = build_invitation_url(&invite_code);
 
                             let default_msg = format!(
                                 "You've been invited to join the chat board \"{}\"!\n\n\
@@ -250,7 +225,7 @@ fn InvitationContent(
                 button {
                     class: "px-3 py-2 bg-accent hover:bg-accent-hover text-white text-sm rounded-lg transition-colors flex items-center gap-2",
                     onclick: copy_link_to_clipboard,
-                    Icon { icon: FaCopy, width: 14, height: 14 }
+                    Ld { icon: LdCopy, size: 14 }
                     span { "{copy_link_text}" }
                 }
             }
@@ -270,7 +245,7 @@ fn InvitationContent(
             button {
                 class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors flex items-center gap-2",
                 onclick: copy_message_to_clipboard,
-                Icon { icon: FaCopy, width: 14, height: 14 }
+                Ld { icon: LdCopy, size: 14 }
                 span { "{copy_msg_text}" }
             }
             button {
@@ -281,7 +256,7 @@ fn InvitationContent(
                     let current_value = *regenerate_trigger.read();
                     regenerate_trigger.set(current_value + 1);
                 },
-                Icon { icon: FaArrowsRotate, width: 14, height: 14 }
+                Ld { icon: LdRefreshCw, size: 14, class: "text-accent" }
                 span { "New Invitation" }
             }
             button {

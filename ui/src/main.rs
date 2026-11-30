@@ -73,6 +73,8 @@ fn main() {
         }
     }
 
+    util::apply_search_route_to_hash();
+
     LaunchBuilder::new()
         .with_cfg(dioxus::web::Config::new().history(Rc::new(dioxus::web::HashHistory::default())))
         .launch(App);

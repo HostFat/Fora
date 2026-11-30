@@ -5,12 +5,30 @@
    won't be generated in the output CSS. */
 @source "../src/**/*.rs";
 
-/* Design tokens for River chat UI */
+/* Design tokens for FreeTalk Plaza */
 @theme {
-  /* Brand accent - dolphin blue */
-  --color-accent: #0265e7;
-  --color-accent-hover: #0255c7;
-  --color-accent-soft: oklch(from #0265e7 l c h / 12%);
+  /* Brand accent - driven dynamically by active data-theme */
+  --color-accent: var(--theme-accent);
+  --color-accent-hover: var(--theme-accent-hover);
+  --color-accent-soft: var(--theme-accent-soft);
+
+  /* Theme palette - driven dynamically by active data-theme so opacity
+     modifiers (border-border/60, bg-surface/30, divide-border) all work. */
+  --color-bg: var(--theme-bg);
+  --color-panel: var(--theme-panel);
+  --color-surface: var(--theme-surface);
+  --color-surface-hover: var(--theme-surface-hover);
+  --color-border: var(--theme-border);
+  --color-border-hover: var(--theme-border-hover);
+  --color-text: var(--theme-text);
+  --color-text-muted: var(--theme-text-muted);
+  --color-text-inverse: var(--theme-text-inverse);
+  --color-success-bg: var(--theme-success-bg);
+  --color-warning-bg: var(--theme-warning-bg);
+  --color-error-bg: var(--theme-error-bg);
+  --color-icon-warn: var(--theme-icon-warn);
+  --color-icon-danger: var(--theme-icon-danger);
+  --color-icon-success: var(--theme-icon-success);
 
   /* Status colors */
   --color-success: #22c55e;
@@ -25,62 +43,187 @@
   --font-family-sans: 'Lato', system-ui, sans-serif;
 }
 
-/* Light mode colors (default) */
-:root {
-  --color-bg: #f5f5f7;
-  --color-panel: #ffffff;
-  --color-surface: #ebebeb;
-  --color-surface-hover: #e8e8ea;
-  --color-border: #e0e0e4;
-  --color-border-hover: #d0d0d4;
-  --color-text: #1a1a1a;
-  --color-text-muted: #6b6b6b;
-  --color-text-inverse: #ffffff;
-  --color-success-bg: #f0fdf4;
-  --color-warning-bg: #fefce8;
-  --color-error-bg: #fef2f2;
-  --color-accent-soft: oklch(from #0265e7 l c h / 12%);
+/* Default theme: D1 · Terminal Emerald (Dark Hacker) */
+:root,
+[data-theme="d1"] {
+  color-scheme: dark;
+  --theme-accent: #10b981;
+  --theme-accent-hover: #34d399;
+  --theme-accent-soft: rgba(16, 185, 129, 0.16);
+  --theme-accent-fg: #04140d;
+  --theme-bg: #070a08;
+  --theme-panel: #0e1411;
+  --theme-surface: #17231d;
+  --theme-surface-hover: #203128;
+  --theme-border: #2a4436;
+  --theme-border-hover: #3d634f;
+  --theme-text: #e8f5ee;
+  --theme-text-muted: #8faea0;
+  --theme-text-inverse: #04140d;
+  --theme-success-bg: #052e16;
+  --theme-warning-bg: #422006;
+  --theme-error-bg: #450a0a;
+  --color-head-bg: #13241c;
+  --color-head-fg: #a7f3d0;
+  --theme-icon-warn: #fbbf24;
+  --theme-icon-danger: #f87171;
+  --theme-icon-success: #34d399;
 }
 
-/* Dark mode colors */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-bg: #0a0a0b;
-    --color-panel: #141416;
-    --color-surface: #1e1e21;
-    --color-surface-hover: #28282c;
-    --color-border: #2a2a2e;
-    --color-border-hover: #3a3a3e;
-    --color-text: #f0f0f2;
-    --color-text-muted: #9a9a9e;
-    --color-text-inverse: #1a1a1a;
-    --color-success-bg: #052e16;
-    --color-warning-bg: #422006;
-    --color-error-bg: #450a0a;
-    --color-accent-soft: oklch(from #0265e7 l c h / 20%);
-  }
+/* D2 · Cyber Cyan (Dark Hacker) */
+[data-theme="d2"] {
+  color-scheme: dark;
+  --theme-accent: #22d3ee;
+  --theme-accent-hover: #67e8f9;
+  --theme-accent-soft: rgba(34, 211, 238, 0.16);
+  --theme-accent-fg: #04131a;
+  --theme-bg: #06090f;
+  --theme-panel: #0d131d;
+  --theme-surface: #162233;
+  --theme-surface-hover: #1f3048;
+  --theme-border: #2a415c;
+  --theme-border-hover: #3f6087;
+  --theme-text: #e6f1fa;
+  --theme-text-muted: #8ea5be;
+  --theme-text-inverse: #04131a;
+  --theme-success-bg: #052e16;
+  --theme-warning-bg: #422006;
+  --theme-error-bg: #450a0a;
+  --color-head-bg: #112233;
+  --color-head-fg: #a5f3fc;
+  --theme-icon-warn: #fbbf24;
+  --theme-icon-danger: #f87171;
+  --theme-icon-success: #38bdf8;
 }
 
-/* Utility classes that use the CSS variables */
-@utility bg-bg { background-color: var(--color-bg); }
-@utility bg-panel { background-color: var(--color-panel); }
-@utility bg-surface { background-color: var(--color-surface); }
-@utility bg-surface-hover { background-color: var(--color-surface-hover); }
-@utility bg-accent-soft { background-color: var(--color-accent-soft); }
-@utility bg-success-bg { background-color: var(--color-success-bg); }
-@utility bg-warning-bg { background-color: var(--color-warning-bg); }
-@utility bg-error-bg { background-color: var(--color-error-bg); }
-
-@utility text-text { color: var(--color-text); }
-@utility text-text-muted { color: var(--color-text-muted); }
-@utility text-text-inverse { color: var(--color-text-inverse); }
-
-@utility border-border { border-color: var(--color-border); }
-@utility border-border-hover { border-color: var(--color-border-hover); }
-
-@utility placeholder-text-muted {
-  &::placeholder { color: var(--color-text-muted); }
+/* D3 · Amber Phosphor (Retro Hacker) */
+[data-theme="d3"] {
+  color-scheme: dark;
+  --theme-accent: #f59e0b;
+  --theme-accent-hover: #fbbf24;
+  --theme-accent-soft: rgba(245, 158, 11, 0.16);
+  --theme-accent-fg: #140c02;
+  --theme-bg: #0a0907;
+  --theme-panel: #14120e;
+  --theme-surface: #211c14;
+  --theme-surface-hover: #2e271c;
+  --theme-border: #423727;
+  --theme-border-hover: #5c4d36;
+  --theme-text: #f5efe4;
+  --theme-text-muted: #a89b86;
+  --theme-text-inverse: #140c02;
+  --theme-success-bg: #052e16;
+  --theme-warning-bg: #422006;
+  --theme-error-bg: #450a0a;
+  --color-head-bg: #261e11;
+  --color-head-fg: #fde68a;
+  --theme-icon-warn: #fcd34d;
+  --theme-icon-danger: #f87171;
+  --theme-icon-success: #4ade80;
 }
+
+/* L1 · Classic Forum Steel (Light SMF/Bitcointalk) */
+[data-theme="l1"] {
+  color-scheme: light;
+  --theme-accent: #0265e7;
+  --theme-accent-hover: #0252bd;
+  --theme-accent-soft: rgba(2, 101, 231, 0.12);
+  --theme-accent-fg: #ffffff;
+  --theme-bg: #e7ecf2;
+  --theme-panel: #ffffff;
+  --theme-surface: #eef2f7;
+  --theme-surface-hover: #e1e8f0;
+  --theme-border: #b8c6d8;
+  --theme-border-hover: #94a8c2;
+  --theme-text: #111827;
+  --theme-text-muted: #4b5a6e;
+  --theme-text-inverse: #ffffff;
+  --theme-success-bg: #f0fdf4;
+  --theme-warning-bg: #fefce8;
+  --theme-error-bg: #fef2f2;
+  --color-head-bg: #d5e2f2;
+  --color-head-fg: #16355c;
+  --theme-icon-warn: #b45309;
+  --theme-icon-danger: #dc2626;
+  --theme-icon-success: #15803d;
+}
+
+/* L2 · Crisp Hacker Mint (Light) */
+[data-theme="l2"] {
+  color-scheme: light;
+  --theme-accent: #059669;
+  --theme-accent-hover: #047857;
+  --theme-accent-soft: rgba(5, 150, 105, 0.12);
+  --theme-accent-fg: #ffffff;
+  --theme-bg: #eef3f0;
+  --theme-panel: #ffffff;
+  --theme-surface: #eef5f1;
+  --theme-surface-hover: #e0ece5;
+  --theme-border: #b3cbbd;
+  --theme-border-hover: #8bb09b;
+  --theme-text: #102018;
+  --theme-text-muted: #476053;
+  --theme-text-inverse: #ffffff;
+  --theme-success-bg: #f0fdf4;
+  --theme-warning-bg: #fefce8;
+  --theme-error-bg: #fef2f2;
+  --color-head-bg: #d8ece2;
+  --color-head-fg: #0b4631;
+  --theme-icon-warn: #b45309;
+  --theme-icon-danger: #dc2626;
+  --theme-icon-success: #047857;
+}
+
+/* L3 · Warm Paper (Light) */
+[data-theme="l3"] {
+  color-scheme: light;
+  --theme-accent: #1d4ed8;
+  --theme-accent-hover: #1e40af;
+  --theme-accent-soft: rgba(29, 78, 216, 0.12);
+  --theme-accent-fg: #ffffff;
+  --theme-bg: #f2ede2;
+  --theme-panel: #fffdf8;
+  --theme-surface: #efe9dc;
+  --theme-surface-hover: #e5ddcc;
+  --theme-border: #c9beab;
+  --theme-border-hover: #a89a82;
+  --theme-text: #1f1b16;
+  --theme-text-muted: #5e5446;
+  --theme-text-inverse: #ffffff;
+  --theme-success-bg: #f0fdf4;
+  --theme-warning-bg: #fefce8;
+  --theme-error-bg: #fef2f2;
+  --color-head-bg: #e7dfd0;
+  --color-head-fg: #2c251c;
+  --theme-icon-warn: #b45309;
+  --theme-icon-danger: #b91c1c;
+  --theme-icon-success: #15803d;
+}
+
+/* High-visibility buttons across Dark Hacker and Light themes */
+button.bg-accent,
+a.bg-accent {
+  color: var(--theme-accent-fg) !important;
+  font-weight: 600;
+}
+
+:root button.bg-accent,
+[data-theme="d1"] button.bg-accent,
+[data-theme="d2"] button.bg-accent,
+[data-theme="d3"] button.bg-accent {
+  box-shadow: 0 0 12px color-mix(in srgb, var(--theme-accent) 30%, transparent);
+}
+
+button.bg-surface:not(.border-0) {
+  border: 1px solid var(--color-border);
+}
+
+button.bg-surface:hover:not(:disabled) {
+  border-color: var(--color-border-hover);
+}
+
+/* Compound utility classes that combine background + foreground */
+@utility bg-thread-head { background-color: var(--color-head-bg); color: var(--color-head-fg); }
 
 /* Base styles */
 html, body {
@@ -91,10 +234,67 @@ html, body {
   color: var(--color-text);
 }
 
-/* Markdown content wrapping. */
-.prose {
+/* Markdown content wrapping & mobile overflow safety. */
+.prose,
+.prose-message {
   overflow-wrap: break-word;
   word-break: break-word;
+  min-width: 0;
+}
+
+.prose-message p {
+  margin: 0.45rem 0;
+  line-height: 1.55;
+}
+.prose-message p:first-child { margin-top: 0; }
+.prose-message p:last-child { margin-bottom: 0; }
+
+.prose-message a {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.prose-message a:hover {
+  color: var(--color-accent-hover);
+}
+.prose-message blockquote {
+  border-left: 3px solid var(--color-accent);
+  padding: 0.35rem 0.75rem;
+  margin: 0.5rem 0;
+  background: rgba(128, 128, 128, 0.08);
+  border-radius: 0 0.375rem 0.375rem 0;
+  color: var(--color-text-muted);
+}
+.prose-message pre {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0.5rem 0;
+}
+.prose-message table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 0.5rem 0;
+}
+.prose-message th,
+.prose-message td {
+  border: 1px solid var(--color-border);
+  padding: 0.3rem 0.55rem;
+}
+.prose-message img {
+  max-width: 100%;
+  height: auto;
+}
+.prose-message ul {
+  list-style-type: disc;
+  padding-left: 1.5rem;
+  margin: 0.4rem 0;
+}
+.prose-message ol {
+  list-style-type: decimal;
+  padding-left: 1.5rem;
+  margin: 0.4rem 0;
 }
 
 /* Link styling for prose content (Markdown messages) */

@@ -12,12 +12,24 @@ pub fn NotificationsView() -> Element {
     rsx! { TopicNotificationsView {} }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn notifications_api_available() -> bool {
+    web_sys::window()
+        .and_then(|win| js_sys::Reflect::get(&win, &wasm_bindgen::JsValue::from_str("Notification")).ok())
+        .map(|val| !val.is_undefined() && !val.is_null())
+        .unwrap_or(false)
+}
+
 #[component]
 fn NotificationPermissionStatus() -> Element {
     let mut label = use_signal(current_permission_label);
     let request = move |_| {
         #[cfg(target_arch = "wasm32")]
         {
+            if !notifications_api_available() {
+                label.set("System notifications unavailable in this browser".to_string());
+                return;
+            }
             if let Ok(promise) = web_sys::Notification::request_permission() {
                 spawn_local(async move {
                     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
@@ -44,6 +56,9 @@ fn NotificationPermissionStatus() -> Element {
 
 #[cfg(target_arch = "wasm32")]
 fn current_permission_label() -> String {
+    if !notifications_api_available() {
+        return "System notifications unavailable in this browser".to_string();
+    }
     match web_sys::Notification::permission() {
         web_sys::NotificationPermission::Granted => {
             "System notifications allowed".to_string()
@@ -155,7 +170,9 @@ fn TopicNotificationsView() -> Element {
                     .activity_for(&topic_id)
                     .map(|activity| activity.activity.last_activity)
                     .unwrap_or(entry.entry.created_at);
-                if last_at <= board_data.topic_last_read(&topic_id) {
+                if last_at <= board_data.topic_last_read(&topic_id)
+                    || !crate::util::notifications::topic_matches_notification_mode(&board_data, entry)
+                {
                     return None;
                 }
                 let title = crate::components::app::topic_contract::read_text(
@@ -211,19 +228,28 @@ fn TopicNotificationsView() -> Element {
 
     rsx! {
         div { class: "flex-1 flex flex-col min-w-0 min-h-0 bg-bg",
-            div { class: "flex flex-wrap items-center gap-2 px-6 py-3 border-b border-border",
+            div { class: "flex flex-wrap items-center gap-2 px-4 sm:px-6 py-3 border-b border-border",
                 button {
                     r#type: "button",
-                    class: "text-accent hover:text-accent/80 text-sm font-medium",
+                    class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
+                    title: "Back to board",
                     onclick: move |_| {
                         let target = format!("/board/{board_id}");
                         if let Some(window) = web_sys::window() {
                             let _ = window.location().set_hash(&target);
                         }
                     },
-                    "← Back to topics"
+                    crate::components::icons::BackHomeIcons { size: 14 }
+                    span { class: "hidden md:inline", "Board" }
                 }
-                h1 { class: "text-lg font-semibold text-text ml-2", "Notifications" }
+                h1 { class: "text-lg font-semibold text-text ml-1 inline-flex items-center gap-2",
+                    crate::components::icons::Ld {
+                        icon: dioxus_free_icons::icons::ld_icons::LdBell,
+                        size: 18,
+                        class: "text-accent",
+                    }
+                    span { "Notifications" }
+                }
                 div { class: "ml-auto flex flex-wrap items-center gap-2",
                     label { class: "text-xs text-text-muted", r#for: "notification-mode",
                         "Notify"
@@ -280,8 +306,8 @@ fn TopicNotificationsView() -> Element {
                     }
                 }
             }
-            div { class: "flex-1 overflow-y-auto",
-                div { class: "max-w-4xl mx-auto px-4 py-6",
+            div { class: "flex-1 overflow-y-auto flex flex-col",
+                div { class: "{crate::components::app::READING_WIDTH.read().container_class()} py-4 sm:py-6 flex-1",
                     if mode == crate::board_data::NotificationMode::Muted {
                         p { class: "text-text-muted text-sm", "Notifications are muted for this board." }
                     } else if unread.is_empty() {
@@ -320,6 +346,7 @@ fn TopicNotificationsView() -> Element {
                         }
                     }
                 }
+                crate::components::app::AppFooter {}
             }
         }
     }

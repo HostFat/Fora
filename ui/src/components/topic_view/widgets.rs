@@ -1,6 +1,7 @@
 //! Reusable reaction bar and poll widgets rendered inside `TopicView`.
 
 use super::*;
+use crate::components::conversation::emoji_picker::EmojiPicker;
 
 #[component]
 pub(super) fn ReactionBar(
@@ -200,6 +201,13 @@ pub(super) fn PollBlock(
         .enumerate()
         .filter_map(|(idx, members)| members.contains(&self_id).then_some(idx as u16))
         .collect();
+    let show_results = match poll.results_visibility {
+        plaza_core::board_state::content::PollResultsVisibility::Always => true,
+        plaza_core::board_state::content::PollResultsVisibility::AfterVote => {
+            !my_votes.is_empty() || closed
+        }
+        plaza_core::board_state::content::PollResultsVisibility::AfterClose => closed,
+    };
 
     rsx! {
         div { class: "mt-2 rounded-lg border border-border bg-surface p-3",
@@ -377,18 +385,20 @@ pub(super) fn PollBlock(
                                             .await;
                                         });
                                     },
-                                    if total > 0 {
+                                    if show_results && total > 0 {
                                         div {
                                             class: "absolute inset-y-0 left-0 bg-accent/15 pointer-events-none",
                                             style: "width: {pct}%;",
                                         }
                                     }
                                     span { class: "relative z-10", "{option}" }
-                                    span { class: "relative z-10 text-xs text-text-muted",
-                                        if total > 0 {
-                                            "{count} ({pct}%)"
-                                        } else {
-                                            "{count}"
+                                    if show_results {
+                                        span { class: "relative z-10 text-xs text-text-muted",
+                                            if total > 0 {
+                                                "{count} ({pct}%)"
+                                            } else {
+                                                "{count}"
+                                            }
                                         }
                                     }
                                 }
@@ -397,10 +407,30 @@ pub(super) fn PollBlock(
                     }
                 }
                 p { class: "mt-2 text-[11px] text-text-muted",
-                    "{total} votes"
+                    if show_results {
+                        "{total} votes"
+                    } else {
+                        match poll.results_visibility {
+                            plaza_core::board_state::content::PollResultsVisibility::AfterVote => {
+                                "Results visible after voting"
+                            }
+                            plaza_core::board_state::content::PollResultsVisibility::AfterClose => {
+                                "Results visible after poll closes"
+                            }
+                            plaza_core::board_state::content::PollResultsVisibility::Always => {
+                                "0 votes"
+                            }
+                        }
+                    }
                     if !my_votes.is_empty() { " · Vote recorded." }
                     if poll.multiselect { " · multiple choice" }
-                    if closed { " · closed" }
+                    if let Some(closes) = poll.closes_at {
+                        if closed {
+                            " · closed"
+                        } else {
+                            {format!(" · closes {}", format_full_time(closes))}
+                        }
+                    }
                     if edited { " · edited" }
                 }
             }

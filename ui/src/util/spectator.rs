@@ -43,7 +43,7 @@ pub fn open_spectator_board(owner_vk: VerifyingKey) -> Result<(), String> {
         topic_drafts: HashMap::new(),
         pending_uploads: Vec::new(),
         subscribed_categories: Vec::new(),
-        notification_mode: crate::board_data::NotificationMode::All,
+        notification_mode: crate::board_data::NotificationMode::MentionsAndReplies,
         mail_visibility: crate::util::mail::MailVisibility::Hidden,
         nickname_requests: Vec::new(),
         current_secret_version: None,

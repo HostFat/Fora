@@ -82,6 +82,15 @@ impl ResponseHandler {
                     .await?;
                     return Ok(flags);
                 }
+                if crate::components::app::dm_inbox_contract::is_dm_inbox_contract_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::dm_inbox_contract::handle_contract_response(
+                        contract_response,
+                    )
+                    .await?;
+                    return Ok(flags);
+                }
                 if crate::components::app::activity_contract::is_activity_contract_response(
                     &contract_response,
                 ) {
@@ -702,6 +711,22 @@ impl ResponseHandler {
                                                         );
                                                     }
                                                 }
+                                            });
+                                        } else if key.as_bytes()
+                                            == crate::components::app::chat_delegate::DM_UI_STATE_STORAGE_KEY
+                                        {
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                crate::util::sleep(std::time::Duration::from_millis(10))
+                                                    .await;
+                                                crate::components::app::dm_inbox_contract::apply_persisted_ui_state(value);
+                                            });
+                                        } else if key.as_bytes()
+                                            == crate::components::app::chat_delegate::MEMBER_FAVORITES_STORAGE_KEY
+                                        {
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                crate::util::sleep(std::time::Duration::from_millis(10))
+                                                    .await;
+                                                crate::components::members::apply_persisted_favorites(value);
                                             });
                                         } else {
                                             warn!(

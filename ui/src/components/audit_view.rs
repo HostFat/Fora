@@ -139,16 +139,6 @@ pub fn AuditView() -> Element {
         entries.push((0, format!("Role {} defined", role.role.name)));
     }
 
-    let blocked_hashes = BOARDS.read().blocked_image_hashes.clone();
-    let unblock = move |hash: [u8; 32]| {
-        BOARDS.with_mut(|boards| {
-            boards.blocked_image_hashes.retain(|blocked| blocked != &hash);
-        });
-        spawn_local(async {
-            let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
-        });
-    };
-
     entries.sort_by_key(|(timestamp, _)| std::cmp::Reverse(*timestamp));
     entries.truncate(100);
 
@@ -164,20 +154,37 @@ pub fn AuditView() -> Element {
                 div { class: "space-y-1",
                     for (timestamp, text) in entries.iter() {
                         div { class: "flex gap-3 text-xs border-b border-border/50 py-1 last:border-0",
-                            span { class: "text-text-muted w-32 flex-shrink-0",
+                            span { class: "text-text-muted w-24 sm:w-32 flex-shrink-0",
                                 if *timestamp > 0 {
                                     "{format_utc_as_local_time(*timestamp)}"
                                 }
                             }
-                            span { class: "text-text", "{text}" }
+                            span { class: "text-text break-words min-w-0", "{text}" }
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        div { class: "bg-surface rounded-lg p-4 mt-4",
-            h2 { class: "text-lg font-semibold text-text mb-3", "Blocked images on this device" }
+/// Device-local media controls (blocked image hashes, uploaded image renewal,
+/// and local storage estimates). Lives in the "This device" drawer.
+#[component]
+pub fn LocalDeviceMediaSection() -> Element {
+    let blocked_hashes = BOARDS.read().blocked_image_hashes.clone();
+    let unblock = move |hash: [u8; 32]| {
+        BOARDS.with_mut(|boards| {
+            boards.blocked_image_hashes.retain(|blocked| blocked != &hash);
+        });
+        spawn_local(async {
+            let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
+        });
+    };
+
+    rsx! {
+        div { class: "rounded-xl border border-border bg-panel p-4 space-y-2",
+            h3 { class: "text-sm font-semibold text-text", "Blocked images on this device" }
             p { class: "text-text-muted text-xs mb-3",
                 "Hashes this device refuses to download or show, independent of any board."
             }

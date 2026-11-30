@@ -2,6 +2,7 @@
 
 pub mod access;
 pub mod avatar;
+pub mod crop_math;
 pub mod feedback;
 pub mod highlight;
 pub mod ecies;
@@ -184,6 +185,113 @@ extern "C" {
     fn scroll_container_to_bottom(id: &str);
     fn install_shell_hash_bridge();
     fn js_parent_shell_origin() -> String;
+}
+
+/// Default live web-container contract id for FreeTalk Plaza, used as fallback
+/// when the current URL does not carry `/v1/contract/web/<id>/`.
+pub const DEFAULT_SITE_CONTRACT_ID: &str = "BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW";
+
+/// Extract the web-container contract id from the current window/shell path,
+/// falling back to `DEFAULT_SITE_CONTRACT_ID`.
+pub fn current_site_contract_id() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            let candidates = [
+                window
+                    .top()
+                    .ok()
+                    .flatten()
+                    .and_then(|top| top.location().pathname().ok()),
+                window.location().pathname().ok(),
+                window
+                    .document()
+                    .map(|doc| doc.referrer())
+                    .filter(|r| !r.is_empty()),
+            ];
+            for path in candidates.into_iter().flatten() {
+                if let Some(rest) = path.split("/v1/contract/web/").nth(1) {
+                    let id: String = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric())
+                        .collect();
+                    if !id.is_empty() {
+                        return id;
+                    }
+                }
+            }
+        }
+    }
+    DEFAULT_SITE_CONTRACT_ID.to_string()
+}
+
+/// Build a universal Freenet share link (`https://freenet.org/open/#<contract-id>/?route=<route>`)
+/// with no hardcoded host or port and only a single `#`, so each recipient opens it
+/// on their own local Freenet node (regardless of port) or via browser fallback without
+/// any browser or protocol handler percent-encoding a second `#` into `%23`.
+pub fn freenet_open_url(route: &str) -> String {
+    let contract_id = current_site_contract_id();
+    let normalized = if route.starts_with('/') {
+        route.to_string()
+    } else {
+        format!("/{route}")
+    };
+    format!("https://freenet.org/open/#{contract_id}/?route={normalized}")
+}
+
+/// Minimal percent-decoder for query parameter values (e.g. `%2F` -> `/`).
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+/// Extract a deep-link route from a query string like `?__sandbox=1&route=/invite/...`.
+pub fn extract_route_from_search(search: &str) -> Option<String> {
+    for pair in search.trim_start_matches('?').split('&') {
+        if let Some((key, value)) = pair.split_once('=') {
+            if key == "route" && !value.is_empty() {
+                let decoded = percent_decode(value);
+                if decoded.starts_with('/') {
+                    return Some(decoded);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Promote a `?route=/...` deep-link parameter forwarded by the Freenet shell
+/// into `window.location.hash` before the Dioxus HashHistory router boots.
+pub fn apply_search_route_to_hash() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            let loc = window.location();
+            let current_hash = loc.hash().unwrap_or_default();
+            if current_hash.is_empty() || current_hash == "#" || current_hash == "#/" {
+                if let Ok(search) = loc.search() {
+                    if let Some(route) = extract_route_from_search(&search) {
+                        let _ = loc.set_hash(&route);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Resolve the parent Freenet shell origin from `document.referrer` when
@@ -518,6 +626,129 @@ where
     // (Could use tokio::spawn in a real server context)
 }
 
+/// Format a member ID as `first4...last4` (e.g. `ab12...9f0e`) for compact display.
+pub fn format_short_member_id(id: &str) -> String {
+    let chars: Vec<char> = id.chars().collect();
+    if chars.len() <= 11 {
+        return id.to_string();
+    }
+    let prefix: String = chars[..4].iter().collect();
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("{prefix}...{suffix}")
+}
+
+/// Invite provenance and accountability summary for one member on a board:
+/// - `how_joined`: human-readable description of who invited them (personal invite or invite link + creator)
+/// - `invited_members`: `(member_id, nickname, is_banned, is_suspended)` for members they personally invited
+///   or who joined using an invite link they created.
+pub fn invite_provenance_summary(
+    board: &crate::board_data::BoardData,
+    target: MemberId,
+) -> (Option<String>, Vec<(MemberId, String, bool, bool)>) {
+    let params = plaza_core::board_state::ChatBoardParametersV1 {
+        owner: board.owner_vk,
+    };
+    let founding_owner = MemberId::from(&board.owner_vk);
+    let current_owner = board.current_owner_id();
+    let display_name = |id: MemberId| -> String {
+        if id == founding_owner {
+            if let Some(nick) = board.display_nickname(id) {
+                return nick;
+            }
+            return "Board Owner".to_string();
+        }
+        board
+            .display_nickname(id)
+            .unwrap_or_else(|| format_short_member_id(&id.to_string()))
+    };
+
+    let member_entry = board
+        .board_state
+        .members
+        .members
+        .iter()
+        .find(|m| m.member.id() == target);
+
+    let how_joined = if target == founding_owner || target == current_owner {
+        None
+    } else if let Some(m) = member_entry {
+        if let Some(proof) = m.member.join_proof.as_ref() {
+            if let Some(token) = board
+                .board_state
+                .invites
+                .tokens
+                .iter()
+                .find(|t| t.token.id == proof.token_id)
+            {
+                let creator = display_name(token.signer_id(&params));
+                let label = token.token.label.trim();
+                if label.is_empty() {
+                    Some(format!("Joined via invite link (created by {creator})"))
+                } else {
+                    Some(format!(
+                        "Joined via invite link \"{label}\" (created by {creator})"
+                    ))
+                }
+            } else {
+                Some("Joined via invite link".to_string())
+            }
+        } else if m.member.invited_by != target {
+            Some(format!(
+                "Invited by {} (personal invite)",
+                display_name(m.member.invited_by)
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let banned_ids: std::collections::HashSet<MemberId> = board
+        .board_state
+        .bans
+        .0
+        .iter()
+        .map(|b| b.ban.banned_user)
+        .collect();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+
+    let token_signers: std::collections::HashMap<plaza_core::board_state::invites::TokenId, MemberId> =
+        board
+            .board_state
+            .invites
+            .tokens
+            .iter()
+            .map(|t| (t.token.id, t.signer_id(&params)))
+            .collect();
+
+    let mut invited_members = Vec::new();
+    for m in board.board_state.members.members.iter() {
+        let mid = m.member.id();
+        if mid == target {
+            continue;
+        }
+        let via_personal = m.member.join_proof.is_none() && m.member.invited_by == target;
+        let via_link = m
+            .member
+            .join_proof
+            .as_ref()
+            .and_then(|p| token_signers.get(&p.token_id))
+            .is_some_and(|signer| *signer == target);
+        if via_personal || via_link {
+            let is_banned = banned_ids.contains(&mid);
+            let is_suspended = board
+                .board_state
+                .suspensions
+                .active_until(mid, now_ms)
+                .is_some();
+            invited_members.push((mid, display_name(mid), is_banned, is_suspended));
+        }
+    }
+
+    (how_joined, invited_members)
+}
+
 /// Generate a consistent HSL color string from a MemberId.
 /// Uses the hash value to determine hue, with fixed saturation and lightness
 /// for good visibility on dark backgrounds.
@@ -528,4 +759,31 @@ pub fn member_id_to_color(member_id: &MemberId) -> String {
     let hue = (u64::from_le_bytes(raw) % 360) as u16;
     // Use moderate saturation and lightness for visibility
     format!("hsl({}, 65%, 55%)", hue)
+}
+
+#[cfg(test)]
+mod share_url_tests {
+    use super::*;
+
+    #[test]
+    fn freenet_open_url_uses_single_hash_and_route_query() {
+        let url = freenet_open_url("/invite/abc123");
+        assert!(url.starts_with("https://freenet.org/open/#"));
+        assert!(url.ends_with("/?route=/invite/abc123"));
+        assert_eq!(url.matches('#').count(), 1);
+    }
+
+    #[test]
+    fn extract_route_from_search_decodes_sandbox_query() {
+        assert_eq!(
+            extract_route_from_search("?__sandbox=1&route=/invite/Gx9TiF"),
+            Some("/invite/Gx9TiF".to_string())
+        );
+        assert_eq!(
+            extract_route_from_search("?__sandbox=1&route=%2Fjoin%2Ftok123&x=1"),
+            Some("/join/tok123".to_string())
+        );
+        assert_eq!(extract_route_from_search("?__sandbox=1"), None);
+        assert_eq!(extract_route_from_search("?route=evil"), None);
+    }
 }

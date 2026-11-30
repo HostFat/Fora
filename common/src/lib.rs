@@ -1,6 +1,7 @@
 pub mod board_state;
 pub mod chat_delegate;
 pub mod crypto_values;
+pub mod dm_inbox;
 pub mod util;
 
 /// Contract revision marker. Bump it when the board contract changes: the

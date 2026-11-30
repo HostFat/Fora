@@ -581,6 +581,7 @@ pub fn OwnershipView() -> Element {
     let error = use_signal(|| None::<String>);
     let mut outcome = use_signal(|| OutgoingOwnerAction::KeepAdmin);
     let mut confirmed = use_signal(|| false);
+    let mut revealed_candidate_id = use_signal(|| None::<MemberId>);
     let mut succession_confirmed = use_signal(|| false);
     let busy = use_signal(|| false);
 
@@ -624,28 +625,39 @@ pub fn OwnershipView() -> Element {
         &mut merged_members,
     );
 
-    // Members that can receive the board: a valid key, not the current owner,
-    // not deactivated. An admin target skips the promotion step.
+    let board_for_names = crate::components::app::BOARDS
+        .read()
+        .map
+        .get(&ctx.current_board)
+        .cloned()
+        .map(|b| b.with_merged_topics());
+
+    // Members that can receive the board: a valid key, not the current owner
+    // (including the owner's own active posting profile on split-profile boards),
+    // and not deactivated. An admin target skips the promotion step.
     let candidates: Vec<(MemberId, String, bool)> = merged_members
         .members
         .iter()
         .filter(|member| {
-            member.member.id() != owner_id
-                && !ctx
-                    .board_state
-                    .ownership
-                    .is_deactivated_now(&member.member.id())
+            let id = member.member.id();
+            id != owner_id
+                && id != self_id
+                && !ctx.board_state.ownership.is_deactivated_now(&id)
         })
         .map(|member| {
             let id = member.member.id();
-            let name = ctx
-                .board_state
-                .member_info
-                .member_info
-                .iter()
-                .find(|info| info.member_info.member_id == id)
-                .map(|info| info.member_info.preferred_nickname.to_string_lossy())
-                .unwrap_or_else(|| format!("{}", id));
+            let name = board_for_names
+                .as_ref()
+                .and_then(|b| b.display_nickname(id))
+                .or_else(|| {
+                    ctx.board_state
+                        .member_info
+                        .member_info
+                        .iter()
+                        .find(|info| info.member_info.member_id == id)
+                        .map(|info| info.member_info.preferred_nickname.to_string_lossy())
+                })
+                .unwrap_or_else(|| crate::util::format_short_member_id(&id.to_string()));
             let is_admin = ctx
                 .board_state
                 .admin
@@ -748,30 +760,67 @@ pub fn OwnershipView() -> Element {
                             }
                             "I understand the new owner can transfer the board again and can remove me."
                         }
-                        div { class: "flex flex-wrap gap-2",
+                        div { class: "flex flex-col gap-2",
                             for (id, name, is_admin) in candidates.iter() {
                                 {
                                     let member = *id;
+                                    let member_id_str = member.to_string();
                                     let click_ctx = ctx.clone();
                                     let click_parameters = parameters.clone();
+                                    let is_revealed = *revealed_candidate_id.read() == Some(member);
                                     rsx! {
-                                        button {
-                                            r#type: "button",
-                                            class: "px-3 py-1.5 bg-background border border-border rounded-lg text-sm text-text hover:bg-surface-hover disabled:opacity-50",
-                                            disabled: *busy.read(),
-                                            onclick: move |_| start_transfer(
-                                                member,
-                                                click_ctx.clone(),
-                                                owner_id,
-                                                click_parameters.clone(),
-                                                *outcome.peek(),
-                                                *confirmed.peek(),
-                                                error,
-                                                confirmed,
-                                                busy,
-                                                revision,
-                                            ),
-                                            if *is_admin { "Transfer to {name} (admin)" } else { "Transfer to {name}" }
+                                        div { class: "flex flex-col gap-1.5",
+                                            div { class: "flex flex-wrap items-center gap-2",
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-3 py-1.5 bg-background border border-border rounded-lg text-sm text-text hover:bg-surface-hover disabled:opacity-50",
+                                                    disabled: *busy.read(),
+                                                    onclick: move |_| start_transfer(
+                                                        member,
+                                                        click_ctx.clone(),
+                                                        owner_id,
+                                                        click_parameters.clone(),
+                                                        *outcome.peek(),
+                                                        *confirmed.peek(),
+                                                        error,
+                                                        confirmed,
+                                                        busy,
+                                                        revision,
+                                                    ),
+                                                    if *is_admin { "Transfer to {name} (admin)" } else { "Transfer to {name}" }
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-2 py-1 text-xs rounded-md bg-panel border border-border text-text-muted hover:text-text transition-colors",
+                                                    title: "Show or hide full member ID",
+                                                    onclick: move |_| {
+                                                        let next = if *revealed_candidate_id.peek() == Some(member) {
+                                                            None
+                                                        } else {
+                                                            Some(member)
+                                                        };
+                                                        revealed_candidate_id.set(next);
+                                                    },
+                                                    if is_revealed { "Hide ID" } else { "ID" }
+                                                }
+                                            }
+                                            if is_revealed {
+                                                div { class: "flex items-center gap-2 bg-panel border border-border rounded-md px-2.5 py-1.5 text-xs",
+                                                    code { class: "font-mono text-text-muted break-all flex-1 min-w-0", "{member_id_str}" }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2 py-0.5 rounded bg-surface hover:bg-surface-hover text-text flex-shrink-0",
+                                                        onclick: {
+                                                            let copy_id = member_id_str.clone();
+                                                            move |_| {
+                                                                crate::util::copy_to_clipboard(&copy_id);
+                                                                crate::components::app::toasts::show("Member ID copied.");
+                                                            }
+                                                        },
+                                                        "Copy"
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
