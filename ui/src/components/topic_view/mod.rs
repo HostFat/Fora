@@ -31,7 +31,7 @@ use plaza_core::board_state::topics::TopicFlagKind;
 use plaza_topic_core::TopicPostContentV1;
 use std::collections::{BTreeMap, HashMap};
 
-const REACTIONS: [&str; 5] = ["👍", "❤️", "😂", "🎉", "🤔"];
+const REACTIONS: [&str; 2] = ["👍", "❤️"];
 const TOPIC_REPLY_INPUT_ID: &str = "topic-reply-input";
 const TOPIC_IMAGE_INPUT_ID: &str = "topic-image-file-input";
 
