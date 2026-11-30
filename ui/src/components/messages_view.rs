@@ -268,7 +268,23 @@ pub fn MessagesView() -> Element {
 
         let mut seen = HashSet::new();
         let mut ids = Vec::new();
-        if seen.insert(owner_id) {
+        // On boards created with a separate profile key, the founding `owner_id`
+        // is an administrative root key rather than a human member profile.
+        // Match `members.rs` and skip it when it is absent from both `members`
+        // and `member_info` so it never shows up as a phantom "Unknown" user.
+        let owner_has_profile = board
+            .board_state
+            .member_info
+            .member_info
+            .iter()
+            .any(|mi| mi.member_info.member_id == owner_id)
+            || board
+                .board_state
+                .members
+                .members
+                .iter()
+                .any(|m| m.member.id() == owner_id);
+        if owner_has_profile && seen.insert(owner_id) {
             ids.push(owner_id);
         }
         for m in board.board_state.members.members.iter() {
@@ -1120,11 +1136,6 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                     } else {
                         peer_name.clone()
                     };
-                    let author_avatar = if is_mine {
-                        my_avatar.clone()
-                    } else {
-                        peer_avatar.clone()
-                    };
                     let time_label = format_utc_as_local_time(message.message.created_at);
                     let msg_key = bs58::encode(msg_id).into_string();
                     let dom_id = format!("dm-msg-{msg_key}");
@@ -1132,20 +1143,42 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                     let decrypt_failed = decrypted.is_none() && dm_contract::is_decrypt_failed(&msg_id);
                     let is_highlighted = *highlighted_msg.read() == Some(msg_id);
                     let menu_open = *active_msg_menu.read() == Some(msg_id);
-                    let picker_open = !is_blocked && *open_reaction_picker.read() == Some(msg_id);
+                    let picker_open =
+                        !is_mine && !is_blocked && *open_reaction_picker.read() == Some(msg_id);
                     let msg_reactions = reactions_by_msg
                         .get(&msg_id)
                         .cloned()
                         .unwrap_or_default();
-                    let mut ordered_emojis: Vec<String> = DM_DEFAULT_REACTIONS
-                        .iter()
-                        .map(|e| (*e).to_string())
-                        .collect();
-                    for emoji in msg_reactions.keys() {
-                        if !ordered_emojis.contains(emoji) {
-                            ordered_emojis.push(emoji.clone());
+                    let ordered_emojis: Vec<String> = if is_mine {
+                        // Own messages: read-only display of reactions received from others.
+                        let mut active: Vec<String> = DM_DEFAULT_REACTIONS
+                            .iter()
+                            .filter(|e| {
+                                msg_reactions
+                                    .get(**e)
+                                    .is_some_and(|reactors| !reactors.is_empty())
+                            })
+                            .map(|e| (*e).to_string())
+                            .collect();
+                        for (emoji, reactors) in msg_reactions.iter() {
+                            if !reactors.is_empty() && !active.contains(emoji) {
+                                active.push(emoji.clone());
+                            }
                         }
-                    }
+                        active
+                    } else {
+                        let mut all: Vec<String> = DM_DEFAULT_REACTIONS
+                            .iter()
+                            .map(|e| (*e).to_string())
+                            .collect();
+                        for emoji in msg_reactions.keys() {
+                            if !all.contains(emoji) {
+                                all.push(emoji.clone());
+                            }
+                        }
+                        all
+                    };
+                    let show_reaction_bar = !is_mine || !ordered_emojis.is_empty();
 
                     // Resolve quoted reply preview if `reply_to` is present, honoring
                     // local deletion, `cleared_before`, and `blocked_at`.
@@ -1220,22 +1253,28 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                     };
                                     active_msg_menu.set(next);
                                 },
-                                div { class: "flex items-center justify-between gap-2 text-[11px] text-text-muted",
-                                    div { class: "flex items-center gap-1.5 min-w-0",
-                                        img {
-                                            src: "{author_avatar}",
-                                            alt: "",
-                                            class: "w-5 h-5 rounded-full flex-shrink-0",
+                                if !is_mine {
+                                    div { class: "flex items-center justify-between gap-2 text-[11px] text-text-muted",
+                                        div { class: "flex items-center gap-1.5 min-w-0",
+                                            img {
+                                                src: "{peer_avatar}",
+                                                alt: "",
+                                                class: "w-5 h-5 rounded-full flex-shrink-0",
+                                            }
+                                            span { class: "font-medium text-text truncate", "{author_label}" }
                                         }
-                                        span { class: "font-medium text-text truncate", "{author_label}" }
+                                        span { class: "flex-shrink-0", "{time_label}" }
                                     }
-                                    span { class: "flex-shrink-0", "{time_label}" }
                                 }
                                 if let Some((target_id, q_author, q_text, clickable)) = reply_quote {
                                     if clickable {
                                         button {
                                             r#type: "button",
-                                            class: "mt-1.5 mb-1 w-full text-left border-l-2 border-accent bg-panel/70 hover:bg-panel rounded-r-md px-2.5 py-1 transition-colors",
+                                            class: if is_mine {
+                                                "mb-1.5 w-full text-left border-l-2 border-accent bg-panel/70 hover:bg-panel rounded-r-md px-2.5 py-1 transition-colors"
+                                            } else {
+                                                "mt-1.5 mb-1 w-full text-left border-l-2 border-accent bg-panel/70 hover:bg-panel rounded-r-md px-2.5 py-1 transition-colors"
+                                            },
                                             title: "Jump to quoted message",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
@@ -1247,168 +1286,118 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                         }
                                     } else {
                                         div {
-                                            class: "mt-1.5 mb-1 w-full text-left border-l-2 border-border bg-panel/50 rounded-r-md px-2.5 py-1",
+                                            class: if is_mine {
+                                                "mb-1.5 w-full text-left border-l-2 border-border bg-panel/50 rounded-r-md px-2.5 py-1"
+                                            } else {
+                                                "mt-1.5 mb-1 w-full text-left border-l-2 border-border bg-panel/50 rounded-r-md px-2.5 py-1"
+                                            },
                                             onclick: move |evt| evt.stop_propagation(),
                                             p { class: "text-[10px] font-semibold text-text-muted truncate", "{q_author}" }
                                             p { class: "text-xs italic text-text-muted truncate", "{q_text}" }
                                         }
                                     }
                                 }
-                                p { class: "text-sm text-text mt-1 whitespace-pre-wrap break-words",
-                                    if let Some(ref text) = decrypted {
-                                        "{text}"
-                                    } else if decrypt_failed {
-                                        span { class: "italic text-text-muted", "Unable to decrypt message" }
-                                    } else {
-                                        span { class: "italic text-text-muted", "Decrypting…" }
+                                if is_mine {
+                                    div { class: "flex items-start justify-between gap-2",
+                                        p { class: "text-sm leading-5 text-text whitespace-pre-wrap break-words min-w-0 flex-1",
+                                            if let Some(ref text) = decrypted {
+                                                "{text}"
+                                            } else if decrypt_failed {
+                                                span { class: "italic text-text-muted", "Unable to decrypt message" }
+                                            } else {
+                                                span { class: "italic text-text-muted", "Decrypting…" }
+                                            }
+                                        }
+                                        span { class: "text-[11px] leading-5 text-text-muted flex-shrink-0", "{time_label}" }
+                                    }
+                                } else {
+                                    p { class: "text-sm text-text mt-1 whitespace-pre-wrap break-words",
+                                        if let Some(ref text) = decrypted {
+                                            "{text}"
+                                        } else if decrypt_failed {
+                                            span { class: "italic text-text-muted", "Unable to decrypt message" }
+                                        } else {
+                                            span { class: "italic text-text-muted", "Decrypting…" }
+                                        }
                                     }
                                 }
-                                // DM Reaction bar (👍, ❤️, any other active reaction, and LdSmilePlus picker button)
-                                div {
-                                    class: "relative mt-2 flex items-center gap-1.5 flex-wrap",
-                                    onclick: move |evt| evt.stop_propagation(),
-                                    for emoji in ordered_emojis {
-                                        {
-                                            let reactors = msg_reactions.get(&emoji).cloned().unwrap_or_default();
-                                            let count = reactors.len();
-                                            let mine = my_dm_id.is_some_and(|me| reactors.contains(&me));
-                                            let names: Vec<String> = reactors
-                                                .iter()
-                                                .map(|r| {
-                                                    if my_dm_id == Some(*r) {
-                                                        "You".to_string()
-                                                    } else {
-                                                        peer_name.clone()
-                                                    }
-                                                })
-                                                .collect();
-                                            let tooltip = if is_blocked {
-                                                if count > 0 {
-                                                    names.join(", ")
-                                                } else {
-                                                    "Unblock user to react".to_string()
-                                                }
-                                            } else if count == 0 {
-                                                format!("React with {emoji}")
-                                            } else if mine {
-                                                format!("{} (click to remove)", names.join(", "))
-                                            } else {
-                                                format!("{} (click to add)", names.join(", "))
-                                            };
-                                            let chip_cls = if is_blocked {
-                                                if mine {
-                                                    "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-accent/40 bg-accent/10 text-xs text-accent opacity-60 cursor-not-allowed"
-                                                } else {
-                                                    "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-border bg-surface text-xs text-text-muted opacity-60 cursor-not-allowed"
-                                                }
-                                            } else if mine {
-                                                "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-accent/60 bg-accent/15 text-xs text-accent cursor-pointer"
-                                            } else {
-                                                "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/50 cursor-pointer"
-                                            };
-                                            let emoji_for_send = emoji.clone();
-                                            let emoji_for_owners = emoji.clone();
-                                            rsx! {
-                                                button {
-                                                    key: "rx-{msg_key}-{emoji}",
-                                                    r#type: "button",
-                                                    disabled: is_blocked,
-                                                    class: "{chip_cls}",
-                                                    title: "{tooltip}",
-                                                    onclick: move |evt| {
-                                                        evt.stop_propagation();
-                                                        if is_blocked {
-                                                            return;
+                                // DM Reaction bar (interactive on peer messages; read-only on own messages when reactions exist)
+                                if show_reaction_bar {
+                                    div {
+                                        class: "relative mt-2 flex items-center gap-1.5 flex-wrap",
+                                        onclick: move |evt| evt.stop_propagation(),
+                                        for emoji in ordered_emojis {
+                                            {
+                                                let reactors = msg_reactions.get(&emoji).cloned().unwrap_or_default();
+                                                let count = reactors.len();
+                                                let mine = my_dm_id.is_some_and(|me| reactors.contains(&me));
+                                                let names: Vec<String> = reactors
+                                                    .iter()
+                                                    .map(|r| {
+                                                        if my_dm_id == Some(*r) {
+                                                            "You".to_string()
+                                                        } else {
+                                                            peer_name.clone()
                                                         }
-                                                        open_reaction_picker.set(None);
-                                                        let value = emoji_for_send.clone();
-                                                        spawn(async move {
-                                                            if let Err(err) = dm_contract::send_reaction(
-                                                                contract_id,
-                                                                msg_id,
-                                                                value,
-                                                                !mine,
-                                                            )
-                                                            .await
-                                                            {
-                                                                crate::components::app::toasts::show_error(format!(
-                                                                    "Could not send reaction: {err}"
-                                                                ));
-                                                            }
-                                                        });
-                                                    },
-                                                    "{emoji}"
+                                                    })
+                                                    .collect();
+                                                let tooltip = if is_mine {
+                                                    names.join(", ")
+                                                } else if is_blocked {
                                                     if count > 0 {
-                                                        span {
-                                                            class: "reaction-count ml-1 px-0.5 hover:underline",
-                                                            title: "Show who reacted",
-                                                            aria_label: "Show who reacted",
-                                                            onclick: move |evt| {
-                                                                evt.stop_propagation();
+                                                        names.join(", ")
+                                                    } else {
+                                                        "Unblock user to react".to_string()
+                                                    }
+                                                } else if count == 0 {
+                                                    format!("React with {emoji}")
+                                                } else if mine {
+                                                    format!("{} (click to remove)", names.join(", "))
+                                                } else {
+                                                    format!("{} (click to add)", names.join(", "))
+                                                };
+                                                let chip_cls = if is_mine {
+                                                    "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/40 cursor-pointer"
+                                                } else if is_blocked {
+                                                    if mine {
+                                                        "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-accent/40 bg-accent/10 text-xs text-accent opacity-60 cursor-not-allowed"
+                                                    } else {
+                                                        "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-border bg-surface text-xs text-text-muted opacity-60 cursor-not-allowed"
+                                                    }
+                                                } else if mine {
+                                                    "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-accent/60 bg-accent/15 text-xs text-accent cursor-pointer"
+                                                } else {
+                                                    "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/50 cursor-pointer"
+                                                };
+                                                let emoji_for_send = emoji.clone();
+                                                let emoji_for_owners = emoji.clone();
+                                                let emoji_for_readonly = emoji.clone();
+                                                rsx! {
+                                                    button {
+                                                        key: "rx-{msg_key}-{emoji}",
+                                                        r#type: "button",
+                                                        disabled: !is_mine && is_blocked,
+                                                        class: "{chip_cls}",
+                                                        title: "{tooltip}",
+                                                        onclick: move |evt| {
+                                                            evt.stop_propagation();
+                                                            if is_mine {
                                                                 open_reaction_owners.set(Some((
                                                                     msg_id,
-                                                                    emoji_for_owners.clone(),
+                                                                    emoji_for_readonly.clone(),
                                                                 )));
-                                                            },
-                                                            "{count}"
-                                                        }
-                                                        span { class: "reaction-tooltip", "{tooltip}" }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    div { class: "relative",
-                                        button {
-                                            r#type: "button",
-                                            disabled: is_blocked,
-                                            class: if is_blocked {
-                                                "inline-flex items-center justify-center p-1 rounded-full border border-border bg-surface text-text-muted opacity-50 cursor-not-allowed"
-                                            } else {
-                                                "inline-flex items-center justify-center p-1 rounded-full border border-border bg-surface text-text-muted hover:text-text hover:border-accent/50 transition-colors cursor-pointer"
-                                            },
-                                            title: if is_blocked { "Unblock user to react" } else { "Add reaction" },
-                                            aria_label: "Add reaction",
-                                            onclick: move |evt| {
-                                                evt.stop_propagation();
-                                                if is_blocked {
-                                                    return;
-                                                }
-                                                let next = if *open_reaction_picker.peek() == Some(msg_id) {
-                                                    None
-                                                } else {
-                                                    Some(msg_id)
-                                                };
-                                                open_reaction_picker.set(next);
-                                            },
-                                            Ld { icon: LdSmilePlus, size: 13 }
-                                        }
-                                        if picker_open {
-                                            div {
-                                                class: "fixed inset-0 z-40",
-                                                onclick: move |evt| {
-                                                    evt.stop_propagation();
-                                                    open_reaction_picker.set(None);
-                                                },
-                                            }
-                                            div { class: "absolute left-0 bottom-full mb-1 z-50",
-                                                EmojiPicker {
-                                                    on_select: {
-                                                        let msg_reactions_for_picker = msg_reactions.clone();
-                                                        move |emoji: String| {
+                                                                return;
+                                                            }
                                                             if is_blocked {
                                                                 return;
                                                             }
-                                                            let mine = my_dm_id.is_some_and(|me| {
-                                                                msg_reactions_for_picker
-                                                                    .get(&emoji)
-                                                                    .is_some_and(|reactors| reactors.contains(&me))
-                                                            });
+                                                            open_reaction_picker.set(None);
+                                                            let value = emoji_for_send.clone();
                                                             spawn(async move {
                                                                 if let Err(err) = dm_contract::send_reaction(
                                                                     contract_id,
                                                                     msg_id,
-                                                                    emoji,
+                                                                    value,
                                                                     !mine,
                                                                 )
                                                                 .await
@@ -1418,9 +1407,94 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                                     ));
                                                                 }
                                                             });
+                                                        },
+                                                        "{emoji}"
+                                                        if count > 0 {
+                                                            span {
+                                                                class: "reaction-count ml-1 px-0.5 hover:underline",
+                                                                title: "Show who reacted",
+                                                                aria_label: "Show who reacted",
+                                                                onclick: move |evt| {
+                                                                    evt.stop_propagation();
+                                                                    open_reaction_owners.set(Some((
+                                                                        msg_id,
+                                                                        emoji_for_owners.clone(),
+                                                                    )));
+                                                                },
+                                                                "{count}"
+                                                            }
+                                                            span { class: "reaction-tooltip", "{tooltip}" }
                                                         }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if !is_mine {
+                                            div { class: "relative",
+                                                button {
+                                                    r#type: "button",
+                                                    disabled: is_blocked,
+                                                    class: if is_blocked {
+                                                        "inline-flex items-center justify-center p-1 rounded-full border border-border bg-surface text-text-muted opacity-50 cursor-not-allowed"
+                                                    } else {
+                                                        "inline-flex items-center justify-center p-1 rounded-full border border-border bg-surface text-text-muted hover:text-text hover:border-accent/50 transition-colors cursor-pointer"
                                                     },
-                                                    on_close: move |_| open_reaction_picker.set(None),
+                                                    title: if is_blocked { "Unblock user to react" } else { "Add reaction" },
+                                                    aria_label: "Add reaction",
+                                                    onclick: move |evt| {
+                                                        evt.stop_propagation();
+                                                        if is_blocked {
+                                                            return;
+                                                        }
+                                                        let next = if *open_reaction_picker.peek() == Some(msg_id) {
+                                                            None
+                                                        } else {
+                                                            Some(msg_id)
+                                                        };
+                                                        open_reaction_picker.set(next);
+                                                    },
+                                                    Ld { icon: LdSmilePlus, size: 13 }
+                                                }
+                                                if picker_open {
+                                                    div {
+                                                        class: "fixed inset-0 z-40",
+                                                        onclick: move |evt| {
+                                                            evt.stop_propagation();
+                                                            open_reaction_picker.set(None);
+                                                        },
+                                                    }
+                                                    div { class: "absolute left-0 bottom-full mb-1 z-50",
+                                                        EmojiPicker {
+                                                            on_select: {
+                                                                let msg_reactions_for_picker = msg_reactions.clone();
+                                                                move |emoji: String| {
+                                                                    if is_blocked {
+                                                                        return;
+                                                                    }
+                                                                    let mine = my_dm_id.is_some_and(|me| {
+                                                                        msg_reactions_for_picker
+                                                                            .get(&emoji)
+                                                                            .is_some_and(|reactors| reactors.contains(&me))
+                                                                    });
+                                                                    spawn(async move {
+                                                                        if let Err(err) = dm_contract::send_reaction(
+                                                                            contract_id,
+                                                                            msg_id,
+                                                                            emoji,
+                                                                            !mine,
+                                                                        )
+                                                                        .await
+                                                                        {
+                                                                            crate::components::app::toasts::show_error(format!(
+                                                                                "Could not send reaction: {err}"
+                                                                            ));
+                                                                        }
+                                                                    });
+                                                                }
+                                                            },
+                                                            on_close: move |_| open_reaction_picker.set(None),
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }

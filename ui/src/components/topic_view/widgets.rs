@@ -151,6 +151,7 @@ pub(super) fn ReactionBar(
     reactions: BTreeMap<String, Vec<MemberId>>,
     member_names: HashMap<MemberId, String>,
     reactions_enabled: bool,
+    is_own_post: bool,
     owner: ed25519_dalek::VerifyingKey,
     topic_id: MessageId,
     part: u32,
@@ -164,11 +165,35 @@ pub(super) fn ReactionBar(
         return rsx! {};
     }
 
-    let mut ordered_emojis: Vec<String> = REACTIONS.iter().map(|e| (*e).to_string()).collect();
-    for emoji in reactions.keys() {
-        if !ordered_emojis.contains(emoji) {
-            ordered_emojis.push(emoji.clone());
+    let ordered_emojis: Vec<String> = if is_own_post {
+        // Own posts: read-only display of reactions received from other members.
+        let mut active: Vec<String> = REACTIONS
+            .iter()
+            .filter(|e| {
+                reactions
+                    .get(**e)
+                    .is_some_and(|members| !members.is_empty())
+            })
+            .map(|e| (*e).to_string())
+            .collect();
+        for (emoji, members) in reactions.iter() {
+            if !members.is_empty() && !active.contains(emoji) {
+                active.push(emoji.clone());
+            }
         }
+        active
+    } else {
+        let mut all: Vec<String> = REACTIONS.iter().map(|e| (*e).to_string()).collect();
+        for emoji in reactions.keys() {
+            if !all.contains(emoji) {
+                all.push(emoji.clone());
+            }
+        }
+        all
+    };
+
+    if is_own_post && ordered_emojis.is_empty() {
+        return rsx! {};
     }
 
     rsx! {
@@ -192,19 +217,24 @@ pub(super) fn ReactionBar(
                             }
                         })
                         .collect();
-                    let tooltip = if count == 0 {
+                    let tooltip = if is_own_post {
+                        names.join(", ")
+                    } else if count == 0 {
                         format!("React with {emoji}")
                     } else if mine {
                         format!("{} (click to remove)", names.join(", "))
                     } else {
                         format!("{} (click to add)", names.join(", "))
                     };
-                    let class = if mine {
+                    let class = if is_own_post {
+                        "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/40 cursor-pointer leading-none"
+                    } else if mine {
                         "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-xs text-accent cursor-pointer leading-none"
                     } else {
                         "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/50 cursor-pointer leading-none"
                     };
                     let emoji_for_owners = emoji.clone();
+                    let emoji_for_readonly = emoji.clone();
                     rsx! {
                         button {
                             key: "{emoji}",
@@ -212,6 +242,10 @@ pub(super) fn ReactionBar(
                             class: "{class}",
                             title: "{tooltip}",
                             onclick: move |_| {
+                                if is_own_post {
+                                    open_owners.set(Some(emoji_for_readonly.clone()));
+                                    return;
+                                }
                                 let value = value.clone();
                                 spawn(async move {
                                     let _ = topic_contract::toggle_reaction(
@@ -243,49 +277,51 @@ pub(super) fn ReactionBar(
                     }
                 }
             }
-            div { class: "relative inline-flex items-center",
-                button {
-                    r#type: "button",
-                    class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors",
-                    title: "Add reaction",
-                    aria_label: "Add reaction",
-                    onclick: move |event| {
-                        event.stop_propagation();
-                        let next = !*open_picker.read();
-                        open_picker.set(next);
-                    },
-                    Ld { icon: LdSmilePlus, size: 13 }
-                }
-                if *open_picker.read() {
-                    div {
-                        class: "fixed inset-0 z-40",
-                        onclick: move |evt| {
-                            evt.stop_propagation();
-                            open_picker.set(false);
+            if !is_own_post {
+                div { class: "relative inline-flex items-center",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors",
+                        title: "Add reaction",
+                        aria_label: "Add reaction",
+                        onclick: move |event| {
+                            event.stop_propagation();
+                            let next = !*open_picker.read();
+                            open_picker.set(next);
                         },
+                        Ld { icon: LdSmilePlus, size: 13 }
                     }
-                    div { class: "absolute left-0 bottom-full mb-1 z-50",
-                        EmojiPicker {
-                            on_select: {
-                                let reactions_for_picker = reactions.clone();
-                                move |emoji: String| {
-                                    let mine = reactions_for_picker
-                                        .get(&emoji)
-                                        .is_some_and(|members| members.contains(&self_id));
-                                    spawn(async move {
-                                        let _ = topic_contract::toggle_reaction(
-                                            owner,
-                                            topic_id,
-                                            part,
-                                            target,
-                                            emoji,
-                                            !mine,
-                                        )
-                                        .await;
-                                    });
-                                }
+                    if *open_picker.read() {
+                        div {
+                            class: "fixed inset-0 z-40",
+                            onclick: move |evt| {
+                                evt.stop_propagation();
+                                open_picker.set(false);
                             },
-                            on_close: move |_| open_picker.set(false),
+                        }
+                        div { class: "absolute left-0 bottom-full mb-1 z-50",
+                            EmojiPicker {
+                                on_select: {
+                                    let reactions_for_picker = reactions.clone();
+                                    move |emoji: String| {
+                                        let mine = reactions_for_picker
+                                            .get(&emoji)
+                                            .is_some_and(|members| members.contains(&self_id));
+                                        spawn(async move {
+                                            let _ = topic_contract::toggle_reaction(
+                                                owner,
+                                                topic_id,
+                                                part,
+                                                target,
+                                                emoji,
+                                                !mine,
+                                            )
+                                            .await;
+                                        });
+                                    }
+                                },
+                                on_close: move |_| open_picker.set(false),
+                            }
                         }
                     }
                 }
