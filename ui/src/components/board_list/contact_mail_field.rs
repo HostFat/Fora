@@ -1,6 +1,7 @@
-use crate::components::app::{mark_needs_sync, BOARDS, CURRENT_BOARD};
+use crate::components::app::{mark_needs_sync, BOARDS};
 use crate::util::ecies::{seal_bytes, unseal_bytes_with_secrets};
 use dioxus::prelude::*;
+use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
 use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 use plaza_core::board_state::privacy::SealedBytes;
@@ -9,12 +10,16 @@ use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 /// Owner-editable Freenet Mail contact for the board. Visible read-only to
 /// members; only the owner can save it.
 #[component]
-pub fn ContactMailField(config: Configuration, is_owner: bool) -> Element {
+pub fn ContactMailField(
+    board_vk: VerifyingKey,
+    config: Configuration,
+    is_owner: bool,
+) -> Element {
     let initial = {
-        let owner_key = CURRENT_BOARD.read().owner_key;
         let boards = BOARDS.read();
-        let secrets = owner_key
-            .and_then(|key| boards.map.get(&key))
+        let secrets = boards
+            .map
+            .get(&board_vk)
             .map(|board| board.secrets.clone())
             .unwrap_or_default();
         config
@@ -48,30 +53,35 @@ pub fn ContactMailField(config: Configuration, is_owner: bool) -> Element {
         };
         error.set(None);
 
-        let Some(owner_key) = CURRENT_BOARD.read().owner_key else {
-            return;
-        };
+        let owner_key = board_vk;
         let signing = BOARDS.with(|boards| {
             boards.map.get(&owner_key).map(|board| {
                 (
                     board.owner_key().clone(),
                     board.board_state.clone(),
+                    board.is_private(),
                     board
                         .get_secret()
                         .map(|(secret, version)| (*secret, version)),
                 )
             })
         });
-        let Some((owner_sk, board_state_clone, secret)) = signing else {
+        let Some((owner_sk, board_state_clone, is_private, secret)) = signing else {
             crate::components::app::toasts::show_error("Board state not available.");
             return;
         };
 
         let sealed = match normalized {
-            Some(value) => match secret {
+            Some(value) if is_private => match secret {
                 Some((secret, version)) => Some(seal_bytes(value.as_bytes(), &secret, version)),
-                None => Some(SealedBytes::public(value.into_bytes())),
+                None => {
+                    crate::components::app::toasts::show_error(
+                        "Cannot save contact mail on a private board without the encryption key.",
+                    );
+                    return;
+                }
             },
+            Some(value) => Some(SealedBytes::public(value.into_bytes())),
             None => None,
         };
         let mut new_config = config.clone();

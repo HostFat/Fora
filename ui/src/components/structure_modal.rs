@@ -221,7 +221,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKe
                             div { class: "flex flex-wrap gap-2",
                                 for (id, role_name) in roles.clone() {
                                     button {
-                                        key: "{role_name}",
+                                        key: "{id:?}",
                                         r#type: "button",
                                         class: if selected_roles.read().contains(&id) {
                                             "px-3 py-1.5 text-sm rounded-full bg-accent text-white"

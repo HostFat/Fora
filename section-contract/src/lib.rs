@@ -24,6 +24,20 @@ use plaza_core::board_state::{
 };
 use plaza_core::ChatBoardStateV1;
 
+const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
+const MAX_STATE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_COMPACT_PAGE_BYTES: usize = 2 * 1024 * 1024;
+
+fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError> {
+    if bytes.len() > max {
+        return Err(ContractError::Deser(format!(
+            "{label} payload too large ({} bytes > {max} byte limit)",
+            bytes.len()
+        )));
+    }
+    Ok(())
+}
+
 /// Layout rules for page 0 (the section manifest). A topics-only delta already
 /// verified its records in `apply_topics_delta`; re-verifying every member and
 /// topic here would turn each update back into a full-state verification.
@@ -66,6 +80,7 @@ fn validate_compact_page(
     section_params: &SectionParametersV1,
     bytes: &[u8],
 ) -> Result<ValidateResult, ContractError> {
+    check_size(bytes, MAX_COMPACT_PAGE_BYTES, "compact page state")?;
     let page_state = from_reader::<SectionPageStateV1, &[u8]>(bytes)
         .map_err(|e| ContractError::Deser(e.to_string()))?;
     page_state
@@ -91,6 +106,7 @@ fn update_compact_page(
     let mut page_state = if state.as_ref().is_empty() {
         SectionPageStateV1::default()
     } else {
+        check_size(state.as_ref(), MAX_COMPACT_PAGE_BYTES, "compact page state")?;
         from_reader::<SectionPageStateV1, &[u8]>(state.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?
     };
@@ -101,6 +117,11 @@ fn update_compact_page(
                 if new_state.as_ref().is_empty() {
                     continue;
                 }
+                check_size(
+                    new_state.as_ref(),
+                    MAX_COMPACT_PAGE_BYTES,
+                    "incoming compact page state",
+                )?;
                 let incoming = from_reader::<SectionPageStateV1, &[u8]>(new_state.as_ref())
                     .map_err(|e| ContractError::Deser(e.to_string()))?;
                 page_state
@@ -111,6 +132,7 @@ fn update_compact_page(
                 if d.as_ref().is_empty() {
                     continue;
                 }
+                check_size(d.as_ref(), MAX_COMPACT_PAGE_BYTES, "compact page delta")?;
                 let delta = from_reader::<SectionPageDeltaV1, &[u8]>(d.as_ref())
                     .map_err(|e| ContractError::Deser(e.to_string()))?;
                 page_state
@@ -119,6 +141,11 @@ fn update_compact_page(
             }
             UpdateData::StateAndDelta { state, delta } => {
                 if !state.as_ref().is_empty() {
+                    check_size(
+                        state.as_ref(),
+                        MAX_COMPACT_PAGE_BYTES,
+                        "incoming compact page state",
+                    )?;
                     let incoming = from_reader::<SectionPageStateV1, &[u8]>(state.as_ref())
                         .map_err(|e| ContractError::Deser(e.to_string()))?;
                     page_state
@@ -126,6 +153,7 @@ fn update_compact_page(
                         .map_err(|e| ContractError::InvalidUpdateWithInfo { reason: e })?;
                 }
                 if !delta.as_ref().is_empty() {
+                    check_size(delta.as_ref(), MAX_COMPACT_PAGE_BYTES, "compact page delta")?;
                     let delta = from_reader::<SectionPageDeltaV1, &[u8]>(delta.as_ref())
                         .map_err(|e| ContractError::Deser(e.to_string()))?;
                     page_state
@@ -147,6 +175,7 @@ fn summarize_compact_page(state: &[u8]) -> Result<StateSummary<'static>, Contrac
     if state.is_empty() {
         return Ok(StateSummary::from(vec![]));
     }
+    check_size(state, MAX_COMPACT_PAGE_BYTES, "compact page state")?;
     let page_state = from_reader::<SectionPageStateV1, &[u8]>(state)
         .map_err(|e| ContractError::Deser(e.to_string()))?;
     let summary = page_state.summarize();
@@ -162,6 +191,8 @@ fn delta_compact_page(
     if state.is_empty() {
         return Ok(StateDelta::from(vec![]));
     }
+    check_size(state, MAX_COMPACT_PAGE_BYTES, "compact page state")?;
+    check_size(summary, MAX_COMPACT_PAGE_BYTES, "compact page summary")?;
     let page_state = from_reader::<SectionPageStateV1, &[u8]>(state)
         .map_err(|e| ContractError::Deser(e.to_string()))?;
     let peer_summary = if summary.is_empty() {
@@ -194,12 +225,14 @@ impl ContractInterface for SectionContract {
         if bytes.is_empty() {
             return Ok(ValidateResult::Valid);
         }
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
         if section_params.page > 0 {
             return validate_compact_page(&section_params, bytes);
         }
 
+        check_size(bytes, MAX_STATE_BYTES, "section state")?;
         let board_params = ChatBoardParametersV1 {
             owner: section_params.owner,
         };
@@ -236,6 +269,7 @@ impl ContractInterface for SectionContract {
         state: State<'static>,
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
         if section_params.page > 0 {
@@ -247,6 +281,7 @@ impl ContractInterface for SectionContract {
         };
         let mut initialized = !state.as_ref().is_empty();
         let mut chat_state = if initialized {
+            check_size(state.as_ref(), MAX_STATE_BYTES, "section state")?;
             from_reader::<ChatBoardStateV1, &[u8]>(state.as_ref())
                 .map_err(|e| ContractError::Deser(e.to_string()))?
         } else {
@@ -260,10 +295,16 @@ impl ContractInterface for SectionContract {
                     if new_state.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(new_state.as_ref(), MAX_STATE_BYTES, "incoming section state")?;
                     let new_state = from_reader::<ChatBoardStateV1, &[u8]>(new_state.as_ref())
                         .map_err(|e| ContractError::Deser(e.to_string()))?;
                     if !initialized {
                         chat_state = new_state;
+                        chat_state.normalize(&board_params).map_err(|e| {
+                            ContractError::InvalidUpdateWithInfo {
+                                reason: format!("Initial state cleanup failed: {e}"),
+                            }
+                        })?;
                         initialized = true;
                     } else {
                         chat_state
@@ -278,6 +319,7 @@ impl ContractInterface for SectionContract {
                     if d.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(d.as_ref(), MAX_STATE_BYTES, "section delta")?;
                     let delta = from_reader::<ChatBoardStateV1Delta, &[u8]>(d.as_ref())
                         .map_err(|e| ContractError::Deser(e.to_string()))?;
                     if initialized && delta.is_topics_only() {
@@ -329,10 +371,16 @@ impl ContractInterface for SectionContract {
                 }
                 UpdateData::StateAndDelta { state, delta } => {
                     if !state.as_ref().is_empty() {
+                        check_size(state.as_ref(), MAX_STATE_BYTES, "incoming section state")?;
                         let new_state = from_reader::<ChatBoardStateV1, &[u8]>(state.as_ref())
                             .map_err(|e| ContractError::Deser(e.to_string()))?;
                         if !initialized {
                             chat_state = new_state;
+                            chat_state.normalize(&board_params).map_err(|e| {
+                                ContractError::InvalidUpdateWithInfo {
+                                    reason: format!("Initial state cleanup failed: {e}"),
+                                }
+                            })?;
                             initialized = true;
                         } else {
                             chat_state
@@ -344,6 +392,7 @@ impl ContractInterface for SectionContract {
                         full_verify = true;
                     }
                     if !delta.as_ref().is_empty() {
+                        check_size(delta.as_ref(), MAX_STATE_BYTES, "section delta")?;
                         let delta = from_reader::<ChatBoardStateV1Delta, &[u8]>(delta.as_ref())
                             .map_err(|e| ContractError::Deser(e.to_string()))?;
                         chat_state
@@ -393,12 +442,14 @@ impl ContractInterface for SectionContract {
         if state.is_empty() {
             return Ok(StateSummary::from(vec![]));
         }
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
         if section_params.page > 0 {
             return summarize_compact_page(state);
         }
 
+        check_size(state, MAX_STATE_BYTES, "section state")?;
         let board_params = ChatBoardParametersV1 {
             owner: section_params.owner,
         };
@@ -416,6 +467,7 @@ impl ContractInterface for SectionContract {
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
         if section_params.page > 0 {
@@ -425,6 +477,8 @@ impl ContractInterface for SectionContract {
             return Ok(StateDelta::from(vec![]));
         }
 
+        check_size(state.as_ref(), MAX_STATE_BYTES, "section state")?;
+        check_size(summary.as_ref(), MAX_STATE_BYTES, "section summary")?;
         let chat_state = from_reader::<ChatBoardStateV1, &[u8]>(state.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
         let board_params = ChatBoardParametersV1 {

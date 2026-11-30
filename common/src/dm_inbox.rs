@@ -7,12 +7,14 @@
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const DM_INBOX_PROTOCOL_VERSION: u16 = 1;
 pub const MAX_DM_INBOX_ENTRIES: usize = 64;
+pub const MAX_DM_INBOX_ENTRIES_PER_SENDER: usize = 4;
 pub const MAX_DM_INBOX_DISMISSED: usize = 256;
 pub const MAX_DM_INBOX_CIPHERTEXT_BYTES: usize = 2048;
+pub const MAX_DM_INBOX_STATE_BYTES: usize = 256 * 1024;
 
 const ENTRY_SIGN_DOMAIN: &[u8] = b"plaza-dm-inbox-entry-v1\0";
 const DISMISS_SIGN_DOMAIN: &[u8] = b"plaza-dm-inbox-dismiss-v1\0";
@@ -90,7 +92,7 @@ impl DmInboxEntryV1 {
 
     pub fn new(
         recipient_vk: &VerifyingKey,
-        id: [u8; 32],
+        _id: [u8; 32],
         sender_sk: &SigningKey,
         created_at: i64,
         ephemeral_pk: [u8; 32],
@@ -98,9 +100,10 @@ impl DmInboxEntryV1 {
         ciphertext: Vec<u8>,
     ) -> Self {
         let sender_vk = sender_sk.verifying_key();
+        let zero_id = [0u8; 32];
         let msg = Self::sign_bytes(
             recipient_vk,
-            &id,
+            &zero_id,
             &sender_vk,
             created_at,
             &ephemeral_pk,
@@ -108,6 +111,7 @@ impl DmInboxEntryV1 {
             &ciphertext,
         );
         let signature = sender_sk.sign(&msg);
+        let id = *blake3::hash(&signature.to_bytes()).as_bytes();
         Self {
             id,
             sender_vk,
@@ -123,9 +127,14 @@ impl DmInboxEntryV1 {
         if self.ciphertext.is_empty() || self.ciphertext.len() > MAX_DM_INBOX_CIPHERTEXT_BYTES {
             return Err("dm inbox entry ciphertext size out of range".to_string());
         }
+        let expected_id = *blake3::hash(&self.signature.to_bytes()).as_bytes();
+        if self.id != expected_id {
+            return Err("dm inbox entry id does not match signature".to_string());
+        }
+        let zero_id = [0u8; 32];
         let msg = Self::sign_bytes(
             &params.recipient_vk,
-            &self.id,
+            &zero_id,
             &self.sender_vk,
             self.created_at,
             &self.ephemeral_pk,
@@ -214,6 +223,7 @@ impl DmInboxStateV1 {
             }
         }
         let mut seen_entries = HashSet::new();
+        let mut per_sender: HashMap<[u8; 32], usize> = HashMap::new();
         for e in &self.entries {
             e.verify(params)?;
             if !seen_entries.insert(e.id) {
@@ -221,6 +231,11 @@ impl DmInboxStateV1 {
             }
             if seen_dismissed.contains(&e.id) {
                 return Err("dismissed entry still present in dm inbox".to_string());
+            }
+            let count = per_sender.entry(e.sender_vk.to_bytes()).or_insert(0);
+            *count += 1;
+            if *count > MAX_DM_INBOX_ENTRIES_PER_SENDER {
+                return Err("too many dm inbox entries from one sender".to_string());
             }
         }
         Ok(())
@@ -239,37 +254,76 @@ impl DmInboxStateV1 {
             e.verify(params)?;
         }
 
-        let mut dismissed_ids: HashSet<[u8; 32]> =
-            self.dismissed.iter().map(|d| d.entry_id).collect();
-        for d in &delta.dismissed {
-            if dismissed_ids.insert(d.entry_id) {
-                self.dismissed.push(d.clone());
-            }
+        let mut dismissed_by_id: HashMap<[u8; 32], DmInboxDismissalV1> =
+            HashMap::with_capacity(self.dismissed.len() + delta.dismissed.len());
+        for d in self.dismissed.iter().chain(delta.dismissed.iter()) {
+            dismissed_by_id
+                .entry(d.entry_id)
+                .and_modify(|existing| {
+                    let take = (d.dismissed_at, std::cmp::Reverse(d.signature.to_bytes()))
+                        > (
+                            existing.dismissed_at,
+                            std::cmp::Reverse(existing.signature.to_bytes()),
+                        );
+                    if take {
+                        *existing = d.clone();
+                    }
+                })
+                .or_insert_with(|| d.clone());
         }
-        self.dismissed.sort_by(|a, b| {
+        let mut dismissed: Vec<DmInboxDismissalV1> = dismissed_by_id.into_values().collect();
+        dismissed.sort_by(|a, b| {
             b.dismissed_at
                 .cmp(&a.dismissed_at)
                 .then_with(|| a.entry_id.cmp(&b.entry_id))
+                .then_with(|| a.signature.to_bytes().cmp(&b.signature.to_bytes()))
         });
-        self.dismissed.truncate(MAX_DM_INBOX_DISMISSED);
-        let dismissed_set: HashSet<[u8; 32]> =
-            self.dismissed.iter().map(|d| d.entry_id).collect();
+        dismissed.truncate(MAX_DM_INBOX_DISMISSED);
+        let dismissed_set: HashSet<[u8; 32]> = dismissed.iter().map(|d| d.entry_id).collect();
+        self.dismissed = dismissed;
 
-        // Drop entries that have been dismissed.
-        self.entries.retain(|e| !dismissed_set.contains(&e.id));
-
-        let mut entry_ids: HashSet<[u8; 32]> = self.entries.iter().map(|e| e.id).collect();
-        for e in &delta.entries {
-            if !dismissed_set.contains(&e.id) && entry_ids.insert(e.id) {
-                self.entries.push(e.clone());
+        let mut entries_by_id: HashMap<[u8; 32], DmInboxEntryV1> =
+            HashMap::with_capacity(self.entries.len() + delta.entries.len());
+        for e in self.entries.iter().chain(delta.entries.iter()) {
+            if dismissed_set.contains(&e.id) {
+                continue;
             }
+            entries_by_id
+                .entry(e.id)
+                .and_modify(|existing| {
+                    let take = (e.created_at, std::cmp::Reverse(e.signature.to_bytes()))
+                        > (
+                            existing.created_at,
+                            std::cmp::Reverse(existing.signature.to_bytes()),
+                        );
+                    if take {
+                        *existing = e.clone();
+                    }
+                })
+                .or_insert_with(|| e.clone());
         }
-        self.entries.sort_by(|a, b| {
+        let mut entries: Vec<DmInboxEntryV1> = entries_by_id.into_values().collect();
+        entries.sort_by(|a, b| {
             b.created_at
                 .cmp(&a.created_at)
                 .then_with(|| a.id.cmp(&b.id))
+                .then_with(|| a.signature.to_bytes().cmp(&b.signature.to_bytes()))
         });
-        self.entries.truncate(MAX_DM_INBOX_ENTRIES);
+
+        // Enforce per-sender cap (keeping newest per sender) before truncating
+        // globally so no single sender can evict entries from other senders.
+        let mut sender_counts: HashMap<[u8; 32], usize> = HashMap::new();
+        entries.retain(|e| {
+            let count = sender_counts.entry(e.sender_vk.to_bytes()).or_insert(0);
+            if *count >= MAX_DM_INBOX_ENTRIES_PER_SENDER {
+                false
+            } else {
+                *count += 1;
+                true
+            }
+        });
+        entries.truncate(MAX_DM_INBOX_ENTRIES);
+        self.entries = entries;
         Ok(())
     }
 

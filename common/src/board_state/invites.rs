@@ -231,7 +231,10 @@ impl ComposableState for InviteTokensV1 {
                 old_state_summary
                     .states
                     .get(&t.token.id)
-                    .map(|s| s.generation < t.token.generation)
+                    .map(|s| {
+                        s.generation < t.token.generation
+                            || (s.generation == t.token.generation && !s.deleted && t.token.deleted)
+                    })
                     .unwrap_or(true)
             })
             .cloned()
@@ -250,6 +253,32 @@ impl ComposableState for InviteTokensV1 {
         delta: &Option<Self::Delta>,
     ) -> Result<(), String> {
         if let Some(delta) = delta {
+            for token in &delta.tokens {
+                let signer = token.signer_id(parameters);
+                let signing_key = crate::board_state::roles::resolve_signer_key(
+                    parent_state,
+                    parameters,
+                    &signer,
+                    token.signer_key.as_ref(),
+                )?;
+                verify_struct(&token.token, &token.signature, &signing_key)
+                    .map_err(|e| format!("Invalid invite token signature: {}", e))?;
+                crate::board_state::roles::verify_manager_authority(
+                    parent_state,
+                    parameters,
+                    &signer,
+                    token.authority.as_deref(),
+                    8,
+                    token
+                        .token
+                        .created_at
+                        .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+                )?;
+                if token.token.label.chars().count() > MAX_INVITE_LABEL {
+                    return Err("Invite link label is too long".to_string());
+                }
+            }
+
             let mut combined = self.clone();
             for token in &delta.tokens {
                 match combined
@@ -257,35 +286,17 @@ impl ComposableState for InviteTokensV1 {
                     .iter()
                     .find(|t| t.token.id == token.token.id)
                 {
-                    Some(existing) if existing.token.generation >= token.token.generation => {}
+                    Some(existing)
+                        if existing.token.generation > token.token.generation
+                            || (existing.token.generation == token.token.generation
+                                && ((existing.token.deleted && !token.token.deleted)
+                                    || (existing.token.deleted == token.token.deleted
+                                        && existing.signature.to_bytes()
+                                            <= token.signature.to_bytes()))) => {}
                     _ => {
                         combined.tokens.retain(|t| t.token.id != token.token.id);
                         combined.tokens.push(token.clone());
                     }
-                }
-            }
-
-            for token in &delta.tokens {
-                let signer = token.signer_id(parameters);
-                // The founding owner check is historical; after a handover the
-                // current owner may create links too. Use the token time.
-                let at = token
-                    .token
-                    .created_at
-                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                let owner_then = parent_state.ownership.owner_at(parameters, at);
-                if signer != owner_then
-                    && !crate::board_state::roles::is_board_admin(parent_state, &signer)
-                    && !parent_state.roles.can_manage_access(&signer)
-                {
-                    return Err("Invite link signer cannot manage access".to_string());
-                }
-                let signing_key =
-                    crate::board_state::roles::signer_key(parent_state, parameters, &signer)?;
-                verify_struct(&token.token, &token.signature, &signing_key)
-                    .map_err(|e| format!("Invalid invite token signature: {}", e))?;
-                if token.token.label.chars().count() > MAX_INVITE_LABEL {
-                    return Err("Invite link label is too long".to_string());
                 }
             }
 

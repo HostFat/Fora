@@ -157,35 +157,41 @@ impl ComposableState for BoardSecretsV1 {
         delta: &Option<Self::Delta>,
     ) -> Result<(), String> {
         if let Some(delta) = delta {
-            let current_owner_key = parent_state.ownership.current_owner_key(parameters);
             let current_owner_id = parent_state.ownership.current_owner(parameters);
-            // Verify and add new version records (must be signed by current owner)
+            let mut next = self.clone();
+
+            // Verify and merge new version records (signed by an owner along the chain).
             for version_record in &delta.new_versions {
-                version_record
-                    .verify_signature(&current_owner_key)
-                    .map_err(|e| format!("Invalid version record signature in delta: {}", e))?;
+                verify_owner_signature_any_epoch(parent_state, parameters, |key| {
+                    version_record
+                        .verify_signature(key)
+                        .map_err(|e| format!("Invalid version record signature in delta: {}", e))
+                })?;
 
-                // Check for duplicate version
-                if self
+                match next
                     .versions
-                    .iter()
-                    .any(|v| v.record.version == version_record.record.version)
+                    .iter_mut()
+                    .find(|v| v.record.version == version_record.record.version)
                 {
-                    return Err(format!(
-                        "Duplicate secret version: {}",
-                        version_record.record.version
-                    ));
+                    Some(existing) => {
+                        if version_record.owner_signature.to_bytes()
+                            < existing.owner_signature.to_bytes()
+                        {
+                            *existing = version_record.clone();
+                        }
+                    }
+                    None => next.versions.push(version_record.clone()),
                 }
-
-                self.versions.push(version_record.clone());
             }
 
-            // Verify and add new encrypted secrets (must be signed by current owner)
+            // Verify and merge new encrypted secrets (signed by an owner along the chain).
             let members_by_id = parent_state.members.members_by_member_id();
             for encrypted_secret in &delta.new_encrypted_secrets {
-                encrypted_secret
-                    .verify_signature(&current_owner_key)
-                    .map_err(|e| format!("Invalid encrypted secret signature in delta: {}", e))?;
+                verify_owner_signature_any_epoch(parent_state, parameters, |key| {
+                    encrypted_secret
+                        .verify_signature(key)
+                        .map_err(|e| format!("Invalid encrypted secret signature in delta: {}", e))
+                })?;
 
                 let member_id = encrypted_secret.secret.member_id;
 
@@ -198,7 +204,7 @@ impl ComposableState for BoardSecretsV1 {
                 }
 
                 // Verify secret version exists
-                if !self
+                if !next
                     .versions
                     .iter()
                     .any(|v| v.record.version == encrypted_secret.secret.secret_version)
@@ -209,49 +215,47 @@ impl ComposableState for BoardSecretsV1 {
                     ));
                 }
 
-                // Check for duplicate (version, member_id) pair
-                if self.encrypted_secrets.iter().any(|s| {
+                match next.encrypted_secrets.iter_mut().find(|s| {
                     s.secret.secret_version == encrypted_secret.secret.secret_version
                         && s.secret.member_id == member_id
                 }) {
-                    return Err(format!(
-                        "Duplicate encrypted secret for member {:?} version {}",
-                        member_id, encrypted_secret.secret.secret_version
-                    ));
+                    Some(existing) => {
+                        if encrypted_secret.owner_signature.to_bytes()
+                            < existing.owner_signature.to_bytes()
+                        {
+                            *existing = encrypted_secret.clone();
+                        }
+                    }
+                    None => next.encrypted_secrets.push(encrypted_secret.clone()),
                 }
-
-                self.encrypted_secrets.push(encrypted_secret.clone());
             }
 
-            // Update current version if provided
+            // Update current version monotonically (idempotent for stale/equal versions).
             if let Some(new_version) = delta.current_version {
-                if new_version <= self.current_version {
-                    return Err(format!(
-                        "New current version {} must be greater than existing version {}",
-                        new_version, self.current_version
-                    ));
+                if new_version > next.current_version {
+                    if !next
+                        .versions
+                        .iter()
+                        .any(|v| v.record.version == new_version)
+                    {
+                        return Err(format!(
+                            "Cannot set current version to non-existent version: {}",
+                            new_version
+                        ));
+                    }
+                    next.current_version = new_version;
                 }
-
-                // Verify the new version exists in versions
-                if !self
-                    .versions
-                    .iter()
-                    .any(|v| v.record.version == new_version)
-                {
-                    return Err(format!(
-                        "Cannot set current version to non-existent version: {}",
-                        new_version
-                    ));
-                }
-
-                self.current_version = new_version;
             }
 
-            // Prune encrypted secrets for removed members
+            // Prune encrypted secrets for removed members (keep founding & current owner).
             let owner_id = parameters.owner_id();
-            self.encrypted_secrets.retain(|s| {
-                s.secret.member_id == owner_id || members_by_id.contains_key(&s.secret.member_id)
+            next.encrypted_secrets.retain(|s| {
+                s.secret.member_id == owner_id
+                    || s.secret.member_id == current_owner_id
+                    || members_by_id.contains_key(&s.secret.member_id)
             });
+
+            *self = next;
         }
 
         // Sort for deterministic ordering (CRDT convergence requirement)
@@ -781,24 +785,25 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_delta_rejects_duplicate_version() {
+    fn test_apply_delta_duplicate_version_is_idempotent() {
         let (state, params, owner_sk) = create_test_state_and_params();
 
         let mut secrets = BoardSecretsV1 {
             current_version: 1,
             ..Default::default()
         };
-        secrets.versions.push(create_version_record(1, &owner_sk));
+        let rec = create_version_record(1, &owner_sk);
+        secrets.versions.push(rec.clone());
 
         let delta = SecretsDelta {
             current_version: None,
-            new_versions: vec![create_version_record(1, &owner_sk)], // Duplicate!
+            new_versions: vec![rec], // Duplicate!
             new_encrypted_secrets: vec![],
         };
 
         let result = secrets.apply_delta(&state, &params, &Some(delta));
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Duplicate secret version"));
+        assert!(result.is_ok(), "duplicate version should be idempotent: {:?}", result.err());
+        assert_eq!(secrets.versions.len(), 1);
     }
 
     #[test]
@@ -854,7 +859,7 @@ mod tests {
     }
 
     #[test]
-    fn test_apply_delta_rejects_duplicate_member_secret() {
+    fn test_apply_delta_duplicate_member_secret_is_idempotent() {
         let (state, params, owner_sk) = create_test_state_and_params();
         let owner_id = params.owner_id();
 
@@ -863,23 +868,22 @@ mod tests {
             ..Default::default()
         };
         secrets.versions.push(create_version_record(1, &owner_sk));
-        secrets
-            .encrypted_secrets
-            .push(create_encrypted_secret(owner_id, 1, &owner_sk));
+        let enc = create_encrypted_secret(owner_id, 1, &owner_sk);
+        secrets.encrypted_secrets.push(enc.clone());
 
         let delta = SecretsDelta {
             current_version: None,
             new_versions: vec![],
-            new_encrypted_secrets: vec![create_encrypted_secret(owner_id, 1, &owner_sk)], // Duplicate!
+            new_encrypted_secrets: vec![enc], // Duplicate!
         };
 
         let result = secrets.apply_delta(&state, &params, &Some(delta));
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("Duplicate encrypted secret"));
+        assert!(result.is_ok(), "duplicate member secret should be idempotent: {:?}", result.err());
+        assert_eq!(secrets.encrypted_secrets.len(), 1);
     }
 
     #[test]
-    fn test_apply_delta_rejects_invalid_version_transition() {
+    fn test_apply_delta_stale_current_version_is_idempotent() {
         let (state, params, owner_sk) = create_test_state_and_params();
 
         let mut secrets = BoardSecretsV1 {
@@ -890,16 +894,14 @@ mod tests {
         secrets.versions.push(create_version_record(2, &owner_sk));
 
         let delta = SecretsDelta {
-            current_version: Some(1), // Can't go backward!
+            current_version: Some(1), // Stale delta should not regress current_version
             new_versions: vec![],
             new_encrypted_secrets: vec![],
         };
 
         let result = secrets.apply_delta(&state, &params, &Some(delta));
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .contains("must be greater than existing version"));
+        assert!(result.is_ok(), "stale current_version should be idempotent: {:?}", result.err());
+        assert_eq!(secrets.current_version, 2);
     }
 
     #[test]

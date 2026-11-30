@@ -2,6 +2,149 @@
 
 use super::*;
 use crate::components::conversation::emoji_picker::EmojiPicker;
+use dioxus_free_icons::icons::ld_icons::{
+    LdChevronLeft, LdChevronRight, LdChevronsLeft, LdChevronsRight, LdSmilePlus,
+};
+
+#[component]
+pub(super) fn TopicPaginationBar(
+    current_page: usize,
+    total_pages: usize,
+    on_page: EventHandler<usize>,
+    #[props(default = false)] compact: bool,
+) -> Element {
+    let mut jump_open = use_signal(|| false);
+    let mut jump_input = use_signal(String::new);
+
+    if total_pages <= 1 {
+        return rsx! {};
+    }
+
+    let mut go_to_page = move |target: usize| {
+        let clamped = target.min(total_pages.saturating_sub(1));
+        jump_open.set(false);
+        on_page.call(clamped);
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(el) = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.get_element_by_id("message-scroll"))
+            {
+                el.set_scroll_top(0);
+            }
+        }
+    };
+
+    let show_first = total_pages > 2 && current_page > 0;
+    let show_last = total_pages > 2 && current_page + 1 < total_pages;
+    let btn_cls = if compact {
+        "inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-border bg-panel hover:bg-surface text-text disabled:opacity-40 transition-colors"
+    } else {
+        "inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-panel hover:bg-surface text-text disabled:opacity-40 transition-colors"
+    };
+    let bar_cls = if compact {
+        "flex items-center justify-between gap-2 px-3 py-2 bg-surface/50 border-b border-border/60 text-xs flex-wrap"
+    } else {
+        "flex items-center justify-center gap-1.5 py-1 text-xs flex-wrap"
+    };
+
+    rsx! {
+        div { class: "{bar_cls}",
+            if compact {
+                span { class: "text-text-muted",
+                    "Replies page {current_page + 1} of {total_pages}"
+                }
+            }
+            div { class: "flex items-center gap-1.5 flex-wrap",
+                if show_first {
+                    button {
+                        r#type: "button",
+                        class: "{btn_cls}",
+                        title: "First page",
+                        aria_label: "First page",
+                        onclick: move |_| go_to_page(0),
+                        Ld { icon: LdChevronsLeft, size: 13 }
+                        span { "1" }
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "{btn_cls}",
+                    disabled: current_page == 0,
+                    title: "Previous page",
+                    aria_label: "Previous page",
+                    onclick: move |_| go_to_page(current_page.saturating_sub(1)),
+                    Ld { icon: LdChevronLeft, size: 13 }
+                    span { class: "hidden sm:inline", "Prev" }
+                }
+                if *jump_open.read() {
+                    form {
+                        class: "inline-flex items-center gap-1",
+                        onsubmit: move |evt| {
+                            evt.prevent_default();
+                            if let Ok(n) = jump_input.read().trim().parse::<usize>() {
+                                if n >= 1 && n <= total_pages {
+                                    go_to_page(n - 1);
+                                }
+                            }
+                        },
+                        input {
+                            r#type: "number",
+                            min: "1",
+                            max: "{total_pages}",
+                            class: "w-16 px-2 py-1 rounded-lg bg-surface border border-border text-xs text-text text-center focus:outline-none focus:ring-1 focus:ring-accent",
+                            placeholder: "{current_page + 1}",
+                            value: "{jump_input}",
+                            oninput: move |evt| jump_input.set(evt.value()),
+                            onkeydown: move |evt| {
+                                if evt.key() == Key::Escape {
+                                    jump_open.set(false);
+                                }
+                            },
+                        }
+                        button {
+                            r#type: "submit",
+                            class: "px-2 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium",
+                            "Go"
+                        }
+                    }
+                } else {
+                    button {
+                        r#type: "button",
+                        class: "px-2.5 py-1 rounded-lg border border-transparent hover:border-border hover:bg-surface text-text-muted hover:text-text transition-colors",
+                        title: "Click to jump to a specific page",
+                        onclick: move |_| {
+                            jump_input.set((current_page + 1).to_string());
+                            jump_open.set(true);
+                        },
+                        "Page {current_page + 1} / {total_pages}"
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "{btn_cls}",
+                    disabled: current_page + 1 >= total_pages,
+                    title: "Next page",
+                    aria_label: "Next page",
+                    onclick: move |_| go_to_page((current_page + 1).min(total_pages - 1)),
+                    span { class: "hidden sm:inline", "Next" }
+                    Ld { icon: LdChevronRight, size: 13 }
+                }
+                if show_last {
+                    button {
+                        r#type: "button",
+                        class: "{btn_cls}",
+                        title: "Last page",
+                        aria_label: "Last page",
+                        onclick: move |_| go_to_page(total_pages - 1),
+                        span { "{total_pages}" }
+                        Ld { icon: LdChevronsRight, size: 13 }
+                    }
+                }
+            }
+        }
+    }
+}
 
 #[component]
 pub(super) fn ReactionBar(
@@ -29,7 +172,7 @@ pub(super) fn ReactionBar(
     }
 
     rsx! {
-        div { class: "relative mt-2 flex items-center gap-1.5 flex-wrap",
+        div { class: "relative flex items-center gap-1.5 flex-wrap",
             for emoji in ordered_emojis {
                 {
                     let members = reactions.get(&emoji).cloned().unwrap_or_default();
@@ -57,9 +200,9 @@ pub(super) fn ReactionBar(
                         format!("{} (click to add)", names.join(", "))
                     };
                     let class = if mine {
-                        "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-accent/60 bg-accent/15 text-xs text-accent cursor-pointer"
+                        "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-xs text-accent cursor-pointer leading-none"
                     } else {
-                        "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/50 cursor-pointer"
+                        "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/50 cursor-pointer leading-none"
                     };
                     let emoji_for_owners = emoji.clone();
                     rsx! {
@@ -100,19 +243,27 @@ pub(super) fn ReactionBar(
                     }
                 }
             }
-            div { class: "relative",
+            div { class: "relative inline-flex items-center",
                 button {
                     r#type: "button",
-                    class: "px-2 py-0.5 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/50",
+                    class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors",
                     title: "Add reaction",
+                    aria_label: "Add reaction",
                     onclick: move |event| {
                         event.stop_propagation();
                         let next = !*open_picker.read();
                         open_picker.set(next);
                     },
-                    "+"
+                    Ld { icon: LdSmilePlus, size: 13 }
                 }
                 if *open_picker.read() {
+                    div {
+                        class: "fixed inset-0 z-40",
+                        onclick: move |evt| {
+                            evt.stop_propagation();
+                            open_picker.set(false);
+                        },
+                    }
                     div { class: "absolute left-0 bottom-full mb-1 z-50",
                         EmojiPicker {
                             on_select: {

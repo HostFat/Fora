@@ -306,21 +306,18 @@ pub fn ComposeTopicModal(
         }
     });
 
-    // Install Ctrl+V image paste handler while mounted.
+    // Install Ctrl+V image paste handler while mounted (cleaned up automatically on drop).
     #[cfg(target_arch = "wasm32")]
     {
-        use_hook(move || {
-            let listener = crate::components::conversation::image_composer::install_paste_listener(
+        let _paste_guard = use_hook(move || {
+            crate::components::conversation::image_composer::install_paste_listener(
                 open,
                 owner,
                 section_signal,
                 image_mode,
                 attachments,
                 next_att_id,
-            );
-            if let Some(closure) = listener {
-                closure.forget();
-            }
+            )
         });
     }
 

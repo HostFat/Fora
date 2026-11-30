@@ -14,6 +14,19 @@ use plaza_core::board_state::report_feed::{
     ModerationParametersV1, ReportFeedDeltaV1, ReportFeedStateV1, ReportFeedSummaryV1,
 };
 
+const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
+const MAX_STATE_BYTES: usize = 2 * 1024 * 1024;
+
+fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError> {
+    if bytes.len() > max {
+        return Err(ContractError::Deser(format!(
+            "{label} payload too large ({} bytes > {max} byte limit)",
+            bytes.len()
+        )));
+    }
+    Ok(())
+}
+
 #[allow(dead_code)]
 struct ModerationContract;
 
@@ -24,11 +37,13 @@ impl ContractInterface for ModerationContract {
         state: State<'static>,
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = from_reader::<ModerationParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
+        check_size(state.as_ref(), MAX_STATE_BYTES, "moderation state")?;
         let feed = from_reader::<ReportFeedStateV1, &[u8]>(state.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         feed.verify(&params)
@@ -43,11 +58,13 @@ impl ContractInterface for ModerationContract {
         state: State<'static>,
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = from_reader::<ModerationParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         let mut feed = if state.as_ref().is_empty() {
             ReportFeedStateV1::default()
         } else {
+            check_size(state.as_ref(), MAX_STATE_BYTES, "moderation state")?;
             from_reader::<ReportFeedStateV1, &[u8]>(state.as_ref())
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
@@ -57,6 +74,7 @@ impl ContractInterface for ModerationContract {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(bytes.as_ref(), MAX_STATE_BYTES, "incoming moderation state")?;
                     // Additive, so creating or repairing the contract never
                     // drops entries written by another client.
                     let next = from_reader::<ReportFeedStateV1, &[u8]>(bytes.as_ref())
@@ -76,6 +94,7 @@ impl ContractInterface for ModerationContract {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(bytes.as_ref(), MAX_STATE_BYTES, "moderation delta")?;
                     let delta = from_reader::<ReportFeedDeltaV1, &[u8]>(bytes.as_ref())
                         .map_err(|error| ContractError::Deser(error.to_string()))?;
                     feed.apply_delta(&params, &delta).map_err(|error| {
@@ -89,6 +108,11 @@ impl ContractInterface for ModerationContract {
                     delta: delta_bytes,
                 } => {
                     if !state_bytes.as_ref().is_empty() {
+                        check_size(
+                            state_bytes.as_ref(),
+                            MAX_STATE_BYTES,
+                            "incoming moderation state",
+                        )?;
                         let next = from_reader::<ReportFeedStateV1, &[u8]>(state_bytes.as_ref())
                             .map_err(|error| ContractError::Deser(error.to_string()))?;
                         feed.apply_delta(
@@ -103,6 +127,7 @@ impl ContractInterface for ModerationContract {
                         })?;
                     }
                     if !delta_bytes.as_ref().is_empty() {
+                        check_size(delta_bytes.as_ref(), MAX_STATE_BYTES, "moderation delta")?;
                         let delta = from_reader::<ReportFeedDeltaV1, &[u8]>(delta_bytes.as_ref())
                             .map_err(|error| ContractError::Deser(error.to_string()))?;
                         feed.apply_delta(&params, &delta).map_err(|error| {
@@ -128,6 +153,7 @@ impl ContractInterface for ModerationContract {
         let feed = if state.as_ref().is_empty() {
             ReportFeedStateV1::default()
         } else {
+            check_size(state.as_ref(), MAX_STATE_BYTES, "moderation state")?;
             from_reader::<ReportFeedStateV1, &[u8]>(state.as_ref())
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
@@ -146,6 +172,8 @@ impl ContractInterface for ModerationContract {
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
+        check_size(state.as_ref(), MAX_STATE_BYTES, "moderation state")?;
+        check_size(summary.as_ref(), MAX_STATE_BYTES, "moderation summary")?;
         let feed = from_reader::<ReportFeedStateV1, &[u8]>(state.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         let old_summary = if summary.as_ref().is_empty() {

@@ -531,6 +531,7 @@ pub async fn handle_get_response(
             );
 
             crate::util::defer(move || {
+                let mut merged_ok = false;
                 BOARDS.with_mut(|boards| {
                     if let Some(board_data) = boards.map.get_mut(&owner_vk) {
                         // Create parameters for merge
@@ -549,44 +550,61 @@ pub async fn handle_get_response(
                                 MemberId::from(owner_vk)
                             );
                             board_data.capture_self_membership_data(&params);
+                            board_data.decrypt_board_secrets();
+                            board_data.decrypt_pq_board_secrets();
                             board_data.decrypt_category_secrets();
+                            merged_ok = true;
                         } else {
-                        // Merge the retrieved state into the existing state
-                        match board_data.board_state.merge(
-                            &current_state,
-                            &params,
-                            &retrieved_state,
-                        ) {
-                            Ok(_) => {
-                                info!(
-                                    "Successfully merged refreshed state for board {:?}",
-                                    MemberId::from(owner_vk)
-                                );
-                                // Migration: capture self membership data for old boards
-                                board_data.capture_self_membership_data(&params);
+                            // Merge the retrieved state into the existing state
+                            match board_data.board_state.merge(
+                                &current_state,
+                                &params,
+                                &retrieved_state,
+                            ) {
+                                Ok(_) => {
+                                    info!(
+                                        "Successfully merged refreshed state for board {:?}",
+                                        MemberId::from(owner_vk)
+                                    );
+                                    // Migration: capture self membership data for old boards
+                                    board_data.capture_self_membership_data(&params);
 
-                                // New category keys may have arrived with the
-                                // refreshed state.
-                                board_data.decrypt_category_secrets();
+                                    // Decrypt any newly distributed board/PQ/category secrets
+                                    board_data.decrypt_board_secrets();
+                                    board_data.decrypt_pq_board_secrets();
+                                    board_data.decrypt_category_secrets();
+                                    merged_ok = true;
+                                }
+                                Err(e) => {
+                                    error!(
+                                        "Failed to merge refreshed state for board {:?}: {}",
+                                        MemberId::from(owner_vk),
+                                        e
+                                    );
+                                }
                             }
-                            Err(e) => {
-                                error!(
-                                    "Failed to merge refreshed state for board {:?}: {}",
-                                    MemberId::from(owner_vk),
-                                    e
-                                );
-                            }
-                        }
                         }
                     }
                 });
-            });
 
-            // Update sync info to reflect we received fresh state
-            crate::util::defer(move || {
+                // Update sync info and document title after BOARDS.with_mut completes
                 SYNC_INFO.with_mut(|sync_info| {
                     sync_info.update_sync_status(&owner_vk, BoardSyncStatus::Subscribed);
                 });
+                crate::components::app::document_title::update_document_title();
+
+                if merged_ok {
+                    crate::util::safe_spawn_local(async {
+                        if let Err(e) =
+                            crate::components::app::chat_delegate::save_boards_to_delegate().await
+                        {
+                            error!(
+                                "Failed to save boards to delegate after GET refresh: {}",
+                                e
+                            );
+                        }
+                    });
+                }
             });
         }
     }

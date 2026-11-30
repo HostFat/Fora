@@ -8,11 +8,15 @@ use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::LdRefreshCw;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::ContractInstanceId;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 
 const CURRENT_WEB_VERSION_STR: &str = env!("WEB_CONTAINER_VERSION");
+const FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+static FALLBACK_POLL_STARTED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WebUpdateNotice {
@@ -74,6 +78,9 @@ pub async fn handle_contract_response(response: ContractResponse) {
                 key.id(),
                 subscribed
             );
+            if !subscribed {
+                schedule_periodic_fallback_check();
+            }
         }
         ContractResponse::UpdateNotification { key, .. } => {
             info!(
@@ -135,6 +142,29 @@ fn mark_update_available(new_version: Option<u64>) {
     });
 }
 
+fn schedule_periodic_fallback_check() {
+    if web_container_id_str().is_none() || WEB_UPDATE_AVAILABLE.peek().available {
+        return;
+    }
+    if FALLBACK_POLL_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    info!(
+        "Web container subscribe returned false; scheduling periodic version check every {}s",
+        FALLBACK_POLL_INTERVAL.as_secs()
+    );
+    spawn_local(async {
+        loop {
+            crate::util::sleep(FALLBACK_POLL_INTERVAL).await;
+            if WEB_UPDATE_AVAILABLE.peek().available {
+                break;
+            }
+            spawn_version_check(false);
+        }
+        FALLBACK_POLL_STARTED.store(false, Ordering::SeqCst);
+    });
+}
+
 /// Check the node's served `version.txt` against our compiled `WEB_CONTAINER_VERSION`.
 /// When `from_update_notification` is true, also handles slight gateway extraction lag
 /// and falls back to notifying even if `version.txt` is unavailable.
@@ -154,12 +184,21 @@ pub fn spawn_version_check(from_update_notification: bool) {
                 mark_update_available(Some(rem));
             }
             (Some(cur), Some(_)) if from_update_notification => {
-                // Gateway extraction may lag briefly behind the WS notification.
-                crate::util::sleep(Duration::from_millis(1200)).await;
-                if let Some(rem2) = fetch_remote_version().await {
-                    if rem2 > cur {
-                        info!("Detected newer web container version after retry: v{cur} -> v{rem2}");
-                        mark_update_available(Some(rem2));
+                // Gateway extraction may lag behind the WS notification.
+                // Retry up to 3 times with increasing backoff (1s, 2.5s, 5s).
+                for delay_ms in [1_000u64, 2_500, 5_000] {
+                    crate::util::sleep(Duration::from_millis(delay_ms)).await;
+                    if WEB_UPDATE_AVAILABLE.peek().available {
+                        return;
+                    }
+                    if let Some(rem_retry) = fetch_remote_version().await {
+                        if rem_retry > cur {
+                            info!(
+                                "Detected newer web container version after {delay_ms}ms retry: v{cur} -> v{rem_retry}"
+                            );
+                            mark_update_available(Some(rem_retry));
+                            return;
+                        }
                     }
                 }
             }
@@ -223,7 +262,14 @@ pub fn WebUpdateModal() -> Element {
                     class: "w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-sm font-semibold transition-colors",
                     onclick: move |_| {
                         if let Some(win) = web_sys::window() {
-                            let _ = win.location().reload();
+                            let loc = win.location();
+                            let pathname = loc.pathname().unwrap_or_else(|_| "/".to_string());
+                            let hash = loc.hash().unwrap_or_default();
+                            let ts = js_sys::Date::now() as u64;
+                            let url = format!("{pathname}?_reload={ts}{hash}");
+                            if !crate::util::navigate_in_shell(&url) {
+                                let _ = loc.set_href(&url);
+                            }
                         }
                     },
                     Ld { icon: LdRefreshCw, size: 15 }

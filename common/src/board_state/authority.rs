@@ -444,6 +444,14 @@ impl MemberStatusProofV1 {
         if self.index >= self.leaf_count {
             return Err("authority proof index is out of range".to_string());
         }
+        let expected_depth = self.leaf_count.trailing_zeros() as usize;
+        if self.path.len() != expected_depth {
+            return Err(format!(
+                "authority proof path length {} does not match tree depth {}",
+                self.path.len(),
+                expected_depth
+            ));
+        }
         let mut position = self.index as usize;
         let mut hash = self.status.leaf_hash();
         for sibling in &self.path {

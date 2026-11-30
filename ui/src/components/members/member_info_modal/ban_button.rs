@@ -313,10 +313,14 @@ pub fn BanButton(
             modal.member = None;
         });
         spawn_local(async move {
-            if let Err(e) =
-                ban_member(member_to_ban, if days > 0 { Some(days) } else { None }).await
-            {
-                error!("Failed to ban member: {}", e);
+            match ban_member(member_to_ban, if days > 0 { Some(days) } else { None }).await {
+                Ok(()) => {
+                    crate::components::app::toasts::show("Member banned. Syncing with the network…");
+                }
+                Err(e) => {
+                    error!("Failed to ban member: {}", e);
+                    crate::components::app::toasts::show_error(format!("Could not ban member: {e}"));
+                }
             }
         });
     };

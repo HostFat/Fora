@@ -5,30 +5,53 @@ use crate::{
     value_hash, AuthorizedAuthorityRootV1, MemberStatusProofV1, AUTHORITY_ROOT_VERSION,
     MAX_JOIN_DEPTH, MAX_POSTS, MAX_POST_BYTES,
 };
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
+use ed25519_dalek::SigningKey;
 use freenet_scaffold::ComposableState;
 use plaza_core::board_state::admin::{AdminsV1, AuthorizedAdmin};
 use plaza_core::board_state::ban::{BanRevocationsV1, BansV1};
 use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-use plaza_core::board_state::content::PollContentV1;
-use plaza_core::board_state::images::ImageRef;
-use plaza_core::board_state::invites::{join_message, AuthorizedInviteToken, JoinProof};
+use plaza_core::board_state::invites::{join_message, AuthorizedInviteToken};
 use plaza_core::board_state::member::{AuthorizedMember, MemberId, MembersV1};
 use plaza_core::board_state::member_moderation::{AuthorizedSuspension, SuspensionsV1};
 use plaza_core::board_state::message::MessageId;
 use plaza_core::board_state::ownership::OwnershipV1;
-use plaza_core::board_state::privacy::SealedBytes;
 use plaza_core::board_state::rate_limit::{system_time_from_ms, system_time_ms};
 use plaza_core::board_state::roles::{
-    resolve_signer_key, verify_moderation_authority, AuthorityProof, AuthorizedRole,
-    AuthorizedRoleAssignment, ModerationPower, RoleId, RolesV1,
+    resolve_signer_key, AuthorityProof, AuthorizedRole, AuthorizedRoleAssignment, RoleId, RolesV1,
 };
 use plaza_core::board_state::ChatBoardParametersV1;
-use plaza_core::util::{sign_struct, verify_struct};
+use plaza_core::util::verify_struct;
 use plaza_core::ChatBoardStateV1;
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::time::SystemTime;
+
+pub(crate) fn policy_applies_at(policy: &TopicPolicyV1, created_at: i64) -> bool {
+    policy.updated_at <= 0 || created_at >= policy.updated_at
+}
+
+pub(crate) fn is_owner_or_admin_at(
+    view: &ChatBoardStateV1,
+    board_params: &ChatBoardParametersV1,
+    member: &MemberId,
+    at_ms: i64,
+) -> bool {
+    let at = system_time_from_ms(at_ms);
+    if verify_owner_or_admin(view, board_params, member, None, at).is_ok() {
+        return true;
+    }
+    if view.ownership.is_deactivated_at(member, at) {
+        return false;
+    }
+    view.admin.revoked.iter().any(|rev| {
+        rev.id() == *member
+            && rev.revocation.signed_at != SystemTime::UNIX_EPOCH
+            && system_time_ms(rev.revocation.signed_at) > at_ms
+            && rev
+                .revocation
+                .appointed_at
+                .is_none_or(|appointed| system_time_ms(appointed) <= at_ms)
+    })
+}
 
 pub(crate) fn build_board_view(
     authority: &TopicAuthorityV1,
@@ -340,6 +363,14 @@ pub(crate) fn verify_authority_records(
         if root.root.version != AUTHORITY_ROOT_VERSION {
             return Err("unsupported authority root version".to_string());
         }
+        if let Some(last_transfer) = authority.ownership.transfers.last() {
+            let last_transfer_ms = system_time_ms(last_transfer.transfer.transferred_at);
+            if root.root.epoch < last_transfer_ms {
+                return Err(
+                    "authority root predates the latest ownership transfer".to_string(),
+                );
+            }
+        }
         let owner_key = authority
             .ownership
             .owner_key_at(board_params, system_time_from_ms(root.root.epoch));
@@ -585,13 +616,17 @@ pub(crate) fn verify_owner_or_admin(
 
 pub(crate) fn merge_authority(left: &TopicAuthorityV1, right: &TopicAuthorityV1) -> TopicAuthorityV1 {
     let ownership = merge_ownership(&left.ownership, &right.ownership);
-    let policy = merge_policy(&left.policy, &right.policy);
-    let source_configuration =
-        merge_source_configuration(&left.source_configuration, &right.source_configuration);
-    let (root, member_proofs) = merge_authority_root(left, right);
+    let policy = merge_policy(&ownership, &left.policy, &right.policy);
+    let source_configuration = merge_source_configuration(
+        &ownership,
+        &left.source_configuration,
+        &right.source_configuration,
+    );
+    let (root, member_proofs) = merge_authority_root(&ownership, left, right);
+    let admins = merge_admins(&ownership, &left.admins, &right.admins);
     TopicAuthorityV1 {
         ownership,
-        admins: merge_admins(&left.admins, &right.admins),
+        admins,
         roles: merge_roles(&left.roles, &right.roles),
         bans: merge_bans(&left.bans, &right.bans),
         ban_revocations: merge_revocations(
@@ -607,10 +642,23 @@ pub(crate) fn merge_authority(left: &TopicAuthorityV1, right: &TopicAuthorityV1)
 }
 
 pub(crate) fn merge_authority_root(
+    ownership: &OwnershipV1,
     left: &TopicAuthorityV1,
     right: &TopicAuthorityV1,
 ) -> (Option<AuthorizedAuthorityRootV1>, Vec<MemberStatusProofV1>) {
-    let root = match (left.root.as_ref(), right.root.as_ref()) {
+    let last_transfer_ms = ownership
+        .transfers
+        .last()
+        .map(|t| system_time_ms(t.transfer.transferred_at));
+    let left_root = left
+        .root
+        .as_ref()
+        .filter(|r| last_transfer_ms.is_none_or(|ms| r.root.epoch >= ms));
+    let right_root = right
+        .root
+        .as_ref()
+        .filter(|r| last_transfer_ms.is_none_or(|ms| r.root.epoch >= ms));
+    let root = match (left_root, right_root) {
         (None, None) => None,
         (Some(root), None) | (None, Some(root)) => Some(root.clone()),
         (Some(left), Some(right)) => {
@@ -641,16 +689,24 @@ pub(crate) fn merge_authority_root(
 }
 
 pub(crate) fn merge_policy(
+    ownership: &OwnershipV1,
     left: &Option<AuthorizedTopicPolicyV1>,
     right: &Option<AuthorizedTopicPolicyV1>,
 ) -> Option<AuthorizedTopicPolicyV1> {
     match (left, right) {
         (None, other) | (other, None) => other.clone(),
         (Some(left), Some(right)) => {
-            if right.policy.generation > left.policy.generation
-                || (right.policy.generation == left.policy.generation
-                    && value_hash(&right.signature) < value_hash(&left.signature))
-            {
+            let left_rank = (
+                ownership.epoch_at(system_time_from_ms(left.policy.updated_at)),
+                left.policy.generation,
+                std::cmp::Reverse(value_hash(&left.signature)),
+            );
+            let right_rank = (
+                ownership.epoch_at(system_time_from_ms(right.policy.updated_at)),
+                right.policy.generation,
+                std::cmp::Reverse(value_hash(&right.signature)),
+            );
+            if right_rank > left_rank {
                 Some(right.clone())
             } else {
                 Some(left.clone())
@@ -660,18 +716,24 @@ pub(crate) fn merge_policy(
 }
 
 pub(crate) fn merge_source_configuration(
+    ownership: &OwnershipV1,
     left: &Option<AuthorizedConfigurationV1>,
     right: &Option<AuthorizedConfigurationV1>,
 ) -> Option<AuthorizedConfigurationV1> {
     match (left, right) {
         (None, other) | (other, None) => other.clone(),
         (Some(left), Some(right)) => {
-            if right.configuration.configuration_version
-                > left.configuration.configuration_version
-                || (right.configuration.configuration_version
-                    == left.configuration.configuration_version
-                    && value_hash(&right.signature) < value_hash(&left.signature))
-            {
+            let left_rank = (
+                ownership.epoch_at(left.configuration.updated_at),
+                left.configuration.configuration_version,
+                std::cmp::Reverse(value_hash(&left.signature)),
+            );
+            let right_rank = (
+                ownership.epoch_at(right.configuration.updated_at),
+                right.configuration.configuration_version,
+                std::cmp::Reverse(value_hash(&right.signature)),
+            );
+            if right_rank > left_rank {
                 Some(right.clone())
             } else {
                 Some(left.clone())
@@ -694,7 +756,12 @@ pub(crate) fn merge_ownership(left: &OwnershipV1, right: &OwnershipV1) -> Owners
     let mut deactivations: BTreeMap<(MemberId, u64), _> = BTreeMap::new();
     for entry in left.deactivations.iter().chain(right.deactivations.iter()) {
         let key = (entry.deactivation.member, entry.deactivation.generation);
-        deactivations.entry(key).or_insert_with(|| entry.clone());
+        match deactivations.get(&key) {
+            Some(existing) if value_hash(existing) <= value_hash(entry) => {}
+            _ => {
+                deactivations.insert(key, entry.clone());
+            }
+        }
     }
     OwnershipV1 {
         transfers: transfers.into_values().collect(),
@@ -703,39 +770,58 @@ pub(crate) fn merge_ownership(left: &OwnershipV1, right: &OwnershipV1) -> Owners
     }
 }
 
-pub(crate) fn merge_admins(left: &AdminsV1, right: &AdminsV1) -> AdminsV1 {
-    let mut grants: BTreeMap<MemberId, AuthorizedAdmin> = left
-        .admins
-        .iter()
-        .map(|admin| (admin.admin.id(), admin.clone()))
-        .collect();
-    for admin in &right.admins {
+pub(crate) fn merge_admins(
+    ownership: &OwnershipV1,
+    left: &AdminsV1,
+    right: &AdminsV1,
+) -> AdminsV1 {
+    let mut grants: BTreeMap<MemberId, AuthorizedAdmin> = BTreeMap::new();
+    for admin in left.admins.iter().chain(right.admins.iter()) {
         let id = admin.admin.id();
+        let incoming_rank = (
+            ownership.epoch_at(admin.admin.signed_at),
+            admin.admin.generation,
+            std::cmp::Reverse(value_hash(&admin.signature)),
+        );
         match grants.get(&id) {
-            Some(existing) if existing.admin.generation > admin.admin.generation => {}
-            Some(existing)
-                if existing.admin.generation == admin.admin.generation
-                    && value_hash(&existing.signature) <= value_hash(&admin.signature) => {}
-            _ => {
+            Some(existing) => {
+                let existing_rank = (
+                    ownership.epoch_at(existing.admin.signed_at),
+                    existing.admin.generation,
+                    std::cmp::Reverse(value_hash(&existing.signature)),
+                );
+                if incoming_rank > existing_rank {
+                    grants.insert(id, admin.clone());
+                }
+            }
+            None => {
                 grants.insert(id, admin.clone());
             }
         }
     }
-    let mut revocations: BTreeMap<MemberId, _> = left
-        .revoked
-        .iter()
-        .map(|entry| (entry.id(), entry.clone()))
-        .collect();
-    for revocation in &right.revoked {
+    let mut revocations: BTreeMap<
+        MemberId,
+        plaza_core::board_state::admin::AuthorizedAdminRevocation,
+    > = BTreeMap::new();
+    for revocation in left.revoked.iter().chain(right.revoked.iter()) {
         let id = revocation.id();
+        let incoming_rank = (
+            ownership.epoch_at(revocation.revocation.signed_at),
+            revocation.revocation.generation,
+            std::cmp::Reverse(value_hash(&revocation.signature)),
+        );
         match revocations.get(&id) {
-            Some(existing)
-                if existing.revocation.generation > revocation.revocation.generation => {}
-            Some(existing)
-                if existing.revocation.generation == revocation.revocation.generation
-                    && value_hash(&existing.signature)
-                        <= value_hash(&revocation.signature) => {}
-            _ => {
+            Some(existing) => {
+                let existing_rank = (
+                    ownership.epoch_at(existing.revocation.signed_at),
+                    existing.revocation.generation,
+                    std::cmp::Reverse(value_hash(&existing.signature)),
+                );
+                if incoming_rank > existing_rank {
+                    revocations.insert(id, revocation.clone());
+                }
+            }
+            None => {
                 revocations.insert(id, revocation.clone());
             }
         }
@@ -744,7 +830,13 @@ pub(crate) fn merge_admins(left: &AdminsV1, right: &AdminsV1) -> AdminsV1 {
     for (id, grant) in grants {
         match revocations.get(&id) {
             Some(revocation)
-                if revocation.revocation.generation >= grant.admin.generation =>
+                if (
+                    ownership.epoch_at(revocation.revocation.signed_at),
+                    revocation.revocation.generation,
+                ) >= (
+                    ownership.epoch_at(grant.admin.signed_at),
+                    grant.admin.generation,
+                ) =>
             {
                 admins.revoked.push(revocation.clone());
             }

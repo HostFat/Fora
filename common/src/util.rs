@@ -26,7 +26,7 @@ pub fn verify_struct<T: Serialize>(
     signature: &Signature,
     verifying_key: &VerifyingKey,
 ) -> Result<(), SignatureError> {
-    let data_to_sign = encode_cbor(message).expect("Serialization should not fail");
+    let data_to_sign = encode_cbor(message).map_err(|_| SignatureError::new())?;
     verifying_key.verify(&data_to_sign, signature)
 }
 

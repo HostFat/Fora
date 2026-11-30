@@ -68,7 +68,14 @@ fn InfoHint(text: String) -> Element {
             }
             if *open.read() {
                 div {
-                    class: "absolute z-40 left-1/2 -translate-x-1/2 top-full mt-1 w-64 p-2 rounded-lg bg-panel border border-border shadow-lg text-xs text-text-muted",
+                    class: "fixed inset-0 z-30",
+                    onclick: move |evt| {
+                        evt.stop_propagation();
+                        open.set(false);
+                    },
+                }
+                div {
+                    class: "absolute z-40 right-0 sm:left-1/2 sm:right-auto sm:-translate-x-1/2 top-full mt-1 w-60 max-w-[calc(100vw-2rem)] p-2 rounded-lg bg-panel border border-border shadow-lg text-xs text-text-muted",
                     onclick: move |evt| evt.stop_propagation(),
                     "{text}"
                 }
@@ -111,7 +118,14 @@ pub fn RolesSection() -> Element {
         };
     }
 
-    let roles = data.board_state.roles.roles.clone();
+    let roles: Vec<_> = data
+        .board_state
+        .roles
+        .roles
+        .iter()
+        .filter(|r| !r.role.deleted)
+        .cloned()
+        .collect();
     let members: Vec<MemberId> = data
         .board_state
         .members
@@ -142,7 +156,7 @@ pub fn RolesSection() -> Element {
 
     rsx! {
         if let Some(err) = error.read().as_ref() {
-            div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 mb-3 text-red-300 text-sm",
+            div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 mb-3 text-icon-danger text-sm",
                 "{err}"
             }
         }
@@ -693,7 +707,14 @@ pub fn InviteLinksSection() -> Element {
         };
     }
 
-    let roles = data.board_state.roles.roles.clone();
+    let roles: Vec<_> = data
+        .board_state
+        .roles
+        .roles
+        .iter()
+        .filter(|r| !r.role.deleted)
+        .cloned()
+        .collect();
     let has_restricted_categories = !data.restricted_categories().is_empty();
     let roles_url = format!(
         "/board/{}/admin/roles",
@@ -709,7 +730,7 @@ pub fn InviteLinksSection() -> Element {
 
     rsx! {
         if let Some(err) = error.read().as_ref() {
-            div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 mb-3 text-red-300 text-sm",
+            div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 mb-3 text-icon-danger text-sm",
                 "{err}"
             }
         }

@@ -208,14 +208,6 @@ impl ProfileStateV1 {
             let member_id = entry.info.member_id;
             match by_member.get_mut(&member_id) {
                 Some(existing) => {
-                    if entry.info.version > existing.info.version
-                        && entry.info.version - existing.info.version > MAX_PROFILE_VERSION_JUMP
-                    {
-                        return Err(format!(
-                            "profile version jump too large ({} -> {})",
-                            existing.info.version, entry.info.version
-                        ));
-                    }
                     if should_replace(existing, entry) {
                         *existing = entry.clone();
                     }
@@ -563,21 +555,22 @@ mod tests {
                 },
             )
             .unwrap();
-        // A huge version jump (attempting version exhaustion) is rejected.
+        // Versions exceeding MAX_PROFILE_VERSION are rejected.
         assert!(state
             .apply_delta(
                 &params,
                 &ProfileDeltaV1 {
-                    entries: vec![entry_for_key(&key1, 1 + MAX_PROFILE_VERSION_JUMP + 1, "Spam")],
+                    entries: vec![entry_for_key(&key1, MAX_PROFILE_VERSION + 1, "Spam")],
                 },
             )
             .is_err());
-        // A normal version increment succeeds.
+        // Catch-up sync jumps within MAX_PROFILE_VERSION succeed so lagging
+        // peers do not stall on delta sync.
         state
             .apply_delta(
                 &params,
                 &ProfileDeltaV1 {
-                    entries: vec![entry_for_key(&key1, 2, "Alice 2")],
+                    entries: vec![entry_for_key(&key1, 2_000, "Alice 2000")],
                 },
             )
             .unwrap();

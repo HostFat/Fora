@@ -6,16 +6,17 @@
 
 use crate::board_data::NotificationMode;
 use crate::components::app::{BOARDS, BOARDS_LOADED, CURRENT_BOARD};
-use crate::util::notifications::{self, NoticeKind};
+use crate::util::notifications;
 use dioxus::prelude::*;
+use ed25519_dalek::VerifyingKey;
 use plaza_core::board_state::member::MemberId;
 use plaza_core::board_state::message::MessageId;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[component]
 pub fn SystemNotificationsBridge() -> Element {
-    let mut seen = use_signal(HashSet::<MessageId>::new);
-    let mut initialized = use_signal(|| false);
+    let mut seen = use_signal(HashMap::<MessageId, i64>::new);
+    let mut initialized_boards = use_signal(HashSet::<VerifyingKey>::new);
 
     use_effect(move || {
         if !*BOARDS_LOADED.read() {
@@ -35,35 +36,46 @@ pub fn SystemNotificationsBridge() -> Element {
         };
         let self_id = MemberId::from(&board.self_sk.verifying_key());
 
-        let first_run = !*initialized.peek();
+        let first_run = !initialized_boards.peek().contains(&key);
         if first_run {
-            *initialized.write() = true;
+            initialized_boards.write().insert(key);
         }
         let mut known = seen.peek().clone();
         let mut pending: Vec<(String, String, MessageId)> = Vec::new();
         for entry in &board.board_state.topics.entries {
             let topic_id = entry.entry.topic_id;
-            if entry.entry.author == self_id
-                || board.board_state.topics.is_hidden(&topic_id)
+            if board.board_state.topics.is_hidden(&topic_id)
                 || board.board_state.topics.merged_into(&topic_id).is_some()
             {
                 continue;
             }
-            let last_at = board
-                .board_state
-                .topics
-                .activity_for(&topic_id)
+            let activity = board.board_state.topics.activity_for(&topic_id);
+            let last_at = activity
                 .map(|activity| activity.activity.last_activity)
                 .unwrap_or(entry.entry.created_at);
+            let prev_seen = known.get(&topic_id).copied();
+            let updated_seen = prev_seen.map_or(last_at, |prev| prev.max(last_at));
+            known.insert(topic_id, updated_seen);
+
+            if first_run {
+                continue;
+            }
             if last_at <= board.topic_last_read(&topic_id) {
                 continue;
             }
-            if !known.insert(topic_id) {
+            if prev_seen.is_some_and(|prev| last_at <= prev) {
                 continue;
             }
-            let notify = !first_run
-                && board.notification_mode != NotificationMode::Muted
-                && notifications::mode_allows(board.notification_mode, NoticeKind::Section);
+            let reply_count = activity.map(|a| a.activity.reply_count).unwrap_or(0);
+            // Skip brand-new topics we authored ourselves that have no replies yet.
+            // Still notify on own topics once someone else replies (last_at > prev_seen
+            // and last_at > topic_last_read).
+            if entry.entry.author == self_id && reply_count == 0 && last_at <= entry.entry.created_at
+            {
+                continue;
+            }
+            let notify = board.notification_mode != NotificationMode::Muted
+                && notifications::topic_matches_notification_mode(&board, entry);
             if notify {
                 let author = board
                     .display_nickname(entry.entry.author)
@@ -73,7 +85,12 @@ pub fn SystemNotificationsBridge() -> Element {
                     &entry.entry.title,
                 )
                 .unwrap_or_else(|| "Untitled".to_string());
-                pending.push((format!("New topic from {author}"), title_text, topic_id));
+                let heading = if prev_seen.is_some() || reply_count > 0 {
+                    "New reply".to_string()
+                } else {
+                    format!("New topic from {author}")
+                };
+                pending.push((heading, title_text, topic_id));
             }
         }
         *seen.write() = known;

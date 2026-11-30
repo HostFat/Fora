@@ -19,10 +19,54 @@ use plaza_dm_core::{
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const DM_PROTOCOL_VERSION: u16 = PROTOCOL_VERSION;
+pub const DM_REACTION_PREFIX: &str = "\x01plaza-dm-react:v1:";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmReactionPayload {
+    pub emoji: String,
+    pub active: bool,
+}
+
+/// Parse an E2EE reaction control message payload if `text` starts with `DM_REACTION_PREFIX`.
+pub fn parse_reaction_plaintext(text: &str) -> Option<DmReactionPayload> {
+    let json = text.strip_prefix(DM_REACTION_PREFIX)?;
+    let payload: DmReactionPayload = freenet_stdlib::prelude::serde_json::from_str(json).ok()?;
+    if payload.emoji.trim().is_empty() {
+        return None;
+    }
+    Some(payload)
+}
+
+/// True when `msg` is a DM reaction control event (reactive read on `DM_PLAINTEXT_CACHE`).
+pub fn is_reaction_control_message(msg: &plaza_dm_core::AuthorizedDmMessage) -> bool {
+    if msg.message.content_type != plaza_dm_core::CONTENT_TYPE_SYSTEM {
+        return false;
+    }
+    if let Some(text) = DM_PLAINTEXT_CACHE.read().get(&msg.message.id) {
+        text.starts_with(DM_REACTION_PREFIX)
+    } else {
+        // Hide system messages targeting another message while awaiting decryption
+        // so reaction events never flash as "Decrypting…" bubbles or inflate unreads.
+        msg.message.reply_to.is_some()
+    }
+}
+
+/// Non-reactive variant of `is_reaction_control_message` for async tasks.
+pub fn is_reaction_control_message_peek(msg: &plaza_dm_core::AuthorizedDmMessage) -> bool {
+    if msg.message.content_type != plaza_dm_core::CONTENT_TYPE_SYSTEM {
+        return false;
+    }
+    if let Some(text) = DM_PLAINTEXT_CACHE.peek().get(&msg.message.id) {
+        text.starts_with(DM_REACTION_PREFIX)
+    } else {
+        msg.message.reply_to.is_some()
+    }
+}
 
 #[derive(Clone)]
 pub struct DmConversation {
@@ -40,6 +84,20 @@ pub static DM_CONVERSATIONS: GlobalSignal<HashMap<ContractInstanceId, DmConversa
 /// and full-content search in `MessagesView`.
 pub static DM_PLAINTEXT_CACHE: GlobalSignal<HashMap<plaza_dm_core::DmMessageId, String>> =
     Global::new(HashMap::new);
+
+/// Messages currently being decrypted by the DM delegate so concurrent effects
+/// never dispatch duplicate `DecryptMessage` RPCs for the same message.
+static DM_DECRYPT_IN_FLIGHT: GlobalSignal<HashSet<plaza_dm_core::DmMessageId>> =
+    Global::new(HashSet::new);
+
+/// Messages that failed decryption so the UI shows an error fallback instead of
+/// staying stuck on `"Decrypting…"` and background tasks do not retry endlessly.
+pub static DM_DECRYPT_FAILED: GlobalSignal<HashSet<plaza_dm_core::DmMessageId>> =
+    Global::new(HashSet::new);
+
+pub fn is_decrypt_failed(msg_id: &plaza_dm_core::DmMessageId) -> bool {
+    DM_DECRYPT_FAILED.read().contains(msg_id)
+}
 
 pub fn contract_key_for(params: &DmParamsV1) -> ContractKey {
     let parameters = Parameters::from(to_cbor_vec(params));
@@ -804,6 +862,19 @@ pub async fn join_conversation_with_meta(
         DmDelegateResponseMsg::Error { message } => return Err(message),
         other => return Err(format!("unexpected StoreConversationKey response: {other:?}")),
     }
+    // A newly stored key may allow previously failed messages in this chat to decrypt.
+    let existing_msg_ids: Vec<plaza_dm_core::DmMessageId> = DM_CONVERSATIONS
+        .peek()
+        .get(&contract_id)
+        .map(|c| c.state.messages.messages.iter().map(|m| m.message.id).collect())
+        .unwrap_or_default();
+    if !existing_msg_ids.is_empty() {
+        DM_DECRYPT_FAILED.with_mut(|failed| {
+            for id in existing_msg_ids {
+                failed.remove(&id);
+            }
+        });
+    }
     fetch_conversation(contract_id).await
 }
 
@@ -961,6 +1032,45 @@ pub async fn send_message_with_reply(
     text: String,
     reply_to: Option<plaza_dm_core::DmMessageId>,
 ) -> Result<(), String> {
+    encrypt_and_send_dm(
+        contract_id,
+        text,
+        plaza_dm_core::CONTENT_TYPE_TEXT,
+        reply_to,
+    )
+    .await
+}
+
+/// Send an E2EE reaction toggle event targeting `target_id` as a
+/// `CONTENT_TYPE_SYSTEM` message with `reply_to = Some(target_id)`.
+pub async fn send_reaction(
+    contract_id: ContractInstanceId,
+    target_id: plaza_dm_core::DmMessageId,
+    emoji: String,
+    active: bool,
+) -> Result<(), String> {
+    if crate::components::app::dm_inbox_contract::is_conversation_peer_blocked(contract_id) {
+        return Err("You blocked this user. Unblock them to react.".to_string());
+    }
+    let payload = DmReactionPayload { emoji, active };
+    let json = freenet_stdlib::prelude::serde_json::to_string(&payload)
+        .map_err(|e| format!("encode DM reaction: {e}"))?;
+    let plaintext = format!("{DM_REACTION_PREFIX}{json}");
+    encrypt_and_send_dm(
+        contract_id,
+        plaintext,
+        plaza_dm_core::CONTENT_TYPE_SYSTEM,
+        Some(target_id),
+    )
+    .await
+}
+
+async fn encrypt_and_send_dm(
+    contract_id: ContractInstanceId,
+    plaintext: String,
+    content_type: u16,
+    reply_to: Option<plaza_dm_core::DmMessageId>,
+) -> Result<(), String> {
     let (contract_key, identity) = conversation_identity(contract_id)?;
     let key_bytes: [u8; 32] = contract_key
         .id()
@@ -989,14 +1099,14 @@ pub async fn send_message_with_reply(
         .ok_or_else(|| "the DM identity has no active device".to_string())?;
     let mut nonce = [0u8; 24];
     OsRng.fill_bytes(&mut nonce);
-    let plaintext_copy = text.clone();
+    let plaintext_copy = plaintext.clone();
     let message = match dm_delegate::send_request(DmDelegateRequestMsg::EncryptMessage {
         identity,
         device_id: device.device_id,
         contract_key: key_bytes,
         key_version,
-        plaintext: text.into_bytes(),
-        content_type: plaza_dm_core::CONTENT_TYPE_TEXT,
+        plaintext: plaintext.into_bytes(),
+        content_type,
         reply_to,
         created_at: chrono::Utc::now().timestamp_millis(),
         nonce,
@@ -1029,33 +1139,102 @@ pub async fn decrypt_message(
         return Ok(cached);
     }
     let msg_id = message.message.id;
-    let (contract_key, identity) = conversation_identity(contract_id)?;
-    let key_bytes: [u8; 32] = contract_key
-        .id()
-        .as_bytes()
-        .try_into()
-        .map_err(|_| "contract instance id is not 32 bytes".to_string())?;
-    let bytes = dm_delegate::decrypt_message(identity, key_bytes, message).await?;
-    let text = String::from_utf8_lossy(&bytes).to_string();
-    DM_PLAINTEXT_CACHE.with_mut(|cache| {
-        cache.insert(msg_id, text.clone());
+    if DM_DECRYPT_IN_FLIGHT.peek().contains(&msg_id) {
+        return Err("decryption already in progress".to_string());
+    }
+    DM_DECRYPT_IN_FLIGHT.with_mut(|set| {
+        set.insert(msg_id);
     });
-    Ok(text)
+    let result = async {
+        let (contract_key, identity) = conversation_identity(contract_id)?;
+        let key_bytes: [u8; 32] = contract_key
+            .id()
+            .as_bytes()
+            .try_into()
+            .map_err(|_| "contract instance id is not 32 bytes".to_string())?;
+        let bytes = dm_delegate::decrypt_message(identity, key_bytes, message).await?;
+        Ok::<String, String>(String::from_utf8_lossy(&bytes).to_string())
+    }
+    .await;
+    DM_DECRYPT_IN_FLIGHT.with_mut(|set| {
+        set.remove(&msg_id);
+    });
+    match result {
+        Ok(text) => {
+            DM_DECRYPT_FAILED.with_mut(|failed| {
+                failed.remove(&msg_id);
+            });
+            DM_PLAINTEXT_CACHE.with_mut(|cache| {
+                cache.insert(msg_id, text.clone());
+            });
+            Ok(text)
+        }
+        Err(err) => {
+            DM_DECRYPT_FAILED.with_mut(|failed| {
+                failed.insert(msg_id);
+            });
+            Err(err)
+        }
+    }
 }
 
-/// Decrypt all messages in `contract_id` not yet present in `DM_PLAINTEXT_CACHE`.
+/// Decrypt all visible messages (and reaction control messages targeting visible
+/// messages) in `contract_id` not yet cached, in-flight, or permanently failed.
 pub async fn decrypt_and_cache_conversation(contract_id: ContractInstanceId) {
+    let my_id = dm_delegate::active_identity_for_ops();
+    let blocked_at =
+        crate::components::app::dm_inbox_contract::blocked_at_for_conversation_peek(contract_id);
     let pending: Vec<plaza_dm_core::AuthorizedDmMessage> = {
         let convs = DM_CONVERSATIONS.peek();
         let cache = DM_PLAINTEXT_CACHE.peek();
+        let in_flight = DM_DECRYPT_IN_FLIGHT.peek();
+        let failed = DM_DECRYPT_FAILED.peek();
         convs
             .get(&contract_id)
             .map(|c| {
+                let visible_ids: HashSet<plaza_dm_core::DmMessageId> = c
+                    .state
+                    .messages
+                    .messages
+                    .iter()
+                    .filter(|m| {
+                        crate::components::app::dm_inbox_contract::is_message_visible_peek(
+                            contract_id,
+                            m,
+                            my_id,
+                        )
+                    })
+                    .map(|m| m.message.id)
+                    .collect();
                 c.state
                     .messages
                     .messages
                     .iter()
-                    .filter(|m| !cache.contains_key(&m.message.id))
+                    .filter(|m| {
+                        if cache.contains_key(&m.message.id)
+                            || in_flight.contains(&m.message.id)
+                            || failed.contains(&m.message.id)
+                        {
+                            return false;
+                        }
+                        if visible_ids.contains(&m.message.id) {
+                            return true;
+                        }
+                        // Also decrypt reaction control messages targeting visible messages
+                        // (unless sent by a blocked peer after `blocked_at`).
+                        if m.message.content_type == plaza_dm_core::CONTENT_TYPE_SYSTEM {
+                            if let Some(target_id) = m.message.reply_to {
+                                if visible_ids.contains(&target_id) {
+                                    let hidden_by_block = blocked_at.is_some_and(|ba| {
+                                        my_id != Some(m.message.author)
+                                            && m.message.created_at >= ba
+                                    });
+                                    return !hidden_by_block;
+                                }
+                            }
+                        }
+                        false
+                    })
                     .cloned()
                     .collect()
             })
@@ -1081,31 +1260,6 @@ pub async fn load_conversations() -> Result<(), String> {
         other => return Err(format!("unexpected ListConversations response: {other:?}")),
     };
     let code = ContractCode::from(DM_CONTRACT_WASM);
-    for conversation in &conversations {
-        let key_version = match dm_delegate::send_request(
-            DmDelegateRequestMsg::GetLatestConversationKey {
-                identity,
-                contract_key: conversation.contract_key,
-            },
-        )
-        .await
-        {
-            Ok(DmDelegateResponseMsg::ConversationKey { key_version, .. }) => key_version,
-            Ok(DmDelegateResponseMsg::Error { message }) => {
-                dioxus::logger::tracing::warn!(
-                    "DM conversation {} has no local key: {message}",
-                    bs58::encode(conversation.contract_key).into_string()
-                );
-                None
-            }
-            _ => None,
-        };
-        dioxus::logger::tracing::info!(
-            "DM restored conversation {} key version {:?}",
-            &bs58::encode(conversation.contract_key).into_string()[..8],
-            key_version
-        );
-    }
     static LOADED_DM_IDENTITY: std::sync::LazyLock<
         std::sync::Mutex<Option<plaza_dm_core::DmIdentityId>>,
     > = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
@@ -1117,6 +1271,8 @@ pub async fn load_conversations() -> Result<(), String> {
     };
     if identity_changed {
         DM_CONVERSATIONS.with_mut(|conversations| conversations.clear());
+        DM_DECRYPT_IN_FLIGHT.with_mut(|set| set.clear());
+        DM_DECRYPT_FAILED.with_mut(|set| set.clear());
         *crate::components::messages_view::DM_SELECTED.write() = None;
     }
     let mut to_fetch = Vec::new();

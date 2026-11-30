@@ -18,6 +18,13 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
         _ => "queue".to_string(),
     });
     let mut error = use_signal(|| None::<String>);
+    let mut last_prefetch = use_signal(|| {
+        None::<(
+            ed25519_dalek::VerifyingKey,
+            Vec<plaza_core::board_state::message::MessageId>,
+            Vec<MemberId>,
+        )>
+    });
     let board = use_memo(move || {
         CURRENT_BOARD.read().owner_key.and_then(|key| {
             BOARDS
@@ -103,8 +110,8 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
 
     // Load extra pages only for sections whose loaded moderation feed reports a
     // topic not yet in the loaded manifests, and fetch member/profile shards
-    // only for reporters visible in the queue.
-    {
+    // only for reporters visible in the queue (inside use_effect, never per-render).
+    let prefetch_key = {
         let missing_sections =
             crate::components::app::moderation_contract::missing_report_sections(
                 owner_vk,
@@ -114,22 +121,27 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
             .iter()
             .map(|entry| entry.report.reporter)
             .collect();
+        (owner_vk, missing_sections, queue_members)
+    };
+    if last_prefetch.peek().as_ref() != Some(&prefetch_key) {
+        let (owner_vk_req, missing_sections, queue_members) = prefetch_key.clone();
+        last_prefetch.set(Some(prefetch_key));
         if !missing_sections.is_empty() || !queue_members.is_empty() {
             crate::util::safe_spawn_local(async move {
                 for section in missing_sections {
                     let _ = crate::components::app::section_contract::load_section_pages(
-                        owner_vk, section,
+                        owner_vk_req, section,
                     )
                     .await;
                 }
                 if !queue_members.is_empty() {
                     crate::components::app::member_contract::load_member_shards_for(
-                        owner_vk,
+                        owner_vk_req,
                         queue_members.iter().copied(),
                     )
                     .await;
                     crate::components::app::profile_contract::load_profile_shards_for(
-                        owner_vk,
+                        owner_vk_req,
                         queue_members,
                     )
                     .await;
@@ -273,7 +285,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                 }
             } else {
             if let Some(message) = error.read().as_ref() {
-                div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 text-red-300 text-sm",
+                div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 text-icon-danger text-sm",
                     "{message}"
                 }
             }
@@ -374,7 +386,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                             }
                                             button {
                                                 r#type: "button",
-                                                class: "px-3 py-1.5 bg-emerald-500/20 text-emerald-300 text-xs rounded-lg",
+                                                class: "px-3 py-1.5 bg-emerald-500/20 text-icon-success text-xs rounded-lg",
                                                 onclick: move |_| {
                                                     let owner = owner_vk;
                                                     let topic_id = report.topic_id;

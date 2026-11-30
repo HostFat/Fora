@@ -42,7 +42,7 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
             .read()
             .as_ref()
             .map_or(vec![], |board_data| {
-                let owner_id = MemberId::from(&board_data.owner_vk);
+                let owner_id = board_data.current_owner_id();
                 let admin_ids: std::collections::HashSet<_> = board_data
                     .board_state
                     .admin
@@ -65,20 +65,12 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
             })
     });
 
-    // Helper to get nickname for a member
+    // Helper to get nickname for a member (decrypting private boards and reading profile shards)
     let get_nickname = move |member_id: MemberId| -> String {
         current_board_data
             .read()
             .as_ref()
-            .and_then(|board_data| {
-                board_data
-                    .board_state
-                    .member_info
-                    .member_info
-                    .iter()
-                    .find(|info| info.member_info.member_id == member_id)
-                    .map(|info| info.member_info.preferred_nickname.to_string_lossy())
-            })
+            .and_then(|board_data| board_data.display_nickname(member_id))
             .unwrap_or_else(|| format!("{}", member_id))
     };
 
@@ -176,8 +168,8 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                                 }
                             }
                             div {
-                                p { class: "text-amber-200 font-semibold", "Admins get board-wide powers" }
-                                p { class: "text-amber-200/80 text-sm mt-1",
+                                p { class: "text-icon-warn font-semibold", "Admins get board-wide powers" }
+                                p { class: "text-text-muted text-sm mt-1",
                                     "Admins can create and edit categories, moderate posts and manage bans. The owner can remove an admin later; the removal is signed by the owner and is permanent for that member."
                                 }
                             }

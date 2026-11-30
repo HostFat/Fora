@@ -593,16 +593,15 @@ pub fn App() -> Element {
         crate::util::install_shell_hash_bridge_once();
     });
 
-    // Get auth token from window global (injected by Freenet gateway)
-    // This is synchronous - no network request needed
-    get_auth_token_from_window();
-
-    // Start synchronizer - auth token is already available
-    spawn_local(async {
-        debug!("Starting FreenetSynchronizer from App component");
-        // Note: The synchronizer will set up the chat delegate after connection is established
-        let mut synchronizer = SYNCHRONIZER.write();
-        synchronizer.start().await;
+    // Get auth token from window global and start the Freenet synchronizer once on mount.
+    use_hook(|| {
+        get_auth_token_from_window();
+        spawn_local(async {
+            debug!("Starting FreenetSynchronizer from App component");
+            // Note: The synchronizer will set up the chat delegate after connection is established
+            let mut synchronizer = SYNCHRONIZER.write();
+            synchronizer.start().await;
+        });
     });
 
     // The DM delegate follows the active profile. The connection may come up
@@ -1360,7 +1359,8 @@ fn ViewOnly(board_id: String) -> Element {
 
 /// Route component for handling invitations
 #[component]
-fn Invite(invite_code: String) -> Element {    let invitation = use_memo(move || Invitation::from_encoded_string(&invite_code).ok());
+fn Invite(invite_code: ReadSignal<String>) -> Element {
+    let invitation = use_memo(move || Invitation::from_encoded_string(&invite_code.read()).ok());
 
     match invitation() {
         Some(inv) => rsx! {
@@ -1387,8 +1387,7 @@ fn Invite(invite_code: String) -> Element {    let invitation = use_memo(move ||
 
 /// Guard for board routes - returns Some(Element) if board not found, None if OK
 #[component]
-fn BoardGate(board_id: String, children: Element) -> Element {
-    let parsed = parse_board_key(&board_id);
+fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
     // Resolve the route id (which may be the current owner or the visible
     // profile) to the BOARDS map key after render.
     use_effect(move || {
@@ -1396,7 +1395,8 @@ fn BoardGate(board_id: String, children: Element) -> Element {
         // the delegate load finishes, and the effect must run again once the
         // board data arrives.
         let _ = BOARDS.read().map.len();
-        if let Some(key) = parsed {
+        let id = board_id.read().clone();
+        if let Some(key) = parse_board_key(&id) {
             select_board(Some(key));
         }
     });
@@ -1406,7 +1406,8 @@ fn BoardGate(board_id: String, children: Element) -> Element {
     // CURRENT_BOARD so a selection made before the delegate load finishes does
     // not leave the gate on "Loading board…".
     let exists = use_memo(move || {
-        let Some(route_key) = parsed else {
+        let id = board_id.read().clone();
+        let Some(route_key) = parse_board_key(&id) else {
             return false;
         };
         let boards = BOARDS.read();

@@ -25,6 +25,7 @@ impl MemberInfoV1 {
     ) -> Result<(), String> {
         let members_by_id = parent_state.members.members_by_member_id();
         let owner_id = parameters.owner_id();
+        let current_owner_id = parent_state.ownership.current_owner(parameters);
         let max_nickname_size = parent_state.configuration.configuration.max_nickname_size;
 
         for member_info in records {
@@ -39,8 +40,11 @@ impl MemberInfoV1 {
             let member_id = member_info.member_info.member_id;
 
             if member_id == owner_id {
-                // If this is the owner's member info, verify against owner's key
+                // If this is the founding owner's member info, verify against founding owner's key
                 member_info.verify_signature(parameters)?;
+            } else if member_id == current_owner_id {
+                let current_owner_key = parent_state.ownership.current_owner_key(parameters);
+                member_info.verify_signature_with_key(&current_owner_key)?;
             } else {
                 // For non-owner members, verify they exist in members list
                 let member = members_by_id.get(&member_id).ok_or_else(|| {
@@ -121,8 +125,11 @@ impl ComposableState for MemberInfoV1 {
         delta: &Option<Self::Delta>,
     ) -> Result<(), String> {
         let max_nickname_size = parent_state.configuration.configuration.max_nickname_size;
+        let owner_id = parameters.owner_id();
+        let current_owner_id = parent_state.ownership.current_owner(parameters);
 
         if let Some(delta) = delta {
+            let members = parent_state.members.members_by_member_id();
             for member_info in delta {
                 let member_id = &member_info.member_info.member_id;
 
@@ -135,33 +142,23 @@ impl ComposableState for MemberInfoV1 {
                     ));
                 }
 
+                let is_owner = *member_id == owner_id || *member_id == current_owner_id;
                 // Check if this is the board owner
-                if *member_id == parameters.owner_id() {
-                    // If it's the owner, verify against the board owner's key
+                if *member_id == owner_id {
+                    // If it's the founding owner, verify against the board owner's key
                     member_info.verify_signature(parameters)?;
+                } else if *member_id == current_owner_id {
+                    let current_owner_key = parent_state.ownership.current_owner_key(parameters);
+                    member_info.verify_signature_with_key(&current_owner_key)?;
                 } else {
                     // For non-owners, verify they exist and check their signature.
                     // If the member was removed (e.g. banned), skip this entry —
                     // retention cleanup below will handle it.
-                    let members = parent_state.members.members_by_member_id();
                     let member = match members.get(member_id) {
                         Some(m) => m,
                         None => continue,
                     };
                     member_info.verify_signature_with_key(&member.member.member_vk)?;
-                }
-
-                // A member cannot rewrite its own published nickname: only the
-                // owner and admins can, through a nickname override action.
-                // Ignore the update instead of failing the whole delta so a
-                // rejoin still applies.
-                if *member_id != parameters.owner_id()
-                    && self
-                        .member_info
-                        .iter()
-                        .any(|info| info.member_info.member_id == *member_id)
-                {
-                    continue;
                 }
 
                 // Update or add the member info
@@ -170,7 +167,21 @@ impl ComposableState for MemberInfoV1 {
                     .iter_mut()
                     .find(|info| info.member_info.member_id == *member_id)
                 {
-                    if member_info.member_info.version > existing_info.member_info.version {
+                    if is_owner {
+                        let take = member_info.member_info.version
+                            > existing_info.member_info.version
+                            || (member_info.member_info.version
+                                == existing_info.member_info.version
+                                && member_info.signature.to_bytes()
+                                    < existing_info.signature.to_bytes());
+                        if take {
+                            *existing_info = member_info.clone();
+                        }
+                    } else if member_info.member_info.version == existing_info.member_info.version
+                        && member_info.signature.to_bytes() < existing_info.signature.to_bytes()
+                    {
+                        // Deterministic tie-break for concurrent equal-version initial publishes;
+                        // higher-version self-rewrites by non-owners remain ignored.
                         *existing_info = member_info.clone();
                     }
                 } else {
@@ -181,7 +192,8 @@ impl ComposableState for MemberInfoV1 {
         // Always remove any member info that is not in parent_state.members
         let member_map = parent_state.members.members_by_member_id();
         self.member_info.retain(|info| {
-            parameters.owner_id() == info.member_info.member_id
+            owner_id == info.member_info.member_id
+                || current_owner_id == info.member_info.member_id
                 || member_map.contains_key(&info.member_info.member_id)
         });
 

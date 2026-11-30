@@ -108,21 +108,46 @@ pub struct MemberProofV1 {
     pub membership: Option<Box<MemberShardEntryV1>>,
 }
 
-/// Verify an ownership transfer chain starting at `founding_owner` and return
-/// every valid owner key along the chain (including `founding_owner`).
-pub fn verify_ownership_chain(
+/// One verified ownership epoch along a board's ownership transfer chain.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OwnerEpoch {
+    pub key: VerifyingKey,
+    pub valid_from: i64,
+    pub valid_until: Option<i64>,
+}
+
+/// Resolve the owner verifying key valid at `at_ms` along a verified epoch list.
+pub fn owner_key_at_epochs(epochs: &[OwnerEpoch], at_ms: i64) -> VerifyingKey {
+    epochs
+        .iter()
+        .rev()
+        .find(|epoch| epoch.valid_from <= at_ms)
+        .map(|epoch| epoch.key)
+        .unwrap_or(epochs[0].key)
+}
+
+/// Verify an owner-signed ownership transfer chain starting at `founding_owner`
+/// and return the `(key, valid_from, valid_until)` epochs.
+///
+/// Standalone proofs do not carry a full board admin roster or authority root
+/// commitment, so emergency admin-quorum succession transfers cannot be safely
+/// verified from caller-supplied `transfer_admins` alone and are rejected here.
+pub fn verify_ownership_epochs(
     founding_owner: &VerifyingKey,
     transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
-) -> Result<Vec<VerifyingKey>, String> {
+) -> Result<Vec<OwnerEpoch>, String> {
     if transfers.len() > MAX_OWNER_TRANSFERS {
         return Err("ownership transfer chain exceeds maximum length".to_string());
     }
     if transfer_admins.len() > MAX_SUCCESSION_VOTES {
         return Err("too many transfer admin records in standalone proof".to_string());
     }
-    let mut owner_history: Vec<(i64, VerifyingKey)> = vec![(i64::MIN, *founding_owner)];
-    let mut keys = vec![*founding_owner];
+    let mut epochs: Vec<OwnerEpoch> = vec![OwnerEpoch {
+        key: *founding_owner,
+        valid_from: i64::MIN,
+        valid_until: None,
+    }];
     let mut from_key = *founding_owner;
     let mut from_id = MemberId::from(&from_key);
     let mut generation = 1u64;
@@ -147,111 +172,45 @@ pub fn verify_ownership_chain(
             return Err("ownership transfer target key does not match id".to_string());
         }
 
-        if entry.succession_approvals.is_empty() {
-            entry.verify_signature(&from_key)?;
-        } else {
-            if entry.succession_approvals.len() > MAX_SUCCESSION_VOTES {
-                return Err("too many succession approvals on transfer".to_string());
-            }
-            let owner_key_at_ms = |ms: i64| -> VerifyingKey {
-                owner_history
-                    .iter()
-                    .rev()
-                    .find(|(since, _)| *since <= ms)
-                    .map(|(_, k)| *k)
-                    .unwrap_or(*founding_owner)
-            };
-            let mut active_admins: std::collections::HashMap<MemberId, i64> =
-                std::collections::HashMap::new();
-            for admin in transfer_admins {
-                let admin_ms = system_time_ms(admin.admin.signed_at);
-                if admin_ms > at || admin.admin.id() == transfer.from {
-                    continue;
-                }
-                let expected_owner = owner_key_at_ms(admin_ms);
-                if admin.verify_signature(&expected_owner).is_ok() {
-                    active_admins
-                        .entry(admin.admin.id())
-                        .and_modify(|prev| *prev = (*prev).min(admin_ms))
-                        .or_insert(admin_ms);
-                }
-            }
-            if transfer.to != MemberId::from(founding_owner)
-                && !active_admins.contains_key(&transfer.to)
-            {
-                return Err(
-                    "succession transfer target lacks an owner-signed admin record".to_string(),
-                );
-            }
-            let quorum = crate::board_state::ownership::required_succession_quorum(
-                active_admins.len(),
-            )
-            .ok_or_else(|| {
-                "succession transfer requires at least 2 active admin records".to_string()
-            })?;
-            let mut voters = HashSet::new();
-            let mut valid_keys = Vec::new();
-            for approval in &entry.succession_approvals {
-                approval.verify_signature()?;
-                let vote = &approval.vote;
-                if vote.from != transfer.from
-                    || vote.to != transfer.to
-                    || vote.to_key != transfer.to_key
-                    || vote.generation != transfer.generation
-                {
-                    return Err("succession approval does not match transfer".to_string());
-                }
-                let vote_ms = system_time_ms(vote.signed_at);
-                if vote_ms > at {
-                    return Err("succession approval is dated after the transfer".to_string());
-                }
-                if vote_ms < last_time {
-                    return Err(
-                        "succession approval predates the previous ownership transfer".to_string(),
-                    );
-                }
-                if !voters.insert(vote.voter) {
-                    return Err("duplicate voter in succession approvals".to_string());
-                }
-                let Some(&admin_since) = active_admins.get(&vote.voter) else {
-                    return Err(
-                        "succession voter lacks an owner-signed admin record".to_string(),
-                    );
-                };
-                if vote_ms < admin_since {
-                    return Err(
-                        "succession approval predates the voter's admin appointment".to_string(),
-                    );
-                }
-                valid_keys.push(vote.voter_key);
-            }
-            if voters.len() < quorum {
-                return Err(format!(
-                    "succession transfer lacks admin quorum: {} < {}",
-                    voters.len(),
-                    quorum
-                ));
-            }
-            if !valid_keys
-                .iter()
-                .any(|key| entry.verify_signature(key).is_ok())
-            {
-                return Err(
-                    "succession transfer must be signed by one of the approving admins".to_string(),
-                );
-            }
+        if !entry.succession_approvals.is_empty() {
+            return Err(
+                "emergency succession transfers cannot be verified in standalone proofs without a full board authority commitment"
+                    .to_string(),
+            );
         }
+        entry.verify_signature(&from_key)?;
 
+        if let Some(prev) = epochs.last_mut() {
+            prev.valid_until = Some(at);
+        }
         from_key = transfer.to_key;
         from_id = transfer.to;
-        owner_history.push((at, from_key));
-        if !keys.contains(&from_key) {
-            keys.push(from_key);
-        }
+        epochs.push(OwnerEpoch {
+            key: from_key,
+            valid_from: at,
+            valid_until: None,
+        });
         generation += 1;
         last_time = at;
     }
 
+    Ok(epochs)
+}
+
+/// Verify an ownership transfer chain starting at `founding_owner` and return
+/// every valid owner key along the chain (including `founding_owner`).
+pub fn verify_ownership_chain(
+    founding_owner: &VerifyingKey,
+    transfers: &[AuthorizedOwnerTransfer],
+    transfer_admins: &[AuthorizedAdmin],
+) -> Result<Vec<VerifyingKey>, String> {
+    let epochs = verify_ownership_epochs(founding_owner, transfers, transfer_admins)?;
+    let mut keys = Vec::with_capacity(epochs.len());
+    for epoch in epochs {
+        if !keys.contains(&epoch.key) {
+            keys.push(epoch.key);
+        }
+    }
     Ok(keys)
 }
 
@@ -270,12 +229,12 @@ pub fn verify_member_proof(
         return Ok(());
     }
     let proof = proof.ok_or_else(|| "non-owner record requires a membership proof".to_string())?;
-    let owner_keys = verify_ownership_chain(
+    let owner_epochs = verify_ownership_epochs(
         board_owner,
         &proof.ownership_transfers,
         &proof.transfer_admins,
     )?;
-    if owner_keys.contains(member_vk) {
+    if owner_epochs.iter().any(|epoch| epoch.key == *member_vk) {
         return Ok(());
     }
     let entry = proof
@@ -285,7 +244,7 @@ pub fn verify_member_proof(
     if entry.member.member.member_vk != *member_vk || entry.member.member.id() != *member_id {
         return Err("membership proof does not match the signer".to_string());
     }
-    entry.verify_against_owners(board_owner, &owner_keys)
+    entry.verify_against_epochs(board_owner, &owner_epochs)
 }
 
 /// Verify that `signer` / `signer_key` holds moderation/resolution authority
@@ -299,18 +258,49 @@ pub fn verify_moderation_proof_standalone(
     ownership_transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
 ) -> Result<(), String> {
+    verify_moderation_proof_standalone_at(
+        board_owner,
+        signer,
+        signer_key,
+        proof,
+        ownership_transfers,
+        transfer_admins,
+        None,
+    )
+}
+
+/// Epoch-aware variant of [`verify_moderation_proof_standalone`] that checks
+/// owner/admin authority at `at_ms` so deposed owners cannot verify
+/// post-transfer moderation actions.
+pub fn verify_moderation_proof_standalone_at(
+    board_owner: &VerifyingKey,
+    signer: &MemberId,
+    signer_key: &VerifyingKey,
+    proof: Option<&AuthorityProof>,
+    ownership_transfers: &[AuthorizedOwnerTransfer],
+    transfer_admins: &[AuthorizedAdmin],
+    at_ms: Option<i64>,
+) -> Result<(), String> {
     if MemberId::from(signer_key) != *signer {
         return Err("moderation signer key does not match signer id".to_string());
     }
-    let owner_keys = verify_ownership_chain(board_owner, ownership_transfers, transfer_admins)?;
-    if owner_keys.contains(signer_key) {
+    let owner_epochs = verify_ownership_epochs(board_owner, ownership_transfers, transfer_admins)?;
+    let valid_owner_key = match at_ms {
+        Some(ms) => owner_key_at_epochs(&owner_epochs, ms),
+        None => owner_epochs
+            .last()
+            .map(|e| e.key)
+            .unwrap_or(*board_owner),
+    };
+    if *signer_key == valid_owner_key {
         return Ok(());
     }
     if MemberShardEntryV1::verify_standalone_admin_authority(
-        &owner_keys,
+        &owner_epochs,
         signer,
         proof,
         MAX_SHARD_AUTHORITY_DEPTH,
+        at_ms,
     )
     .is_ok()
     {
@@ -333,16 +323,13 @@ pub fn verify_moderation_proof_standalone(
     {
         return Err("resolution proof assignment does not match signer or role".to_string());
     }
-    let owner_id_set: HashMap<MemberId, VerifyingKey> = owner_keys
-        .iter()
-        .map(|k| (MemberId::from(k), *k))
-        .collect();
-    let role_signer = grant
-        .role
-        .signer
-        .unwrap_or_else(|| MemberId::from(board_owner));
-    let role_key = if let Some(key) = owner_id_set.get(&role_signer) {
-        *key
+
+    let role_ms = system_time_ms(grant.role.role.signed_at);
+    let role_owner_key = owner_key_at_epochs(&owner_epochs, role_ms);
+    let role_owner_id = MemberId::from(&role_owner_key);
+    let role_signer = grant.role.signer.unwrap_or(role_owner_id);
+    let role_key = if role_signer == role_owner_id {
+        role_owner_key
     } else {
         let key = grant
             .role
@@ -356,21 +343,22 @@ pub fn verify_moderation_proof_standalone(
     verify_struct(&grant.role.role, &grant.role.signature, &role_key)
         .map_err(|error| format!("invalid role signature in resolution proof: {error}"))?;
     MemberShardEntryV1::verify_standalone_admin_authority(
-        &owner_keys,
+        &owner_epochs,
         &role_signer,
         grant.role.authority.as_deref(),
         MAX_SHARD_AUTHORITY_DEPTH - 1,
+        Some(role_ms),
     )?;
 
-    let assign_signer = grant
-        .assignment
-        .signer
-        .unwrap_or_else(|| MemberId::from(board_owner));
+    let assign_ms = system_time_ms(grant.assignment.assignment.signed_at);
+    let assign_owner_key = owner_key_at_epochs(&owner_epochs, assign_ms);
+    let assign_owner_id = MemberId::from(&assign_owner_key);
+    let assign_signer = grant.assignment.signer.unwrap_or(assign_owner_id);
     if assign_signer == *signer {
         return Err("resolution role assignment proof cannot be self-granted".to_string());
     }
-    let assign_key = if let Some(key) = owner_id_set.get(&assign_signer) {
-        *key
+    let assign_key = if assign_signer == assign_owner_id {
+        assign_owner_key
     } else {
         let key = grant
             .assignment
@@ -388,10 +376,11 @@ pub fn verify_moderation_proof_standalone(
     )
     .map_err(|error| format!("invalid assignment signature in resolution proof: {error}"))?;
     MemberShardEntryV1::verify_standalone_manager_authority(
-        &owner_keys,
+        &owner_epochs,
         &assign_signer,
         grant.assignment.authority.as_deref(),
         MAX_SHARD_AUTHORITY_DEPTH - 1,
+        Some(assign_ms),
     )
 }
 
@@ -412,24 +401,24 @@ impl MemberShardEntryV1 {
                 params.bucket
             ));
         }
-        let owner_keys = verify_ownership_chain(
+        let owner_epochs = verify_ownership_epochs(
             &params.owner,
             &self.ownership_transfers,
             &self.transfer_admins,
         )?;
-        self.verify_against_owners(&params.owner, &owner_keys)
+        self.verify_against_epochs(&params.owner, &owner_epochs)
     }
 
-    pub(crate) fn verify_against_owners(
+    pub(crate) fn verify_against_epochs(
         &self,
         founding_owner: &VerifyingKey,
-        owner_keys: &[VerifyingKey],
+        owner_epochs: &[OwnerEpoch],
     ) -> Result<(), String> {
         let founding_owner_id = MemberId::from(founding_owner);
         let member_id = self.member.member.id();
-        let owner_by_id: HashMap<MemberId, VerifyingKey> = owner_keys
+        let owner_by_id: HashMap<MemberId, VerifyingKey> = owner_epochs
             .iter()
-            .map(|key| (MemberId::from(key), *key))
+            .map(|epoch| (MemberId::from(&epoch.key), epoch.key))
             .collect();
 
         if self.member.member.owner_member_id != founding_owner_id {
@@ -450,7 +439,7 @@ impl MemberShardEntryV1 {
                 proof,
                 self.invite_token.as_ref(),
                 founding_owner,
-                owner_keys,
+                owner_epochs,
             );
         }
 
@@ -490,7 +479,7 @@ impl MemberShardEntryV1 {
                     proof,
                     self.invite_token.as_ref(),
                     founding_owner,
-                    owner_keys,
+                    owner_epochs,
                 );
             }
             if let Some(inviter_owner_key) = owner_by_id.get(&current.member.invited_by) {
@@ -521,12 +510,17 @@ impl MemberShardEntryV1 {
     }
 
     pub(crate) fn verify_standalone_admin_authority(
-        owner_keys: &[VerifyingKey],
+        owner_epochs: &[OwnerEpoch],
         signer: &MemberId,
         proof: Option<&AuthorityProof>,
         depth: u8,
+        at_ms: Option<i64>,
     ) -> Result<(), String> {
-        if owner_keys.iter().any(|k| MemberId::from(k) == *signer) {
+        let valid_owner = match at_ms {
+            Some(ms) => owner_key_at_epochs(owner_epochs, ms),
+            None => owner_epochs.last().map(|e| e.key).unwrap_or(owner_epochs[0].key),
+        };
+        if MemberId::from(&valid_owner) == *signer {
             return Ok(());
         }
         if depth == 0 {
@@ -535,8 +529,17 @@ impl MemberShardEntryV1 {
         let proof = proof
             .ok_or_else(|| "non-owner invite token in member shard requires an authority proof".to_string())?;
         if let Some(admin) = &proof.admin {
+            let admin_ms = system_time_ms(admin.admin.signed_at);
+            let owner_at_appointment = owner_key_at_epochs(owner_epochs, admin_ms);
+            let time_ok = match at_ms {
+                Some(ms) => {
+                    admin.admin.signed_at == std::time::SystemTime::UNIX_EPOCH || admin_ms <= ms
+                }
+                None => true,
+            };
             if admin.admin.id() == *signer
-                && owner_keys.iter().any(|k| admin.verify_signature(k).is_ok())
+                && time_ok
+                && admin.verify_signature(&owner_at_appointment).is_ok()
             {
                 return Ok(());
             }
@@ -545,15 +548,22 @@ impl MemberShardEntryV1 {
     }
 
     pub(crate) fn verify_standalone_manager_authority(
-        owner_keys: &[VerifyingKey],
+        owner_epochs: &[OwnerEpoch],
         signer: &MemberId,
         proof: Option<&AuthorityProof>,
         depth: u8,
+        at_ms: Option<i64>,
     ) -> Result<(), String> {
-        if owner_keys.iter().any(|k| MemberId::from(k) == *signer) {
+        let valid_owner = match at_ms {
+            Some(ms) => owner_key_at_epochs(owner_epochs, ms),
+            None => owner_epochs.last().map(|e| e.key).unwrap_or(owner_epochs[0].key),
+        };
+        if MemberId::from(&valid_owner) == *signer {
             return Ok(());
         }
-        if Self::verify_standalone_admin_authority(owner_keys, signer, proof, depth).is_ok() {
+        if Self::verify_standalone_admin_authority(owner_epochs, signer, proof, depth, at_ms)
+            .is_ok()
+        {
             return Ok(());
         }
         if depth == 0 {
@@ -575,16 +585,12 @@ impl MemberShardEntryV1 {
             return Err("member shard proof assignment does not match signer or role".to_string());
         }
 
-        let owner_by_id: HashMap<MemberId, VerifyingKey> = owner_keys
-            .iter()
-            .map(|key| (MemberId::from(key), *key))
-            .collect();
-        let founding_owner = owner_keys[0];
-        let founding_owner_id = MemberId::from(&founding_owner);
-
-        let role_signer = grant.role.signer.unwrap_or(founding_owner_id);
-        let role_key = if let Some(key) = owner_by_id.get(&role_signer) {
-            *key
+        let role_ms = system_time_ms(grant.role.role.signed_at);
+        let role_owner_key = owner_key_at_epochs(owner_epochs, role_ms);
+        let role_owner_id = MemberId::from(&role_owner_key);
+        let role_signer = grant.role.signer.unwrap_or(role_owner_id);
+        let role_key = if role_signer == role_owner_id {
+            role_owner_key
         } else {
             let key = grant
                 .role
@@ -598,18 +604,22 @@ impl MemberShardEntryV1 {
         verify_struct(&grant.role.role, &grant.role.signature, &role_key)
             .map_err(|error| format!("invalid role signature in member shard proof: {error}"))?;
         Self::verify_standalone_admin_authority(
-            owner_keys,
+            owner_epochs,
             &role_signer,
             grant.role.authority.as_deref(),
             depth - 1,
+            Some(role_ms),
         )?;
 
-        let assign_signer = grant.assignment.signer.unwrap_or(founding_owner_id);
+        let assign_ms = system_time_ms(grant.assignment.assignment.signed_at);
+        let assign_owner_key = owner_key_at_epochs(owner_epochs, assign_ms);
+        let assign_owner_id = MemberId::from(&assign_owner_key);
+        let assign_signer = grant.assignment.signer.unwrap_or(assign_owner_id);
         if assign_signer == *signer {
             return Err("member shard role assignment proof cannot be self-granted".to_string());
         }
-        let assign_key = if let Some(key) = owner_by_id.get(&assign_signer) {
-            *key
+        let assign_key = if assign_signer == assign_owner_id {
+            assign_owner_key
         } else {
             let key = grant
                 .assignment
@@ -627,10 +637,11 @@ impl MemberShardEntryV1 {
         )
         .map_err(|error| format!("invalid role assignment signature in member shard proof: {error}"))?;
         Self::verify_standalone_manager_authority(
-            owner_keys,
+            owner_epochs,
             &assign_signer,
             grant.assignment.authority.as_deref(),
             depth - 1,
+            Some(assign_ms),
         )
     }
 
@@ -639,7 +650,7 @@ impl MemberShardEntryV1 {
         proof: &crate::board_state::invites::JoinProof,
         invite_token: Option<&AuthorizedInviteToken>,
         founding_owner: &VerifyingKey,
-        owner_keys: &[VerifyingKey],
+        owner_epochs: &[OwnerEpoch],
     ) -> Result<(), String> {
         if member.member.invited_by != member.member.id() {
             return Err("a token-joined member must be self-signed".to_string());
@@ -656,16 +667,12 @@ impl MemberShardEntryV1 {
         if token.token.deleted {
             return Err("invite token is deleted".to_string());
         }
-        let owner_by_id: HashMap<MemberId, VerifyingKey> = owner_keys
-            .iter()
-            .map(|key| (MemberId::from(key), *key))
-            .collect();
-        let founding_owner_id = MemberId::from(founding_owner);
+        let token_ms = token.token.created_at.map(system_time_ms);
+        let owner_at_token = owner_key_at_epochs(owner_epochs, token_ms.unwrap_or(0));
+        let owner_at_token_id = MemberId::from(&owner_at_token);
         let (signer_id, signer_key) = match (token.signer, token.signer_key) {
-            (None, _) => (founding_owner_id, *founding_owner),
-            (Some(signer), _) if owner_by_id.contains_key(&signer) => {
-                (signer, owner_by_id[&signer])
-            }
+            (None, _) => (owner_at_token_id, owner_at_token),
+            (Some(signer), _) if signer == owner_at_token_id => (signer, owner_at_token),
             (Some(signer), Some(key)) if MemberId::from(&key) == signer => (signer, key),
             _ => {
                 return Err("invite token signer key is missing or mismatched".to_string());
@@ -673,12 +680,13 @@ impl MemberShardEntryV1 {
         };
         verify_struct(&token.token, &token.signature, &signer_key)
             .map_err(|error| format!("invalid invite token signature: {error}"))?;
-        if !owner_by_id.contains_key(&signer_id) {
+        if signer_id != owner_at_token_id {
             Self::verify_standalone_manager_authority(
-                owner_keys,
+                owner_epochs,
                 &signer_id,
                 token.authority.as_deref(),
                 MAX_SHARD_AUTHORITY_DEPTH,
+                token_ms,
             )?;
         }
 
@@ -1456,8 +1464,8 @@ mod tests {
             .verify(&params)
             .expect("member invited by post-transfer owner verifies");
 
-        // 2) Emergency succession admin1 -> successor backed by admin2 + successor
-        // appointed by admin1; successor then admits new_member.
+        // 2) Emergency succession transfers cannot be verified from caller-supplied
+        // transfer_admins in standalone proofs without a full board authority commitment.
         let admin2_rec = AuthorizedAdmin::new(
             Admin {
                 member_id: admin2_id,
@@ -1526,19 +1534,36 @@ mod tests {
             ownership_transfers: vec![direct_transfer.clone(), succession_transfer.clone()],
             transfer_admins: vec![admin2_rec, succ_rec],
         };
-        entry_succ
-            .verify(&params)
-            .expect("member invited by post-succession owner verifies");
+        assert!(
+            entry_succ.verify(&params).is_err(),
+            "standalone succession proof without full roster commitment must be rejected"
+        );
 
-        // Missing admin records on succession transfer must fail.
-        let bad_entry = MemberShardEntryV1 {
-            member: invited_by_successor,
-            invite_chain: Vec::new(),
-            invite_token: None,
-            ownership_transfers: vec![direct_transfer, succession_transfer],
-            transfer_admins: Vec::new(),
-        };
-        assert!(bad_entry.verify(&params).is_err());
+        // 3) A deposed owner cannot appoint an admin after transferring ownership.
+        let post_transfer_admin_by_deposed = AuthorizedAdmin::new(
+            Admin {
+                member_id: admin2_id,
+                generation: 1,
+                signed_at: t2,
+            },
+            &founding,
+        );
+        let epochs =
+            verify_ownership_epochs(&founding.verifying_key(), &[direct_transfer], &[]).unwrap();
+        assert!(
+            MemberShardEntryV1::verify_standalone_admin_authority(
+                &epochs,
+                &admin2_id,
+                Some(&AuthorityProof {
+                    admin: Some(post_transfer_admin_by_deposed),
+                    grant: None,
+                }),
+                MAX_SHARD_AUTHORITY_DEPTH,
+                Some(system_time_ms(t2)),
+            )
+            .is_err(),
+            "deposed owner cannot appoint admin post-transfer"
+        );
         let _ = t0;
     }
 }

@@ -1,6 +1,7 @@
-use crate::components::app::{mark_needs_sync, BOARDS, CURRENT_BOARD};
+use crate::components::app::{mark_needs_sync, BOARDS};
 use dioxus::logger::tracing::*;
 use dioxus::prelude::*;
+use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
 use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
@@ -8,7 +9,11 @@ use wasm_bindgen_futures::spawn_local;
 
 /// Owner switches for reactions and the auto-moderated topic capability.
 #[component]
-pub fn BoardFeaturesField(config: Configuration, is_owner: bool) -> Element {
+pub fn BoardFeaturesField(
+    board_vk: VerifyingKey,
+    config: Configuration,
+    is_owner: bool,
+) -> Element {
     let mut busy = use_signal(|| false);
     let reactions_enabled = config.reactions_enabled;
     let auto_moderated_topics = config.auto_moderated_topics;
@@ -18,9 +23,7 @@ pub fn BoardFeaturesField(config: Configuration, is_owner: bool) -> Element {
         if !is_owner || *busy.read() {
             return;
         }
-        let Some(owner_key) = CURRENT_BOARD.read().owner_key else {
-            return;
-        };
+        let owner_key = board_vk;
         let signing_data = BOARDS.with(|boards| {
             boards.map.get(&owner_key).map(|board| {
                 (board.owner_key().clone(), board.board_state.clone())

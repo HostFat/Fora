@@ -4,18 +4,22 @@
 //! navigation on mobile.
 
 use crate::components::app::{dm_contract, dm_delegate, dm_inbox_contract, BOARDS, CURRENT_BOARD};
+use crate::components::conversation::emoji_picker::EmojiPicker;
 use crate::components::icons::{BackHomeIcons, Ld};
+use crate::util::avatar::get_avatar;
 use crate::util::{format_short_member_id, format_utc_as_local_time};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdArchive, LdArchiveRestore, LdArrowLeft, LdBan, LdBell, LdCopy, LdEllipsisVertical,
-    LdMegaphoneOff, LdMessageSquare, LdReply, LdTrash2, LdX,
+    LdMegaphoneOff, LdMessageSquare, LdReply, LdSmilePlus, LdTrash2, LdX,
 };
 use freenet_stdlib::prelude::ContractInstanceId;
 use plaza_core::board_state::member::MemberId;
 use plaza_core::board_state::ChatBoardParametersV1;
-use plaza_dm_core::DmMessageId;
-use std::collections::HashSet;
+use plaza_dm_core::{DmIdentityId, DmMessageId};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+const DM_DEFAULT_REACTIONS: [&str; 2] = ["👍", "❤️"];
 
 pub static DM_SELECTED: GlobalSignal<Option<ContractInstanceId>> = Global::new(|| None);
 pub static DM_FOCUS_MESSAGE: GlobalSignal<Option<DmMessageId>> = Global::new(|| None);
@@ -33,16 +37,114 @@ struct MessageSearchHit {
     contract_id: ContractInstanceId,
     message_id: DmMessageId,
     peer_label: String,
+    peer_avatar: String,
     snippet: String,
     created_at: i64,
 }
 
-fn short_id(bytes: &[u8]) -> String {
-    bs58::encode(bytes)
-        .into_string()
-        .chars()
-        .take(8)
-        .collect()
+fn fallback_bytes_from_contract(contract_id: ContractInstanceId) -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    let raw = contract_id.as_bytes();
+    let len = raw.len().min(32);
+    bytes[..len].copy_from_slice(&raw[..len]);
+    bytes
+}
+
+fn peer_avatar_for_conversation(
+    contract_id: ContractInstanceId,
+    conv: &dm_contract::DmConversation,
+    my_dm_id: Option<DmIdentityId>,
+) -> String {
+    if let Some(mid_str) = dm_inbox_contract::peer_member_id_for_conversation(contract_id) {
+        if let Ok(mid) = mid_str.parse::<MemberId>() {
+            return get_avatar(&mid);
+        }
+    }
+    let fallback = conv
+        .state
+        .members
+        .members
+        .iter()
+        .find(|m| my_dm_id != Some(m.member.identity))
+        .map(|m| m.member.identity)
+        .unwrap_or_else(|| fallback_bytes_from_contract(contract_id));
+    get_avatar(&MemberId::from_bytes(fallback))
+}
+
+fn self_avatar_for_dm(my_dm_id: Option<DmIdentityId>) -> String {
+    if let Some(owner) = CURRENT_BOARD.read().owner_key {
+        if let Some(board) = BOARDS.read().map.get(&owner) {
+            let mid = MemberId::from(&board.self_sk.verifying_key());
+            return get_avatar(&mid);
+        }
+    }
+    get_avatar(&MemberId::from_bytes(my_dm_id.unwrap_or([0u8; 32])))
+}
+
+/// Aggregate active DM reactions per target message id by replaying decrypted
+/// `CONTENT_TYPE_SYSTEM` reaction events in chronological `(created_at, id)` order.
+fn aggregate_dm_reactions(
+    contract_id: ContractInstanceId,
+    all_messages: &[plaza_dm_core::AuthorizedDmMessage],
+    my_dm_id: Option<DmIdentityId>,
+) -> HashMap<DmMessageId, BTreeMap<String, Vec<DmIdentityId>>> {
+    let blocked_at = dm_inbox_contract::blocked_at_for_conversation(contract_id);
+    let mut events: Vec<&plaza_dm_core::AuthorizedDmMessage> = all_messages
+        .iter()
+        .filter(|m| {
+            if m.message.content_type != plaza_dm_core::CONTENT_TYPE_SYSTEM
+                || m.message.reply_to.is_none()
+            {
+                return false;
+            }
+            if let Some(ba) = blocked_at {
+                if my_dm_id != Some(m.message.author) && m.message.created_at >= ba {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+    events.sort_by(|a, b| {
+        a.message
+            .created_at
+            .cmp(&b.message.created_at)
+            .then_with(|| a.message.id.cmp(&b.message.id))
+    });
+
+    let cache = dm_contract::DM_PLAINTEXT_CACHE.read();
+    let mut latest_state: HashMap<(DmMessageId, DmIdentityId, String), bool> = HashMap::new();
+    for msg in events {
+        let Some(target_id) = msg.message.reply_to else {
+            continue;
+        };
+        let Some(text) = cache.get(&msg.message.id) else {
+            continue;
+        };
+        let Some(payload) = dm_contract::parse_reaction_plaintext(text) else {
+            continue;
+        };
+        latest_state.insert((target_id, msg.message.author, payload.emoji), payload.active);
+    }
+
+    let mut aggregated: HashMap<DmMessageId, BTreeMap<String, Vec<DmIdentityId>>> = HashMap::new();
+    for ((target_id, author, emoji), active) in latest_state {
+        if active {
+            aggregated
+                .entry(target_id)
+                .or_default()
+                .entry(emoji)
+                .or_default()
+                .push(author);
+        }
+    }
+    for per_msg in aggregated.values_mut() {
+        for reactors in per_msg.values_mut() {
+            reactors.sort();
+            reactors.dedup();
+        }
+    }
+    aggregated
 }
 
 fn truncate_preview(text: &str, max_chars: usize) -> String {
@@ -63,9 +165,9 @@ fn build_search_snippet(text: &str, query_lower: &str, max_chars: usize) -> Stri
     let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let lower = clean.to_lowercase();
     if let Some(byte_idx) = lower.find(query_lower) {
-        let char_pos = clean[..byte_idx].chars().count();
-        let start_char = char_pos.saturating_sub(24);
         let chars: Vec<char> = clean.chars().collect();
+        let char_pos = lower[..byte_idx].chars().count().min(chars.len());
+        let start_char = char_pos.saturating_sub(24).min(chars.len());
         let end_char = (start_char + max_chars).min(chars.len());
         let slice: String = chars[start_char..end_char].iter().collect();
         let prefix = if start_char > 0 { "…" } else { "" };
@@ -138,15 +240,11 @@ pub fn MessagesView() -> Element {
 
     // Lightweight periodic refresh while the Messages page is open so new DMs
     // stay snappy even if a node ever drops a WebSocket push notification.
-    let mut mounted = use_signal(|| true);
-    use_drop(move || mounted.set(false));
+    // Dioxus `spawn` cancels cleanly when MessagesView unmounts.
     use_effect(move || {
-        wasm_bindgen_futures::spawn_local(async move {
+        spawn(async move {
             loop {
                 crate::util::sleep(std::time::Duration::from_secs(8)).await;
-                if !*mounted.peek() {
-                    break;
-                }
                 dm_inbox_contract::refresh_own_inbox().await;
                 if let Some(active_id) = *DM_SELECTED.peek() {
                     let _ = dm_contract::fetch_conversation(active_id).await;
@@ -269,16 +367,21 @@ pub fn MessagesView() -> Element {
                     let s = cid.to_string();
                     s[..8.min(s.len())].to_string()
                 });
+            let peer_avatar = peer_avatar_for_conversation(*cid, conv, my_dm_id);
             for msg in conv.state.messages.messages.iter() {
                 if !dm_inbox_contract::is_message_visible(*cid, msg, my_dm_id) {
                     continue;
                 }
                 if let Some(text) = cache.get(&msg.message.id) {
+                    if text.starts_with(dm_contract::DM_REACTION_PREFIX) {
+                        continue;
+                    }
                     if text.to_lowercase().contains(&query) {
                         hits.push(MessageSearchHit {
                             contract_id: *cid,
                             message_id: msg.message.id,
                             peer_label: peer_label.clone(),
+                            peer_avatar: peer_avatar.clone(),
                             snippet: build_search_snippet(text, &query, 68),
                             created_at: msg.message.created_at,
                         });
@@ -419,6 +522,7 @@ pub fn MessagesView() -> Element {
                                                 let mid_str = member.full_id.clone();
                                                 let nick = member.nickname.clone();
                                                 let short = member.short_id.clone();
+                                                let member_avatar = get_avatar(&mid);
                                                 let busy = *starting_with.read() == Some(mid);
                                                 let blocked = dm_inbox_contract::is_member_blocked(&mid_str);
                                                 rsx! {
@@ -460,9 +564,16 @@ pub fn MessagesView() -> Element {
                                                                 starting_with.set(None);
                                                             });
                                                         },
-                                                        div { class: "min-w-0 flex items-baseline gap-1.5",
-                                                            span { class: "text-sm font-medium text-text truncate", "{member.nickname}" }
-                                                            span { class: "text-xs font-mono text-text-muted flex-shrink-0", "· {short}" }
+                                                        div { class: "min-w-0 flex items-center gap-2",
+                                                            img {
+                                                                src: "{member_avatar}",
+                                                                alt: "",
+                                                                class: "w-6 h-6 rounded-full flex-shrink-0",
+                                                            }
+                                                            div { class: "min-w-0 flex items-baseline gap-1.5",
+                                                                span { class: "text-sm font-medium text-text truncate", "{member.nickname}" }
+                                                                span { class: "text-xs font-mono text-text-muted flex-shrink-0", "· {short}" }
+                                                            }
                                                         }
                                                         if blocked {
                                                             span { class: "text-[11px] text-icon-danger flex-shrink-0", "Blocked" }
@@ -499,7 +610,14 @@ pub fn MessagesView() -> Element {
                                                             search_query.set(String::new());
                                                         },
                                                         div { class: "flex items-center justify-between gap-2",
-                                                            span { class: "text-xs font-semibold text-text truncate", "{hit.peer_label}" }
+                                                            div { class: "flex items-center gap-1.5 min-w-0",
+                                                                img {
+                                                                    src: "{hit.peer_avatar}",
+                                                                    alt: "",
+                                                                    class: "w-4 h-4 rounded-full flex-shrink-0",
+                                                                }
+                                                                span { class: "text-xs font-semibold text-text truncate", "{hit.peer_label}" }
+                                                            }
                                                             span { class: "text-[10px] text-text-muted flex-shrink-0", "{ts}" }
                                                         }
                                                         p { class: "text-xs text-text-muted truncate", "{hit.snippet}" }
@@ -533,6 +651,7 @@ pub fn MessagesView() -> Element {
                                         s[..8.min(s.len())].to_string()
                                     });
                                     let peer_mid_opt = dm_inbox_contract::peer_member_id_for_conversation(id);
+                                    let peer_avatar = peer_avatar_for_conversation(id, &conversation, my_dm_id);
                                     let is_active = selected == Some(id);
                                     let is_muted = dm_inbox_contract::is_conversation_muted(id);
                                     let is_blocked = dm_inbox_contract::is_conversation_peer_blocked(id);
@@ -560,12 +679,17 @@ pub fn MessagesView() -> Element {
                                                     open_conv_menu.set(None);
                                                     *DM_SELECTED.write() = Some(id);
                                                     dm_inbox_contract::mark_conversation_read(id);
-                                                    wasm_bindgen_futures::spawn_local(async move {
+                                                    crate::util::safe_spawn_local(async move {
                                                         let _ = dm_contract::fetch_conversation(id).await;
                                                     });
                                                 },
                                                 div { class: "flex items-center justify-between gap-2",
-                                                    div { class: "flex items-center gap-1.5 min-w-0",
+                                                    div { class: "flex items-center gap-2 min-w-0",
+                                                        img {
+                                                            src: "{peer_avatar}",
+                                                            alt: "",
+                                                            class: "w-7 h-7 rounded-full flex-shrink-0",
+                                                        }
                                                         span {
                                                             class: if peer_label.is_some() {
                                                                 "text-sm font-semibold text-text truncate"
@@ -743,7 +867,11 @@ pub fn MessagesView() -> Element {
                         "hidden md:flex flex-1 flex-col min-w-0 min-h-0"
                     },
                     if let Some(contract_id) = selected {
-                        ChatPane { key: "{contract_id}", contract_id }
+                        for cid in [contract_id] {
+                            div { key: "{cid}", class: "contents",
+                                ChatPane { contract_id: cid }
+                            }
+                        }
                     } else {
                         div { class: "flex-1 flex items-center justify-center p-6 text-center text-sm text-text-muted",
                             "Select a conversation or search for a member to start a direct message."
@@ -784,13 +912,26 @@ pub fn MessagesView() -> Element {
                                 {
                                     let mid = rec.member_id.clone();
                                     let short = format_short_member_id(&rec.member_id);
+                                    let blk_avatar = mid
+                                        .parse::<MemberId>()
+                                        .ok()
+                                        .map(|m| get_avatar(&m));
                                     rsx! {
                                         div {
                                             key: "blk-{mid}",
                                             class: "flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-surface border border-border",
-                                            div { class: "min-w-0",
-                                                p { class: "text-sm font-medium text-text truncate", "{rec.nickname}" }
-                                                p { class: "text-xs font-mono text-text-muted", "{short}" }
+                                            div { class: "flex items-center gap-2.5 min-w-0",
+                                                if let Some(ref avatar_src) = blk_avatar {
+                                                    img {
+                                                        src: "{avatar_src}",
+                                                        alt: "",
+                                                        class: "w-7 h-7 rounded-full flex-shrink-0",
+                                                    }
+                                                }
+                                                div { class: "min-w-0",
+                                                    p { class: "text-sm font-medium text-text truncate", "{rec.nickname}" }
+                                                    p { class: "text-xs font-mono text-text-muted", "{short}" }
+                                                }
                                             }
                                             button {
                                                 r#type: "button",
@@ -829,6 +970,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
     let mut active_msg_menu = use_signal(|| None::<DmMessageId>);
     let mut reply_target = use_signal(|| None::<(DmMessageId, String, String)>);
     let mut highlighted_msg = use_signal(|| None::<DmMessageId>);
+    let mut open_reaction_picker = use_signal(|| None::<DmMessageId>);
+    let mut open_reaction_owners = use_signal(|| None::<(DmMessageId, String)>);
 
     // Decrypt messages into the shared RAM cache and mark the open conversation read.
     use_effect(move || {
@@ -849,7 +992,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
         if let Some(target_id) = focus {
             *DM_FOCUS_MESSAGE.write() = None;
             highlighted_msg.set(Some(target_id));
-            wasm_bindgen_futures::spawn_local(async move {
+            spawn(async move {
                 crate::util::sleep(std::time::Duration::from_millis(80)).await;
                 scroll_dm_message_into_view(target_id);
                 crate::util::sleep(std::time::Duration::from_millis(2000)).await;
@@ -877,12 +1020,15 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
         .filter(|m| dm_inbox_contract::is_message_visible(contract_id, m, my_dm_id))
         .cloned()
         .collect();
+    let reactions_by_msg = aggregate_dm_reactions(contract_id, &all_messages, my_dm_id);
 
     let peer_name = dm_inbox_contract::display_name_for_conversation(contract_id)
         .unwrap_or_else(|| {
             let s = contract_id.to_string();
             s[..12.min(s.len())].to_string()
         });
+    let peer_avatar = peer_avatar_for_conversation(contract_id, &conversation, my_dm_id);
+    let my_avatar = self_avatar_for_dm(my_dm_id);
     let is_muted = dm_inbox_contract::is_conversation_muted(contract_id);
     let is_blocked = dm_inbox_contract::is_conversation_peer_blocked(contract_id);
     let peer_mid_for_unblock = dm_inbox_contract::peer_member_id_for_conversation(contract_id);
@@ -890,7 +1036,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
     let mut focus_and_highlight = move |target_id: DmMessageId| {
         highlighted_msg.set(Some(target_id));
         scroll_dm_message_into_view(target_id);
-        wasm_bindgen_futures::spawn_local(async move {
+        spawn(async move {
             crate::util::sleep(std::time::Duration::from_millis(2000)).await;
             if *highlighted_msg.peek() == Some(target_id) {
                 highlighted_msg.set(None);
@@ -935,6 +1081,11 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                     onclick: move |_| *DM_SELECTED.write() = None,
                     Ld { icon: LdArrowLeft, size: 14 }
                 }
+                img {
+                    src: "{peer_avatar}",
+                    alt: "",
+                    class: "w-7 h-7 rounded-full flex-shrink-0",
+                }
                 h3 { class: "text-base font-semibold text-text truncate",
                     "{peer_name}"
                 }
@@ -953,7 +1104,10 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
         div {
             id: "dm-message-scroll",
             class: "flex-1 overflow-y-auto px-4 py-4 space-y-3",
-            onclick: move |_| active_msg_menu.set(None),
+            onclick: move |_| {
+                active_msg_menu.set(None);
+                open_reaction_picker.set(None);
+            },
             if visible_messages.is_empty() {
                 p { class: "text-sm text-text-muted", "No messages yet. Say hello." }
             }
@@ -966,34 +1120,67 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                     } else {
                         peer_name.clone()
                     };
+                    let author_avatar = if is_mine {
+                        my_avatar.clone()
+                    } else {
+                        peer_avatar.clone()
+                    };
                     let time_label = format_utc_as_local_time(message.message.created_at);
                     let msg_key = bs58::encode(msg_id).into_string();
                     let dom_id = format!("dm-msg-{msg_key}");
                     let decrypted = dm_contract::DM_PLAINTEXT_CACHE.read().get(&msg_id).cloned();
+                    let decrypt_failed = decrypted.is_none() && dm_contract::is_decrypt_failed(&msg_id);
                     let is_highlighted = *highlighted_msg.read() == Some(msg_id);
                     let menu_open = *active_msg_menu.read() == Some(msg_id);
+                    let picker_open = !is_blocked && *open_reaction_picker.read() == Some(msg_id);
+                    let msg_reactions = reactions_by_msg
+                        .get(&msg_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut ordered_emojis: Vec<String> = DM_DEFAULT_REACTIONS
+                        .iter()
+                        .map(|e| (*e).to_string())
+                        .collect();
+                    for emoji in msg_reactions.keys() {
+                        if !ordered_emojis.contains(emoji) {
+                            ordered_emojis.push(emoji.clone());
+                        }
+                    }
 
-                    // Resolve quoted reply preview if `reply_to` is present
+                    // Resolve quoted reply preview if `reply_to` is present, honoring
+                    // local deletion, `cleared_before`, and `blocked_at`.
                     let reply_quote = message.message.reply_to.map(|target_id| {
                         let target_deleted = dm_inbox_contract::is_message_deleted(&target_id);
                         let target_msg = all_messages.iter().find(|m| m.message.id == target_id);
-                        let target_author = target_msg.map(|m| {
-                            if my_dm_id == Some(m.message.author) {
-                                "You".to_string()
-                            } else {
-                                peer_name.clone()
-                            }
+                        let target_visible = target_msg.is_some_and(|m| {
+                            dm_inbox_contract::is_message_visible(contract_id, m, my_dm_id)
                         });
-                        let target_text = if target_deleted {
-                            "Message deleted".to_string()
-                        } else if let Some(txt) = dm_contract::DM_PLAINTEXT_CACHE.read().get(&target_id) {
-                            truncate_preview(txt, 80)
-                        } else if target_msg.is_some() {
-                            "Decrypting…".to_string()
+                        let (target_author, target_text, clickable) = if target_deleted {
+                            ("Message".to_string(), "Message deleted".to_string(), false)
+                        } else if !target_visible {
+                            ("Message".to_string(), "Message unavailable".to_string(), false)
                         } else {
-                            "Original message unavailable".to_string()
+                            let author = target_msg
+                                .map(|m| {
+                                    if my_dm_id == Some(m.message.author) {
+                                        "You".to_string()
+                                    } else {
+                                        peer_name.clone()
+                                    }
+                                })
+                                .unwrap_or_else(|| "Message".to_string());
+                            let text = if let Some(txt) =
+                                dm_contract::DM_PLAINTEXT_CACHE.read().get(&target_id)
+                            {
+                                truncate_preview(txt, 80)
+                            } else if dm_contract::is_decrypt_failed(&target_id) {
+                                "Unable to decrypt".to_string()
+                            } else {
+                                "Decrypting…".to_string()
+                            };
+                            (author, text, true)
                         };
-                        (target_id, target_author.unwrap_or_else(|| "Message".to_string()), target_text)
+                        (target_id, target_author, target_text, clickable)
                     });
 
                     let base_cls = if is_mine {
@@ -1025,6 +1212,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                 class: "{bubble_cls}",
                                 onclick: move |evt| {
                                     evt.stop_propagation();
+                                    open_reaction_picker.set(None);
                                     let next = if *active_msg_menu.peek() == Some(msg_id) {
                                         None
                                     } else {
@@ -1033,28 +1221,209 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                     active_msg_menu.set(next);
                                 },
                                 div { class: "flex items-center justify-between gap-2 text-[11px] text-text-muted",
-                                    span { class: "font-medium text-text", "{author_label}" }
-                                    span { "{time_label}" }
+                                    div { class: "flex items-center gap-1.5 min-w-0",
+                                        img {
+                                            src: "{author_avatar}",
+                                            alt: "",
+                                            class: "w-5 h-5 rounded-full flex-shrink-0",
+                                        }
+                                        span { class: "font-medium text-text truncate", "{author_label}" }
+                                    }
+                                    span { class: "flex-shrink-0", "{time_label}" }
                                 }
-                                if let Some((target_id, q_author, q_text)) = reply_quote {
-                                    button {
-                                        r#type: "button",
-                                        class: "mt-1.5 mb-1 w-full text-left border-l-2 border-accent bg-panel/70 hover:bg-panel rounded-r-md px-2.5 py-1 transition-colors",
-                                        title: "Jump to quoted message",
-                                        onclick: move |evt| {
-                                            evt.stop_propagation();
-                                            active_msg_menu.set(None);
-                                            focus_and_highlight(target_id);
-                                        },
-                                        p { class: "text-[10px] font-semibold text-accent truncate", "{q_author}" }
-                                        p { class: "text-xs text-text-muted truncate", "{q_text}" }
+                                if let Some((target_id, q_author, q_text, clickable)) = reply_quote {
+                                    if clickable {
+                                        button {
+                                            r#type: "button",
+                                            class: "mt-1.5 mb-1 w-full text-left border-l-2 border-accent bg-panel/70 hover:bg-panel rounded-r-md px-2.5 py-1 transition-colors",
+                                            title: "Jump to quoted message",
+                                            onclick: move |evt| {
+                                                evt.stop_propagation();
+                                                active_msg_menu.set(None);
+                                                focus_and_highlight(target_id);
+                                            },
+                                            p { class: "text-[10px] font-semibold text-accent truncate", "{q_author}" }
+                                            p { class: "text-xs text-text-muted truncate", "{q_text}" }
+                                        }
+                                    } else {
+                                        div {
+                                            class: "mt-1.5 mb-1 w-full text-left border-l-2 border-border bg-panel/50 rounded-r-md px-2.5 py-1",
+                                            onclick: move |evt| evt.stop_propagation(),
+                                            p { class: "text-[10px] font-semibold text-text-muted truncate", "{q_author}" }
+                                            p { class: "text-xs italic text-text-muted truncate", "{q_text}" }
+                                        }
                                     }
                                 }
                                 p { class: "text-sm text-text mt-1 whitespace-pre-wrap break-words",
                                     if let Some(ref text) = decrypted {
                                         "{text}"
+                                    } else if decrypt_failed {
+                                        span { class: "italic text-text-muted", "Unable to decrypt message" }
                                     } else {
-                                        "Decrypting…"
+                                        span { class: "italic text-text-muted", "Decrypting…" }
+                                    }
+                                }
+                                // DM Reaction bar (👍, ❤️, any other active reaction, and LdSmilePlus picker button)
+                                div {
+                                    class: "relative mt-2 flex items-center gap-1.5 flex-wrap",
+                                    onclick: move |evt| evt.stop_propagation(),
+                                    for emoji in ordered_emojis {
+                                        {
+                                            let reactors = msg_reactions.get(&emoji).cloned().unwrap_or_default();
+                                            let count = reactors.len();
+                                            let mine = my_dm_id.is_some_and(|me| reactors.contains(&me));
+                                            let names: Vec<String> = reactors
+                                                .iter()
+                                                .map(|r| {
+                                                    if my_dm_id == Some(*r) {
+                                                        "You".to_string()
+                                                    } else {
+                                                        peer_name.clone()
+                                                    }
+                                                })
+                                                .collect();
+                                            let tooltip = if is_blocked {
+                                                if count > 0 {
+                                                    names.join(", ")
+                                                } else {
+                                                    "Unblock user to react".to_string()
+                                                }
+                                            } else if count == 0 {
+                                                format!("React with {emoji}")
+                                            } else if mine {
+                                                format!("{} (click to remove)", names.join(", "))
+                                            } else {
+                                                format!("{} (click to add)", names.join(", "))
+                                            };
+                                            let chip_cls = if is_blocked {
+                                                if mine {
+                                                    "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-accent/40 bg-accent/10 text-xs text-accent opacity-60 cursor-not-allowed"
+                                                } else {
+                                                    "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-border bg-surface text-xs text-text-muted opacity-60 cursor-not-allowed"
+                                                }
+                                            } else if mine {
+                                                "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-accent/60 bg-accent/15 text-xs text-accent cursor-pointer"
+                                            } else {
+                                                "reaction-chip relative inline-flex items-center px-2 py-0.5 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/50 cursor-pointer"
+                                            };
+                                            let emoji_for_send = emoji.clone();
+                                            let emoji_for_owners = emoji.clone();
+                                            rsx! {
+                                                button {
+                                                    key: "rx-{msg_key}-{emoji}",
+                                                    r#type: "button",
+                                                    disabled: is_blocked,
+                                                    class: "{chip_cls}",
+                                                    title: "{tooltip}",
+                                                    onclick: move |evt| {
+                                                        evt.stop_propagation();
+                                                        if is_blocked {
+                                                            return;
+                                                        }
+                                                        open_reaction_picker.set(None);
+                                                        let value = emoji_for_send.clone();
+                                                        spawn(async move {
+                                                            if let Err(err) = dm_contract::send_reaction(
+                                                                contract_id,
+                                                                msg_id,
+                                                                value,
+                                                                !mine,
+                                                            )
+                                                            .await
+                                                            {
+                                                                crate::components::app::toasts::show_error(format!(
+                                                                    "Could not send reaction: {err}"
+                                                                ));
+                                                            }
+                                                        });
+                                                    },
+                                                    "{emoji}"
+                                                    if count > 0 {
+                                                        span {
+                                                            class: "reaction-count ml-1 px-0.5 hover:underline",
+                                                            title: "Show who reacted",
+                                                            aria_label: "Show who reacted",
+                                                            onclick: move |evt| {
+                                                                evt.stop_propagation();
+                                                                open_reaction_owners.set(Some((
+                                                                    msg_id,
+                                                                    emoji_for_owners.clone(),
+                                                                )));
+                                                            },
+                                                            "{count}"
+                                                        }
+                                                        span { class: "reaction-tooltip", "{tooltip}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    div { class: "relative",
+                                        button {
+                                            r#type: "button",
+                                            disabled: is_blocked,
+                                            class: if is_blocked {
+                                                "inline-flex items-center justify-center p-1 rounded-full border border-border bg-surface text-text-muted opacity-50 cursor-not-allowed"
+                                            } else {
+                                                "inline-flex items-center justify-center p-1 rounded-full border border-border bg-surface text-text-muted hover:text-text hover:border-accent/50 transition-colors cursor-pointer"
+                                            },
+                                            title: if is_blocked { "Unblock user to react" } else { "Add reaction" },
+                                            aria_label: "Add reaction",
+                                            onclick: move |evt| {
+                                                evt.stop_propagation();
+                                                if is_blocked {
+                                                    return;
+                                                }
+                                                let next = if *open_reaction_picker.peek() == Some(msg_id) {
+                                                    None
+                                                } else {
+                                                    Some(msg_id)
+                                                };
+                                                open_reaction_picker.set(next);
+                                            },
+                                            Ld { icon: LdSmilePlus, size: 13 }
+                                        }
+                                        if picker_open {
+                                            div {
+                                                class: "fixed inset-0 z-40",
+                                                onclick: move |evt| {
+                                                    evt.stop_propagation();
+                                                    open_reaction_picker.set(None);
+                                                },
+                                            }
+                                            div { class: "absolute left-0 bottom-full mb-1 z-50",
+                                                EmojiPicker {
+                                                    on_select: {
+                                                        let msg_reactions_for_picker = msg_reactions.clone();
+                                                        move |emoji: String| {
+                                                            if is_blocked {
+                                                                return;
+                                                            }
+                                                            let mine = my_dm_id.is_some_and(|me| {
+                                                                msg_reactions_for_picker
+                                                                    .get(&emoji)
+                                                                    .is_some_and(|reactors| reactors.contains(&me))
+                                                            });
+                                                            spawn(async move {
+                                                                if let Err(err) = dm_contract::send_reaction(
+                                                                    contract_id,
+                                                                    msg_id,
+                                                                    emoji,
+                                                                    !mine,
+                                                                )
+                                                                .await
+                                                                {
+                                                                    crate::components::app::toasts::show_error(format!(
+                                                                        "Could not send reaction: {err}"
+                                                                    ));
+                                                                }
+                                                            });
+                                                        }
+                                                    },
+                                                    on_close: move |_| open_reaction_picker.set(None),
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1112,6 +1481,57 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Reaction owners modal when clicking a reaction count
+        if let Some((owner_msg_id, emoji)) = open_reaction_owners.read().clone() {
+            if let Some(reactors) = reactions_by_msg
+                .get(&owner_msg_id)
+                .and_then(|map| map.get(&emoji))
+            {
+                div {
+                    class: "fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4",
+                    onclick: move |_| open_reaction_owners.set(None),
+                    div {
+                        class: "reaction-owners-popover w-full max-w-xs rounded-xl border border-border bg-panel p-4 shadow-xl",
+                        onclick: move |evt| evt.stop_propagation(),
+                        div { class: "mb-2 text-lg font-semibold text-text", "{emoji} reactions" }
+                        div { class: "space-y-1.5",
+                            for reactor in reactors.iter() {
+                                {
+                                    let is_self_reactor = my_dm_id == Some(*reactor);
+                                    let r_avatar = if is_self_reactor {
+                                        my_avatar.clone()
+                                    } else {
+                                        peer_avatar.clone()
+                                    };
+                                    let r_name = if is_self_reactor {
+                                        "You".to_string()
+                                    } else {
+                                        peer_name.clone()
+                                    };
+                                    rsx! {
+                                        div { class: "flex items-center gap-2 text-sm text-text",
+                                            img {
+                                                src: "{r_avatar}",
+                                                alt: "",
+                                                class: "w-5 h-5 rounded-full flex-shrink-0",
+                                            }
+                                            span { "{r_name}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "mt-3 w-full rounded-lg bg-surface px-3 py-1.5 text-sm text-text hover:bg-surface-hover",
+                            onclick: move |_| open_reaction_owners.set(None),
+                            "Close"
                         }
                     }
                 }

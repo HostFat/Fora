@@ -98,9 +98,17 @@ pub fn MemberInfoModal() -> Element {
             None => {
                 error!("Member info not found for member {member_id}");
                 return rsx! {
-                    div {
-                        class: "p-4 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400",
-                        "Member information is missing or corrupted"
+                    div { class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                        div { class: "absolute inset-0 bg-black/50", onclick: handle_close_modal }
+                        div { class: "relative z-10 w-full max-w-sm bg-panel border border-border rounded-xl shadow-xl p-5 space-y-3",
+                            p { class: "text-sm text-icon-danger", "Member information is missing or unavailable." }
+                            button {
+                                r#type: "button",
+                                class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover text-xs text-text",
+                                onclick: handle_close_modal,
+                                "Close"
+                            }
+                        }
                     }
                 };
             }
@@ -130,9 +138,17 @@ pub fn MemberInfoModal() -> Element {
         if member.is_none() && !is_owner {
             error!("Member {member_id} not found in members list and is not owner");
             return rsx! {
-                div {
-                    class: "p-4 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400",
-                    "Member not found in board members list"
+                div { class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                    div { class: "absolute inset-0 bg-black/50", onclick: handle_close_modal }
+                    div { class: "relative z-10 w-full max-w-sm bg-panel border border-border rounded-xl shadow-xl p-5 space-y-3",
+                        p { class: "text-sm text-icon-danger", "Member not found in board members list." }
+                        button {
+                            r#type: "button",
+                            class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover text-xs text-text",
+                            onclick: handle_close_modal,
+                            "Close"
+                        }
+                    }
                 }
             };
         }
@@ -312,7 +328,7 @@ pub fn MemberInfoModal() -> Element {
                     });
                 },
                 onkeydown: move |evt: KeyboardEvent| {
-                    if evt.key() == Key::Escape || evt.key() == Key::Enter {
+                    if evt.key() == Key::Escape {
                         evt.prevent_default();
                         MEMBER_INFO_MODAL.with_mut(|signal| {
                             signal.member = None;
@@ -605,18 +621,16 @@ pub fn MemberInfoModal() -> Element {
                             }
                         }
 
-                        if !is_owner {
+                        if !is_owner && member_id != viewer_id {
                             BanButton {
                                 member_to_ban: member_id,
                                 show_trigger: viewer_can_ban,
                                 nickname: target_nickname.clone()
                             }
 
-                            if member_id != self_member_id().unwrap_or(member_id) {
-                                MemberModerationPanel {
-                                    member_id: member_id,
-                                    is_owner: is_owner,
-                                }
+                            MemberModerationPanel {
+                                member_id: member_id,
+                                is_owner: is_owner,
                             }
                         }
                     }

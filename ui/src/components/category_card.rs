@@ -142,7 +142,7 @@ pub fn CategoryCard(
                 },
 
                 if let Some(err) = error_msg.read().as_ref() {
-                    div { class: "mb-2 p-2 bg-red-100 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded text-xs text-red-700 dark:text-red-400",
+                    div { class: "mb-2 p-2 bg-error-bg border border-red-500/30 rounded text-xs text-icon-danger",
                         "{err}"
                     }
                 }
@@ -150,12 +150,14 @@ pub fn CategoryCard(
                 // Icon and name row
                 div { class: "flex items-center gap-3",
                     if *is_editing.read() {
-                        input {
-                            class: "w-12 px-2 py-1 bg-surface border border-border rounded text-2xl text-center",
-                            value: "{edit_icon}",
-                            placeholder: "📁",
-                            onclick: move |e| e.stop_propagation(),
-                            oninput: move |e| edit_icon.set(e.value()),
+                        if !is_group {
+                            input {
+                                class: "w-12 px-2 py-1 bg-surface border border-border rounded text-2xl text-center",
+                                value: "{edit_icon}",
+                                placeholder: "📁",
+                                onclick: move |e| e.stop_propagation(),
+                                oninput: move |e| edit_icon.set(e.value()),
+                            }
                         }
                         input {
                             class: "flex-1 px-2 py-1 bg-surface border border-border rounded text-text text-lg font-semibold",
@@ -383,25 +385,27 @@ pub fn CategoryCard(
                             oninput: move |e| edit_description.set(e.value()),
                         }
 
-                        div {
-                            label { class: "block text-xs font-medium text-text-muted mb-1", "Color" }
-                            div { class: "flex flex-wrap gap-2",
-                                for (hex, label) in COLOR_PRESETS.iter() {
-                                    {
-                                        let hex = *hex;
-                                        let is_selected = edit_color.read().eq_ignore_ascii_case(hex);
-                                        rsx! {
-                                            button {
-                                                r#type: "button",
-                                                key: "{hex}",
-                                                class: if is_selected {
-                                                    "w-7 h-7 rounded-full ring-2 ring-offset-2 ring-offset-panel ring-text"
-                                                } else {
-                                                    "w-7 h-7 rounded-full hover:scale-110 transition-transform"
-                                                },
-                                                style: "background-color: {hex};",
-                                                title: "{label}",
-                                                onclick: move |_| edit_color.set(hex.to_string()),
+                        if !is_group {
+                            div {
+                                label { class: "block text-xs font-medium text-text-muted mb-1", "Color" }
+                                div { class: "flex flex-wrap gap-2",
+                                    for (hex, label) in COLOR_PRESETS.iter() {
+                                        {
+                                            let hex = *hex;
+                                            let is_selected = edit_color.read().eq_ignore_ascii_case(hex);
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    key: "{hex}",
+                                                    class: if is_selected {
+                                                        "w-7 h-7 rounded-full ring-2 ring-offset-2 ring-offset-panel ring-text"
+                                                    } else {
+                                                        "w-7 h-7 rounded-full hover:scale-110 transition-transform"
+                                                    },
+                                                    style: "background-color: {hex};",
+                                                    title: "{label}",
+                                                    onclick: move |_| edit_color.set(hex.to_string()),
+                                                }
                                             }
                                         }
                                     }

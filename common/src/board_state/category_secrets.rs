@@ -40,6 +40,7 @@ fn is_board_member(
     member_id: &MemberId,
 ) -> bool {
     *member_id == parameters.owner_id()
+        || *member_id == state.ownership.current_owner(parameters)
         || state
             .members
             .members
@@ -245,7 +246,17 @@ impl ComposableState for CategorySecretsV1 {
             let current_owner_key = parent_state.ownership.current_owner_key(parameters);
             for incoming in &delta.sets {
                 for record in &incoming.versions {
-                    record.verify_signature(&current_owner_key)?;
+                    let signed_by_owner = record.verify_signature(&current_owner_key).is_ok()
+                        || (current_owner_key != parameters.owner
+                            && record.verify_signature(&parameters.owner).is_ok())
+                        || parent_state
+                            .ownership
+                            .transfers
+                            .iter()
+                            .any(|t| record.verify_signature(&t.transfer.to_key).is_ok());
+                    if !signed_by_owner {
+                        record.verify_signature(&current_owner_key)?;
+                    }
                     if let Some(bound_category) = record.record.category_id {
                         if bound_category != incoming.category_id {
                             return Err(

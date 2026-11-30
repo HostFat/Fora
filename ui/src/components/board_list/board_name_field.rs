@@ -1,8 +1,9 @@
-use crate::components::app::{mark_needs_sync, BOARDS, CURRENT_BOARD};
+use crate::components::app::{mark_needs_sync, BOARDS};
 use crate::util::ecies::{seal_bytes, unseal_bytes_with_secrets};
 use dioxus::logger::tracing::*;
 use dioxus::prelude::*;
 use dioxus_core::Event;
+use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
 use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 use plaza_core::board_state::privacy::{BoardDisplayMetadata, SealedBytes};
@@ -10,13 +11,13 @@ use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 use wasm_bindgen_futures::spawn_local;
 
 #[component]
-pub fn BoardNameField(config: Configuration, is_owner: bool) -> Element {
+pub fn BoardNameField(board_vk: VerifyingKey, config: Configuration, is_owner: bool) -> Element {
     // Extract and decrypt the board name using version-aware decryption
     let initial_name = {
-        let owner_key = CURRENT_BOARD.read().owner_key;
         let boards = BOARDS.read();
-        let secrets = owner_key
-            .and_then(|key| boards.map.get(&key))
+        let secrets = boards
+            .map
+            .get(&board_vk)
             .map(|board_data| board_data.secrets.clone())
             .unwrap_or_default();
         match unseal_bytes_with_secrets(&config.display.name, &secrets) {
@@ -45,10 +46,7 @@ pub fn BoardNameField(config: Configuration, is_owner: bool) -> Element {
         if !new_name.is_empty() {
             board_name.set(new_name.clone());
 
-            // Get the owner key first
-            let Some(owner_key) = CURRENT_BOARD.read().owner_key else {
-                return;
-            };
+            let owner_key = board_vk;
 
             // Get signing data and encryption info from board
             let signing_data = BOARDS.with(|boards| {

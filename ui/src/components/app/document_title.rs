@@ -7,12 +7,10 @@
 //! - Tracking document visibility state
 //! - Marking messages as read when tab becomes visible
 
-use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::{BOARDS, CURRENT_BOARD, CURRENT_HASH};
 use crate::util::ecies::unseal_bytes_with_secrets;
-use dioxus::logger::tracing::{debug, info, warn};
+use dioxus::logger::tracing::{debug, info};
 use dioxus::prelude::*;
-use plaza_core::board_state::member::MemberId;
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -43,42 +41,42 @@ fn get_visibility_state() -> bool {
 }
 
 /// Set the document title, notifying the parent shell via postMessage.
-/// Skips the postMessage if the title hasn't changed since the last call.
+/// Skips redundant DOM and postMessage updates if the title hasn't changed.
 fn set_document_title(title: &str) {
+    let changed = LAST_TITLE.with(|last| {
+        let mut last = last.borrow_mut();
+        if *last == title {
+            return false;
+        }
+        last.clear();
+        last.push_str(title);
+        true
+    });
+    if !changed {
+        return;
+    }
     if let Some(window) = web_sys::window() {
         if let Some(document) = window.document() {
             document.set_title(title);
         }
-        // Only postMessage to parent if the title actually changed
-        let changed = LAST_TITLE.with(|last| {
-            let mut last = last.borrow_mut();
-            if *last == title {
-                return false;
-            }
-            last.clear();
-            last.push_str(title);
-            true
-        });
-        if changed {
-            // Build the message object via js_sys instead of eval()
-            let msg = js_sys::Object::new();
-            let _ = js_sys::Reflect::set(
-                &msg,
-                &JsValue::from_str("__freenet_shell__"),
-                &JsValue::TRUE,
-            );
-            let _ = js_sys::Reflect::set(
-                &msg,
-                &JsValue::from_str("type"),
-                &JsValue::from_str("title"),
-            );
-            let _ =
-                js_sys::Reflect::set(&msg, &JsValue::from_str("title"), &JsValue::from_str(title));
-            // Post to parent window (FreeTalk runs inside an iframe)
-            let target = window.parent().ok().flatten().unwrap_or(window);
-            let target_origin = crate::util::parent_shell_origin();
-            let _ = target.post_message(&msg, &target_origin);
-        }
+        // Build the message object via js_sys instead of eval()
+        let msg = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(
+            &msg,
+            &JsValue::from_str("__freenet_shell__"),
+            &JsValue::TRUE,
+        );
+        let _ = js_sys::Reflect::set(
+            &msg,
+            &JsValue::from_str("type"),
+            &JsValue::from_str("title"),
+        );
+        let _ =
+            js_sys::Reflect::set(&msg, &JsValue::from_str("title"), &JsValue::from_str(title));
+        // Post to parent window (FreeTalk runs inside an iframe)
+        let target = window.parent().ok().flatten().unwrap_or(window);
+        let target_origin = crate::util::parent_shell_origin();
+        let _ = target.post_message(&msg, &target_origin);
     }
 }
 
@@ -110,9 +108,12 @@ fn get_current_board_name() -> Option<String> {
     }
 }
 
-/// Count unread topics in a board (0 when muted).
+/// Count unread topics in a board (0 when muted or archived).
 pub fn count_unread_messages_in_board(board_owner: &ed25519_dalek::VerifyingKey) -> usize {
     let boards = BOARDS.read();
+    if boards.is_archived(*board_owner) {
+        return 0;
+    }
     let Some(board_data) = boards.map.get(board_owner) else {
         return 0;
     };
@@ -123,10 +124,21 @@ pub fn count_unread_messages_in_board(board_owner: &ed25519_dalek::VerifyingKey)
     crate::util::notifications::count_unread_topics(&board)
 }
 
-/// Count total unread topics across all boards
+/// Count total unread topics across all non-archived, non-muted boards
 pub fn count_total_unread_messages() -> usize {
     let boards = BOARDS.read();
-    boards.map.keys().map(count_unread_messages_in_board).sum()
+    boards
+        .map
+        .iter()
+        .filter(|(owner, board_data)| {
+            !boards.is_archived(**owner)
+                && board_data.notification_mode != crate::board_data::NotificationMode::Muted
+        })
+        .map(|(_, board_data)| {
+            let board = board_data.clone().with_merged_topics();
+            crate::util::notifications::count_unread_topics(&board)
+        })
+        .sum()
 }
 
 /// Update the document title based on current state
@@ -135,8 +147,10 @@ pub fn update_document_title() {
     let board_name = get_current_board_name();
     let unread_count = count_total_unread_messages();
 
-    // Update the global unread count signal
-    *TOTAL_UNREAD_COUNT.write() = unread_count;
+    // Update the global unread count signal only when it actually changed
+    if *TOTAL_UNREAD_COUNT.peek() != unread_count {
+        *TOTAL_UNREAD_COUNT.write() = unread_count;
+    }
 
     let title = match (board_name, is_visible, unread_count) {
         // Board selected, tab visible (or no unread).
@@ -169,12 +183,6 @@ fn on_visibility_change() {
     debug!("Visibility changed: {}", is_visible);
 
     *DOCUMENT_VISIBLE.write() = is_visible;
-
-    if is_visible {
-        // Tab became visible - mark current board as read
-        mark_current_board_as_read();
-    }
-
     update_document_title();
 }
 
@@ -281,22 +289,10 @@ pub fn init_document_title_manager() {
 /// Call this in the App component to ensure title updates when board changes.
 #[component]
 pub fn DocumentTitleUpdater() -> Element {
-    // Track current board changes
-    let current_board = CURRENT_BOARD.read();
-    let _current_board_key = current_board.owner_key;
-
-    // Track board data changes (for message count updates)
-    let boards = BOARDS.read();
-    let _boards_version = boards.map.len(); // Simple trigger for reactivity
-
-    // Update title on changes
+    // Update title on visibility / board / unread changes (update_document_title
+    // reads DOCUMENT_VISIBLE, CURRENT_BOARD, and BOARDS reactively).
     use_effect(move || {
         update_document_title();
-
-        // If visible and a board is selected, mark as read
-        if *DOCUMENT_VISIBLE.read() && CURRENT_BOARD.read().owner_key.is_some() {
-            mark_current_board_as_read();
-        }
     });
 
     // Initialize on first render

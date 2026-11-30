@@ -21,16 +21,20 @@
 
 use crate::{
     build_board_view, check_posts_rate_limit, default_true, encode, is_member_banned,
-    is_member_suspended, merge_admins, merge_approval, merge_authority, merge_generation,
-    merge_ownership, merge_participant, merge_trust, post_cycle, value_hash,
-    verify_authority_records, verify_owner_or_admin, verify_participants_list,
-    AuthorizedParticipantV1, AuthorizedTopicActionV1, AuthorizedTopicApprovalV1,
-    AuthorizedTopicPostV1, AuthorizedTrustV1, SectionId, TopicActionKind, TopicAuthorityV1,
-    TopicGenerationV1, TopicParamsV1, MAX_BODY_BYTES, MAX_IMAGES_PER_POST, MAX_PARTS,
-    MAX_POSTS, MAX_POST_BYTES, MAX_REACTION_PAYLOAD_BYTES, PROTOCOL_VERSION,
+    is_member_suspended, is_owner_or_admin_at, merge_admins, merge_approval, merge_authority,
+    merge_generation, merge_ownership, merge_participant, merge_trust, policy_applies_at,
+    post_cycle, value_hash, verify_authority_records, verify_owner_or_admin,
+    verify_participants_list, AuthorizedParticipantV1, AuthorizedTopicActionV1,
+    AuthorizedTopicApprovalV1, AuthorizedTopicPostV1, AuthorizedTrustV1, SectionId,
+    TopicActionKind, TopicAuthorityV1, TopicGenerationV1, TopicParamsV1, MAX_BODY_BYTES,
+    MAX_IMAGES_PER_POST, MAX_PARTS, MAX_POSTS, MAX_POST_BYTES, MAX_REACTION_PAYLOAD_BYTES,
+    PROTOCOL_VERSION,
 };
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
+use plaza_core::board_state::configuration::{
+    DEFAULT_MAX_ANIMATED_IMAGE_BYTES, DEFAULT_MAX_IMAGE_BYTES,
+};
 use plaza_core::board_state::member::MemberId;
 use plaza_core::board_state::message::MessageId;
 use plaza_core::board_state::rate_limit::system_time_from_ms;
@@ -784,22 +788,40 @@ impl TopicPageStateV1 {
     ) -> Result<(), String> {
         let policy = self.authority.policy();
         let post = &entry.post;
+        let policy_active = policy_applies_at(&policy, post.created_at);
         if post.id() != *id {
             return Err("post id does not match its content".to_string());
         }
-        if post.content.declared_len() > policy.max_post_size
-            || post.content.declared_len() > MAX_POST_BYTES
+        if post.content.declared_len() > MAX_POST_BYTES
+            || (policy_active && post.content.declared_len() > policy.max_post_size)
         {
             return Err("post content is too large".to_string());
         }
         if post.images.len() > MAX_IMAGES_PER_POST {
             return Err("too many images in a post".to_string());
         }
-        if !post.images.is_empty() && !policy.images_allowed {
+        if !post.images.is_empty() && policy_active && !policy.images_allowed {
             return Err("images are disabled by the topic policy".to_string());
         }
         if !post.images.is_empty() && !self.section_images_allowed() {
             return Err("images are disabled in this section".to_string());
+        }
+        let (max_img_bytes, max_anim_bytes) = if policy_active {
+            self.authority
+                .source_configuration
+                .as_ref()
+                .map(|cfg| {
+                    (
+                        cfg.configuration.image_byte_limit(),
+                        cfg.configuration.animated_image_byte_limit(),
+                    )
+                })
+                .unwrap_or((DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_ANIMATED_IMAGE_BYTES))
+        } else {
+            (DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_ANIMATED_IMAGE_BYTES)
+        };
+        for image in &post.images {
+            image.validate(max_img_bytes, max_anim_bytes)?;
         }
         if let Some(parent) = post.parent {
             if !self.posts.contains_key(&parent) {
@@ -828,12 +850,9 @@ impl TopicPageStateV1 {
         if is_member_suspended(&self.authority, post.author, post.created_at) {
             return Err("a suspended member cannot post".to_string());
         }
-        if policy.read_only
-            && !view
-                .admin
-                .admins
-                .iter()
-                .any(|admin| admin.admin.id() == post.author)
+        if policy_active
+            && policy.read_only
+            && !is_owner_or_admin_at(view, board_params, &post.author, post.created_at)
         {
             return Err("the topic is read-only".to_string());
         }
@@ -874,12 +893,18 @@ impl TopicPageStateV1 {
             if action.payload.declared_len() > MAX_REACTION_PAYLOAD_BYTES {
                 return Err("reaction or vote payload is too large".to_string());
             }
+            let policy = self.authority.policy();
             if matches!(action.kind, TopicActionKind::React | TopicActionKind::Unreact)
-                && !self.authority.policy().reactions_enabled
+                && policy_applies_at(&policy, action.created_at)
+                && !policy.reactions_enabled
             {
                 return Err("reactions are disabled by the topic policy".to_string());
             }
-            let is_member = signer == board_params.owner_id()
+            let owner_at = self
+                .authority
+                .ownership
+                .owner_at(board_params, system_time_from_ms(action.created_at));
+            let is_member = signer == owner_at
                 || self
                     .participants
                     .iter()
@@ -901,7 +926,11 @@ impl TopicPageStateV1 {
                 TopicActionKind::Edit | TopicActionKind::Delete | TopicActionKind::EditPoll
             )
         {
-            if signer != board_params.owner_id()
+            let owner_at = self
+                .authority
+                .ownership
+                .owner_at(board_params, system_time_from_ms(action.created_at));
+            if signer != owner_at
                 && (is_member_banned(&self.authority, signer, action.created_at)
                     || is_member_suspended(&self.authority, signer, action.created_at))
             {
@@ -1060,15 +1089,35 @@ impl TopicPageStateV1 {
             {
                 return Err("cannot modify sealed content on a sealed topic page".to_string());
             }
-            if let Some(incoming_seal) = &delta.seal {
-                if self.seal.as_ref() != Some(incoming_seal) {
-                    return Err("cannot replace an existing topic page seal".to_string());
-                }
-            }
             if let Some(authority) = &delta.authority {
                 self.authority.ownership =
                     merge_ownership(&self.authority.ownership, &authority.ownership);
-                self.authority.admins = merge_admins(&self.authority.admins, &authority.admins);
+                self.authority.admins = merge_admins(
+                    &self.authority.ownership,
+                    &self.authority.admins,
+                    &authority.admins,
+                );
+            }
+            if let Some(incoming_seal) = &delta.seal {
+                if let Some(existing_seal) = &self.seal {
+                    if existing_seal != incoming_seal {
+                        if compare_seals(incoming_seal, existing_seal)
+                            == std::cmp::Ordering::Greater
+                        {
+                            if incoming_seal.seal.content_digest == self.content_digest()? {
+                                let board_params = params.board_parameters();
+                                let view = self.board_view(params);
+                                verify_page_seal_authority(incoming_seal, &view, &board_params)?;
+                                self.seal = Some(incoming_seal.clone());
+                            } else {
+                                return Err(
+                                    "cannot replace an existing topic page seal with different content"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                    }
+                }
             }
             if let Some(generation) = &delta.generation {
                 self.generation = merge_generation(&self.generation, generation);
@@ -1202,6 +1251,7 @@ impl TopicPageStateV1 {
     ) -> Result<(), String> {
         let mut next = self.clone();
         let _ = next.apply_delta_merge(params, delta)?;
+        next.normalize();
         next.verify(params)?;
         *self = next;
         Ok(())
@@ -1214,6 +1264,7 @@ impl TopicPageStateV1 {
     ) -> Result<(), String> {
         let mut next = self.clone();
         let just_sealed = next.apply_delta_merge(params, delta)?;
+        next.normalize();
         next.verify_incremental(params, delta, just_sealed)?;
         *self = next;
         Ok(())
@@ -1257,7 +1308,11 @@ impl TopicPageStateV1 {
             }
             let merged_ownership =
                 merge_ownership(&self.authority.ownership, &other.authority.ownership);
-            let merged_admins = merge_admins(&self.authority.admins, &other.authority.admins);
+            let merged_admins = merge_admins(
+                &merged_ownership,
+                &self.authority.admins,
+                &other.authority.admins,
+            );
             let merged_gen = merge_generation(&self.generation, &other.generation);
 
             if take_other_sealed {

@@ -21,11 +21,11 @@ pub fn BoardSyncChip(board: VerifyingKey) -> Element {
     match status {
         Some(BoardSyncStatus::Error(message)) => rsx! {
             div {
-                class: "flex items-center gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-xs text-red-300",
+                class: "flex items-center gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-xs text-icon-danger",
                 span { title: "{message}", "Sync failed" }
                 button {
                     r#type: "button",
-                    class: "rounded bg-red-500/20 px-2 py-0.5 font-medium text-red-200 hover:bg-red-500/30 transition-colors",
+                    class: "rounded bg-red-500/20 px-2 py-0.5 font-medium text-icon-danger hover:bg-red-500/30 transition-colors",
                     onclick: move |_| retry_board_sync(board),
                     "Retry"
                 }

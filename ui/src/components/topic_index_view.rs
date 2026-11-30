@@ -417,9 +417,24 @@ pub fn TopicIndexView(
                                         class: "inline-flex items-center gap-1 text-text-muted hover:text-accent transition-colors",
                                         onclick: {
                                             let target = crumb.id;
+                                            let nav = navigator.clone();
+                                            let bid = board_id.clone();
                                             move |_| {
                                                 active_section_filter.set(target);
                                                 page.set(0);
+                                                match target {
+                                                    Some(sec_id) => {
+                                                        nav.push(Route::PostsInCategory {
+                                                            board_id: bid.clone(),
+                                                            category_id: bs58::encode(sec_id.as_bytes()).into_string(),
+                                                        });
+                                                    }
+                                                    None => {
+                                                        nav.push(Route::Posts {
+                                                            board_id: bid.clone(),
+                                                        });
+                                                    }
+                                                }
                                             }
                                         },
                                         if crumb.id.is_none() {
@@ -530,13 +545,29 @@ pub fn TopicIndexView(
                                                         can_edit: can_manage_sections,
                                                         groups: group_choices.clone(),
                                                         allow_group_change: false,
-                                                        on_child_click: move |target: MessageId| {
-                                                            active_section_filter.set(Some(target));
-                                                            page.set(0);
+                                                        on_child_click: {
+                                                            let nav = navigator.clone();
+                                                            let bid = board_id.clone();
+                                                            move |target: MessageId| {
+                                                                active_section_filter.set(Some(target));
+                                                                page.set(0);
+                                                                nav.push(Route::PostsInCategory {
+                                                                    board_id: bid.clone(),
+                                                                    category_id: bs58::encode(target.as_bytes()).into_string(),
+                                                                });
+                                                            }
                                                         },
-                                                        on_click: move |_| {
-                                                            active_section_filter.set(Some(cid));
-                                                            page.set(0);
+                                                        on_click: {
+                                                            let nav = navigator.clone();
+                                                            let bid = board_id.clone();
+                                                            move |_| {
+                                                                active_section_filter.set(Some(cid));
+                                                                page.set(0);
+                                                                nav.push(Route::PostsInCategory {
+                                                                    board_id: bid.clone(),
+                                                                    category_id: bs58::encode(cid.as_bytes()).into_string(),
+                                                                });
+                                                            }
                                                         },
                                                     }
                                                 }
@@ -681,13 +712,29 @@ pub fn TopicIndexView(
                                                                 can_edit: can_manage_sections,
                                                                 groups: group_choices.clone(),
                                                                 allow_group_change: true,
-                                                                on_child_click: move |target: MessageId| {
-                                                                    active_section_filter.set(Some(target));
-                                                                    page.set(0);
+                                                                on_child_click: {
+                                                                    let nav = navigator.clone();
+                                                                    let bid = board_id.clone();
+                                                                    move |target: MessageId| {
+                                                                        active_section_filter.set(Some(target));
+                                                                        page.set(0);
+                                                                        nav.push(Route::PostsInCategory {
+                                                                            board_id: bid.clone(),
+                                                                            category_id: bs58::encode(target.as_bytes()).into_string(),
+                                                                        });
+                                                                    }
                                                                 },
-                                                                on_click: move |_| {
-                                                                    active_section_filter.set(Some(cid));
-                                                                    page.set(0);
+                                                                on_click: {
+                                                                    let nav = navigator.clone();
+                                                                    let bid = board_id.clone();
+                                                                    move |_| {
+                                                                        active_section_filter.set(Some(cid));
+                                                                        page.set(0);
+                                                                        nav.push(Route::PostsInCategory {
+                                                                            board_id: bid.clone(),
+                                                                            category_id: bs58::encode(cid.as_bytes()).into_string(),
+                                                                        });
+                                                                    }
                                                                 },
                                                             }
                                                         }
@@ -725,13 +772,29 @@ pub fn TopicIndexView(
                                                 can_edit: can_manage_sections,
                                                 groups: group_choices.clone(),
                                                 allow_group_change: true,
-                                                on_child_click: move |target: MessageId| {
-                                                    active_section_filter.set(Some(target));
-                                                    page.set(0);
+                                                on_child_click: {
+                                                    let nav = navigator.clone();
+                                                    let bid = board_id.clone();
+                                                    move |target: MessageId| {
+                                                        active_section_filter.set(Some(target));
+                                                        page.set(0);
+                                                        nav.push(Route::PostsInCategory {
+                                                            board_id: bid.clone(),
+                                                            category_id: bs58::encode(target.as_bytes()).into_string(),
+                                                        });
+                                                    }
                                                 },
-                                                on_click: move |_| {
-                                                    active_section_filter.set(Some(sid));
-                                                    page.set(0);
+                                                on_click: {
+                                                    let nav = navigator.clone();
+                                                    let bid = board_id.clone();
+                                                    move |_| {
+                                                        active_section_filter.set(Some(sid));
+                                                        page.set(0);
+                                                        nav.push(Route::PostsInCategory {
+                                                            board_id: bid.clone(),
+                                                            category_id: bs58::encode(sid.as_bytes()).into_string(),
+                                                        });
+                                                    }
                                                 },
                                             }
                                         }
@@ -1033,41 +1096,7 @@ pub fn TopicIndexView(
                                                     }
                                                 }
                                                 {
-                                                    let can_pin_role = !as_member
-                                                        && !board_data.spectator
-                                                        && (can_manage_sections
-                                                            || board_data
-                                                                .board_state
-                                                                .roles
-                                                                .roles
-                                                                .iter()
-                                                                .any(|r| {
-                                                                    !r.role.deleted
-                                                                        && r.role.can_pin_posts
-                                                                        && board_data
-                                                                            .board_state
-                                                                            .roles
-                                                                            .members_of_role(&r.role.id)
-                                                                            .contains(&self_id)
-                                                                }));
-                                                    let can_close_role = !as_member
-                                                        && !board_data.spectator
-                                                        && (can_manage_sections
-                                                            || board_data
-                                                                .board_state
-                                                                .roles
-                                                                .roles
-                                                                .iter()
-                                                                .any(|r| {
-                                                                    !r.role.deleted
-                                                                        && r.role.can_close_posts
-                                                                        && board_data
-                                                                            .board_state
-                                                                            .roles
-                                                                            .members_of_role(&r.role.id)
-                                                                            .contains(&self_id)
-                                                                }));
-                                                    let has_mod_actions = can_manage_sections || can_pin_role || can_close_role;
+                                                    let has_mod_actions = is_owner;
                                                     let show_dots_desktop = has_mod_actions;
                                                     let show_dots_mobile = has_mod_actions || can_compose;
                                                     let dots_visibility_class = if show_dots_desktop {
@@ -1158,63 +1187,68 @@ pub fn TopicIndexView(
                                                                                 span { "Report" }
                                                                             }
                                                                         }
-                                                                        if can_pin_role {
+                                                                        if is_owner {
                                                                             button {
                                                                                 r#type: "button",
                                                                                 class: "w-full flex items-center gap-2 px-3 py-2 text-left text-text hover:bg-surface transition-colors border-t border-border/50 first:border-t-0",
                                                                                 onclick: move |_| {
                                                                                     mod_menu_topic.set(None);
                                                                                     spawn(async move {
-                                                                                        let _ = topic_contract::set_flag(
+                                                                                        if let Err(err) = topic_contract::set_flag(
                                                                                             owner,
                                                                                             tid_val,
                                                                                             part,
                                                                                             TopicFlagKind::Pinned,
                                                                                             !pinned,
                                                                                         )
-                                                                                        .await;
+                                                                                        .await
+                                                                                        {
+                                                                                            crate::components::app::toasts::show_error(err);
+                                                                                        }
                                                                                     });
                                                                                 },
                                                                                 Ld { icon: LdPin, size: 14, class: "text-accent" }
                                                                                 span { if pinned { "Unpin topic" } else { "Pin topic" } }
                                                                             }
-                                                                        }
-                                                                        if can_close_role {
                                                                             button {
                                                                                 r#type: "button",
                                                                                 class: "w-full flex items-center gap-2 px-3 py-2 text-left text-text hover:bg-surface transition-colors border-t border-border/50",
                                                                                 onclick: move |_| {
                                                                                     mod_menu_topic.set(None);
                                                                                     spawn(async move {
-                                                                                        let _ = topic_contract::set_flag(
+                                                                                        if let Err(err) = topic_contract::set_flag(
                                                                                             owner,
                                                                                             tid_val,
                                                                                             part,
                                                                                             TopicFlagKind::Closed,
                                                                                             !closed,
                                                                                         )
-                                                                                        .await;
+                                                                                        .await
+                                                                                        {
+                                                                                            crate::components::app::toasts::show_error(err);
+                                                                                        }
                                                                                     });
                                                                                 },
                                                                                 Ld { icon: LdLock, size: 14, class: "text-icon-warn" }
                                                                                 span { if closed { "Reopen topic" } else { "Close topic" } }
                                                                             }
-                                                                        }
-                                                                        if can_manage_sections {
                                                                             button {
                                                                                 r#type: "button",
                                                                                 class: "w-full flex items-center gap-2 px-3 py-2 text-left text-text hover:bg-surface transition-colors border-t border-border/50",
                                                                                 onclick: move |_| {
                                                                                     mod_menu_topic.set(None);
                                                                                     spawn(async move {
-                                                                                        let _ = topic_contract::set_flag(
+                                                                                        if let Err(err) = topic_contract::set_flag(
                                                                                             owner,
                                                                                             tid_val,
                                                                                             part,
                                                                                             TopicFlagKind::Announced,
                                                                                             !announced,
                                                                                         )
-                                                                                        .await;
+                                                                                        .await
+                                                                                        {
+                                                                                            crate::components::app::toasts::show_error(err);
+                                                                                        }
                                                                                     });
                                                                                 },
                                                                                 Ld { icon: LdMegaphone, size: 14, class: "text-icon-warn" }

@@ -34,6 +34,11 @@ param(
     # contract key follows the wasm, so a new build re-keys every image; keep
     # the old bundle unless this is deliberate.
     [switch]$AcceptBlobRekey,
+    # Rebuild and overwrite bundled delegate wasm (`plaza_delegate.wasm` and
+    # `plaza_dm_delegate.wasm`). Off by default because delegates are keyed by
+    # their exact wasm bytes (use `wasm-tool sync` for official delegate builds
+    # and register old keys in `legacy_delegates.toml` / `legacy_dm_delegates.toml`).
+    [switch]$RebuildDelegates,
     # Additional WebSocket API ports to publish the signed bundle to, for
     # example a tunnel to the Oracle node (7511). The default node is always
     # published first.
@@ -135,8 +140,8 @@ if ($chosenVersion -le 0) {
 }
 
 $contractId = (& $fdev get-contract-id --code $contractWasm --parameters $parameters).Trim()
-if (-not $contractId) {
-    throw "fdev get-contract-id returned an empty contract id."
+if ($LASTEXITCODE -ne 0 -or -not $contractId) {
+    throw "fdev get-contract-id failed (exit $LASTEXITCODE) or returned an empty contract id."
 }
 
 Write-Host "Deploying version $chosenVersion to $contractId"
@@ -146,7 +151,7 @@ Write-Host "  target dir: $TargetDir"
 if ($SkipIfUnchanged) {
     $bundleIndex = Get-ChildItem $TargetDir -Recurse -Directory -Filter 'public' -ErrorAction SilentlyContinue |
         Where-Object { Test-Path (Join-Path $_.FullName 'index.html') } |
-        Sort-Object LastWriteTime -Descending |
+        Sort-Object { (Get-Item (Join-Path $_.FullName 'index.html')).LastWriteTime } -Descending |
         Select-Object -First 1
     if ($bundleIndex) {
         $lastBuild = (Get-Item (Join-Path $bundleIndex.FullName 'index.html')).LastWriteTime
@@ -165,7 +170,13 @@ if ($SkipIfUnchanged) {
         $newestInput = Get-ChildItem $inputDirs -Recurse -File -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 1
-        $rootFiles = @('Cargo.toml', 'Cargo.lock') |
+        $rootFiles = @(
+            'Cargo.toml',
+            'Cargo.lock',
+            'legacy_delegates.toml',
+            'legacy_dm_delegates.toml',
+            'ui\build.rs'
+        ) |
             ForEach-Object { Join-Path $repoRoot $_ } |
             Where-Object { Test-Path $_ }
         $newestRoot = $rootFiles |
@@ -221,20 +232,19 @@ if (-not $SkipContractBuild) {
         'plaza_member_contract.wasm' = @('member-contract\src', 'common\src')
         'plaza_blob.wasm' = @('plaza-blob-core\src', 'plaza-blob\src')
     }
-    $wasmProfile = if ($Production) { 'release' } else { 'release-fast' }
     $wasmArtifacts = @(
-        @{ File = 'plaza_contract.wasm'; Dest = 'plaza_contract.wasm'; Package = 'plaza-contract'; Profile = 'release' },
-        @{ File = 'plaza_delegate.wasm'; Dest = 'plaza_delegate.wasm'; Package = 'plaza-delegate'; Profile = 'release' },
-        @{ File = 'plaza_dm_delegate.wasm'; Dest = 'plaza_dm_delegate.wasm'; Package = 'plaza-dm-delegate'; Profile = 'release' },
-        @{ File = 'plaza_dm_contract.wasm'; Dest = 'plaza_dm_contract.wasm'; Package = 'plaza-dm-contract'; Profile = 'release' },
-        @{ File = 'plaza_dm_inbox_contract.wasm'; Dest = 'plaza_dm_inbox_contract.wasm'; Package = 'plaza-dm-inbox-contract'; Profile = 'release' },
-        @{ File = 'plaza_topic_contract.wasm'; Dest = 'plaza_topic_contract.wasm'; Package = 'plaza-topic-contract'; Profile = 'release' },
-        @{ File = 'plaza_section_contract.wasm'; Dest = 'plaza_section_contract.wasm'; Package = 'plaza-section-contract'; Profile = 'release' },
-        @{ File = 'plaza_activity_contract.wasm'; Dest = 'plaza_activity_contract.wasm'; Package = 'plaza-activity-contract'; Profile = 'release' },
-        @{ File = 'plaza_moderation_contract.wasm'; Dest = 'plaza_moderation_contract.wasm'; Package = 'plaza-moderation-contract'; Profile = 'release' },
-        @{ File = 'plaza_profile_contract.wasm'; Dest = 'plaza_profile_contract.wasm'; Package = 'plaza-profile-contract'; Profile = 'release' },
-        @{ File = 'plaza_member_contract.wasm'; Dest = 'plaza_member_contract.wasm'; Package = 'plaza-member-contract'; Profile = 'release' },
-        @{ File = 'plaza_blob.wasm'; Dest = 'blob_contract.wasm'; Package = 'plaza-blob'; Profile = 'release' }
+        @{ File = 'plaza_contract.wasm'; Dest = 'plaza_contract.wasm'; Package = 'plaza-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'plaza_delegate.wasm'; Dest = 'plaza_delegate.wasm'; Package = 'plaza-delegate'; Profile = 'release'; IsDelegate = $true },
+        @{ File = 'plaza_dm_delegate.wasm'; Dest = 'plaza_dm_delegate.wasm'; Package = 'plaza-dm-delegate'; Profile = 'release'; IsDelegate = $true },
+        @{ File = 'plaza_dm_contract.wasm'; Dest = 'plaza_dm_contract.wasm'; Package = 'plaza-dm-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'plaza_dm_inbox_contract.wasm'; Dest = 'plaza_dm_inbox_contract.wasm'; Package = 'plaza-dm-inbox-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'plaza_topic_contract.wasm'; Dest = 'plaza_topic_contract.wasm'; Package = 'plaza-topic-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'plaza_section_contract.wasm'; Dest = 'plaza_section_contract.wasm'; Package = 'plaza-section-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'plaza_activity_contract.wasm'; Dest = 'plaza_activity_contract.wasm'; Package = 'plaza-activity-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'plaza_moderation_contract.wasm'; Dest = 'plaza_moderation_contract.wasm'; Package = 'plaza-moderation-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'plaza_profile_contract.wasm'; Dest = 'plaza_profile_contract.wasm'; Package = 'plaza-profile-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'plaza_member_contract.wasm'; Dest = 'plaza_member_contract.wasm'; Package = 'plaza-member-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'plaza_blob.wasm'; Dest = 'blob_contract.wasm'; Package = 'plaza-blob'; Profile = 'release'; IsDelegate = $false }
     )
     foreach ($artifact in $wasmArtifacts) {
         $wasmPath = Join-Path $repoRoot "ui\public\contracts\$($artifact.Dest)"
@@ -249,9 +259,14 @@ if (-not $SkipContractBuild) {
             Write-Host "Contract $($artifact.Dest) is up to date."
             continue
         }
-        # The blob contract was published with the release profile; keep that
-        # profile so its key does not change with a deploy.
-        $artifactProfile = if ($artifact.Profile) { $artifact.Profile } elseif ($artifact.File -eq 'plaza_blob.wasm') { 'release' } else { $wasmProfile }
+        if ($artifact.IsDelegate -and (Test-Path $wasmPath) -and -not $RebuildDelegates) {
+            Write-Warning "Skipping delegate rebuild for $($artifact.Dest) to preserve delegate key (use 'wasm-tool sync' or pass -RebuildDelegates to overwrite)."
+            continue
+        }
+        if ($artifact.IsDelegate) {
+            Write-Warning "Rebuilding delegate $($artifact.Dest) directly without wasm-tool sync; ensure old delegate keys are registered in legacy_delegates.toml / legacy_dm_delegates.toml."
+        }
+        $artifactProfile = $artifact.Profile
         Write-Host "Building $($artifact.File) with profile $artifactProfile..."
         & cargo build --locked --profile $artifactProfile --target wasm32-unknown-unknown `
             -p $artifact.Package --target-dir $TargetDir
@@ -294,11 +309,18 @@ if ($dxExit -ne 0) { throw "dx build failed." }
 $buildTimer.Stop()
 Write-Host ("Build finished in {0:n1}s" -f $buildTimer.Elapsed.TotalSeconds)
 
-# dx writes <target>/dx/plaza-ui/release/web/public.
-$publicDir = Get-ChildItem $TargetDir -Recurse -Directory -Filter 'public' -ErrorAction SilentlyContinue |
-    Where-Object { Test-Path (Join-Path $_.FullName 'index.html') } |
-    Sort-Object LastWriteTime -Descending |
+# dx writes <target>/dx/plaza-ui/<profile>/web/public.
+$candidatePublicDirs = Get-ChildItem $TargetDir -Recurse -Directory -Filter 'public' -ErrorAction SilentlyContinue |
+    Where-Object { Test-Path (Join-Path $_.FullName 'index.html') }
+$publicDir = $candidatePublicDirs |
+    Where-Object { $_.FullName -match "[\\/]$buildProfile[\\/]web[\\/]public$" } |
+    Sort-Object { (Get-Item (Join-Path $_.FullName 'index.html')).LastWriteTime } -Descending |
     Select-Object -First 1
+if (-not $publicDir) {
+    $publicDir = $candidatePublicDirs |
+        Sort-Object { (Get-Item (Join-Path $_.FullName 'index.html')).LastWriteTime } -Descending |
+        Select-Object -First 1
+}
 if (-not $publicDir) {
     throw "Could not find the built public directory under $TargetDir."
 }
@@ -316,7 +338,7 @@ if ($currentJs) {
     $currentWasm = [regex]::Match($jsText, 'plaza-ui_bg-[A-Za-z0-9]+\.wasm').Value
     $stale = Get-ChildItem $assetsDir -File | Where-Object {
         ($_.Name -like 'plaza-ui-*.js' -and $_.Name -ne $currentJs) -or
-        ($_.Name -like 'plaza-ui_bg-*.wasm' -and $_.Name -ne $currentWasm)
+        ($currentWasm -and $_.Name -like 'plaza-ui_bg-*.wasm' -and $_.Name -ne $currentWasm)
     }
     if ($stale) {
         $freed = ($stale | Measure-Object Length -Sum).Sum
@@ -363,26 +385,31 @@ $metadataBytes = [IO.File]::ReadAllBytes($metadata)
 $archiveBytes = [IO.File]::ReadAllBytes($archive)
 $stream = New-Object System.IO.MemoryStream
 $writer = New-Object System.IO.BinaryWriter($stream)
-$writer.Write([uint64]$metadataBytes.Length) # BinaryWriter is little-endian
-$writer.Flush()
-$buffer = $stream.ToArray()
-[Array]::Reverse($buffer) # only the 8-byte length so far
-$stream.SetLength(0)
-$stream.Position = 0
-$stream.Write($buffer, 0, $buffer.Length)
-$stream.Write($metadataBytes, 0, $metadataBytes.Length)
-
 $archiveLength = New-Object System.IO.MemoryStream
 $lengthWriter = New-Object System.IO.BinaryWriter($archiveLength)
-$lengthWriter.Write([uint64]$archiveBytes.Length)
-$lengthWriter.Flush()
-$lengthBytes = $archiveLength.ToArray()
-[Array]::Reverse($lengthBytes)
-$stream.Write($lengthBytes, 0, $lengthBytes.Length)
-$stream.Write($archiveBytes, 0, $archiveBytes.Length)
-[IO.File]::WriteAllBytes($state, $stream.ToArray())
-$writer.Dispose()
-$stream.Dispose()
+try {
+    $writer.Write([uint64]$metadataBytes.Length) # BinaryWriter is little-endian
+    $writer.Flush()
+    $buffer = $stream.ToArray()
+    [Array]::Reverse($buffer) # only the 8-byte length so far
+    $stream.SetLength(0)
+    $stream.Position = 0
+    $stream.Write($buffer, 0, $buffer.Length)
+    $stream.Write($metadataBytes, 0, $metadataBytes.Length)
+
+    $lengthWriter.Write([uint64]$archiveBytes.Length)
+    $lengthWriter.Flush()
+    $lengthBytes = $archiveLength.ToArray()
+    [Array]::Reverse($lengthBytes)
+    $stream.Write($lengthBytes, 0, $lengthBytes.Length)
+    $stream.Write($archiveBytes, 0, $archiveBytes.Length)
+    [IO.File]::WriteAllBytes($state, $stream.ToArray())
+} finally {
+    $lengthWriter.Dispose()
+    $archiveLength.Dispose()
+    $writer.Dispose()
+    $stream.Dispose()
+}
 
 # Match deploy-tool: reserve the version even if the publish below fails.
 Set-Content -Path $versionFile -Value ($chosenVersion + 1)

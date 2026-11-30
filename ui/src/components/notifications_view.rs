@@ -5,7 +5,6 @@ use crate::components::app::{Route, BOARDS, CURRENT_BOARD};
 use crate::util::format_utc_as_local_time;
 use dioxus::prelude::*;
 use plaza_core::board_state::member::MemberId;
-use wasm_bindgen_futures::spawn_local;
 
 #[component]
 pub fn NotificationsView() -> Element {
@@ -31,7 +30,7 @@ fn NotificationPermissionStatus() -> Element {
                 return;
             }
             if let Ok(promise) = web_sys::Notification::request_permission() {
-                spawn_local(async move {
+                spawn(async move {
                     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
                     label.set(current_permission_label());
                 });
@@ -220,7 +219,7 @@ fn TopicNotificationsView() -> Element {
                     }
                 }
             });
-            spawn(async {
+            crate::util::safe_spawn_local(async {
                 let _ = save_boards_to_delegate().await;
             });
         }
@@ -265,7 +264,7 @@ fn TopicNotificationsView() -> Element {
                                     board.notification_mode = mode;
                                 }
                             });
-                            spawn_local(async {
+                            crate::util::safe_spawn_local(async {
                                 let _ = save_boards_to_delegate().await;
                             });
                         },

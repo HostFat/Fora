@@ -13,6 +13,19 @@ use plaza_core::board_state::activity::{
     ActivityDeltaV1, ActivityParametersV1, ActivityStateV1, ActivitySummaryV1,
 };
 
+const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
+const MAX_STATE_BYTES: usize = 1 * 1024 * 1024;
+
+fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError> {
+    if bytes.len() > max {
+        return Err(ContractError::Deser(format!(
+            "{label} payload too large ({} bytes > {max} byte limit)",
+            bytes.len()
+        )));
+    }
+    Ok(())
+}
+
 #[allow(dead_code)]
 struct ActivityContract;
 
@@ -23,11 +36,13 @@ impl ContractInterface for ActivityContract {
         state: State<'static>,
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = from_reader::<ActivityParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
+        check_size(state.as_ref(), MAX_STATE_BYTES, "activity state")?;
         let activity = from_reader::<ActivityStateV1, &[u8]>(state.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         activity
@@ -43,11 +58,13 @@ impl ContractInterface for ActivityContract {
         state: State<'static>,
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = from_reader::<ActivityParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         let mut activity = if state.as_ref().is_empty() {
             ActivityStateV1::default()
         } else {
+            check_size(state.as_ref(), MAX_STATE_BYTES, "activity state")?;
             from_reader::<ActivityStateV1, &[u8]>(state.as_ref())
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
@@ -57,6 +74,7 @@ impl ContractInterface for ActivityContract {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(bytes.as_ref(), MAX_STATE_BYTES, "incoming activity state")?;
                     // A state update is additive: it lets a client create the
                     // contract or repair it without dropping entries written
                     // by other clients. The recent window caps the result.
@@ -77,6 +95,7 @@ impl ContractInterface for ActivityContract {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(bytes.as_ref(), MAX_STATE_BYTES, "activity delta")?;
                     let delta = from_reader::<ActivityDeltaV1, &[u8]>(bytes.as_ref())
                         .map_err(|error| ContractError::Deser(error.to_string()))?;
                     activity.apply_delta(&params, &delta).map_err(|error| {
@@ -90,6 +109,11 @@ impl ContractInterface for ActivityContract {
                     delta: delta_bytes,
                 } => {
                     if !state_bytes.as_ref().is_empty() {
+                        check_size(
+                            state_bytes.as_ref(),
+                            MAX_STATE_BYTES,
+                            "incoming activity state",
+                        )?;
                         let next = from_reader::<ActivityStateV1, &[u8]>(state_bytes.as_ref())
                             .map_err(|error| ContractError::Deser(error.to_string()))?;
                         activity
@@ -104,6 +128,7 @@ impl ContractInterface for ActivityContract {
                             })?;
                     }
                     if !delta_bytes.as_ref().is_empty() {
+                        check_size(delta_bytes.as_ref(), MAX_STATE_BYTES, "activity delta")?;
                         let delta = from_reader::<ActivityDeltaV1, &[u8]>(delta_bytes.as_ref())
                             .map_err(|error| ContractError::Deser(error.to_string()))?;
                         activity.apply_delta(&params, &delta).map_err(|error| {
@@ -129,6 +154,7 @@ impl ContractInterface for ActivityContract {
         let activity = if state.as_ref().is_empty() {
             ActivityStateV1::default()
         } else {
+            check_size(state.as_ref(), MAX_STATE_BYTES, "activity state")?;
             from_reader::<ActivityStateV1, &[u8]>(state.as_ref())
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
@@ -147,6 +173,8 @@ impl ContractInterface for ActivityContract {
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
+        check_size(state.as_ref(), MAX_STATE_BYTES, "activity state")?;
+        check_size(summary.as_ref(), MAX_STATE_BYTES, "activity summary")?;
         let activity = from_reader::<ActivityStateV1, &[u8]>(state.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         let old_summary = if summary.as_ref().is_empty() {

@@ -37,6 +37,9 @@ const PEER_STORAGE_KEY: &str = "plaza_dm_peers_v1";
 const SEEN_INBOX_STORAGE_KEY: &str = "plaza_dm_inbox_seen_v1";
 const LAST_READ_STORAGE_KEY: &str = "plaza_dm_last_read_v1";
 const UNOPENED_DM_STORAGE_KEY: &str = "plaza_dm_unopened_v1";
+const MUTED_DM_STORAGE_KEY: &str = "plaza_dm_muted_v1";
+const ARCHIVED_DM_STORAGE_KEY: &str = "plaza_dm_archived_v1";
+const BLOCKED_DM_STORAGE_KEY: &str = "plaza_dm_blocked_v1";
 const UNSYNCED_RETRY_COOLDOWN_MS: i64 = 15_000;
 
 fn now_ms() -> i64 {
@@ -79,14 +82,68 @@ fn save_unopened(set: &HashSet<String>) {
     }
 }
 
+fn load_muted() -> HashSet<String> {
+    let Some(raw) = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(MUTED_DM_STORAGE_KEY).ok().flatten())
+    else {
+        return HashSet::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_muted(set: &HashSet<String>) {
+    if let Ok(json) = serde_json::to_string(set) {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(MUTED_DM_STORAGE_KEY, &json);
+        }
+    }
+}
+
+fn load_archived() -> HashSet<String> {
+    let Some(raw) = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(ARCHIVED_DM_STORAGE_KEY).ok().flatten())
+    else {
+        return HashSet::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_archived(set: &HashSet<String>) {
+    if let Ok(json) = serde_json::to_string(set) {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(ARCHIVED_DM_STORAGE_KEY, &json);
+        }
+    }
+}
+
+fn load_blocked() -> HashMap<String, BlockedMemberRecord> {
+    let Some(raw) = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(BLOCKED_DM_STORAGE_KEY).ok().flatten())
+    else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_blocked(map: &HashMap<String, BlockedMemberRecord>) {
+    if let Ok(json) = serde_json::to_string(map) {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(BLOCKED_DM_STORAGE_KEY, &json);
+        }
+    }
+}
+
 pub static DM_LAST_READ: GlobalSignal<HashMap<String, i64>> = Global::new(load_last_read);
 pub static DM_UNOPENED: GlobalSignal<HashSet<String>> = Global::new(load_unopened);
-pub static DM_MUTED: GlobalSignal<HashSet<String>> = Global::new(HashSet::new);
-pub static DM_ARCHIVED: GlobalSignal<HashSet<String>> = Global::new(HashSet::new);
+pub static DM_MUTED: GlobalSignal<HashSet<String>> = Global::new(load_muted);
+pub static DM_ARCHIVED: GlobalSignal<HashSet<String>> = Global::new(load_archived);
 pub static DM_CLEARED_BEFORE: GlobalSignal<HashMap<String, i64>> = Global::new(HashMap::new);
 pub static DM_DELETED_MESSAGES: GlobalSignal<HashSet<String>> = Global::new(HashSet::new);
 pub static DM_BLOCKED_MEMBERS: GlobalSignal<HashMap<String, BlockedMemberRecord>> =
-    Global::new(HashMap::new);
+    Global::new(load_blocked);
 static DM_UI_STATE_LOADED: GlobalSignal<bool> = Global::new(|| cfg!(feature = "no-sync"));
 static DM_UI_STATE_DIRTY: GlobalSignal<bool> = Global::new(|| false);
 
@@ -149,7 +206,12 @@ fn schedule_persist_ui_state() {
 
 /// Apply DM read timestamps, seen inbox ids, mute/archive/clear/delete/block
 /// preferences, and peer names restored from the chat delegate.
+/// Guarded to run at most once per session so WebSocket reconnects never
+/// resurrect chats the user unmuted, unarchived, or unblocked this session.
 pub fn apply_persisted_ui_state(raw: Option<Vec<u8>>) {
+    if *DM_UI_STATE_LOADED.peek() {
+        return;
+    }
     let loaded = raw
         .and_then(|bytes| serde_json::from_slice::<PersistedDmUiState>(&bytes).ok())
         .unwrap_or_default();
@@ -183,15 +245,26 @@ pub fn apply_persisted_ui_state(raw: Option<Vec<u8>>) {
     });
 
     DM_MUTED.with_mut(|set| {
-        for cid in loaded.muted_conversations {
-            set.insert(cid);
+        for cid in loaded.muted_conversations.iter() {
+            set.insert(cid.clone());
         }
+        if set.iter().any(|cid| !loaded.muted_conversations.contains(cid)) {
+            needs_save = true;
+        }
+        save_muted(set);
     });
 
     DM_ARCHIVED.with_mut(|set| {
-        for cid in loaded.archived_conversations {
-            set.insert(cid);
+        for cid in loaded.archived_conversations.iter() {
+            set.insert(cid.clone());
         }
+        if set
+            .iter()
+            .any(|cid| !loaded.archived_conversations.contains(cid))
+        {
+            needs_save = true;
+        }
+        save_archived(set);
     });
 
     DM_DELETED_MESSAGES.with_mut(|set| {
@@ -201,9 +274,16 @@ pub fn apply_persisted_ui_state(raw: Option<Vec<u8>>) {
     });
 
     DM_BLOCKED_MEMBERS.with_mut(|map| {
-        for (k, v) in loaded.blocked_members {
-            map.entry(k).or_insert(v);
+        for (k, v) in loaded.blocked_members.iter() {
+            map.entry(k.clone()).or_insert_with(|| v.clone());
         }
+        if map
+            .keys()
+            .any(|k| !loaded.blocked_members.contains_key(k))
+        {
+            needs_save = true;
+        }
+        save_blocked(map);
     });
 
     // Any conversation with a persisted read watermark is no longer "unopened".
@@ -264,6 +344,7 @@ pub fn toggle_conversation_muted(contract_id: ContractInstanceId) -> bool {
             set.insert(cid);
             now_muted = true;
         }
+        save_muted(set);
     });
     schedule_persist_ui_state();
     now_muted
@@ -281,6 +362,9 @@ pub fn set_conversation_archived(contract_id: ContractInstanceId, archived: bool
             changed = set.insert(cid.clone());
         } else {
             changed = set.remove(&cid);
+        }
+        if changed {
+            save_archived(set);
         }
     });
     if archived {
@@ -320,7 +404,9 @@ pub fn clear_conversation(contract_id: ContractInstanceId) {
         }
     });
     DM_ARCHIVED.with_mut(|set| {
-        set.remove(&cid);
+        if set.remove(&cid) {
+            save_archived(set);
+        }
     });
     DM_UNOPENED.with_mut(|set| {
         if set.remove(&cid) {
@@ -384,6 +470,29 @@ pub fn blocked_at_for_conversation(contract_id: ContractInstanceId) -> Option<i6
         .map(|rec| rec.blocked_at)
 }
 
+/// Non-reactive peek variant for async background tasks.
+pub fn blocked_at_for_conversation_peek(contract_id: ContractInstanceId) -> Option<i64> {
+    let cid = contract_id.to_string();
+    let peer_mid = {
+        let store = DM_PEERS.peek();
+        store
+            .by_contract_member
+            .get(&cid)
+            .cloned()
+            .or_else(|| {
+                store
+                    .by_peer
+                    .values()
+                    .find(|rec| rec.contract_id == cid)
+                    .map(|rec| rec.peer_member_id.clone())
+            })
+    }?;
+    DM_BLOCKED_MEMBERS
+        .peek()
+        .get(&peer_mid)
+        .map(|rec| rec.blocked_at)
+}
+
 pub fn is_conversation_peer_blocked(contract_id: ContractInstanceId) -> bool {
     blocked_at_for_conversation(contract_id).is_some()
 }
@@ -396,6 +505,7 @@ pub fn block_member(member_id_str: String, nickname: String) {
     };
     DM_BLOCKED_MEMBERS.with_mut(|map| {
         map.insert(member_id_str, rec);
+        save_blocked(map);
     });
     schedule_persist_ui_state();
 }
@@ -404,6 +514,9 @@ pub fn unblock_member(member_id_str: &str) {
     let mut removed = false;
     DM_BLOCKED_MEMBERS.with_mut(|map| {
         removed = map.remove(member_id_str).is_some();
+        if removed {
+            save_blocked(map);
+        }
     });
     if removed {
         schedule_persist_ui_state();
@@ -417,13 +530,17 @@ pub fn list_blocked_members() -> Vec<BlockedMemberRecord> {
     list
 }
 
-/// Whether `msg` should be visible to the local user (not locally deleted,
-/// after `cleared_before`, and not received from a peer after blocking them).
+/// Whether `msg` should be visible to the local user (not a reaction control
+/// event, not locally deleted, after `cleared_before`, and not received from
+/// a peer after blocking them).
 pub fn is_message_visible(
     contract_id: ContractInstanceId,
     msg: &plaza_dm_core::AuthorizedDmMessage,
     my_dm_id: Option<plaza_dm_core::DmIdentityId>,
 ) -> bool {
+    if dm_contract::is_reaction_control_message(msg) {
+        return false;
+    }
     if is_message_deleted(&msg.message.id) {
         return false;
     }
@@ -432,6 +549,35 @@ pub fn is_message_visible(
         return false;
     }
     if let Some(blocked_at) = blocked_at_for_conversation(contract_id) {
+        if my_dm_id != Some(msg.message.author) && msg.message.created_at >= blocked_at {
+            return false;
+        }
+    }
+    true
+}
+
+/// Non-reactive peek variant of `is_message_visible` for async background tasks.
+pub fn is_message_visible_peek(
+    contract_id: ContractInstanceId,
+    msg: &plaza_dm_core::AuthorizedDmMessage,
+    my_dm_id: Option<plaza_dm_core::DmIdentityId>,
+) -> bool {
+    if dm_contract::is_reaction_control_message_peek(msg) {
+        return false;
+    }
+    let msg_key = bs58::encode(msg.message.id).into_string();
+    if DM_DELETED_MESSAGES.peek().contains(&msg_key) {
+        return false;
+    }
+    let cleared = DM_CLEARED_BEFORE
+        .peek()
+        .get(&contract_id.to_string())
+        .copied()
+        .unwrap_or(0);
+    if cleared > 0 && msg.message.created_at <= cleared {
+        return false;
+    }
+    if let Some(blocked_at) = blocked_at_for_conversation_peek(contract_id) {
         if my_dm_id != Some(msg.message.author) && msg.message.created_at >= blocked_at {
             return false;
         }
@@ -459,7 +605,8 @@ pub fn is_conversation_hidden_by_clear(
 }
 
 /// True when `contract_id` belongs to the currently active board (either
-/// explicitly recorded for this board, or its peer is a member/owner of it).
+/// explicitly recorded for this board, its peer is a member/owner of it, or
+/// it is an unscoped conversation such as one joined via a manual `/dm/join/` link).
 pub fn conversation_belongs_to_current_board(contract_id: ContractInstanceId) -> bool {
     let Some(board_owner) = CURRENT_BOARD.read().owner_key else {
         return false;
@@ -490,7 +637,9 @@ pub fn conversation_belongs_to_current_board(contract_id: ContractInstanceId) ->
         return stored_board == &board_owner_b58;
     }
     let Some(mid_str) = peer_mid else {
-        return false;
+        // Unscoped conversation (e.g. joined via `/dm/join/...` link):
+        // include it so it remains accessible.
+        return true;
     };
     let Ok(target_mid) = mid_str.parse::<MemberId>() else {
         return false;
@@ -499,17 +648,22 @@ pub fn conversation_belongs_to_current_board(contract_id: ContractInstanceId) ->
     let Some(board) = boards.map.get(&board_owner) else {
         return false;
     };
-    let merged = board.clone().with_merged_topics();
     let params = plaza_core::board_state::ChatBoardParametersV1 { owner: board_owner };
-    if merged.board_state.ownership.current_owner(&params) == target_mid {
+    if board.board_state.ownership.current_owner(&params) == target_mid
+        || MemberId::from(&board_owner) == target_mid
+    {
         return true;
     }
-    merged
+    if board
         .board_state
         .members
         .members
         .iter()
         .any(|m| m.member.id() == target_mid)
+    {
+        return true;
+    }
+    crate::components::app::member_contract::find_member_entry(board_owner, target_mid).is_some()
 }
 
 /// Latest activity timestamp among visible messages (or conversation creation time).
@@ -728,19 +882,74 @@ fn save_seen_ids(ids: &HashSet<String>) {
 static SEEN_INBOX_IDS: GlobalSignal<HashSet<String>> = Global::new(load_seen_ids);
 static IN_FLIGHT_INBOX_IDS: GlobalSignal<HashSet<String>> = Global::new(HashSet::new);
 
+fn resolve_nickname_in_board(
+    board: &crate::board_data::BoardData,
+    target: MemberId,
+) -> Option<String> {
+    // Check both the deterministic profile shard and inline board_state.member_info,
+    // picking whichever has the higher version without cloning the board or merging topics.
+    let bucket = plaza_core::board_state::profiles::profile_shard_bucket(&target);
+    let shard_key = crate::components::app::profile_contract::profile_shard_key(board.owner_vk, bucket);
+    let shard_best: Option<(u32, plaza_core::board_state::privacy::SealedBytes)> =
+        crate::components::app::profile_contract::PROFILE_SHARDS
+            .read()
+            .get(shard_key.id())
+            .and_then(|shard| {
+                shard
+                    .state
+                    .entries
+                    .iter()
+                    .filter(|e| e.member_id() == target)
+                    .max_by_key(|e| e.info.version)
+                    .map(|e| (e.info.version, e.info.preferred_nickname.clone()))
+            });
+    let state_best: Option<(u32, &plaza_core::board_state::privacy::SealedBytes)> = board
+        .board_state
+        .member_info
+        .member_info
+        .iter()
+        .filter(|info| info.member_info.member_id == target)
+        .max_by_key(|info| info.member_info.version)
+        .map(|info| (info.member_info.version, &info.member_info.preferred_nickname));
+
+    let chosen_sealed = match (shard_best.as_ref(), state_best) {
+        (Some((sv, s_bytes)), Some((bv, b_bytes))) => {
+            if *sv >= bv {
+                Some(s_bytes)
+            } else {
+                Some(b_bytes)
+            }
+        }
+        (Some((_, s_bytes)), None) => Some(s_bytes),
+        (None, Some((_, b_bytes))) => Some(b_bytes),
+        (None, None) => None,
+    };
+
+    if let Some(sealed) = chosen_sealed {
+        let text = match crate::util::ecies::unseal_bytes_with_secrets(sealed, &board.secrets) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+            Err(_) => sealed.to_string_lossy(),
+        };
+        if !text.trim().is_empty() {
+            return Some(text);
+        }
+    }
+    board.display_nickname(target)
+}
+
 fn live_nickname_for_member_id(member_id_str: &str) -> Option<String> {
     let target = member_id_str.parse::<MemberId>().ok()?;
     let boards = BOARDS.read();
     // Prefer active board first, then scan any loaded board.
     if let Some(owner) = CURRENT_BOARD.read().owner_key {
         if let Some(board) = boards.map.get(&owner) {
-            if let Some(nick) = board.clone().with_merged_topics().display_nickname(target) {
+            if let Some(nick) = resolve_nickname_in_board(board, target) {
                 return Some(nick);
             }
         }
     }
     for board in boards.map.values() {
-        if let Some(nick) = board.clone().with_merged_topics().display_nickname(target) {
+        if let Some(nick) = resolve_nickname_in_board(board, target) {
             return Some(nick);
         }
     }
@@ -792,8 +1001,8 @@ pub fn register_delegate_conversation_meta(
     if peer_member_id.is_none() && clean_title.is_none() {
         return;
     }
+    let mut changed = false;
     DM_PEERS.with_mut(|store| {
-        let mut changed = false;
         if let Some(ref mid) = peer_member_id {
             if store.by_contract_member.get(&cid) != Some(mid) {
                 store.by_contract_member.insert(cid.clone(), mid.clone());
@@ -810,7 +1019,9 @@ pub fn register_delegate_conversation_meta(
             store.save();
         }
     });
-    schedule_persist_ui_state();
+    if changed {
+        schedule_persist_ui_state();
+    }
 }
 
 pub fn register_peer(
@@ -976,6 +1187,44 @@ pub async fn ensure_own_inbox_loaded() {
                 blocking_subscribe: false,
             }))
             .await;
+        }
+    }
+}
+
+/// Reset DM inbox and conversation sync state when the WebSocket connection drops
+/// so reconnect re-subscribes immediately without hitting the retry cooldown.
+pub fn reset_sync_state_on_disconnect() {
+    DM_INBOXES.with_mut(|map| {
+        for rec in map.values_mut() {
+            rec.synced = false;
+            rec.last_fetch = 0;
+        }
+    });
+    dm_contract::DM_CONVERSATIONS.with_mut(|convs| {
+        for conv in convs.values_mut() {
+            conv.synced = false;
+        }
+    });
+}
+
+/// Re-subscribe personal DM inboxes and all known DM conversations after a
+/// WebSocket reconnect.
+pub async fn resubscribe_after_reconnect() {
+    #[cfg(feature = "no-sync")]
+    {
+        return;
+    }
+    #[cfg(not(feature = "no-sync"))]
+    {
+        reset_sync_state_on_disconnect();
+        ensure_own_inbox_loaded().await;
+        let ids: Vec<ContractInstanceId> = dm_contract::DM_CONVERSATIONS
+            .read()
+            .keys()
+            .copied()
+            .collect();
+        for id in ids {
+            let _ = dm_contract::fetch_conversation(id).await;
         }
     }
 }
@@ -1321,9 +1570,13 @@ async fn process_incoming_entries(
                         .await;
                     }
                     info!("Auto-joined DM conversation {dm_contract_id} from {name_for_toast}");
-                    crate::components::app::toasts::show(format!(
-                        "New DM from {name_for_toast}"
-                    ));
+                    if !is_conversation_muted(dm_contract_id)
+                        && !is_conversation_archived(dm_contract_id)
+                    {
+                        crate::components::app::toasts::show(format!(
+                            "New DM from {name_for_toast}"
+                        ));
+                    }
                 }
                 Err(e) => {
                     warn!("Failed to auto-join DM conversation {dm_contract_id} (will retry): {e}");
@@ -1447,6 +1700,12 @@ pub async fn ensure_dm_with_member(
         return Err("You cannot send a DM to yourself.".to_string());
     }
 
+    if is_member_blocked(&target_member_id.to_string()) {
+        return Err(
+            "You blocked this user. Unblock them from Messages → Blocked list first.".to_string(),
+        );
+    }
+
     // Reuse existing 1:1 DM conversation with this member ONLY if it is known
     // and healthy (either still syncing or our local DM identity is a member).
     // If an older conversation failed `accept_invite` (member missing), create
@@ -1470,12 +1729,6 @@ pub async fn ensure_dm_with_member(
             );
             return Ok(existing_id);
         }
-    }
-
-    if is_member_blocked(&target_member_id.to_string()) {
-        return Err(
-            "You blocked this user. Unblock them from Messages → Blocked list first.".to_string(),
-        );
     }
 
     let target_vk = resolve_member_vk(&board_data, target_member_id)
@@ -1598,6 +1851,9 @@ pub async fn send_or_recover_dm_with_reply(
 pub async fn open_dm_with_member(target_member_id: MemberId, target_nickname: String) {
     match ensure_dm_with_member(target_member_id, target_nickname).await {
         Ok(contract_id) => {
+            if is_conversation_archived(contract_id) {
+                set_conversation_archived(contract_id, false);
+            }
             *DM_SELECTED.write() = Some(contract_id);
             mark_conversation_read(contract_id);
             navigate_to_messages_page();
@@ -1619,9 +1875,8 @@ pub async fn send_dm_to_members(
     let mut failed = 0usize;
     for (member_id, nickname) in targets {
         match ensure_dm_with_member(member_id, nickname).await {
-            Ok(contract_id) => match dm_contract::send_message(contract_id, text.clone()).await {
-                Ok(()) => {
-                    mark_conversation_read(contract_id);
+            Ok(contract_id) => match send_or_recover_dm(contract_id, text.clone()).await {
+                Ok(_) => {
                     sent += 1;
                 }
                 Err(err) => {

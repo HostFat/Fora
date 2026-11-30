@@ -42,26 +42,34 @@ pub fn BoardSettingsContent(
         "max-w-2xl bg-panel border border-border/70 rounded-xl p-5 sm:p-6"
     };
 
+    let board_key_str = bs58::encode(board_vk.as_bytes()).into_string();
+    let is_current_board = crate::components::app::CURRENT_BOARD.read().owner_key == Some(board_vk);
+
     rsx! {
-        div { class: "{wrapper_class}",
+        for key in [board_key_str] {
+        div { key: "{key}", class: "{wrapper_class}",
             h1 { class: "text-xl font-semibold text-text mb-4", "Board Settings" }
 
             BoardNameField {
+                board_vk,
                 config: config.clone(),
                 is_owner: *user_is_owner.read()
             }
 
             super::contact_mail_field::ContactMailField {
+                board_vk,
                 config: config.clone(),
                 is_owner: *user_is_owner.read()
             }
 
             super::read_only_field::ReadOnlyField {
+                board_vk,
                 config: config.clone(),
                 is_owner: *user_is_owner.read()
             }
 
             super::board_features_field::BoardFeaturesField {
+                board_vk,
                 config: config.clone(),
                 is_owner: *user_is_owner.read()
             }
@@ -124,8 +132,8 @@ pub fn BoardSettingsContent(
                 }
             }
 
-            // Ownership transfer (owner only, collapsed by default)
-            if *user_is_owner.read() {
+            // Ownership transfer (owner only on active board, collapsed by default)
+            if *user_is_owner.read() && is_current_board {
                 details { class: "mt-4 pt-4 border-t border-border/70",
                     summary { class: "text-sm font-medium text-text cursor-pointer",
                         "Transfer ownership"
@@ -203,7 +211,7 @@ pub fn BoardSettingsContent(
                         }
                         {
                             let is_private = board_data.board_state.configuration.configuration.privacy_mode == PrivacyMode::Private;
-                            let is_owner = board_data.is_active_owner();
+                            let is_owner = *user_is_owner.read();
                             let secret_version = board_data.board_state.secrets.current_version;
 
                             if is_private {
@@ -321,19 +329,22 @@ pub fn BoardSettingsContent(
                                 "Reset all local data"
                             }
                         }
-                        div { class: "pt-2 border-t border-border/60",
-                            button {
-                                r#type: "button",
-                                class: "px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-amber-300 hover:bg-surface-hover transition-colors",
-                                onclick: move |_| {
-                                    crate::components::app::sync_info::simulate_board_error(board_vk);
-                                },
-                                "Simulate sync error (dev)"
+                        if cfg!(debug_assertions) {
+                            div { class: "pt-2 border-t border-border/60",
+                                button {
+                                    r#type: "button",
+                                    class: "px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-icon-warn hover:bg-surface-hover transition-colors",
+                                    onclick: move |_| {
+                                        crate::components::app::sync_info::simulate_board_error(board_vk);
+                                    },
+                                    "Simulate sync error (dev)"
+                                }
                             }
                         }
                     }
                 }
             }
+        }
         }
     }
 }
@@ -351,6 +362,12 @@ pub fn EditBoardModal() -> Element {
         // Modal backdrop
         div {
             class: "fixed inset-0 z-50 flex items-center justify-center",
+            tabindex: "-1",
+            onkeydown: move |evt| {
+                if evt.key() == Key::Escape {
+                    EDIT_BOARD_MODAL.write().board = None;
+                }
+            },
             // Overlay
             div {
                 class: "absolute inset-0 bg-black/50",
@@ -364,6 +381,9 @@ pub fn EditBoardModal() -> Element {
                 BoardSettingsContent { board_vk, is_modal: true }
                 // Close button
                 button {
+                    r#type: "button",
+                    aria_label: "Close",
+                    title: "Close",
                     class: "absolute top-3 right-3 p-1 text-text-muted hover:text-text transition-colors",
                     onclick: move |_| {
                         EDIT_BOARD_MODAL.write().board = None;

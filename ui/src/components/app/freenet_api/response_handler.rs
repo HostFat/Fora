@@ -9,10 +9,11 @@ use super::error::SynchronizerError;
 use crate::board_data::Boards;
 use crate::components::app::chat_delegate::{
     complete_pending_response, is_legacy_delegate_key, mark_legacy_migration_done,
-    save_boards_to_delegate, set_skip_legacy_cached, BOARDS_STORAGE_KEY, SKIP_LEGACY_STORAGE_KEY,
+    note_legacy_migration_response_empty, save_boards_to_delegate, set_skip_legacy_cached,
+    BOARDS_STORAGE_KEY, SKIP_LEGACY_STORAGE_KEY,
 };
 use crate::components::app::dm_delegate::{complete_dm_pending, is_dm_delegate_key};
-use crate::components::app::document_title::{mark_current_board_as_read, update_document_title};
+use crate::components::app::document_title::update_document_title;
 use crate::components::app::notifications::mark_initial_sync_complete;
 use crate::components::app::sync_info::{BoardSyncStatus, SYNC_INFO};
 use crate::components::app::{BOARDS, BOARDS_LOADED, DELEGATE_HAD_BOARDS};
@@ -311,6 +312,13 @@ impl ResponseHandler {
                                 // Process the response based on its type
                                 match response {
                                     ChatDelegateResponseMsg::GetResponse { key, value } => {
+                                        if completed {
+                                            info!(
+                                                "GetResponse for key {:?} already delivered to pending caller",
+                                                String::from_utf8_lossy(key.as_bytes())
+                                            );
+                                            continue;
+                                        }
                                         info!(
                                             "Got value for key: {:?}, value present: {}",
                                             String::from_utf8_lossy(key.as_bytes()),
@@ -325,10 +333,8 @@ impl ResponseHandler {
                                         }
 
                                         // Check if this is the startup boards load.
-                                        // Direct programmatic reads (`completed == true`)
-                                        // and save-merge reads must not re-run startup.
+                                        // Save-merge reads must not re-run startup.
                                         if key.as_bytes() == BOARDS_STORAGE_KEY
-                                            && !completed
                                             && !crate::components::app::chat_delegate::BOARDS_READ_FOR_MERGE
                                                 .swap(false, std::sync::atomic::Ordering::SeqCst)
                                         {
@@ -479,10 +485,8 @@ impl ResponseHandler {
                                                             crate::components::app::chat_delegate::fire_load_pending_uploads_request().await;
                                                         });
 
-                                                        // Mark current board as read since user is viewing it
-                                                        // (must be after merge so board data exists)
+                                                        // Update document title after merge so board data exists
                                                         crate::util::defer(|| {
-                                                            mark_current_board_as_read();
                                                             update_document_title();
                                                         });
 
@@ -610,25 +614,29 @@ impl ResponseHandler {
 
                                                         // If this was from a legacy delegate, save to the new delegate
                                                         if is_legacy_delegate {
-                                                            info!("Migrating board data from legacy delegate to new delegate");
-                                                            wasm_bindgen_futures::spawn_local(
-                                                                async {
-                                                                    match save_boards_to_delegate()
-                                                                        .await
-                                                                    {
-                                                                        Ok(_) => {
-                                                                            info!("Successfully migrated board data to new delegate");
-                                                                            mark_legacy_migration_done();
+                                                            if !loaded_is_empty {
+                                                                info!("Migrating board data from legacy delegate to new delegate");
+                                                                wasm_bindgen_futures::spawn_local(
+                                                                    async {
+                                                                        match save_boards_to_delegate()
+                                                                            .await
+                                                                        {
+                                                                            Ok(_) => {
+                                                                                info!("Successfully migrated board data to new delegate");
+                                                                                mark_legacy_migration_done();
+                                                                            }
+                                                                            Err(e) => {
+                                                                                error!("Failed to migrate board data to new delegate: {}", e);
+                                                                                // Don't mark as done - will retry on next startup
+                                                                            }
                                                                         }
-                                                                        Err(e) => {
-                                                                            error!("Failed to migrate board data to new delegate: {}", e);
-                                                                            // Don't mark as done - will retry on next startup
-                                                                        }
-                                                                    }
-                                                                },
-                                                            );
-                                                        } else {
-                                                            // Current delegate successfully returned data - no migration needed
+                                                                    },
+                                                                );
+                                                            } else {
+                                                                note_legacy_migration_response_empty();
+                                                            }
+                                                        } else if !loaded_is_empty {
+                                                            // Current delegate returned non-empty boards - no migration needed
                                                             mark_legacy_migration_done();
                                                         }
                                                     }
@@ -639,16 +647,15 @@ impl ResponseHandler {
                                                         );
                                                     }
                                                 }
+                                            } else if is_legacy_delegate {
+                                                info!("No boards data found in legacy delegate");
+                                                note_legacy_migration_response_empty();
                                             } else {
                                                 info!("No boards data found in delegate");
-                                                // Nothing stored: the empty map in memory is the truth,
-                                                // so saving is safe from now on.
+                                                // Nothing stored in current delegate yet: allow saving
+                                                // new boards, but do NOT mark legacy migration done here
+                                                // so legacy delegates can still be checked.
                                                 *BOARDS_LOADED.write() = true;
-                                                // Mark migration as done regardless of which delegate responded.
-                                                // - If current delegate: we successfully communicated with it,
-                                                //   so legacy migration isn't needed
-                                                // - If legacy delegate: it has no data, so nothing to migrate
-                                                mark_legacy_migration_done();
                                             }
                                         } else if key.as_bytes()
                                             == crate::components::app::chat_delegate::OWNED_IMAGES_STORAGE_KEY
@@ -836,7 +843,7 @@ impl ResponseHandler {
 /// Put a board state to the node with the bundled contract. Used after a
 /// contract re-key so a board loaded from the delegate has a contract the
 /// node can update.
-async fn republish_board(
+pub(crate) async fn republish_board(
     owner: ed25519_dalek::VerifyingKey,
     state: &plaza_core::ChatBoardStateV1,
 ) -> Result<(), String> {

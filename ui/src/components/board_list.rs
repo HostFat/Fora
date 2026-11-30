@@ -239,10 +239,7 @@ pub fn BoardList() -> Element {
                 .admins
                 .iter()
                 .any(|a| a.admin.id() == self_member_id);
-        let can_manage_trash = !as_member
-            && !board.spectator
-            && crate::board_data::can_manage_trash(&board.board_state, self_member_id);
-        let can_open_manage = is_owner || is_admin || can_manage_trash;
+        let can_open_manage = is_owner || is_admin;
         let nickname = if board.spectator {
             "Spectator".to_string()
         } else {
@@ -414,11 +411,11 @@ pub fn BoardList() -> Element {
 
                                         // Syncing status row (only shown while syncing or on sync error)
                                         if let Some(ref err_msg) = sync_err_msg {
-                                            div { class: "flex items-center justify-between gap-2 px-4 py-2 bg-red-500/10 border-b border-red-500/20 text-xs text-red-300",
+                                            div { class: "flex items-center justify-between gap-2 px-4 py-2 bg-red-500/10 border-b border-red-500/20 text-xs text-icon-danger",
                                                 span { title: "{err_msg}", "Sync failed" }
                                                 button {
                                                     r#type: "button",
-                                                    class: "px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 text-red-200 font-medium",
+                                                    class: "px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 text-icon-danger font-medium",
                                                     onclick: move |_| retry_board_sync(active_owner_vk),
                                                     "Retry"
                                                 }

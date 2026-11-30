@@ -6,8 +6,8 @@ use dioxus::prelude::*;
 use wasm_bindgen::JsCast;
 
 #[component]
-pub fn JoinScreen(token: String) -> Element {
-    let decoded = use_memo(move || JoinLink::decode(&token));
+pub fn JoinScreen(token: ReadSignal<String>) -> Element {
+    let decoded = use_memo(move || JoinLink::decode(&token.read()));
     let decoded_value = decoded.read().clone();
     let mut nickname = use_signal(String::new);
     let mut selected_profile = use_signal(|| 0usize);
@@ -21,20 +21,21 @@ pub fn JoinScreen(token: String) -> Element {
     let mut pasted_link = use_signal(String::new);
     let profiles = use_memo(move || BOARDS.read().profiles.clone());
 
-    let board_key = decoded_value.as_ref().ok().map(|link| link.board);
-
     // Once the invite is accepted and the board state is available, go to it.
     // A board already present as a spectator must not skip the nickname step:
     // the membership only exists after Join.
     let board_ready = use_memo(move || {
-        board_key
-            .map(|key| BOARDS.read().map.contains_key(&key))
+        decoded
+            .read()
+            .as_ref()
+            .ok()
+            .map(|link| BOARDS.read().map.contains_key(&link.board))
             .unwrap_or(false)
     });
     use_effect(move || {
         if *joined.read() && *board_ready.read() {
-            if let Some(key) = board_key {
-                let board_id = bs58::encode(key.as_bytes()).into_string();
+            if let Ok(link) = decoded.read().as_ref() {
+                let board_id = bs58::encode(link.board.as_bytes()).into_string();
                 navigator().push(Route::Posts { board_id });
             }
         }
@@ -44,7 +45,7 @@ pub fn JoinScreen(token: String) -> Element {
         Err(e) => {
             let typed = pasted_link.read().clone();
             rsx! {
-                div { class: "flex-1 flex items-center justify-center",
+                div { class: "flex-1 flex items-center justify-center p-4 overflow-y-auto",
                     div { class: "bg-panel border border-border rounded-xl p-6 max-w-md w-full",
                         h1 { class: "text-xl font-semibold text-text mb-1", "This invite link did not work" }
                         p { class: "text-sm text-text-muted mb-4", "{e}" }
@@ -121,14 +122,14 @@ pub fn JoinScreen(token: String) -> Element {
         Ok(link) => {
             let link = link.clone();
             rsx! {
-                div { class: "flex-1 flex items-center justify-center",
+                div { class: "flex-1 flex items-center justify-center p-4 overflow-y-auto",
                     div { class: "bg-panel border border-border rounded-xl p-6 max-w-md w-full",
                         h1 { class: "text-xl font-semibold text-text mb-1", "Join this board" }
                         p { class: "text-sm text-text-muted mb-4",
                             "Choose the nickname other members will see."
                         }
                         if let Some(err) = error.read().as_ref() {
-                            div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 mb-3 text-red-300 text-sm",
+                            div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 mb-3 text-icon-danger text-sm",
                                 "{err}"
                             }
                         }
@@ -204,14 +205,13 @@ pub fn JoinScreen(token: String) -> Element {
                                         joined.set(true);
                                         timed_out.set(false);
                                         error.set(None);
-                                        if let Some(key) = board_key {
-                                            spawn(async move {
-                                                futures_timer::Delay::new(std::time::Duration::from_secs(25)).await;
-                                                if !BOARDS.read().map.contains_key(&key) {
-                                                    timed_out.set(true);
-                                                }
-                                            });
-                                        }
+                                        let key = link.board;
+                                        spawn(async move {
+                                            futures_timer::Delay::new(std::time::Duration::from_secs(25)).await;
+                                            if !BOARDS.read().map.contains_key(&key) {
+                                                timed_out.set(true);
+                                            }
+                                        });
                                     }
                                     Err(e) => error.set(Some(e)),
                                 }

@@ -207,7 +207,7 @@ a.bg-accent {
   font-weight: 600;
 }
 
-:root button.bg-accent,
+:root:not([data-theme^="l"]) button.bg-accent,
 [data-theme="d1"] button.bg-accent,
 [data-theme="d2"] button.bg-accent,
 [data-theme="d3"] button.bg-accent {
@@ -264,6 +264,16 @@ html, body {
   background: rgba(128, 128, 128, 0.08);
   border-radius: 0 0.375rem 0.375rem 0;
   color: var(--color-text-muted);
+}
+.prose-message code {
+  background-color: color-mix(in srgb, var(--color-surface) 85%, var(--color-border));
+  padding: 0.125rem 0.3rem;
+  border-radius: 0.25rem;
+  font-size: 0.875em;
+}
+.prose-message pre code {
+  background-color: transparent;
+  padding: 0;
 }
 .prose-message pre {
   max-width: 100%;
@@ -322,19 +332,19 @@ html, body {
 
 /* Inline code in prose (received messages) */
 .prose code {
-  background-color: rgba(0, 0, 0, 0.08);
+  background-color: rgba(255, 255, 255, 0.1);
   padding: 0.125rem 0.25rem;
   border-radius: 0.25rem;
   font-size: 0.875em;
 }
 
-@media (prefers-color-scheme: dark) {
-  .prose code {
-    background-color: rgba(255, 255, 255, 0.1);
-  }
+[data-theme="l1"] .prose code,
+[data-theme="l2"] .prose code,
+[data-theme="l3"] .prose code {
+  background-color: rgba(0, 0, 0, 0.08);
 }
 
-/* Inline code in sent messages (blue background) */
+/* Inline code in sent messages (accent background) */
 .bg-accent .prose code {
   background-color: rgba(255, 255, 255, 0.2);
   color: inherit;
@@ -342,19 +352,19 @@ html, body {
 
 /* Code blocks in prose (received messages) */
 .prose pre {
-  background-color: rgba(0, 0, 0, 0.08);
+  background-color: rgba(255, 255, 255, 0.08);
   padding: 0.75rem 1rem;
   border-radius: 0.375rem;
   overflow-x: auto;
 }
 
-@media (prefers-color-scheme: dark) {
-  .prose pre {
-    background-color: rgba(255, 255, 255, 0.1);
-  }
+[data-theme="l1"] .prose pre,
+[data-theme="l2"] .prose pre,
+[data-theme="l3"] .prose pre {
+  background-color: rgba(0, 0, 0, 0.06);
 }
 
-/* Code blocks in sent messages (blue background) */
+/* Code blocks in sent messages (accent background) */
 .bg-accent .prose pre {
   background-color: rgba(0, 0, 0, 0.15);
   color: inherit;
@@ -374,10 +384,11 @@ html, body {
   font-style: italic;
 }
 
-/* Blockquotes in own message bubbles (blue bg) */
+/* Blockquotes in own message bubbles (accent bg) */
 .bg-accent .prose blockquote {
-  border-left: 3px solid var(--color-accent-hover);
-  color: rgba(0, 0, 0, 0.8);
+  border-left: 3px solid var(--theme-accent-fg);
+  color: var(--theme-accent-fg);
+  opacity: 0.9;
 }
 
 /* Lists in prose (Tailwind reset strips list-style) */
@@ -479,6 +490,33 @@ button, a, input, textarea, select, [role="button"] {
 .tok-type { color: #ffcb6b; }
 .tok-punct { color: #89ddff; }
 
+[data-theme="l1"] .code-block,
+[data-theme="l2"] .code-block,
+[data-theme="l3"] .code-block {
+  background: color-mix(in srgb, var(--color-surface) 90%, #000000 4%);
+}
+[data-theme="l1"] .tok-keyword,
+[data-theme="l2"] .tok-keyword,
+[data-theme="l3"] .tok-keyword { color: #7c3aed; }
+[data-theme="l1"] .tok-string,
+[data-theme="l2"] .tok-string,
+[data-theme="l3"] .tok-string { color: #15803d; }
+[data-theme="l1"] .tok-comment,
+[data-theme="l2"] .tok-comment,
+[data-theme="l3"] .tok-comment { color: #64748b; }
+[data-theme="l1"] .tok-number,
+[data-theme="l2"] .tok-number,
+[data-theme="l3"] .tok-number { color: #c2410c; }
+[data-theme="l1"] .tok-function,
+[data-theme="l2"] .tok-function,
+[data-theme="l3"] .tok-function { color: #1d4ed8; }
+[data-theme="l1"] .tok-type,
+[data-theme="l2"] .tok-type,
+[data-theme="l3"] .tok-type { color: #a16207; }
+[data-theme="l1"] .tok-punct,
+[data-theme="l2"] .tok-punct,
+[data-theme="l3"] .tok-punct { color: #0369a1; }
+
 /* Reaction names tooltip (custom, so it works in screenshots and a11y). */
 .reaction-chip { position: relative; }
 .reaction-tooltip {
@@ -515,7 +553,7 @@ button, a, input, textarea, select, [role="button"] {
 }
 .plaza-mention-self {
   background: var(--color-accent);
-  color: white;
+  color: var(--theme-accent-fg);
 }
 .bg-accent .plaza-mention {
   background: rgba(255, 255, 255, 0.2);

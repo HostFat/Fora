@@ -36,6 +36,9 @@ pub(crate) fn signer_key(
     if *signer == parameters.owner_id() {
         return Ok(parameters.owner);
     }
+    if let Some(owner_key) = state.ownership.owner_key_of(signer) {
+        return Ok(owner_key);
+    }
     state
         .members
         .members
@@ -213,14 +216,21 @@ pub(crate) fn verify_admin_authority(
             .owner_key_at(parameters, admin.admin.signed_at);
         admin.verify_signature(&owner_key)?;
         if admin.admin.id() == *signer {
-            // The proof shows the appointment, not that it still stands. Once
-            // the owner revokes it, the signer cannot vouch for new records.
-            if state
-                .admin
-                .revoked
-                .iter()
-                .any(|entry| entry.id() == *signer)
+            if at != SystemTime::UNIX_EPOCH
+                && admin.admin.signed_at != SystemTime::UNIX_EPOCH
+                && admin.admin.signed_at > at
             {
+                return Err("Admin appointment is newer than the record being verified".to_string());
+            }
+            // The proof shows the appointment, not that it still stands. Once
+            // the owner revokes it, the signer cannot vouch for records signed
+            // at or after the revocation (or legacy epoch-dated records).
+            if state.admin.revoked.iter().any(|entry| {
+                entry.id() == *signer
+                    && (at == SystemTime::UNIX_EPOCH
+                        || entry.revocation.signed_at == SystemTime::UNIX_EPOCH
+                        || entry.revocation.signed_at <= at)
+            }) {
                 return Err("Signer's adminship was revoked".to_string());
             }
             return Ok(());
@@ -841,7 +851,10 @@ fn verify_assignment_record(
     assignment: &AuthorizedRoleAssignment,
 ) -> Result<(), String> {
     let signer = assignment.signer_id(parameters);
-    if signer != parameters.owner_id()
+    let owner = state
+        .ownership
+        .owner_at(parameters, assignment.assignment.signed_at);
+    if signer != owner
         && assignment.assignment.member_id == signer
         && !is_board_admin(state, &signer)
     {
@@ -989,46 +1002,9 @@ impl ComposableState for RolesV1 {
         delta: &Option<Self::Delta>,
     ) -> Result<(), String> {
         if let Some(delta) = delta {
-            // Definitions: owner at signing time or a current board admin.
+            // Definitions: verify with the same owner/admin/proof rules as `verify`.
             for role in &delta.roles {
-                let signer = role.signer_id(parameters);
-                let owner = parent_state
-                    .ownership
-                    .owner_at(parameters, role.role.signed_at);
-                if signer != owner && !is_board_admin(parent_state, &signer) {
-                    return Err("Role definition signer must be the owner or an admin".to_string());
-                }
-                let signing_key = signer_key(parent_state, parameters, &signer)?;
-                role.verify_signature_with(&signing_key)?;
-            }
-
-            // Merge first, then validate assignments against the resulting
-            // manager set: a grant and the manager's own assignment may arrive
-            // in the same delta. Authorization is checked against the state
-            // before the delta, so a manager cannot grant a role to themselves
-            // and use that same grant to pass the check.
-            for assignment in &delta.assignments {
-                let signer = assignment.signer_id(parameters);
-                let owner = parent_state
-                    .ownership
-                    .owner_at(parameters, assignment.assignment.signed_at);
-                // Admins define roles too, so they may assign and revoke them;
-                // `verify` already accepts the same signer set.
-                if signer != owner
-                    && !self.can_manage_access(&signer)
-                    && !is_board_admin(parent_state, &signer)
-                {
-                    return Err("Role assignment signer cannot manage access".to_string());
-                }
-                if signer != owner
-                    && assignment.assignment.member_id == signer
-                    && !is_board_admin(parent_state, &signer)
-                {
-                    return Err("A manager cannot assign a role to themselves".to_string());
-                }
-                let signing_key = signer_key(parent_state, parameters, &signer)?;
-                verify_struct(&assignment.assignment, &assignment.signature, &signing_key)
-                    .map_err(|e| format!("Invalid role assignment signature: {}", e))?;
+                verify_role_record(parent_state, parameters, role)?;
             }
 
             let mut combined = self.clone();
@@ -1047,6 +1023,19 @@ impl ComposableState for RolesV1 {
                     }
                 }
             }
+            combined.roles.sort_by_key(|r| r.role.id);
+
+            // Evaluate assignment authority with merged role definitions visible,
+            // while keeping `assignments` at the pre-delta set so a manager cannot
+            // grant a role to themselves and use that same grant to pass the check.
+            let mut parent_with_roles = parent_state.clone();
+            parent_with_roles.roles.roles = combined.roles.clone();
+            parent_with_roles.roles.assignments = self.assignments.clone();
+
+            for assignment in &delta.assignments {
+                verify_assignment_record(&parent_with_roles, parameters, assignment)?;
+            }
+
             for assignment in &delta.assignments {
                 let key = (
                     assignment.assignment.role_id,
@@ -1075,7 +1064,6 @@ impl ComposableState for RolesV1 {
                 }
             }
 
-            combined.roles.sort_by_key(|r| r.role.id);
             combined
                 .assignments
                 .sort_by_key(|a| (a.assignment.role_id, a.assignment.member_id));

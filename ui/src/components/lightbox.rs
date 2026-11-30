@@ -44,14 +44,18 @@ pub fn Lightbox() -> Element {
                 None
             }
         });
+        let previous = url.peek().clone();
         if let Some(bytes) = bytes {
-            let previous = url.peek().clone();
             if let Some(created) = image_object_url(&bytes, &image.mime) {
                 url.set(Some(created));
+            } else {
+                url.set(None);
             }
-            if let Some(previous) = previous {
-                let _ = web_sys::Url::revoke_object_url(&previous);
-            }
+        } else {
+            url.set(None);
+        }
+        if let Some(previous) = previous {
+            let _ = web_sys::Url::revoke_object_url(&previous);
         }
     });
     use_drop(move || {
@@ -86,7 +90,12 @@ pub fn Lightbox() -> Element {
         div {
             class: "fixed inset-0 z-[120] bg-black/95 flex items-center justify-center p-4 overflow-auto",
             tabindex: "0",
-            autofocus: true,
+            onmounted: move |evt| {
+                let el = evt.data();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let _ = el.set_focus(true).await;
+                });
+            },
             onkeydown: move |event: KeyboardEvent| match event.key() {
                 Key::Escape => {
                     event.prevent_default();

@@ -17,8 +17,6 @@ use plaza_core::board_state::member::MemberId;
 /// Top bar component displaying the current user's profile and navigation controls.
 #[component]
 pub fn TopBar() -> Element {
-    let mut menu_open = use_signal(|| false);
-
     // Housekeeping for bans: the owner lifts expired bans, and a member who is
     // no longer banned puts its stored membership back. Both are idempotent.
     use_effect(move || {
@@ -107,10 +105,7 @@ pub fn TopBar() -> Element {
             .iter()
             .any(|a| a.admin.id() == self_member_id);
     let can_participate = board_data.can_participate();
-    let can_manage_trash = !as_member
-        && !board_data.spectator
-        && crate::board_data::can_manage_trash(&board_data.board_state, self_member_id);
-    let can_open_manage = is_owner || is_admin || can_manage_trash;
+    let can_open_manage = is_owner || is_admin;
 
     let self_nickname = if board_data.spectator {
         "Spectator".to_string()
@@ -316,37 +311,35 @@ pub fn TopBar() -> Element {
                             span { "About" }
                         }
                     }
-
-                    // Participation status hint
-                    match can_participate {
-                        Ok(()) => {
-                            if let Some(until) = suspended_until {
-                                rsx! {
-                                    div { class: "px-4 py-2 bg-error-bg text-red-700 dark:text-red-400 rounded-lg text-sm",
-                                        "You are suspended until {crate::util::format_utc_as_local_time(until)} and cannot post."
-                                    }
-                                }
-                            } else {
-                                rsx! {}
-                            }
-                        }
-                        Err(SendMessageError::UserNotMember) => rsx! {},
-                        Err(SendMessageError::UserSuspended) => rsx! {
-                            div { class: "px-4 py-2 bg-error-bg text-red-700 dark:text-red-400 rounded-lg text-sm",
-                                "You are suspended and cannot post."
-                            }
-                        },
-                        Err(SendMessageError::UserBanned) => rsx! {
-                            div { class: "px-4 py-2 bg-error-bg text-red-700 dark:text-red-400 rounded-lg text-sm",
-                                "You have been banned from this board."
-                            }
-                        },
-                    }
                 }
             }
         }
 
-        if !QUOTE_COLLECTION.read().is_empty() {
+        // Participation status banner (visible on both desktop and mobile)
+        {
+            let banner = match can_participate {
+                Ok(()) => suspended_until.map(|until| {
+                    format!(
+                        "You are suspended until {} and cannot post.",
+                        crate::util::format_utc_as_local_time(until)
+                    )
+                }),
+                Err(SendMessageError::UserNotMember) => None,
+                Err(SendMessageError::UserSuspended) => {
+                    Some("You are suspended and cannot post.".to_string())
+                }
+                Err(SendMessageError::UserBanned) => {
+                    Some("You have been banned from this board.".to_string())
+                }
+            };
+            banner.map(|msg| rsx! {
+                div { class: "px-3 sm:px-4 py-1.5 bg-error-bg border-b border-red-500/30 text-icon-danger text-xs sm:text-sm",
+                    "{msg}"
+                }
+            })
+        }
+
+        if board_active && !QUOTE_COLLECTION.read().is_empty() {
             {
                 let count = QUOTE_COLLECTION.read().len();
                 rsx! {

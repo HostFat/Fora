@@ -30,12 +30,21 @@ pub fn system_time_ms(time: std::time::SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
-/// Inverse of [`system_time_ms`]; negative values clamp to the epoch.
+/// Maximum safe milliseconds above `UNIX_EPOCH` across all platforms
+/// (Windows `FILETIME` overflows far before `i64::MAX` ms; 9999-12-31T23:59:59Z
+/// fits safely on every OS and in RFC 3339).
+const MAX_SAFE_SYSTEM_TIME_MS: u64 = 253_402_300_799_000;
+
+/// Inverse of [`system_time_ms`]; negative values clamp to the epoch and
+/// huge values clamp safely without panicking on Windows.
 pub fn system_time_from_ms(ms: i64) -> std::time::SystemTime {
     if ms <= 0 {
         std::time::SystemTime::UNIX_EPOCH
     } else {
-        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms as u64)
+        let clamped = (ms as u64).min(MAX_SAFE_SYSTEM_TIME_MS);
+        std::time::SystemTime::UNIX_EPOCH
+            .checked_add(std::time::Duration::from_millis(clamped))
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
     }
 }
 

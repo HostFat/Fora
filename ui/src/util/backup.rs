@@ -128,6 +128,26 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
             boards.map.insert(key, board);
             imported += 1;
         }
+        // Merge identity profiles (deduplicating by id or root verifying key)
+        for profile in backup.boards.profiles {
+            let exists = boards.profiles.iter().any(|existing| {
+                existing.id == profile.id
+                    || existing.signing_key.verifying_key() == profile.signing_key.verifying_key()
+            });
+            if !exists {
+                boards.profiles.push(profile);
+            }
+        }
+        for key in backup.boards.board_order {
+            if !boards.board_order.contains(&key) {
+                boards.board_order.push(key);
+            }
+        }
+        for key in backup.boards.archived {
+            if !boards.archived.contains(&key) {
+                boards.archived.push(key);
+            }
+        }
         // An imported board must not stay tombstoned from an earlier removal:
         // the next load would drop the copy the backup just restored.
         boards.removed.retain(|key| !imported_keys.contains(key));
@@ -305,22 +325,22 @@ pub async fn download(passphrase: &str) -> Result<(), String> {
 
 /// File currently chosen in the restore input, without clearing it. The
 /// change handler uses this; only the restore action consumes the file.
-pub fn peek_selected_file() -> Option<web_sys::File> {
+pub fn peek_selected_file(input_id: &str) -> Option<web_sys::File> {
     let document = web_sys::window()?.document()?;
     let input = document
-        .get_element_by_id("plaza-backup-file")?
+        .get_element_by_id(input_id)?
         .dyn_into::<web_sys::HtmlInputElement>()
         .ok()?;
     input.files()?.get(0)
 }
 
 /// Clear the restore file input after a completed restore.
-pub fn clear_selected_file() {
+pub fn clear_selected_file(input_id: &str) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
     let Some(input) = document
-        .get_element_by_id("plaza-backup-file")
+        .get_element_by_id(input_id)
         .and_then(|element| element.dyn_into::<web_sys::HtmlInputElement>().ok())
     else {
         return;

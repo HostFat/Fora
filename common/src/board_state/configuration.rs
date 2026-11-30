@@ -31,7 +31,10 @@ impl ComposableState for AuthorizedConfigurationV1 {
             .ownership
             .owner_key_at(parameters, self.configuration.updated_at);
         self.verify_signature(&owner_key)
-            .map_err(|e| format!("Invalid signature: {}", e))
+            .map_err(|e| format!("Invalid signature: {}", e))?;
+        let enforce_encrypted_name = self.configuration.configuration_version > 1
+            || self.configuration.updated_at != SystemTime::UNIX_EPOCH;
+        self.configuration.validate_with_mode(enforce_encrypted_name)
     }
 
     fn summarize(
@@ -70,6 +73,10 @@ impl ComposableState for AuthorizedConfigurationV1 {
                 .verify_signature(&owner_key)
                 .map_err(|e| format!("Invalid signature: {}", e))?;
 
+            if delta == self {
+                return Ok(());
+            }
+
             // Prevent a deposed former owner from overwriting a newer owner's
             // configuration by backdating `updated_at`.
             let incoming_epoch = parent_state
@@ -93,59 +100,33 @@ impl ComposableState for AuthorizedConfigurationV1 {
                 );
             }
 
-            // Check if the new version is greater than the current version
-            if delta.configuration.configuration_version <= self.configuration.configuration_version
-            {
-                return Err(
-                    "New configuration version must be greater than the current version"
-                        .to_string(),
-                );
-            }
-
             // Verify that the owner_member_id hasn't changed
             if delta.configuration.owner_member_id != self.configuration.owner_member_id {
                 return Err("Cannot change the owner_member_id".to_string());
             }
 
-            // Verify that the new configuration is valid and bounded against OOM
-            const MAX_ALLOWED_USER_BANS: usize = 10_000;
-            if delta.configuration.max_user_bans == 0
-                || delta.configuration.max_user_bans > MAX_ALLOWED_USER_BANS
-                || delta.configuration.max_message_size == 0
-                || delta.configuration.max_title_size == 0
-                || delta.configuration.max_nickname_size == 0
-                || delta.configuration.max_admins == 0
-                || delta.configuration.max_board_name == 0
-                || delta.configuration.max_board_description == 0
-            {
-                return Err("Invalid configuration values".to_string());
-            }
+            // Shared bounds and private-mode validation.
+            delta.configuration.validate()?;
 
-            // Validate display metadata declared lengths
-            if delta.configuration.display.name.declared_len() > delta.configuration.max_board_name
-            {
-                return Err(format!(
-                    "Board name declared length {} exceeds max_board_name {}",
-                    delta.configuration.display.name.declared_len(),
-                    delta.configuration.max_board_name
-                ));
-            }
-
-            if let Some(desc) = &delta.configuration.display.description {
-                if desc.declared_len() > delta.configuration.max_board_description {
-                    return Err(format!(
-                        "Board description declared length {} exceeds max_board_description {}",
-                        desc.declared_len(),
-                        delta.configuration.max_board_description
-                    ));
+            if incoming_epoch == current_epoch {
+                if delta.configuration.configuration_version
+                    < self.configuration.configuration_version
+                {
+                    return Err(
+                        "New configuration version must be greater than the current version"
+                            .to_string(),
+                    );
                 }
-            }
-
-            // In private mode, ensure display metadata is encrypted
-            if delta.configuration.privacy_mode == PrivacyMode::Private
-                && delta.configuration.display.name.is_public()
-            {
-                return Err("Private board must have encrypted display metadata".to_string());
+                if delta.configuration.configuration_version
+                    == self.configuration.configuration_version
+                {
+                    // Deterministic commutative tie-break for concurrent equal-version updates.
+                    if delta.signature.to_bytes() < self.signature.to_bytes() {
+                        self.configuration = delta.configuration.clone();
+                        self.signature = delta.signature;
+                    }
+                    return Ok(());
+                }
             }
 
             // If all checks pass, apply the delta
@@ -185,7 +166,7 @@ impl AuthorizedConfigurationV1 {
     ) -> Result<(), SignatureError> {
         let mut serialized_config = Vec::new();
         ciborium::ser::into_writer(&self.configuration, &mut serialized_config)
-            .expect("Serialization should not fail");
+            .map_err(|_| SignatureError::new())?;
         owner_verifying_key.verify(&serialized_config, &self.signature)
     }
 
@@ -323,6 +304,74 @@ pub struct Configuration {
 
 /// Limits used when a configuration predates the fields (they decode as 0).
 impl Configuration {
+    pub const MAX_ALLOWED_USER_BANS: usize = 10_000;
+    pub const MAX_CONTACT_MAIL_LEN: usize = 512;
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.validate_with_mode(true)
+    }
+
+    pub(crate) fn validate_with_mode(&self, enforce_encrypted_name: bool) -> Result<(), String> {
+        if self.max_user_bans == 0
+            || self.max_user_bans > Self::MAX_ALLOWED_USER_BANS
+            || self.max_message_size == 0
+            || self.max_title_size == 0
+            || self.max_nickname_size == 0
+            || self.max_admins == 0
+            || self.max_board_name == 0
+            || self.max_board_description == 0
+        {
+            return Err("Invalid configuration values".to_string());
+        }
+
+        if self.display.name.declared_len() > self.max_board_name {
+            return Err(format!(
+                "Board name declared length {} exceeds max_board_name {}",
+                self.display.name.declared_len(),
+                self.max_board_name
+            ));
+        }
+
+        if let Some(desc) = &self.display.description {
+            if desc.declared_len() > self.max_board_description {
+                return Err(format!(
+                    "Board description declared length {} exceeds max_board_description {}",
+                    desc.declared_len(),
+                    self.max_board_description
+                ));
+            }
+        }
+
+        if let Some(mail) = &self.contact_mail {
+            if mail.declared_len() > Self::MAX_CONTACT_MAIL_LEN {
+                return Err(format!(
+                    "Board contact_mail declared length {} exceeds max {}",
+                    mail.declared_len(),
+                    Self::MAX_CONTACT_MAIL_LEN
+                ));
+            }
+        }
+
+        if self.privacy_mode == PrivacyMode::Private {
+            if enforce_encrypted_name && self.display.name.is_public() {
+                return Err("Private board must have encrypted display metadata".to_string());
+            }
+            if self
+                .display
+                .description
+                .as_ref()
+                .is_some_and(|d| d.is_public())
+            {
+                return Err("Private board must have encrypted display description".to_string());
+            }
+            if self.contact_mail.as_ref().is_some_and(|m| m.is_public()) {
+                return Err("Private board must have encrypted contact mail".to_string());
+            }
+        }
+
+        Ok(())
+    }
+
     pub fn rate_window(&self) -> u64 {
         if self.rate_window_ms == 0 {
             crate::board_state::rate_limit::DEFAULT_RATE_WINDOW_MS

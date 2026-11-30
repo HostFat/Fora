@@ -160,7 +160,9 @@ pub fn ImageAttachment(
 
     use_effect(move || {
         // NSFW images always need a click, even when auto-load is on.
-        let auto = *crate::util::images::AUTO_LOAD_IMAGES.read();
+        let auto = auto_load
+            || *crate::util::images::AUTO_LOAD_CURRENT.read()
+            || *crate::util::images::AUTO_LOAD_IMAGES.read();
         if auto && !nsfw && !opened() {
             opened.set(true);
             request_image(instance, expected);
@@ -185,7 +187,7 @@ pub fn ImageAttachment(
     });
 
     rsx! {
-        figure { class: "my-2 rounded-lg border border-border bg-background p-3",
+        figure { class: "my-2 rounded-lg border border-border bg-bg p-3",
             if blocked() {
                 div { class: "flex items-center justify-between gap-3 text-xs text-text-muted",
                     div {
@@ -255,7 +257,7 @@ pub fn ImageAttachment(
                     }
                 },
                 _ => rsx! {
-                    div { class: "flex items-center justify-between gap-3",
+                    div { class: "flex items-center justify-between gap-3 flex-wrap",
                         div { class: "text-xs text-text-muted",
                             span { class: "text-text", "{alt}" }
                             span { class: "ml-2", "{width}x{height} · {kilobytes(bytes)} · {mime}" }
@@ -263,7 +265,7 @@ pub fn ImageAttachment(
                                 span { class: "ml-2 px-1.5 py-0.5 rounded bg-accent/20 text-accent uppercase text-[10px]", "animated" }
                             }
                             if nsfw {
-                                span { class: "ml-2 px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 uppercase text-[10px]", "NSFW" }
+                                span { class: "ml-2 px-1.5 py-0.5 rounded bg-red-500/20 text-icon-danger uppercase text-[10px]", "NSFW" }
                             }
                         }
                         button {

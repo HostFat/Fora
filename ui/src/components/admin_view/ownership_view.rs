@@ -773,7 +773,7 @@ pub fn OwnershipView() -> Element {
                                             div { class: "flex flex-wrap items-center gap-2",
                                                 button {
                                                     r#type: "button",
-                                                    class: "px-3 py-1.5 bg-background border border-border rounded-lg text-sm text-text hover:bg-surface-hover disabled:opacity-50",
+                                                    class: "px-3 py-1.5 bg-bg border border-border rounded-lg text-sm text-text hover:bg-surface-hover disabled:opacity-50",
                                                     disabled: *busy.read(),
                                                     onclick: move |_| start_transfer(
                                                         member,
@@ -851,7 +851,7 @@ pub fn OwnershipView() -> Element {
                                         class: if active {
                                             "px-3 py-1.5 bg-accent/20 border border-accent rounded-lg text-xs text-text font-medium"
                                         } else {
-                                            "px-3 py-1.5 bg-background border border-border rounded-lg text-xs text-text-muted hover:text-text hover:bg-surface-hover disabled:opacity-50"
+                                            "px-3 py-1.5 bg-bg border border-border rounded-lg text-xs text-text-muted hover:text-text hover:bg-surface-hover disabled:opacity-50"
                                         },
                                         disabled: *busy.read() || active,
                                         onclick: move |_| save_succession_timelock(secs, error, busy, revision),
@@ -958,7 +958,7 @@ pub fn OwnershipView() -> Element {
                                         rsx! {
                                             button {
                                                 r#type: "button",
-                                                class: "px-3 py-1.5 bg-background border border-border rounded-lg text-sm text-text hover:bg-surface-hover disabled:opacity-50",
+                                                class: "px-3 py-1.5 bg-bg border border-border rounded-lg text-sm text-text hover:bg-surface-hover disabled:opacity-50",
                                                 disabled: *busy.read(),
                                                 onclick: move |_| cast_succession_vote(
                                                     target_admin,
@@ -1023,7 +1023,7 @@ pub fn OwnershipView() -> Element {
                                     .map(|byte| format!("{byte:02x}"))
                                     .collect();
                                 rsx! {
-                                    div { class: "bg-background rounded-lg p-3",
+                                    div { class: "bg-bg rounded-lg p-3",
                                         p { class: "text-text",
                                             "{name_of(change.from)} -> {name_of(change.to)}"
                                         }

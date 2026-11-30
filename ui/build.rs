@@ -21,8 +21,10 @@ fn main() {
         .args(["rev-parse", "--short", "HEAD"])
         .output()
         .ok()
+        .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".to_string());
 
     println!("cargo:rustc-env=GIT_COMMIT_HASH={}", git_hash);
@@ -33,15 +35,19 @@ fn main() {
         .args(["rev-list", "--count", "HEAD"])
         .output()
         .ok()
+        .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "0".to_string());
     let git_date = Command::new("git")
         .args(["log", "-1", "--format=%cs"])
         .output()
         .ok()
+        .filter(|o| o.status.success())
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".to_string());
 
     println!("cargo:rustc-env=GIT_COMMIT_COUNT={}", git_count);
@@ -111,6 +117,7 @@ fn generate_one(registry_name: &str, out_name: &str, const_name: &str) {
         }
         if line == "[[entry]]" {
             flush_entry(
+                registry_name,
                 &mut entries,
                 &mut version,
                 &mut delegate_key,
@@ -121,12 +128,23 @@ fn generate_one(registry_name: &str, out_name: &str, const_name: &str) {
         if let Some(value) = line.strip_prefix("version = ") {
             version = value.trim().trim_matches('"').to_string();
         } else if let Some(value) = line.strip_prefix("delegate_key = ") {
-            delegate_key = Some(parse_hex32(value.trim(), "delegate_key", line_no));
+            delegate_key = Some(parse_hex32(
+                registry_name,
+                value.trim(),
+                "delegate_key",
+                line_no,
+            ));
         } else if let Some(value) = line.strip_prefix("code_hash = ") {
-            code_hash = Some(parse_hex32(value.trim(), "code_hash", line_no));
+            code_hash = Some(parse_hex32(
+                registry_name,
+                value.trim(),
+                "code_hash",
+                line_no,
+            ));
         }
     }
     flush_entry(
+        registry_name,
         &mut entries,
         &mut version,
         &mut delegate_key,
@@ -151,6 +169,7 @@ fn generate_one(registry_name: &str, out_name: &str, const_name: &str) {
 }
 
 fn flush_entry(
+    registry_name: &str,
     entries: &mut Vec<([u8; 32], [u8; 32])>,
     version: &mut String,
     delegate_key: &mut Option<[u8; 32]>,
@@ -161,21 +180,21 @@ fn flush_entry(
     match (key, hash) {
         (None, None) => {}
         (Some(key), Some(hash)) => entries.push((key, hash)),
-        _ => panic!("registry entry {version} is missing delegate_key or code_hash"),
+        _ => panic!("{registry_name} entry {version} is missing delegate_key or code_hash"),
     }
     version.clear();
 }
 
-fn parse_hex32(value: &str, field: &str, line_no: usize) -> [u8; 32] {
+fn parse_hex32(registry_name: &str, value: &str, field: &str, line_no: usize) -> [u8; 32] {
     let hex = value.trim_matches('"');
     assert!(
-        hex.len() == 64,
-        "legacy_delegates.toml line {line_no}: {field} must be 64 hex chars, got {hex:?}"
+        hex.is_ascii() && hex.len() == 64,
+        "{registry_name} line {line_no}: {field} must be 64 ASCII hex chars, got {hex:?}"
     );
     let mut bytes = [0u8; 32];
     for (i, byte) in bytes.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap_or_else(|_| {
-            panic!("legacy_delegates.toml line {line_no}: {field} is not valid hex")
+            panic!("{registry_name} line {line_no}: {field} is not valid hex")
         });
     }
     bytes

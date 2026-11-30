@@ -13,7 +13,7 @@ use plaza_core::chat_delegate::{
     ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg, RequestId,
 };
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 // Constant for the boards storage key
@@ -280,15 +280,15 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
             });
 
             // The first load request can race the delegate channel setup and
-            // its response is dropped. Retry once if nothing arrived.
+            // its response is dropped. Retry once if BOARDS_LOADED is still false.
             wasm_bindgen_futures::spawn_local(async {
                 for _ in 0..8 {
-                    if !crate::components::app::BOARDS.read().map.is_empty() {
+                    if *crate::components::app::BOARDS_LOADED.read() {
                         return;
                     }
                     futures_timer::Delay::new(std::time::Duration::from_millis(250)).await;
                 }
-                if crate::components::app::BOARDS.read().map.is_empty() {
+                if !*crate::components::app::BOARDS_LOADED.read() {
                     info!("Boards load did not arrive, reading the store directly");
                     match load_boards_direct().await {
                         Ok(_) => {}
@@ -560,16 +560,136 @@ pub async fn load_boards_direct() -> Result<usize, String> {
     let count = boards.map.len();
     if count == 0 && !crate::components::app::BOARDS.read().map.is_empty() {
         info!("Ignoring an empty direct board load over a non-empty map");
+        *crate::components::app::BOARDS_LOADED.write() = true;
         return Ok(0);
     }
+
+    if count > 0 {
+        *crate::components::app::DELEGATE_HAD_BOARDS.write() = true;
+        mark_legacy_migration_done();
+    }
+
+    let had_legacy_images = !boards.owned_images.is_empty();
+    let had_legacy_pending = boards
+        .map
+        .values()
+        .any(|board| !board.pending_uploads.is_empty());
+    let board_keys: Vec<_> = boards.map.keys().copied().collect();
+    let signing_keys: Vec<_> = boards
+        .map
+        .iter()
+        .map(|(key, board_data)| (*key, board_data.board_key(), board_data.self_sk.clone()))
+        .collect();
+    let states_for_put: Vec<(ed25519_dalek::VerifyingKey, plaza_core::ChatBoardStateV1)> = boards
+        .map
+        .iter()
+        .map(|(key, board_data)| (*key, board_data.board_state.clone()))
+        .collect();
+
     BOARDS.with_mut(|current| {
         if let Err(error) = current.merge(boards) {
             warn!("Could not merge the direct board load: {error}");
+        } else {
+            let profiles = current.profiles.clone();
+            for board_data in current.map.values_mut() {
+                if board_data.board_state.configuration.configuration.privacy_mode
+                    == plaza_core::board_state::privacy::PrivacyMode::Private
+                {
+                    let owner_vk = board_data.owner_vk;
+                    let extra_keys: Vec<ed25519_dalek::SigningKey> = profiles
+                        .iter()
+                        .flat_map(|profile| {
+                            [
+                                profile.signing_key.clone(),
+                                profile.derive_for_board(&owner_vk),
+                            ]
+                        })
+                        .collect();
+                    board_data.decrypt_board_secrets_with_extra_keys(&extra_keys);
+                    board_data.decrypt_pq_board_secrets();
+                    if board_data.is_current_owner()
+                        && board_data.distribute_missing_board_secrets()
+                    {
+                        crate::components::app::mark_needs_sync(board_data.owner_vk);
+                    }
+                }
+                board_data.decrypt_category_secrets();
+            }
         }
     });
+
+    crate::util::owned_images::note_legacy(had_legacy_images);
+    crate::util::pending_uploads::note_legacy(had_legacy_pending);
     *crate::components::app::BOARDS_LOADED.write() = true;
+
     let migrations = crate::components::app::BOARDS.read().migrated_boards.len();
     info!("Direct board load complete: {count} board(s), {migrations} migration(s)");
+
+    // Load auxiliary data (images, pending uploads) in the background.
+    wasm_bindgen_futures::spawn_local(async {
+        fire_load_owned_images_request().await;
+        fire_load_pending_uploads_request().await;
+    });
+
+    crate::components::app::document_title::update_document_title();
+
+    // Migrate signing keys to delegate for loaded boards.
+    for (board_key, delegate_board_key, signing_key) in signing_keys {
+        wasm_bindgen_futures::spawn_local(async move {
+            let migrated =
+                crate::signing::migrate_signing_key(delegate_board_key, &signing_key).await;
+            if migrated {
+                crate::util::defer(move || {
+                    BOARDS.with_mut(|boards| {
+                        if let Some(board_data) = boards.map.get_mut(&board_key) {
+                            board_data.key_migrated_to_delegate = true;
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    // Mark initial sync complete, register in SYNC_INFO, republish and subscribe.
+    for board_key in board_keys {
+        crate::components::app::notifications::mark_initial_sync_complete(&board_key);
+        crate::components::app::sync_info::SYNC_INFO.with_mut(|sync_info| {
+            sync_info.register_new_board(board_key);
+            sync_info.update_sync_status(
+                &board_key,
+                crate::components::app::sync_info::BoardSyncStatus::Subscribing,
+            );
+        });
+        if let Some((_, state)) = states_for_put.iter().find(|(key, _)| key == &board_key) {
+            if let Err(e) =
+                crate::components::app::freenet_api::response_handler::republish_board(
+                    board_key, state,
+                )
+                .await
+            {
+                warn!(
+                    "Direct load: failed to re-publish board {:?}: {}",
+                    crate::util::owner_vk_to_contract_key(&board_key).id(),
+                    e
+                );
+            }
+        }
+        let contract_key = crate::util::owner_vk_to_contract_key(&board_key);
+        let subscribe_req = freenet_stdlib::client_api::ClientRequest::ContractOp(
+            freenet_stdlib::client_api::ContractRequest::Subscribe {
+                key: *contract_key.id(),
+                summary: None,
+            },
+        );
+        if let Err(e) = crate::components::app::send_client_request(subscribe_req).await {
+            warn!(
+                "Direct load: failed to subscribe to board {:?}: {}",
+                contract_key.id(),
+                e
+            );
+        }
+    }
+
     wasm_bindgen_futures::spawn_local(async {
         futures_timer::Delay::new(std::time::Duration::from_millis(1500)).await;
         let _ = crate::components::app::freenet_api::board_synchronizer::send_upgrade_pointers()
@@ -1066,6 +1186,17 @@ pub fn mark_legacy_migration_done() {
 /// every WebSocket reconnect would re-fire all legacy delegate requests, creating a
 /// tight error spam loop.
 static LEGACY_MIGRATION_ATTEMPTED: AtomicBool = AtomicBool::new(false);
+static LEGACY_MIGRATION_PENDING: AtomicUsize = AtomicUsize::new(0);
+
+/// Record that one legacy delegate request returned empty or not-found.
+/// Marks legacy migration done only once all queried legacy delegates have responded.
+pub fn note_legacy_migration_response_empty() {
+    let prev = LEGACY_MIGRATION_PENDING
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1));
+    if prev == Ok(1) {
+        mark_legacy_migration_done();
+    }
+}
 
 /// Fire requests to load boards from all known legacy delegates (fire and forget).
 /// If any legacy delegate has board data, the response handler will migrate it.
@@ -1116,15 +1247,24 @@ async fn fire_legacy_migration_request() {
         return;
     }
 
+    let legacy_targets: Vec<_> = LEGACY_DELEGATES
+        .iter()
+        .enumerate()
+        .filter(|(_, (key_bytes, _))| chat_delegate_key().bytes() != key_bytes.as_slice())
+        .collect();
+
+    if legacy_targets.is_empty() {
+        mark_legacy_migration_done();
+        return;
+    }
+
     info!(
         "Attempting to migrate data from {} legacy delegate(s)",
-        LEGACY_DELEGATES.len()
+        legacy_targets.len()
     );
+    LEGACY_MIGRATION_PENDING.store(legacy_targets.len(), Ordering::SeqCst);
 
-    for (i, (key_bytes, code_hash_bytes)) in LEGACY_DELEGATES.iter().enumerate() {
-        if chat_delegate_key().bytes() == key_bytes.as_slice() {
-            continue;
-        }
+    for (i, (key_bytes, code_hash_bytes)) in legacy_targets {
         let legacy_code_hash = CodeHash::new(*code_hash_bytes);
         let legacy_delegate_key = DelegateKey::new(*key_bytes, legacy_code_hash);
 
@@ -1135,6 +1275,7 @@ async fn fire_legacy_migration_request() {
         let mut payload = Vec::new();
         if let Err(e) = ciborium::ser::into_writer(&request, &mut payload) {
             error!("Failed to serialize legacy migration request #{}: {}", i, e);
+            note_legacy_migration_response_empty();
             continue;
         }
 
@@ -1155,6 +1296,7 @@ async fn fire_legacy_migration_request() {
                     "Could not send legacy migration request #{} (expected if delegate not present): {}",
                     i, e
                 );
+                note_legacy_migration_response_empty();
             }
         }
     }

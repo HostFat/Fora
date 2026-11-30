@@ -460,7 +460,9 @@ impl ChatBoardStateV1 {
         let root_matches =
             authority_changed && self.authority_root_matches(parameters);
         if authority_changed {
-            if !root_matches {
+            if root_matches {
+                self.verify_uncovered_authority_records(parameters)?;
+            } else {
                 self.bans.verify(self, parameters)?;
                 self.ban_revocations.verify(self, parameters)?;
                 self.roles.verify(self, parameters)?;

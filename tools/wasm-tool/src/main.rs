@@ -187,6 +187,12 @@ const WASM_TARGETS: &[WasmTarget] = &[
         watch_paths: &["dm-contract", "dm-core"],
     },
     WasmTarget {
+        package: "plaza-dm-inbox-contract",
+        wasm_file: "plaza_dm_inbox_contract.wasm",
+        destinations: &["ui/public/contracts/plaza_dm_inbox_contract.wasm"],
+        watch_paths: &["dm-inbox-contract", "common/src/dm_inbox.rs"],
+    },
+    WasmTarget {
         package: "plaza-topic-contract",
         wasm_file: "plaza_topic_contract.wasm",
         destinations: &["ui/public/contracts/plaza_topic_contract.wasm"],

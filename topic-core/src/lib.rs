@@ -19,30 +19,22 @@ pub use plaza_core::board_state::authority::{
     MemberStatusV1, AUTHORITY_ROOT_VERSION,
 };
 
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
-use freenet_scaffold::ComposableState;
-use plaza_core::board_state::admin::{AdminsV1, AuthorizedAdmin};
-use plaza_core::board_state::ban::{BanRevocationsV1, BansV1};
-use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-use plaza_core::board_state::content::PollContentV1;
-use plaza_core::board_state::images::ImageRef;
-use plaza_core::board_state::invites::{join_message, AuthorizedInviteToken, JoinProof};
-use plaza_core::board_state::member::{AuthorizedMember, MemberId, MembersV1};
-use plaza_core::board_state::member_moderation::{AuthorizedSuspension, SuspensionsV1};
+use ed25519_dalek::VerifyingKey;
+use plaza_core::board_state::configuration::{
+    DEFAULT_MAX_ANIMATED_IMAGE_BYTES, DEFAULT_MAX_IMAGE_BYTES,
+};
+use plaza_core::board_state::member::MemberId;
 use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::ownership::OwnershipV1;
 use plaza_core::board_state::privacy::SealedBytes;
-use plaza_core::board_state::rate_limit::{system_time_from_ms, system_time_ms};
+use plaza_core::board_state::rate_limit::system_time_from_ms;
 use plaza_core::board_state::roles::{
-    resolve_signer_key, verify_moderation_authority, AuthorityProof, AuthorizedRole,
-    AuthorizedRoleAssignment, ModerationPower, RoleId, RolesV1,
+    resolve_signer_key, verify_moderation_authority, ModerationPower,
 };
 use plaza_core::board_state::ChatBoardParametersV1;
-use plaza_core::util::{sign_struct, verify_struct};
+use plaza_core::util::verify_struct;
 use plaza_core::ChatBoardStateV1;
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::time::SystemTime;
+use serde::Serialize;
+use std::collections::BTreeMap;
 
 pub const PROTOCOL_VERSION: u16 = 1;
 /// The contract returns the full state on every update and subscribers receive
@@ -234,7 +226,11 @@ impl TopicStateV1 {
             return Ok(false);
         };
         header.verify(params)?;
-        if header.header.author != params.owner_id() {
+        let header_owner = self.authority.ownership.owner_at(
+            &params.board_parameters(),
+            system_time_from_ms(header.header.created_at),
+        );
+        if header.header.author != header_owner {
             let author = self
                 .participants
                 .iter()
@@ -245,10 +241,12 @@ impl TopicStateV1 {
             }
         }
 
+        let policy = self.authority.policy();
+        let policy_active = policy_applies_at(&policy, header.header.created_at);
         if header.header.images.len() > MAX_IMAGES_PER_POST {
             return Err("too many images in topic header".to_string());
         }
-        if !header.header.images.is_empty() && !self.authority.policy().images_allowed {
+        if !header.header.images.is_empty() && policy_active && !policy.images_allowed {
             return Err("images are disabled by the topic policy".to_string());
         }
         if !header.header.images.is_empty() && !self.section_images_allowed() {
@@ -260,7 +258,7 @@ impl TopicStateV1 {
                 .section
                 .as_ref()
                 .and_then(|section| section.snapshot.auto_moderated_topics)
-                .unwrap_or(self.authority.policy().auto_moderated_topics);
+                .unwrap_or(!policy_active || policy.auto_moderated_topics);
             if !allowed {
                 return Err("auto-moderated topics are disabled here".to_string());
             }
@@ -456,22 +454,40 @@ impl TopicStateV1 {
     ) -> Result<(), String> {
         let policy = self.authority.policy();
         let post = &entry.post;
+        let policy_active = policy_applies_at(&policy, post.created_at);
         if post.id() != *id {
             return Err("post id does not match its content".to_string());
         }
-        if post.content.declared_len() > policy.max_post_size
-            || post.content.declared_len() > MAX_POST_BYTES
+        if post.content.declared_len() > MAX_POST_BYTES
+            || (policy_active && post.content.declared_len() > policy.max_post_size)
         {
             return Err("post content is too large".to_string());
         }
         if post.images.len() > MAX_IMAGES_PER_POST {
             return Err("too many images in a post".to_string());
         }
-        if !post.images.is_empty() && !policy.images_allowed {
+        if !post.images.is_empty() && policy_active && !policy.images_allowed {
             return Err("images are disabled by the topic policy".to_string());
         }
         if !post.images.is_empty() && !self.section_images_allowed() {
             return Err("images are disabled in this section".to_string());
+        }
+        let (max_img_bytes, max_anim_bytes) = if policy_active {
+            self.authority
+                .source_configuration
+                .as_ref()
+                .map(|cfg| {
+                    (
+                        cfg.configuration.image_byte_limit(),
+                        cfg.configuration.animated_image_byte_limit(),
+                    )
+                })
+                .unwrap_or((DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_ANIMATED_IMAGE_BYTES))
+        } else {
+            (DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_ANIMATED_IMAGE_BYTES)
+        };
+        for image in &post.images {
+            image.validate(max_img_bytes, max_anim_bytes)?;
         }
         if let Some(parent) = post.parent {
             if !self.posts.contains_key(&parent) {
@@ -499,12 +515,8 @@ impl TopicStateV1 {
         if self.is_suspended(post.author, post.created_at) {
             return Err("a suspended member cannot post".to_string());
         }
-        let is_admin = view
-            .admin
-            .admins
-            .iter()
-            .any(|admin| admin.admin.id() == post.author);
-        if policy.read_only && !is_admin {
+        let is_admin = is_owner_or_admin_at(view, board_params, &post.author, post.created_at);
+        if policy_active && policy.read_only && !is_admin {
             return Err("the topic is read-only".to_string());
         }
         if self.is_closed() && !is_admin {
@@ -564,12 +576,18 @@ impl TopicStateV1 {
             if action.payload.declared_len() > MAX_REACTION_PAYLOAD_BYTES {
                 return Err("reaction or vote payload is too large".to_string());
             }
+            let policy = self.authority.policy();
             if matches!(action.kind, TopicActionKind::React | TopicActionKind::Unreact)
-                && !self.authority.policy().reactions_enabled
+                && policy_applies_at(&policy, action.created_at)
+                && !policy.reactions_enabled
             {
                 return Err("reactions are disabled by the topic policy".to_string());
             }
-            let is_member = signer == board_params.owner_id()
+            let owner_at = self
+                .authority
+                .ownership
+                .owner_at(board_params, system_time_from_ms(action.created_at));
+            let is_member = signer == owner_at
                 || self
                     .participants
                     .iter()
@@ -593,7 +611,11 @@ impl TopicStateV1 {
                 TopicActionKind::Edit | TopicActionKind::Delete | TopicActionKind::EditPoll
             )
         {
-            if signer != board_params.owner_id()
+            let owner_at = self
+                .authority
+                .ownership
+                .owner_at(board_params, system_time_from_ms(action.created_at));
+            if signer != owner_at
                 && (self.is_banned(signer, action.created_at)
                     || self.is_suspended(signer, action.created_at))
             {
@@ -776,7 +798,15 @@ impl TopicStateV1 {
                     self.generation.next_part = Some(seal.seal.next_part);
                 }
                 Some(existing) if existing == seal => {}
-                Some(_) => return Err("cannot replace an existing posts seal".to_string()),
+                Some(existing) => {
+                    if pages::compare_seals(seal, existing) == std::cmp::Ordering::Greater {
+                        self.posts_seal = Some(seal.clone());
+                        if self.generation.closed_at.is_none() {
+                            self.generation.closed_at = Some(seal.seal.sealed_at);
+                        }
+                        self.generation.next_part = Some(seal.seal.next_part);
+                    }
+                }
             }
         }
 
@@ -798,6 +828,7 @@ impl TopicStateV1 {
     ) -> Result<(), String> {
         let mut next = self.clone();
         next.apply_delta_merge(params, delta)?;
+        next.normalize();
         next.verify(params)?;
         *self = next;
         Ok(())
@@ -813,6 +844,7 @@ impl TopicStateV1 {
     ) -> Result<(), String> {
         let mut next = self.clone();
         next.apply_delta_merge(params, delta)?;
+        next.normalize();
         next.verify_incremental(params, delta)?;
         *self = next;
         Ok(())
@@ -906,8 +938,10 @@ impl TopicStateV1 {
                 a.action.kind,
                 a.action.generation,
                 a.action.signer.0 .0,
+                a.id(),
             )
         });
+        self.actions.dedup_by_key(|a| a.id());
         self.approvals.sort_by_key(|a| {
             (
                 a.approval.target.0 .0,

@@ -82,20 +82,24 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
     let mut show_add_admin_modal = use_signal(|| false);
     let mut admin_error = use_signal(|| None::<String>);
 
-    // Check if current user is the owner
+    // Check if current user is the owner (respecting view-as-member toggle)
     let is_owner = use_memo(move || {
-        current_board_data
-            .read()
-            .as_ref()
-            .map_or(false, |board_data| board_data.is_active_owner())
+        !crate::components::app::view_as_member()
+            && current_board_data
+                .read()
+                .as_ref()
+                .map_or(false, |board_data| {
+                    !board_data.spectator && board_data.is_active_owner()
+                })
     });
 
     let is_admin = use_memo(move || {
-        current_board_data
-            .read()
-            .as_ref()
-            .map(|board_data| board_data.is_active_admin())
-            .unwrap_or(false)
+        !crate::components::app::view_as_member()
+            && current_board_data
+                .read()
+                .as_ref()
+                .map(|board_data| !board_data.spectator && board_data.is_active_admin())
+                .unwrap_or(false)
     });
     let show_all = move || *is_owner.read() || *is_admin.read();
 
@@ -262,7 +266,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                     }
 
                     if let Some(err) = admin_error.read().as_ref() {
-                        div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 mb-3 text-red-300 text-sm",
+                        div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 mb-3 text-icon-danger text-sm",
                             "{err}"
                         }
                     }

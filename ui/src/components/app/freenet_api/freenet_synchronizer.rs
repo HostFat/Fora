@@ -4,7 +4,9 @@ use super::board_synchronizer::BoardSynchronizer;
 use super::connection_manager::ConnectionManager;
 use super::error::SynchronizerError;
 use super::response_handler::ResponseHandler;
-use crate::components::app::chat_delegate::{mark_legacy_migration_done, set_up_chat_delegate};
+use crate::components::app::chat_delegate::{
+    note_legacy_migration_response_empty, set_up_chat_delegate,
+};
 use crate::components::app::sync_info::{BoardSyncStatus, SYNC_INFO};
 use crate::components::app::{BOARDS, SYNC_STATUS, WEB_API};
 use crate::util::{owner_vk_to_contract_key, sleep};
@@ -51,6 +53,9 @@ fn reconnect_delay_ms(consecutive_failures: u32) -> u64 {
 pub enum SynchronizerMessage {
     ProcessBoards,
     Connect,
+    /// Scheduled backoff reconnect tagged with a generation counter so stale
+    /// timers never tear down a newer healthy socket.
+    ScheduledReconnect(u64),
     /// Sent when WebSocket connection is lost (closed or errored)
     ConnectionLost,
     /// Sent when page becomes visible after being hidden (e.g., after sleep/wake)
@@ -172,24 +177,30 @@ impl FreenetSynchronizer {
             }
 
             let mut consecutive_failures: u32 = 0;
+            let mut reconnect_generation: u64 = 0;
 
-            // Helper: compute delay from current failure count, then increment for next time
-            let schedule_reconnect =
-                |consecutive_failures: &mut u32, tx: &UnboundedSender<SynchronizerMessage>| {
-                    let delay = reconnect_delay_ms(*consecutive_failures);
-                    *consecutive_failures = consecutive_failures.saturating_add(1);
-                    warn!(
-                        "Connection failed (attempt {}), reconnecting in {}ms",
-                        *consecutive_failures, delay
-                    );
-                    let tx = tx.clone();
-                    spawn_local(async move {
-                        sleep(Duration::from_millis(delay)).await;
-                        if let Err(e) = tx.unbounded_send(SynchronizerMessage::Connect) {
-                            error!("Failed to send reconnect message: {}", e);
-                        }
-                    });
-                };
+            // Helper: compute delay from current failure count, bump generation, then schedule
+            let schedule_reconnect = |consecutive_failures: &mut u32,
+                                      reconnect_generation: &mut u64,
+                                      tx: &UnboundedSender<SynchronizerMessage>| {
+                let delay = reconnect_delay_ms(*consecutive_failures);
+                *consecutive_failures = consecutive_failures.saturating_add(1);
+                *reconnect_generation = reconnect_generation.wrapping_add(1);
+                let generation = *reconnect_generation;
+                warn!(
+                    "Connection failed (attempt {}, gen {}), reconnecting in {}ms",
+                    *consecutive_failures, generation, delay
+                );
+                let tx = tx.clone();
+                spawn_local(async move {
+                    sleep(Duration::from_millis(delay)).await;
+                    if let Err(e) =
+                        tx.unbounded_send(SynchronizerMessage::ScheduledReconnect(generation))
+                    {
+                        error!("Failed to send reconnect message: {}", e);
+                    }
+                });
+            };
 
             info!("Entering message loop");
             while let Some(msg) = message_rx.next().await {
@@ -227,12 +238,17 @@ impl FreenetSynchronizer {
                         }
                     }
                     SynchronizerMessage::ConnectionLost => {
-                        // Clear the web API so is_connected() returns false
+                        // Clear the web API so is_connected() returns false, and reset DM sync state
                         crate::util::defer(|| {
                             WEB_API.write().take();
                             *SYNC_STATUS.write() = SynchronizerStatus::Disconnected;
+                            crate::components::app::dm_inbox_contract::reset_sync_state_on_disconnect();
                         });
-                        schedule_reconnect(&mut consecutive_failures, &message_tx);
+                        schedule_reconnect(
+                            &mut consecutive_failures,
+                            &mut reconnect_generation,
+                            &message_tx,
+                        );
                     }
                     SynchronizerMessage::PageBecameVisible => {
                         // Page became visible after being hidden (e.g., after sleep/wake)
@@ -296,7 +312,22 @@ impl FreenetSynchronizer {
                             info!("Successfully refreshed all boards");
                         }
                     }
-                    SynchronizerMessage::Connect => {
+                    SynchronizerMessage::Connect | SynchronizerMessage::ScheduledReconnect(_) => {
+                        if let SynchronizerMessage::ScheduledReconnect(generation) = msg {
+                            if generation != reconnect_generation {
+                                info!(
+                                    "Ignoring stale reconnect timer (gen {} != current {})",
+                                    generation, reconnect_generation
+                                );
+                                continue;
+                            }
+                        }
+                        if connection_manager.is_connected() && WEB_API.read().is_some() {
+                            info!("Already connected to Freenet, skipping duplicate Connect");
+                            continue;
+                        }
+                        // Invalidate any previously scheduled backoff timers now that we're connecting
+                        reconnect_generation = reconnect_generation.wrapping_add(1);
                         info!("Connecting to Freenet");
                         match connection_manager
                             .initialize_connection(message_tx.clone())
@@ -320,6 +351,11 @@ impl FreenetSynchronizer {
                                         error!("Failed to set up DM delegate: {}", e);
                                     }
 
+                                    // Re-subscribe personal DM inboxes and known DM conversations
+                                    // after a reconnect so live pushes resume immediately.
+                                    crate::components::app::dm_inbox_contract::resubscribe_after_reconnect()
+                                        .await;
+
                                     // Subscribe to the web-container contract so node updates
                                     // prompt an immediate page refresh.
                                     crate::components::app::web_update::subscribe_to_web_container()
@@ -341,7 +377,11 @@ impl FreenetSynchronizer {
                             }
                             Err(e) => {
                                 error!("Failed to initialize connection: {}", e);
-                                schedule_reconnect(&mut consecutive_failures, &message_tx);
+                                schedule_reconnect(
+                                    &mut consecutive_failures,
+                                    &mut reconnect_generation,
+                                    &message_tx,
+                                );
                             }
                         }
                     }
@@ -436,8 +476,8 @@ impl FreenetSynchronizer {
                                         &err_str,
                                     )
                                 {
-                                    info!("Legacy delegate not found error - marking migration complete");
-                                    mark_legacy_migration_done();
+                                    info!("Legacy delegate not found error - recording response");
+                                    note_legacy_migration_response_empty();
                                 }
                                 if err_str.contains("delegate")
                                     && err_str.contains("not found")

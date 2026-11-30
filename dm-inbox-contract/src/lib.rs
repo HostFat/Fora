@@ -11,7 +11,19 @@ use freenet_stdlib::prelude::{
 };
 use plaza_core::dm_inbox::{
     DmInboxDeltaV1, DmInboxParametersV1, DmInboxStateV1, DmInboxSummaryV1,
+    MAX_DM_INBOX_STATE_BYTES,
 };
+
+const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
+
+fn check_size(bytes: &[u8], limit: usize, label: &str) -> Result<(), ContractError> {
+    if bytes.len() > limit {
+        return Err(ContractError::InvalidUpdateWithInfo {
+            reason: format!("{label} exceeds {limit} bytes"),
+        });
+    }
+    Ok(())
+}
 
 #[allow(dead_code)]
 struct DmInboxContract;
@@ -23,6 +35,7 @@ impl ContractInterface for DmInboxContract {
         state: State<'static>,
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = from_reader::<DmInboxParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         params
@@ -31,6 +44,7 @@ impl ContractInterface for DmInboxContract {
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
+        check_size(state.as_ref(), MAX_DM_INBOX_STATE_BYTES, "state")?;
         let inbox = from_reader::<DmInboxStateV1, &[u8]>(state.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         inbox
@@ -46,11 +60,16 @@ impl ContractInterface for DmInboxContract {
         state: State<'static>,
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = from_reader::<DmInboxParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
+        params
+            .verify()
+            .map_err(|error| ContractError::InvalidUpdateWithInfo { reason: error })?;
         let mut inbox = if state.as_ref().is_empty() {
             DmInboxStateV1::default()
         } else {
+            check_size(state.as_ref(), MAX_DM_INBOX_STATE_BYTES, "state")?;
             from_reader::<DmInboxStateV1, &[u8]>(state.as_ref())
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
@@ -60,6 +79,7 @@ impl ContractInterface for DmInboxContract {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(bytes.as_ref(), MAX_DM_INBOX_STATE_BYTES, "incoming state")?;
                     let next = from_reader::<DmInboxStateV1, &[u8]>(bytes.as_ref())
                         .map_err(|error| ContractError::Deser(error.to_string()))?;
                     inbox
@@ -78,6 +98,7 @@ impl ContractInterface for DmInboxContract {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(bytes.as_ref(), MAX_DM_INBOX_STATE_BYTES, "delta")?;
                     let delta = from_reader::<DmInboxDeltaV1, &[u8]>(bytes.as_ref())
                         .map_err(|error| ContractError::Deser(error.to_string()))?;
                     inbox.apply_delta(&params, &delta).map_err(|error| {
@@ -91,6 +112,11 @@ impl ContractInterface for DmInboxContract {
                     delta: delta_bytes,
                 } => {
                     if !state_bytes.as_ref().is_empty() {
+                        check_size(
+                            state_bytes.as_ref(),
+                            MAX_DM_INBOX_STATE_BYTES,
+                            "incoming state",
+                        )?;
                         let next = from_reader::<DmInboxStateV1, &[u8]>(state_bytes.as_ref())
                             .map_err(|error| ContractError::Deser(error.to_string()))?;
                         inbox
@@ -106,6 +132,7 @@ impl ContractInterface for DmInboxContract {
                             })?;
                     }
                     if !delta_bytes.as_ref().is_empty() {
+                        check_size(delta_bytes.as_ref(), MAX_DM_INBOX_STATE_BYTES, "delta")?;
                         let delta = from_reader::<DmInboxDeltaV1, &[u8]>(delta_bytes.as_ref())
                             .map_err(|error| ContractError::Deser(error.to_string()))?;
                         inbox.apply_delta(&params, &delta).map_err(|error| {
@@ -121,6 +148,7 @@ impl ContractInterface for DmInboxContract {
         let mut updated = Vec::new();
         into_writer(&inbox, &mut updated)
             .map_err(|error| ContractError::Deser(error.to_string()))?;
+        check_size(&updated, MAX_DM_INBOX_STATE_BYTES, "updated state")?;
         Ok(UpdateModification::valid(updated.into()))
     }
 
@@ -131,6 +159,7 @@ impl ContractInterface for DmInboxContract {
         let inbox = if state.as_ref().is_empty() {
             DmInboxStateV1::default()
         } else {
+            check_size(state.as_ref(), MAX_DM_INBOX_STATE_BYTES, "state")?;
             from_reader::<DmInboxStateV1, &[u8]>(state.as_ref())
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
@@ -149,11 +178,13 @@ impl ContractInterface for DmInboxContract {
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
+        check_size(state.as_ref(), MAX_DM_INBOX_STATE_BYTES, "state")?;
         let inbox = from_reader::<DmInboxStateV1, &[u8]>(state.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         let old_summary = if summary.as_ref().is_empty() {
             DmInboxSummaryV1::default()
         } else {
+            check_size(summary.as_ref(), MAX_DM_INBOX_STATE_BYTES, "summary")?;
             from_reader::<DmInboxSummaryV1, &[u8]>(summary.as_ref())
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
@@ -167,4 +198,9 @@ impl ContractInterface for DmInboxContract {
             None => Ok(StateDelta::from(Vec::new())),
         }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn dm_inbox_contract_revision() -> u32 {
+    1
 }

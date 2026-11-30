@@ -16,8 +16,20 @@ use plaza_topic_core::{
     TopicStateSummaryV1, TopicStateV1, MAX_TOPIC_PAGE_BYTES, MAX_TOPIC_STATE_BYTES,
 };
 
+const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
+
 #[allow(dead_code)]
 struct Contract;
+
+fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError> {
+    if bytes.len() > max {
+        return Err(ContractError::Deser(format!(
+            "{label} payload too large ({} bytes > {max} byte limit)",
+            bytes.len()
+        )));
+    }
+    Ok(())
+}
 
 fn contract_error(error: String) -> ContractError {
     ContractError::InvalidUpdateWithInfo { reason: error }
@@ -55,13 +67,16 @@ impl ContractInterface for Contract {
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         if params.part > 0 {
+            check_size(state.as_ref(), MAX_TOPIC_PAGE_BYTES, "topic page state")?;
             let page = decode_page_state(state.as_ref()).map_err(ContractError::Deser)?;
             page.verify(&params).map_err(contract_error)?;
             let _bytes = page_state_bytes(&page)?;
             return Ok(ValidateResult::Valid);
         }
+        check_size(state.as_ref(), MAX_TOPIC_STATE_BYTES, "topic state")?;
         let state = decode_state(state.as_ref()).map_err(ContractError::Deser)?;
         state.verify(&params).map_err(contract_error)?;
         let _bytes = state_bytes(&state)?;
@@ -73,10 +88,13 @@ impl ContractInterface for Contract {
         state: State<'static>,
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         if params.part > 0 {
+            let max_incoming = MAX_TOPIC_PAGE_BYTES * 2;
             let mut initialized = !state.as_ref().is_empty();
             let mut current = if initialized {
+                check_size(state.as_ref(), max_incoming, "topic page state")?;
                 decode_page_state(state.as_ref()).map_err(ContractError::Deser)?
             } else {
                 TopicPageStateV1::default()
@@ -88,6 +106,7 @@ impl ContractInterface for Contract {
                         if new_state.as_ref().is_empty() {
                             continue;
                         }
+                        check_size(new_state.as_ref(), max_incoming, "incoming topic page state")?;
                         let incoming =
                             decode_page_state(new_state.as_ref()).map_err(ContractError::Deser)?;
                         current.merge(&params, &incoming).map_err(contract_error)?;
@@ -98,6 +117,7 @@ impl ContractInterface for Contract {
                         if delta.as_ref().is_empty() {
                             continue;
                         }
+                        check_size(delta.as_ref(), max_incoming, "topic page delta")?;
                         let delta =
                             decode_page_delta(delta.as_ref()).map_err(ContractError::Deser)?;
                         if !initialized || delta.header.is_some() {
@@ -113,6 +133,11 @@ impl ContractInterface for Contract {
                         delta: delta_bytes,
                     } => {
                         if !state_bytes.as_ref().is_empty() {
+                            check_size(
+                                state_bytes.as_ref(),
+                                max_incoming,
+                                "incoming topic page state",
+                            )?;
                             let incoming = decode_page_state(state_bytes.as_ref())
                                 .map_err(ContractError::Deser)?;
                             current.merge(&params, &incoming).map_err(contract_error)?;
@@ -120,6 +145,7 @@ impl ContractInterface for Contract {
                             full_verify = true;
                         }
                         if !delta_bytes.as_ref().is_empty() {
+                            check_size(delta_bytes.as_ref(), max_incoming, "topic page delta")?;
                             let delta = decode_page_delta(delta_bytes.as_ref())
                                 .map_err(ContractError::Deser)?;
                             if !initialized || delta.header.is_some() {
@@ -142,8 +168,10 @@ impl ContractInterface for Contract {
             return Ok(UpdateModification::valid(bytes.into()));
         }
 
+        let max_incoming = MAX_TOPIC_STATE_BYTES * 2;
         let mut initialized = !state.as_ref().is_empty();
         let mut current = if initialized {
+            check_size(state.as_ref(), max_incoming, "topic state")?;
             decode_state(state.as_ref()).map_err(ContractError::Deser)?
         } else {
             TopicStateV1::default()
@@ -156,6 +184,7 @@ impl ContractInterface for Contract {
                     if new_state.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(new_state.as_ref(), max_incoming, "incoming topic state")?;
                     let incoming =
                         decode_state(new_state.as_ref()).map_err(ContractError::Deser)?;
                     current.merge(&params, &incoming).map_err(contract_error)?;
@@ -166,6 +195,7 @@ impl ContractInterface for Contract {
                     if delta.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(delta.as_ref(), max_incoming, "topic delta")?;
                     let delta = decode_delta(delta.as_ref()).map_err(ContractError::Deser)?;
                     if !initialized
                         || delta.header.is_some()
@@ -186,6 +216,7 @@ impl ContractInterface for Contract {
                     delta: delta_bytes,
                 } => {
                     if !state_bytes.as_ref().is_empty() {
+                        check_size(state_bytes.as_ref(), max_incoming, "incoming topic state")?;
                         let incoming =
                             decode_state(state_bytes.as_ref()).map_err(ContractError::Deser)?;
                         current.merge(&params, &incoming).map_err(contract_error)?;
@@ -193,6 +224,7 @@ impl ContractInterface for Contract {
                         full_verify = true;
                     }
                     if !delta_bytes.as_ref().is_empty() {
+                        check_size(delta_bytes.as_ref(), max_incoming, "topic delta")?;
                         let delta =
                             decode_delta(delta_bytes.as_ref()).map_err(ContractError::Deser)?;
                         if !initialized
@@ -226,11 +258,13 @@ impl ContractInterface for Contract {
         parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         if state.as_ref().is_empty() {
             return Ok(StateSummary::from(Vec::new()));
         }
         if params.part > 0 {
+            check_size(state.as_ref(), MAX_TOPIC_PAGE_BYTES, "topic page state")?;
             let page = decode_page_state(state.as_ref()).map_err(ContractError::Deser)?;
             let summary = page.summarize();
             let mut bytes = Vec::new();
@@ -238,6 +272,7 @@ impl ContractInterface for Contract {
                 .map_err(|error| ContractError::Deser(error.to_string()))?;
             return Ok(StateSummary::from(bytes));
         }
+        check_size(state.as_ref(), MAX_TOPIC_STATE_BYTES, "topic state")?;
         let state = decode_state(state.as_ref()).map_err(ContractError::Deser)?;
         let summary = state.summarize();
         let mut bytes = Vec::new();
@@ -254,8 +289,11 @@ impl ContractInterface for Contract {
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         if params.part > 0 {
+            check_size(state.as_ref(), MAX_TOPIC_PAGE_BYTES, "topic page state")?;
+            check_size(summary.as_ref(), MAX_TOPIC_PAGE_BYTES, "topic page summary")?;
             let page = decode_page_state(state.as_ref()).map_err(ContractError::Deser)?;
             let summary = if summary.as_ref().is_empty() {
                 TopicPageSummaryV1::default()
@@ -270,6 +308,8 @@ impl ContractInterface for Contract {
                 None => Ok(StateDelta::from(Vec::new())),
             };
         }
+        check_size(state.as_ref(), MAX_TOPIC_STATE_BYTES, "topic state")?;
+        check_size(summary.as_ref(), MAX_TOPIC_STATE_BYTES, "topic summary")?;
         let state = decode_state(state.as_ref()).map_err(ContractError::Deser)?;
         let summary = if summary.as_ref().is_empty() {
             TopicStateSummaryV1::default()

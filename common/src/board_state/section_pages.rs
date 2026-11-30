@@ -27,7 +27,7 @@ use crate::board_state::rate_limit::{
     exceeding_member, system_time_from_ms, MAX_TOPICS_PER_WINDOW, TOPIC_RATE_WINDOW_MS,
 };
 use crate::board_state::roles::{
-    resolve_signer_key, verify_admin_authority, AuthorityProof, AuthorizedRole,
+    is_board_admin, resolve_signer_key, verify_admin_authority, AuthorityProof, AuthorizedRole,
     AuthorizedRoleAssignment, RoleId, RolesV1,
 };
 use crate::board_state::sections::{SectionId, SectionParametersV1};
@@ -41,11 +41,138 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 fn is_empty_ownership(ownership: &OwnershipV1) -> bool {
-    ownership.transfers.is_empty()
+    ownership.is_empty()
 }
 
 fn is_empty_admins(admin: &AdminsV1) -> bool {
     admin.admins.is_empty() && admin.revoked.is_empty()
+}
+
+fn merge_ownership_into(target: &mut OwnershipV1, incoming: &OwnershipV1) -> bool {
+    let before = target.clone();
+    for transfer in &incoming.transfers {
+        match target
+            .transfers
+            .iter_mut()
+            .find(|t| t.transfer.generation == transfer.transfer.generation)
+        {
+            Some(existing) => {
+                if transfer.signature.to_bytes() < existing.signature.to_bytes() {
+                    *existing = transfer.clone();
+                }
+            }
+            None => target.transfers.push(transfer.clone()),
+        }
+    }
+    target.transfers.sort_by_key(|t| t.transfer.generation);
+
+    for deactivation in &incoming.deactivations {
+        match target.deactivations.iter_mut().find(|d| {
+            d.deactivation.member == deactivation.deactivation.member
+                && d.deactivation.generation == deactivation.deactivation.generation
+        }) {
+            Some(existing) => {
+                if deactivation.signature.to_bytes() < existing.signature.to_bytes() {
+                    *existing = deactivation.clone();
+                }
+            }
+            None => target.deactivations.push(deactivation.clone()),
+        }
+    }
+    target
+        .deactivations
+        .sort_by_key(|d| (d.deactivation.member.0 .0, d.deactivation.generation));
+
+    for vote in &incoming.succession_votes {
+        match target.succession_votes.iter_mut().find(|v| {
+            v.vote.generation == vote.vote.generation && v.vote.voter == vote.vote.voter
+        }) {
+            Some(existing) => {
+                if vote.signature.to_bytes() < existing.signature.to_bytes() {
+                    *existing = vote.clone();
+                }
+            }
+            None => target.succession_votes.push(vote.clone()),
+        }
+    }
+    target
+        .succession_votes
+        .sort_by_key(|v| (v.vote.generation, v.vote.voter.0 .0));
+
+    *target != before
+}
+
+fn merge_admins_into(
+    target: &mut AdminsV1,
+    incoming: &AdminsV1,
+    ownership: &OwnershipV1,
+) -> bool {
+    use crate::board_state::admin::{AuthorizedAdmin, AuthorizedAdminRevocation};
+    use std::cmp::Reverse;
+
+    enum AdminEntry {
+        Admin(AuthorizedAdmin),
+        Revoked(AuthorizedAdminRevocation),
+    }
+
+    impl AdminEntry {
+        fn member_id(&self) -> MemberId {
+            match self {
+                Self::Admin(a) => a.admin.id(),
+                Self::Revoked(r) => r.id(),
+            }
+        }
+
+        fn rank(&self, ownership: &OwnershipV1) -> (usize, u64, bool, Reverse<[u8; 64]>) {
+            match self {
+                Self::Admin(a) => (
+                    ownership.epoch_at(a.admin.signed_at),
+                    a.admin.generation,
+                    false,
+                    Reverse(a.signature.to_bytes()),
+                ),
+                Self::Revoked(r) => (
+                    ownership.epoch_at(r.revocation.signed_at),
+                    r.revocation.generation,
+                    true,
+                    Reverse(r.signature.to_bytes()),
+                ),
+            }
+        }
+    }
+
+    let before = target.clone();
+    let mut best: BTreeMap<MemberId, AdminEntry> = BTreeMap::new();
+    let all_entries = target
+        .admins
+        .iter()
+        .cloned()
+        .map(AdminEntry::Admin)
+        .chain(target.revoked.iter().cloned().map(AdminEntry::Revoked))
+        .chain(incoming.admins.iter().cloned().map(AdminEntry::Admin))
+        .chain(incoming.revoked.iter().cloned().map(AdminEntry::Revoked));
+
+    for entry in all_entries {
+        let id = entry.member_id();
+        match best.get(&id) {
+            Some(existing) if existing.rank(ownership) >= entry.rank(ownership) => {}
+            _ => {
+                best.insert(id, entry);
+            }
+        }
+    }
+
+    target.admins.clear();
+    target.revoked.clear();
+    for entry in best.into_values() {
+        match entry {
+            AdminEntry::Admin(a) => target.admins.push(a),
+            AdminEntry::Revoked(r) => target.revoked.push(r),
+        }
+    }
+    target.admins.sort_by_key(|a| a.admin.id().0 .0);
+    target.revoked.sort_by_key(|r| r.id().0 .0);
+    *target != before
 }
 
 /// Owner-signed metadata binding an extra section page (`page > 0`) to its
@@ -604,7 +731,7 @@ impl SectionPageStateV1 {
             return Err("compact section pages require page > 0".to_string());
         }
         let Some(header) = &self.header else {
-            if !self.ownership.transfers.is_empty()
+            if !self.ownership.is_empty()
                 || !is_empty_admins(&self.admin)
                 || self.seal.is_some()
                 || !self.entries.is_empty()
@@ -767,6 +894,7 @@ impl SectionPageStateV1 {
         if !header.header.allowed_roles.is_empty()
             && value.author != current_owner_id
             && value.author != founding_owner_id
+            && !is_board_admin(board, &value.author)
         {
             let allowed = board
                 .roles
@@ -857,52 +985,17 @@ impl SectionPageStateV1 {
             owner: params.owner,
         };
 
-        // 1. Merge ownership & admin if supplied.
+        // 1. Merge ownership & admin if supplied (epoch-aware, deterministic).
         let mut ownership_or_admin_changed = false;
         if let Some(incoming_ownership) = &delta.ownership {
-            if incoming_ownership.transfers.len() > next.ownership.transfers.len() {
-                next.ownership = incoming_ownership.clone();
+            if merge_ownership_into(&mut next.ownership, incoming_ownership) {
                 ownership_or_admin_changed = true;
             }
         }
         if let Some(incoming_admin) = &delta.admin {
-            for admin in &incoming_admin.admins {
-                if !next
-                    .admin
-                    .admins
-                    .iter()
-                    .any(|a| a.admin.id() == admin.admin.id() && a.admin.generation >= admin.admin.generation)
-                {
-                    next.admin
-                        .admins
-                        .retain(|a| a.admin.id() != admin.admin.id());
-                    next.admin.admins.push(admin.clone());
-                    ownership_or_admin_changed = true;
-                }
+            if merge_admins_into(&mut next.admin, incoming_admin, &next.ownership) {
+                ownership_or_admin_changed = true;
             }
-            for rev in &incoming_admin.revoked {
-                if !next
-                    .admin
-                    .revoked
-                    .iter()
-                    .any(|r| r.id() == rev.id() && r.revocation.generation >= rev.revocation.generation)
-                {
-                    next.admin.revoked.retain(|r| r.id() != rev.id());
-                    next.admin.revoked.push(rev.clone());
-                    ownership_or_admin_changed = true;
-                }
-            }
-            // Keep admin and revoked lists disjoint by highest generation (tie -> revoked).
-            next.admin.admins.retain(|a| {
-                !next.admin.revoked.iter().any(|r| {
-                    r.id() == a.admin.id() && r.revocation.generation >= a.admin.generation
-                })
-            });
-            next.admin.revoked.retain(|r| {
-                !next.admin.admins.iter().any(|a| {
-                    a.admin.id() == r.id() && a.admin.generation > r.revocation.generation
-                })
-            });
         }
 
         // 2. Initialize header if missing (header is immutable once set).
@@ -996,14 +1089,41 @@ impl SectionPageStateV1 {
         }
 
         if next.seal.is_some() {
-            // Already sealed: verify any incoming ownership/admin updates and
-            // reject any entry mutations not already present in the sealed entries.
+            // Already sealed: verify any incoming ownership/admin updates,
+            // re-compact authority records so the sealed page keeps passing
+            // `verify`, and reject any entry mutations not already present in
+            // the sealed entries.
             if ownership_or_admin_changed {
+                if !next.ownership.transfers.is_empty() {
+                    for author in &delta.authors {
+                        if !next
+                            .authors
+                            .iter()
+                            .any(|m| m.member.id() == author.member.id())
+                        {
+                            next.authors.push(author.clone());
+                        }
+                    }
+                    for token in &delta.invites {
+                        if !next.invites.iter().any(|t| t.token.id == token.token.id) {
+                            next.invites.push(token.clone());
+                        }
+                    }
+                }
                 let board = next.verification_board();
                 board.admin.verify(&board, &board_params)?;
-                if !next.ownership.transfers.is_empty() {
+                if !next.ownership.is_empty() {
+                    if !next.ownership.transfers.is_empty() {
+                        board.invites.verify(&board, &board_params)?;
+                        board.members.verify(&board, &board_params)?;
+                    }
                     board.ownership.verify(&board, &board_params)?;
                 }
+                header.verify_with_admins(params, &next.ownership, &next.admin)?;
+                if let Some(seal) = &next.seal {
+                    seal.verify_with_admins(params, &next.ownership, &next.admin, &next.entries)?;
+                }
+                next.compact_for_seal(params);
             }
             for entry in &delta.entries {
                 let already_exact = next.entries.iter().any(|e| e == entry);
@@ -1233,22 +1353,51 @@ impl SectionPageStateV1 {
         match (&self.seal, &other.seal) {
             (Some(our_seal), Some(their_seal)) => {
                 other.verify(params)?;
-                if seal_wins(their_seal, our_seal) {
-                    let old_edits = std::mem::take(&mut self.entry_edits);
-                    *self = other.clone();
-                    for edit in old_edits {
-                        if self.verify_sealed_edit(params, &edit).is_ok() {
-                            self.upsert_sealed_edit(edit);
+                let (mut winner, loser) = if seal_wins(their_seal, our_seal) {
+                    (other.clone(), self.clone())
+                } else {
+                    (self.clone(), other.clone())
+                };
+                // Merge ownership/admin updates from the non-winning side if they
+                // validate cleanly, then re-compact so the sealed invariant holds.
+                let mut candidate = winner.clone();
+                let mut changed = merge_ownership_into(&mut candidate.ownership, &loser.ownership);
+                if merge_admins_into(&mut candidate.admin, &loser.admin, &candidate.ownership) {
+                    changed = true;
+                }
+                if changed {
+                    if !candidate.ownership.transfers.is_empty() {
+                        for author in &loser.authors {
+                            if !candidate
+                                .authors
+                                .iter()
+                                .any(|m| m.member.id() == author.member.id())
+                            {
+                                candidate.authors.push(author.clone());
+                            }
+                        }
+                        for token in &loser.invites {
+                            if !candidate
+                                .invites
+                                .iter()
+                                .any(|t| t.token.id == token.token.id)
+                            {
+                                candidate.invites.push(token.clone());
+                            }
                         }
                     }
-                } else {
-                    for edit in &other.entry_edits {
-                        if self.verify_sealed_edit(params, edit).is_ok() {
-                            self.upsert_sealed_edit(edit.clone());
-                        }
+                    candidate.compact_for_seal(params);
+                    if candidate.verify(params).is_ok() {
+                        winner = candidate;
                     }
                 }
-                self.sort();
+                for edit in &loser.entry_edits {
+                    if winner.verify_sealed_edit(params, edit).is_ok() {
+                        winner.upsert_sealed_edit(edit.clone());
+                    }
+                }
+                winner.sort();
+                *self = winner;
                 Ok(())
             }
             (None, Some(_)) => {
@@ -1278,8 +1427,7 @@ impl SectionPageStateV1 {
             (None, None) => {
                 let delta = SectionPageDeltaV1 {
                     header: other.header.clone(),
-                    ownership: (!other.ownership.transfers.is_empty())
-                        .then(|| other.ownership.clone()),
+                    ownership: (!other.ownership.is_empty()).then(|| other.ownership.clone()),
                     admin: (!is_empty_admins(&other.admin)).then(|| other.admin.clone()),
                     seal: None,
                     entries: other.entries.clone(),

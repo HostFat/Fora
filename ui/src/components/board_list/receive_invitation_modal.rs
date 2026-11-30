@@ -17,17 +17,27 @@ pub fn ReceiveInvitationModal(invitation: Invitation) -> Element {
     let nav = navigator();
     let board_key = invitation.board;
 
-    // Check if invitation is already subscribed and navigate away
+    // Check if invitation is already subscribed and navigate away inside an effect
     let pending_status = PENDING_INVITES
         .read()
         .map
         .get(&board_key)
         .map(|join| join.status.clone());
+    let is_subscribed = matches!(pending_status, Some(PendingBoardStatus::Subscribed));
 
-    if matches!(pending_status, Some(PendingBoardStatus::Subscribed)) {
-        // Board is ready, navigate to it
-        let board_id = bs58::encode(board_key.as_bytes()).into_string();
-        nav.push(Route::Posts { board_id });
+    use_effect(move || {
+        let subscribed = PENDING_INVITES
+            .read()
+            .map
+            .get(&board_key)
+            .is_some_and(|join| matches!(join.status, PendingBoardStatus::Subscribed));
+        if subscribed {
+            let board_id = bs58::encode(board_key.as_bytes()).into_string();
+            nav.push(Route::Posts { board_id });
+        }
+    });
+
+    if is_subscribed {
         return rsx! {};
     }
 
@@ -262,8 +272,14 @@ fn render_restore_access_option(inv: Invitation) -> Element {
     }
 }
 
-/// Renders the UI for a new invitation
+/// Renders the UI for a new invitation as a proper component so its `use_signal`
+/// hook is never called conditionally inside a parent render.
 fn render_new_invitation(inv: Invitation) -> Element {
+    rsx! { NewInvitationView { inv } }
+}
+
+#[component]
+fn NewInvitationView(inv: Invitation) -> Element {
     let inv_for_accept = inv.clone();
     let inv_for_enter = inv.clone();
 

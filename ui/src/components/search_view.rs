@@ -130,7 +130,13 @@ fn TopicSearchView() -> Element {
     let from = from_date.read().clone();
     let to = to_date.read().clone();
 
-    let mut hits: Vec<_> = if needle.is_empty() && author_needle.is_empty() {
+    let has_active_filter = !needle.is_empty()
+        || !author_needle.is_empty()
+        || section_target.is_some()
+        || !from.is_empty()
+        || !to.is_empty();
+
+    let mut hits: Vec<_> = if !has_active_filter {
         Vec::new()
     } else {
         let mut seen_ids = std::collections::HashSet::new();
@@ -150,13 +156,16 @@ fn TopicSearchView() -> Element {
             .filter_map(|entry| {
                 let topic_id = entry.entry.topic_id;
                 seen_ids.insert(topic_id);
-                let (section, _) = board_data.board_state.topics.section_of(&topic_id);
-                if section_target.is_some() && section != section_target {
-                    return None;
+                let (section, chain) = board_data.board_state.topics.section_of(&topic_id);
+                if let Some(target_sec) = section_target {
+                    if section != Some(target_sec) && !chain.contains(&target_sec) {
+                        return None;
+                    }
                 }
                 let title = topic_contract::read_text(&board_data, &entry.entry.title)
                     .unwrap_or_else(|| "Untitled".to_string());
                 let preview = topic_contract::read_text(&board_data, &entry.entry.preview)
+                    .map(|raw| crate::util::mentions::readable_mentions(&raw))
                     .unwrap_or_default();
                 let author_name = board_data
                     .display_nickname(entry.entry.author)
@@ -397,8 +406,8 @@ fn TopicSearchView() -> Element {
                         }
                     }
 
-                    if query.read().trim().is_empty() && author.read().trim().is_empty() {
-                        p { class: "text-text-muted text-sm", "Type something to search the topic index." }
+                    if !has_active_filter {
+                        p { class: "text-text-muted text-sm", "Type a query or choose a filter to search the topic index." }
                     } else if hits.is_empty() {
                         p { class: "text-text-muted text-sm", "No results." }
                     } else {

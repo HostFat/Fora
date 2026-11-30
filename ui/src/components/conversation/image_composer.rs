@@ -543,23 +543,43 @@ async fn file_from_data(data: &dioxus::html::FileData) -> Option<web_sys::File> 
         .ok()
 }
 
+/// Guard returned by [`install_paste_listener`]; removes the `paste` listener
+/// from `window` automatically when the owning component unmounts.
+#[cfg(target_arch = "wasm32")]
+pub struct PasteListenerGuard {
+    closure: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::ClipboardEvent)>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for PasteListenerGuard {
+    fn drop(&mut self) {
+        if let Some(window) = web_sys::window() {
+            let _ = window.remove_event_listener_with_callback(
+                "paste",
+                self.closure.as_ref().unchecked_ref(),
+            );
+        }
+    }
+}
+
 /// Install a `paste` listener on the window while a composer modal is open so
 /// `Ctrl+V` with an image on the clipboard attaches it automatically.
 #[cfg(target_arch = "wasm32")]
 pub fn install_paste_listener(
     active: Signal<bool>,
-    owner: VerifyingKey,
+    fallback_owner: VerifyingKey,
     section_id: Signal<Option<MessageId>>,
     image_mode: Signal<ImageMode>,
     attachments: Signal<Vec<ComposerAttachment>>,
     next_id: Signal<u64>,
-) -> Option<wasm_bindgen::closure::Closure<dyn FnMut(web_sys::ClipboardEvent)>> {
+) -> Option<std::rc::Rc<PasteListenerGuard>> {
     use wasm_bindgen::closure::Closure;
     let window = web_sys::window()?;
     let runtime = dioxus::core::Runtime::current();
     let closure = Closure::wrap(Box::new(move |evt: web_sys::ClipboardEvent| {
         let _guard = dioxus::core::RuntimeGuard::new(runtime.clone());
-        if !*active.peek() {
+        let is_active = active.try_peek().map(|v| *v).unwrap_or(false);
+        if !is_active {
             return;
         }
         let Some(data) = evt.clipboard_data() else {
@@ -578,18 +598,20 @@ pub fn install_paste_listener(
         }
         if !files.is_empty() {
             evt.prevent_default();
-            upload_files(
-                files,
-                owner,
-                *section_id.peek(),
-                *image_mode.peek(),
-                attachments,
-                next_id,
-            );
+            let owner = crate::components::app::CURRENT_BOARD
+                .read()
+                .owner_key
+                .unwrap_or(fallback_owner);
+            let sec = section_id.try_peek().map(|v| *v).unwrap_or(None);
+            let mode = image_mode
+                .try_peek()
+                .map(|v| *v)
+                .unwrap_or(ImageMode::StripMetadata);
+            upload_files(files, owner, sec, mode, attachments, next_id);
         }
     }) as Box<dyn FnMut(web_sys::ClipboardEvent)>);
     let _ = window.add_event_listener_with_callback("paste", closure.as_ref().unchecked_ref());
-    Some(closure)
+    Some(std::rc::Rc::new(PasteListenerGuard { closure }))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -626,6 +648,14 @@ pub fn ImageComposerPanel(
     let mut crop_ratio = use_signal(|| 0.0f64);
     let mut crop_render = use_signal(|| (0.0f64, 0.0f64));
     let mut crop_natural = use_signal(|| (0u32, 0u32));
+
+    use_drop(move || {
+        if let Ok(guard) = crop_url.try_peek() {
+            if let Some(url) = guard.as_ref() {
+                let _ = web_sys::Url::revoke_object_url(url);
+            }
+        }
+    });
 
     let owned = crate::util::owned_images::list();
     let at_limit = attachments.read().len() >= MAX_IMAGES_PER_POST;
@@ -1223,8 +1253,16 @@ pub fn ImageComposerPanel(
             if let Some(source) = crop_source.read().clone() {
                 div {
                     class: "fixed inset-0 z-[70] bg-black/75 flex items-center justify-center p-4",
-                    onclick: move |evt| evt.stop_propagation(),
-                    div { class: "bg-panel border border-border rounded-xl p-4 w-full max-w-3xl",
+                    onclick: move |evt| {
+                        evt.stop_propagation();
+                        if let Some(url) = crop_url.write().take() {
+                            let _ = web_sys::Url::revoke_object_url(&url);
+                        }
+                        crop_source.set(None);
+                    },
+                    div {
+                        class: "bg-panel border border-border rounded-xl p-4 w-full max-w-3xl",
+                        onclick: move |evt| evt.stop_propagation(),
                         h3 { class: "text-lg font-semibold text-text mb-1", "Crop image" }
                         p { class: "text-xs text-text-muted mb-3",
                             "Click the starting corner, move the mouse, then click again to set the crop area."

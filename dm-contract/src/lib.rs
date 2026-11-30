@@ -29,11 +29,23 @@ fn state_bytes(state: &DmStateV1) -> Result<Vec<u8>, ContractError> {
     Ok(bytes)
 }
 
+const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
+
 fn check_size(bytes: &[u8], label: &str) -> Result<(), ContractError> {
     if bytes.len() > MAX_STATE_BYTES {
         return Err(contract_error(format!(
             "{label} exceeds {} bytes",
             MAX_STATE_BYTES
+        )));
+    }
+    Ok(())
+}
+
+fn check_params_size(bytes: &[u8]) -> Result<(), ContractError> {
+    if bytes.len() > MAX_PARAMETERS_BYTES {
+        return Err(contract_error(format!(
+            "parameters exceed {} bytes",
+            MAX_PARAMETERS_BYTES
         )));
     }
     Ok(())
@@ -46,6 +58,7 @@ impl ContractInterface for Contract {
         state: State<'static>,
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
+        check_params_size(parameters.as_ref())?;
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
@@ -62,6 +75,7 @@ impl ContractInterface for Contract {
         state: State<'static>,
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
+        check_params_size(parameters.as_ref())?;
         let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         let mut initialized = !state.as_ref().is_empty();
         let mut current = if initialized {
@@ -141,10 +155,12 @@ impl ContractInterface for Contract {
         parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
+        check_params_size(parameters.as_ref())?;
         let _params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         if state.as_ref().is_empty() {
             return Ok(StateSummary::from(Vec::new()));
         }
+        check_size(state.as_ref(), "state")?;
         let state = decode_state(state.as_ref()).map_err(ContractError::Deser)?;
         let summary = state.summarize();
         let mut bytes = Vec::new();
@@ -158,14 +174,17 @@ impl ContractInterface for Contract {
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
+        check_params_size(parameters.as_ref())?;
         let _params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
+        check_size(state.as_ref(), "state")?;
         let state = decode_state(state.as_ref()).map_err(ContractError::Deser)?;
         let summary = if summary.as_ref().is_empty() {
             DmStateSummaryV1::default()
         } else {
+            check_size(summary.as_ref(), "summary")?;
             decode_summary(summary.as_ref()).map_err(ContractError::Deser)?
         };
         let delta = state.delta(&summary);

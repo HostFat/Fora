@@ -248,6 +248,9 @@ fn schedule_persist_favorites() {
 /// Apply persisted favorite members restored from the chat delegate (survives
 /// reloads inside Freenet's sandboxed iframe where localStorage is unavailable).
 pub fn apply_persisted_favorites(raw: Option<Vec<u8>>) {
+    if *FAVORITES_LOADED.peek() {
+        return;
+    }
     let loaded: HashMap<String, HashSet<String>> = raw
         .and_then(|bytes| freenet_stdlib::prelude::serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
@@ -1934,6 +1937,7 @@ fn ExportIdentityModal(is_active: Signal<bool>) -> Element {
     let handle_copy = move |_| {
         let text = token_text.read().clone();
         crate::util::copy_to_clipboard(&text);
+        crate::components::app::toasts::show("Identity token copied.");
     };
 
     rsx! {
@@ -2235,21 +2239,25 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                 div { class: "mb-3 p-3 rounded-lg bg-surface border border-border text-xs text-text-muted space-y-2",
                     div {
                         span { class: "font-semibold text-text", "Where to find an Identity Token (full access): " }
-                        "Open the board → "
-                        span { class: "font-medium text-text", "Members" }
+                        "Open "
+                        span { class: "font-medium text-text", "This device" }
+                        " → "
+                        span { class: "font-medium text-text", "Backup" }
+                        " → "
+                        span { class: "font-medium text-text", "Export single-board identity token" }
                         " → "
                         span { class: "font-medium text-text", "Export ID" }
-                        " → "
-                        span { class: "font-medium text-text", "Copy to Clipboard" }
                         ". "
-                        span { class: "text-amber-400 font-medium",
+                        span { class: "text-icon-warn font-medium",
                             "Keep it private: it contains your secret signing key — never share it publicly."
                         }
                     }
                     div {
                         span { class: "font-semibold text-text", "Where to find a Board ID (read-only): " }
-                        "Open the board menu → "
-                        span { class: "font-medium text-text", "Edit Board" }
+                        "Open "
+                        span { class: "font-medium text-text", "Board Settings" }
+                        " → "
+                        span { class: "font-medium text-text", "Technical & Danger zone" }
                         " → "
                         span { class: "font-medium text-text", "Board Public Key" }
                         ", or copy the key right after "

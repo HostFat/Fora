@@ -516,22 +516,23 @@ impl ComposableState for BansV1 {
         delta: &Option<Self::Delta>,
     ) -> Result<(), String> {
         if let Some(delta) = delta {
-            // Check for duplicate bans
-            let existing_ban_ids: std::collections::HashSet<_> =
+            // Skip bans already present (and deduplicate within the delta) so
+            // delta application is idempotent on retries and concurrent syncs.
+            let mut existing_ban_ids: std::collections::HashSet<_> =
                 self.0.iter().map(|ban| ban.id()).collect();
+            let mut new_bans = Vec::new();
             for new_ban in delta {
-                if existing_ban_ids.contains(&new_ban.id()) {
-                    return Err(format!("Duplicate ban detected: {:?}", new_ban.id()));
+                if existing_ban_ids.insert(new_ban.id()) {
+                    new_bans.push(new_ban.clone());
                 }
-                // The target may be absent because the same update adds or
-                // removes it during a merge, so its presence is not checked
-                // here. The banner signature and authority are verified, and
-                // the final state verification applies the strict rules.
+            }
+            if new_bans.is_empty() {
+                return Ok(());
             }
 
             // Create a temporary BansV1 with the new bans
             let mut temp_bans = self.clone();
-            temp_bans.0.extend(delta.iter().cloned());
+            temp_bans.0.extend(new_bans);
 
             // Enforce the cap, keeping owner bans
             temp_bans.enforce_cap(parent_state, parameters);
@@ -1393,13 +1394,13 @@ mod tests {
             "Oldest ban should have been removed"
         );
 
-        // Test 3: Apply invalid delta (duplicate ban) - use one of the bans still in the list
+        // Test 3: Applying a duplicate ban is idempotent
         let existing_ban = many_bans.last().unwrap().clone();
-        let invalid_delta = Some(vec![existing_ban]);
+        let duplicate_delta = Some(vec![existing_ban]);
         assert!(
-            bans.apply_delta(&state, &params, &invalid_delta).is_err(),
-            "Applying duplicate ban should fail: {:?}",
-            bans.apply_delta(&state, &params, &invalid_delta).ok()
+            bans.apply_delta(&state, &params, &duplicate_delta).is_ok(),
+            "Applying duplicate ban should be idempotent: {:?}",
+            bans.apply_delta(&state, &params, &duplicate_delta).err()
         );
         assert_eq!(
             bans.0.len(),

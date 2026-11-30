@@ -18,7 +18,7 @@ fn build_invitation_url(invite_code: &str) -> String {
 #[component]
 pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
     // Add a signal to track when a new invitation is generated
-    let regenerate_trigger = use_signal(|| 0);
+    let mut regenerate_trigger = use_signal(|| 0);
 
     let current_board_data_signal: Memo<Option<BoardData>> = use_memo(move || {
         CURRENT_BOARD
@@ -154,10 +154,11 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
                                 div { class: "text-center py-8",
                                     p { class: "text-red-500 mb-4", "{err}" }
                                     button {
+                                        r#type: "button",
                                         class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text rounded-lg transition-colors",
                                         onclick: move |_| {
-                                            is_active.set(false);
-                                            is_active.set(true);
+                                            let n = *regenerate_trigger.peek();
+                                            regenerate_trigger.set(n + 1);
                                         },
                                         "Try Again"
                                     }

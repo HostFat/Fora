@@ -120,7 +120,11 @@ fn switch_state(profile: &crate::board_data::IdentityProfile) -> (bool, bool) {
 }
 
 /// Read one selected file and merge it into the local store, then reload.
-async fn restore_file(file: web_sys::File, passphrase: String) -> Result<(), String> {
+async fn restore_file(
+    file: web_sys::File,
+    passphrase: String,
+    input_id: &str,
+) -> Result<(), String> {
     let Ok(buffer) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
         return Err("Could not read the backup file.".to_string());
     };
@@ -129,7 +133,7 @@ async fn restore_file(file: web_sys::File, passphrase: String) -> Result<(), Str
     crate::components::app::chat_delegate::IMPORT_IN_PROGRESS.store(true, Ordering::SeqCst);
     match crate::util::backup::import_bytes(&bytes, &passphrase).await {
         Ok(count) => {
-            crate::util::backup::clear_selected_file();
+            crate::util::backup::clear_selected_file(input_id);
             crate::components::app::toasts::show(format!("Restored {count} board(s). Reloading…"));
             crate::util::sleep(std::time::Duration::from_millis(800)).await;
             if let Some(window) = window() {
@@ -219,7 +223,7 @@ pub fn DeviceDrawer() -> Element {
                         "Close"
                     }
                 }
-                DeviceDrawerBody { active, show_footer: false }
+                DeviceDrawerBody { active, show_footer: false, id_prefix: "desktop" }
             }
         }
     }
@@ -244,13 +248,17 @@ pub fn DeviceDrawerMobileView() -> Element {
                 }
                 h2 { class: "text-lg font-semibold text-text", "This device" }
             }
-            DeviceDrawerBody { active, show_footer: true }
+            DeviceDrawerBody { active, show_footer: true, id_prefix: "mobile" }
         }
     }
 }
 
 #[component]
-fn DeviceDrawerBody(active: DeviceTab, show_footer: bool) -> Element {
+fn DeviceDrawerBody(
+    active: DeviceTab,
+    show_footer: bool,
+    id_prefix: &'static str,
+) -> Element {
     let mut renaming = use_signal(|| None::<String>);
     let mut rename_text = use_signal(String::new);
     let mut forget_confirm = use_signal(|| None::<String>);
@@ -531,7 +539,7 @@ fn DeviceDrawerBody(active: DeviceTab, show_footer: bool) -> Element {
                                         span { "Freenet Mail (active profile)" }
                                     }
                                     div { class: "mt-3",
-                                        MailTab { key: "{profile_id}", profile_id }
+                                        MailTab { key: "{id_prefix}-{profile_id}", profile_id, id_prefix }
                                     }
                                 }
                             }
@@ -674,13 +682,14 @@ fn DeviceDrawerBody(active: DeviceTab, show_footer: bool) -> Element {
                                 label { class: "flex flex-col gap-1 text-xs text-text-muted",
                                     span { "Backup file" }
                                     input {
-                                        id: "plaza-backup-file",
+                                        id: "{id_prefix}-plaza-backup-file",
                                         r#type: "file",
                                         accept: ".cbor",
                                         class: "block w-full text-xs text-text-muted",
                                         onchange: move |_| {
                                             backup_error.set(None);
-                                            let name = crate::util::backup::peek_selected_file()
+                                            let input_id = format!("{id_prefix}-plaza-backup-file");
+                                            let name = crate::util::backup::peek_selected_file(&input_id)
                                                 .map(|file| file.name());
                                             backup_name.set(name);
                                         },
@@ -712,9 +721,10 @@ fn DeviceDrawerBody(active: DeviceTab, show_footer: bool) -> Element {
                                     onclick: move |_| {
                                         backup_error.set(None);
                                         let passphrase = restore_passphrase.read().clone();
+                                        let input_id = format!("{id_prefix}-plaza-backup-file");
                                         wasm_bindgen_futures::spawn_local(async move {
-                                            match crate::util::backup::peek_selected_file() {
-                                                Some(file) => match restore_file(file, passphrase).await {
+                                            match crate::util::backup::peek_selected_file(&input_id) {
+                                                Some(file) => match restore_file(file, passphrase, &input_id).await {
                                                     Ok(()) => {
                                                         restore_passphrase.set(String::new());
                                                         backup_name.set(None);
@@ -817,7 +827,7 @@ fn change_mail_visibility(
 }
 
 #[component]
-fn MailTab(profile_id: String) -> Element {
+fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
     let (local_address, board_key, board_name, is_private, visibility, published) = {
         let boards = BOARDS.read();
         let profile = boards
@@ -890,7 +900,7 @@ fn MailTab(profile_id: String) -> Element {
                     "Paste the address Mail shows in its share dialog: name@address, or the bare inbox address."
                 }
                 input {
-                    id: "mail-address",
+                    id: "{id_prefix}-mail-address",
                     class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text font-mono text-sm",
                     dir: "auto",
                     placeholder: "name@address",

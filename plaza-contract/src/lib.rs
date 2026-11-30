@@ -11,6 +11,19 @@ use plaza_core::ChatBoardStateV1;
 // NOTE: Crypto helper modules intentionally not compiled by default.
 // They are retained under examples/docs to avoid accidental inclusion.
 
+const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
+const MAX_STATE_BYTES: usize = 8 * 1024 * 1024;
+
+fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError> {
+    if bytes.len() > max {
+        return Err(ContractError::Deser(format!(
+            "{label} payload too large ({} bytes > {max} byte limit)",
+            bytes.len()
+        )));
+    }
+    Ok(())
+}
+
 #[allow(dead_code)]
 struct Contract;
 
@@ -26,6 +39,8 @@ impl ContractInterface for Contract {
         if bytes.is_empty() {
             return Ok(ValidateResult::Valid);
         }
+        check_size(bytes, MAX_STATE_BYTES, "state")?;
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let chat_state = from_reader::<ChatBoardStateV1, &[u8]>(bytes)
             .map_err(|e| ContractError::Deser(e.to_string()))?;
 
@@ -62,10 +77,12 @@ impl ContractInterface for Contract {
         state: State<'static>,
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, freenet_stdlib::prelude::ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
         let mut initialized = !state.as_ref().is_empty();
         let mut chat_state = if initialized {
+            check_size(state.as_ref(), MAX_STATE_BYTES, "state")?;
             from_reader::<ChatBoardStateV1, &[u8]>(state.as_ref())
                 .map_err(|e| ContractError::Deser(e.to_string()))?
         } else {
@@ -79,10 +96,16 @@ impl ContractInterface for Contract {
                     if new_state.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(new_state.as_ref(), MAX_STATE_BYTES, "incoming state")?;
                     let new_state = from_reader::<ChatBoardStateV1, &[u8]>(new_state.as_ref())
                         .map_err(|e| ContractError::Deser(e.to_string()))?;
                     if !initialized {
                         chat_state = new_state;
+                        chat_state.normalize(&parameters).map_err(|e| {
+                            ContractError::InvalidUpdateWithInfo {
+                                reason: format!("Initial state cleanup failed: {}", e),
+                            }
+                        })?;
                         initialized = true;
                     } else {
                         chat_state
@@ -97,6 +120,7 @@ impl ContractInterface for Contract {
                     if d.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(d.as_ref(), MAX_STATE_BYTES, "delta")?;
                     let delta = from_reader::<ChatBoardStateV1Delta, &[u8]>(d.as_ref())
                         .map_err(|e| ContractError::Deser(e.to_string()))?;
                     let delta_verify = initialized
@@ -128,10 +152,16 @@ impl ContractInterface for Contract {
                 }
                 UpdateData::StateAndDelta { state, delta } => {
                     if !state.as_ref().is_empty() {
+                        check_size(state.as_ref(), MAX_STATE_BYTES, "incoming state")?;
                         let new_state = from_reader::<ChatBoardStateV1, &[u8]>(state.as_ref())
                             .map_err(|e| ContractError::Deser(e.to_string()))?;
                         if !initialized {
                             chat_state = new_state;
+                            chat_state.normalize(&parameters).map_err(|e| {
+                                ContractError::InvalidUpdateWithInfo {
+                                    reason: format!("Initial state cleanup failed: {}", e),
+                                }
+                            })?;
                             initialized = true;
                         } else {
                             chat_state
@@ -143,6 +173,7 @@ impl ContractInterface for Contract {
                         full_verify = true;
                     }
                     if !delta.as_ref().is_empty() {
+                        check_size(delta.as_ref(), MAX_STATE_BYTES, "delta")?;
                         let delta = from_reader::<ChatBoardStateV1Delta, &[u8]>(delta.as_ref())
                             .map_err(|e| ContractError::Deser(e.to_string()))?;
                         chat_state
@@ -189,6 +220,8 @@ impl ContractInterface for Contract {
         if state.is_empty() {
             return Ok(StateSummary::from(vec![]));
         }
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        check_size(state, MAX_STATE_BYTES, "state")?;
         let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
         let state = from_reader::<ChatBoardStateV1, &[u8]>(state)
@@ -208,6 +241,9 @@ impl ContractInterface for Contract {
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(vec![]));
         }
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        check_size(state.as_ref(), MAX_STATE_BYTES, "state")?;
+        check_size(summary.as_ref(), MAX_STATE_BYTES, "summary")?;
         let chat_state = from_reader::<ChatBoardStateV1, &[u8]>(state.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
         let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())

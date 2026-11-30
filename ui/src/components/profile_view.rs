@@ -8,11 +8,11 @@ use plaza_core::board_state::member::MemberId;
 use std::str::FromStr;
 
 #[component]
-pub fn ProfileView(member_key: String) -> Element {
+pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
     let navigator = navigator();
-    let member_id = MemberId::from_str(&member_key).ok();
 
     use_effect(move || {
+        let member_id = MemberId::from_str(&member_key.read()).ok();
         let (Some(owner), Some(target)) = (CURRENT_BOARD.read().owner_key, member_id) else {
             return;
         };
@@ -24,6 +24,7 @@ pub fn ProfileView(member_key: String) -> Element {
     });
 
     let board = use_memo(move || {
+        let member_id = MemberId::from_str(&member_key.read()).ok();
         let current = CURRENT_BOARD.read().owner_key?;
         let boards = BOARDS.read();
         let board = boards.map.get(&current)?.clone().with_merged_topics();
@@ -69,7 +70,7 @@ pub fn ProfileView(member_key: String) -> Element {
         .map(|key| bs58::encode(key.as_bytes()).into_string())
         .unwrap_or_default();
 
-    let Some(target) = member_id else {
+    let Some(target) = MemberId::from_str(&member_key.read()).ok() else {
         return rsx! {};
     };
     let Some((owner_vk, mut topics, nickname)) = board.read().clone() else {

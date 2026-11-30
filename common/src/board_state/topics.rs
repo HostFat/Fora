@@ -10,7 +10,7 @@ use crate::board_state::rate_limit::{
 };
 use crate::board_state::reports::ReportReason;
 use crate::board_state::roles::{
-    resolve_signer_key, verify_moderation_authority, AuthorityProof,
+    is_board_admin, resolve_signer_key, verify_moderation_authority, AuthorityProof,
     ModerationPower,
 };
 use crate::board_state::sections::{AuthorizedSectionV1, SectionId, SectionsV1};
@@ -34,6 +34,9 @@ pub const MAX_TOPIC_REPORT_BYTES: usize = 2_000;
 pub const MAX_TOPIC_TITLE_BYTES: usize = 512;
 pub const MAX_TOPIC_PREVIEW_BYTES: usize = 512;
 pub const MAX_TOPIC_PARTS: u32 = 64;
+/// Maximum active `Part` continuation flags one non-moderator member may sign
+/// in a single topic index, preventing unbounded flag-table spam.
+pub const MAX_NON_MODERATOR_PART_FLAGS: usize = 32;
 pub const TOPIC_PROTOCOL_VERSION: u16 = 1;
 
 pub type TopicId = MessageId;
@@ -404,7 +407,9 @@ impl TopicIndexV1 {
     ) -> Result<(), String> {
         let value = &entry.entry;
         value.verify_basics()?;
+        let current_owner_id = state.ownership.current_owner(parameters);
         if value.author != parameters.owner_id()
+            && value.author != current_owner_id
             && !state
                 .members
                 .members
@@ -415,6 +420,8 @@ impl TopicIndexV1 {
         }
         let author_key = if value.author == parameters.owner_id() {
             parameters.owner
+        } else if value.author == current_owner_id {
+            state.ownership.current_owner_key(parameters)
         } else {
             state
                 .members
@@ -445,7 +452,10 @@ impl TopicIndexV1 {
             }
             if !section_value.allowed_roles.is_empty() {
                 let owner = state.ownership.current_owner(parameters);
-                if value.author != owner && value.author != parameters.owner_id() {
+                if value.author != owner
+                    && value.author != parameters.owner_id()
+                    && !is_board_admin(state, &value.author)
+                {
                     let allowed = state
                         .roles
                         .active_roles_of(&value.author)
@@ -575,8 +585,10 @@ impl TopicIndexV1 {
             let part = value
                 .part
                 .ok_or("a continuation flag needs a part")?;
-            if part == 0 {
-                return Err("a continuation part must be positive".to_string());
+            if part == 0 || part > MAX_TOPIC_PARTS {
+                return Err(format!(
+                    "a continuation part must be between 1 and {MAX_TOPIC_PARTS}"
+                ));
             }
             if value.destination.is_some()
                 || value.section.is_some()
@@ -840,6 +852,7 @@ impl ComposableState for TopicIndexV1 {
             }
             self.verify_flag(parent_state, parameters, entry)?;
         }
+        self.verify_part_flag_caps(parent_state, parameters)?;
         let mut reports = HashSet::new();
         for entry in &self.reports {
             if !reports.insert((
@@ -1153,6 +1166,7 @@ impl ComposableState for TopicIndexV1 {
             }
         }
         self.dedup_highest();
+        self.verify_part_flag_caps(parent_state, parameters)?;
         self.verify_limits()
     }
 }
@@ -1170,6 +1184,54 @@ impl TopicIndexDelta {
 }
 
 impl TopicIndexV1 {
+    /// Enforce total and windowed caps on non-moderator `Part` continuation flags.
+    fn verify_part_flag_caps(
+        &self,
+        state: &ChatBoardStateV1,
+        parameters: &ChatBoardParametersV1,
+    ) -> Result<(), String> {
+        let founding_owner = parameters.owner_id();
+        let current_owner = state.ownership.current_owner(parameters);
+        let mut counts: std::collections::HashMap<MemberId, usize> =
+            std::collections::HashMap::new();
+        let mut non_mod_events = Vec::new();
+        for entry in &self.flags {
+            if entry.flag.kind != TopicFlagKind::Part {
+                continue;
+            }
+            let signer = entry.signer.unwrap_or(founding_owner);
+            let is_privileged = signer == founding_owner
+                || signer == current_owner
+                || is_board_admin(state, &signer)
+                || state
+                    .roles
+                    .active_roles_of(&signer)
+                    .iter()
+                    .any(|role| role.can_move_posts);
+            if is_privileged {
+                continue;
+            }
+            let count = counts.entry(signer).or_insert(0);
+            *count += 1;
+            if *count > MAX_NON_MODERATOR_PART_FLAGS {
+                return Err(format!(
+                    "member {signer} exceeded non-moderator continuation flag cap ({MAX_NON_MODERATOR_PART_FLAGS})"
+                ));
+            }
+            non_mod_events.push((signer, entry.flag.created_at));
+        }
+        if let Some(member) = exceeding_member(
+            non_mod_events.into_iter(),
+            TOPIC_RATE_WINDOW_MS,
+            MAX_TOPICS_PER_WINDOW,
+        ) {
+            return Err(format!(
+                "too many continuation flags from {member} in the window"
+            ));
+        }
+        Ok(())
+    }
+
     /// Caps and per-author frequency limits. These do not verify record
     /// signatures, so the delta fast path can run them after applying a
     /// topics-only update.

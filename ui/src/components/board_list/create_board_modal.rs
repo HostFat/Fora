@@ -153,7 +153,7 @@ pub fn CreateBoardModal() -> Element {
                 div { class: "px-6 py-4 space-y-4",
                     // Error message
                     if let Some(err) = error_msg.read().as_ref() {
-                        div { class: "p-3 bg-error-bg border border-red-200 dark:border-red-800 rounded-lg text-sm text-red-700 dark:text-red-400",
+                        div { class: "p-3 bg-error-bg border border-red-500/30 rounded-lg text-sm text-icon-danger",
                             "{err}"
                         }
                     }

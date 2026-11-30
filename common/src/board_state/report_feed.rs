@@ -8,7 +8,9 @@
 //! shows an entry.
 
 use crate::board_state::member::MemberId;
-use crate::board_state::member_shards::{verify_member_proof, verify_moderation_proof_standalone};
+use crate::board_state::member_shards::{
+    verify_member_proof, verify_moderation_proof_standalone_at,
+};
 use crate::board_state::rate_limit::{exceeds_window, REPORT_RATE_WINDOW_MS};
 use crate::board_state::sections::SectionId;
 use crate::board_state::topics::{
@@ -131,13 +133,14 @@ fn verify_resolution(
     }
     verify_struct(value, &entry.signature, &key)
         .map_err(|error| format!("invalid resolution signature: {error}"))?;
-    verify_moderation_proof_standalone(
+    verify_moderation_proof_standalone_at(
         &params.owner,
         &value.resolved_by,
         &key,
         entry.authority.as_deref(),
         &entry.ownership_transfers,
         &entry.transfer_admins,
+        Some(value.created_at),
     )
 }
 

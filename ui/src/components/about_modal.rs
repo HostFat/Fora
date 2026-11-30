@@ -76,7 +76,7 @@ pub fn AboutModal() -> Element {
 
                 div { class: "px-6 py-5 space-y-3 text-sm text-text-muted",
                     p { "Boards, categories, topics and posts live in Freenet contracts, so no server holds them and no account is needed." }
-                    p { class: "text-amber-200",
+                    p { class: "text-icon-warn",
                         "Development preview: things can break and data can be lost without notice. Do not rely on it for long-term content."
                     }
                     dl { class: "grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 font-mono text-xs",
@@ -165,6 +165,7 @@ pub fn AboutModal() -> Element {
                                 "FreeTalk Plaza {VERSION}\nBuild #{COMMIT_COUNT} · {COMMIT} · {COMMIT_DATE}\nBuilt {BUILD_TIMESTAMP}\nNode {node}\nSite {site_label}"
                             );
                             crate::util::copy_to_clipboard(&details);
+                            crate::components::app::toasts::show("Build details copied.");
                         },
                         "Copy details"
                     }

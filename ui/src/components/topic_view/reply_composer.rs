@@ -227,6 +227,12 @@ pub fn ReplyComposerView(
                                     EmojiPicker {
                                         on_select: move |emoji: String| {
                                             reply.with_mut(|text| text.push_str(&emoji));
+                                            let val = reply.peek().clone();
+                                            BOARDS.with_mut(|boards| {
+                                                if let Some(board) = boards.map.get_mut(&owner) {
+                                                    board.set_topic_draft(topic_id, &val);
+                                                }
+                                            });
                                             reply_emoji.set(false);
                                         },
                                         on_close: move |_| reply_emoji.set(false),
@@ -300,6 +306,11 @@ pub fn ReplyComposerView(
                                                                 &ctx,
                                                                 member,
                                                             );
+                                                            BOARDS.with_mut(|boards| {
+                                                                if let Some(board) = boards.map.get_mut(&owner) {
+                                                                    board.set_topic_draft(topic_id, &value);
+                                                                }
+                                                            });
                                                             reply.set(value);
                                                             mention_autocomplete.set(None);
                                                             return;
@@ -348,6 +359,11 @@ pub fn ReplyComposerView(
                                                             &context,
                                                             &member,
                                                         );
+                                                        BOARDS.with_mut(|boards| {
+                                                            if let Some(board) = boards.map.get_mut(&owner) {
+                                                                board.set_topic_draft(topic_id, &value);
+                                                            }
+                                                        });
                                                         reply.set(value);
                                                         mention_autocomplete.set(None);
                                                     }

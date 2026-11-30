@@ -18,7 +18,6 @@ pub const MAX_DEVICES_PER_MEMBER: usize = 8;
 pub const MAX_INVITES: usize = 8;
 pub const MAX_MESSAGES: usize = 500;
 pub const MAX_KEYS: usize = 256;
-pub const MAX_STATE_VERSION_JUMP: u32 = 1024;
 pub const MAX_MESSAGE_BYTES: usize = 8192;
 pub const MAX_KEY_CIPHERTEXT_BYTES: usize = 4096;
 pub const MAX_KEM_CIPHERTEXT_BYTES: usize = 2048;
@@ -642,6 +641,64 @@ impl DmStateV1 {
         Err("device not found".to_string())
     }
 
+    fn device_vk_for_generation(
+        &self,
+        device: &DmDeviceId,
+        closed_at: Option<i64>,
+    ) -> Result<VerifyingKey, String> {
+        if let Some(at) = closed_at {
+            return self.device_vk_any(device, at);
+        }
+        for authorized in &self.members.members {
+            if let Some(dev) = authorized
+                .member
+                .devices
+                .iter()
+                .find(|candidate| &candidate.device.device_id == device)
+            {
+                let at = self.meta.created_at.max(dev.device.created_at);
+                return self.device_vk(&authorized.member.identity, device, at);
+            }
+        }
+        Err("device not found".to_string())
+    }
+
+    fn derived_state_version(&self) -> u32 {
+        let member_versions: u64 = self
+            .members
+            .members
+            .iter()
+            .map(|m| m.member.version as u64)
+            .sum();
+        let extra_members = self.members.members.len().saturating_sub(1) as u64;
+        let invites = self.invites.invites.len() as u64;
+        let used_invites = self
+            .invites
+            .invites
+            .iter()
+            .filter(|i| i.used_at.is_some())
+            .count() as u64;
+        let keys = self.keys.keys.len() as u64;
+        let messages = self.messages.messages.len() as u64;
+        let read_versions: u64 = self
+            .read
+            .entries
+            .iter()
+            .map(|r| r.entry.version as u64)
+            .sum();
+        let generation = self.generation.generation as u64;
+        let total = 1u64
+            .saturating_add(member_versions)
+            .saturating_add(extra_members)
+            .saturating_add(invites)
+            .saturating_add(used_invites)
+            .saturating_add(keys)
+            .saturating_add(messages)
+            .saturating_add(read_versions)
+            .saturating_add(generation);
+        total.min((u32::MAX - 1) as u64) as u32
+    }
+
     pub fn verify(&self, params: &DmParamsV1) -> Result<(), String> {
         if params.protocol_version != PROTOCOL_VERSION {
             return Err("unsupported protocol version".to_string());
@@ -677,7 +734,7 @@ impl DmStateV1 {
         for authorized in &self.members.members {
             authorized.verify()?;
             let member = &authorized.member;
-            if member.conversation_id != [0u8; 32]
+            if self.meta.conversation_id != [0u8; 32]
                 && member.conversation_id != self.meta.conversation_id
             {
                 return Err("member belongs to another conversation".to_string());
@@ -719,6 +776,9 @@ impl DmStateV1 {
             let creator = self
                 .member(&invite.created_by)
                 .ok_or_else(|| "invite creator is not a member".to_string())?;
+            if !matches!(creator.role, DmRole::Creator) {
+                return Err("only the conversation creator can issue invites".to_string());
+            }
             invite.verify(&creator.identity)?;
             if invite.used_at.is_some() != invite.used_by.is_some() {
                 return Err("used invite must specify both used_at and used_by".to_string());
@@ -874,8 +934,7 @@ impl DmStateV1 {
         if generation.generation == 0 && generation.signature == zero_signature() {
             return Ok(());
         }
-        let at = generation.closed_at.unwrap_or(i64::MAX);
-        let vk = self.device_vk_any(&generation.signer, at)?;
+        let vk = self.device_vk_for_generation(&generation.signer, generation.closed_at)?;
         generation.verify(&vk)
     }
 
@@ -933,6 +992,8 @@ impl DmStateV1 {
         params: &DmParamsV1,
         delta: &DmStateDeltaV1,
     ) -> Result<(), String> {
+        let is_uninitialized =
+            self.members.members.is_empty() && self.meta.state_version == 0;
         let has_signed_payload = delta.members.as_ref().is_some_and(|v| !v.is_empty())
             || delta.invites.as_ref().is_some_and(|v| !v.is_empty())
             || delta.keys.as_ref().is_some_and(|v| !v.is_empty())
@@ -943,25 +1004,34 @@ impl DmStateV1 {
                 .as_ref()
                 .is_some_and(|g| g.generation > 0 || g.signature != zero_signature());
 
+        let mut next = self.clone();
         if let Some(meta) = &delta.meta {
             if !has_signed_payload {
                 return Err("unsigned meta-only delta is not allowed".to_string());
             }
-            if meta.conversation_id != self.meta.conversation_id {
-                return Err("conversation id mismatch".to_string());
-            }
-            if meta.created_at != self.meta.created_at {
-                return Err("conversation created_at is immutable".to_string());
-            }
-            if meta.name != self.meta.name {
-                return Err("conversation name is immutable".to_string());
-            }
             if meta.state_version == u32::MAX {
                 return Err("state version exhausted".to_string());
             }
+            if is_uninitialized {
+                if let Some(name) = &meta.name {
+                    if name.len() > MAX_NAME_BYTES {
+                        return Err("conversation name is too large".to_string());
+                    }
+                }
+                next.meta = meta.clone();
+            } else {
+                if meta.conversation_id != self.meta.conversation_id {
+                    return Err("conversation id mismatch".to_string());
+                }
+                if meta.created_at != self.meta.created_at {
+                    return Err("conversation created_at is immutable".to_string());
+                }
+                if meta.name != self.meta.name {
+                    return Err("conversation name is immutable".to_string());
+                }
+            }
         }
 
-        let mut next = self.clone();
         if let Some(members) = &delta.members {
             next.merge_members(members)?;
         }
@@ -980,19 +1050,26 @@ impl DmStateV1 {
         if let Some(generation) = &delta.generation {
             next.merge_generation(generation)?;
         }
-        let changed = next.members != self.members
+        // If message truncation evicted a message referenced by a read watermark,
+        // prune the dangling read entry so verification stays consistent.
+        let kept_msg_ids: HashSet<DmMessageId> = next
+            .messages
+            .messages
+            .iter()
+            .map(|m| m.message.id)
+            .collect();
+        next.read.entries.retain(|r| {
+            r.entry.last_message == [0u8; 32] || kept_msg_ids.contains(&r.entry.last_message)
+        });
+        let changed = is_uninitialized
+            || next.members != self.members
             || next.invites != self.invites
             || next.keys != self.keys
             || next.messages != self.messages
             || next.read != self.read
             || next.generation != self.generation;
         if changed {
-            next.meta.state_version = self
-                .meta
-                .state_version
-                .checked_add(1)
-                .filter(|v| *v < u32::MAX)
-                .ok_or_else(|| "state version overflow".to_string())?;
+            next.meta.state_version = next.derived_state_version();
         }
         next.verify(params)?;
         *self = next;
@@ -1067,7 +1144,48 @@ impl DmStateV1 {
                     if authorized.member.conversation_id != existing.member.conversation_id {
                         return Err("member conversation_id is immutable".to_string());
                     }
-                    if authorized.signature.to_bytes() < existing.signature.to_bytes() {
+                    for old_dev in &existing.member.devices {
+                        if let Some(new_dev) = authorized
+                            .member
+                            .devices
+                            .iter()
+                            .find(|d| d.device.device_id == old_dev.device.device_id)
+                        {
+                            if new_dev.device.signing_key != old_dev.device.signing_key
+                                || new_dev.device.created_at != old_dev.device.created_at
+                            {
+                                return Err(
+                                    "existing device identity fields are immutable".to_string(),
+                                );
+                            }
+                        }
+                    }
+                    // Total monotonic order so equal-version conflicts can never
+                    // un-leave a member, un-revoke a device, or drop historical
+                    // devices via a lower-sorting signature, while staying
+                    // commutative across peers.
+                    let rank = |m: &AuthorizedDmMember| {
+                        let mut revoked: Vec<(DmDeviceId, std::cmp::Reverse<i64>)> = m
+                            .member
+                            .devices
+                            .iter()
+                            .filter_map(|d| {
+                                d.device
+                                    .revoked_at
+                                    .map(|ts| (d.device.device_id, std::cmp::Reverse(ts)))
+                            })
+                            .collect();
+                        revoked.sort_by_key(|(id, rev_ts)| (*id, rev_ts.0));
+                        (
+                            m.member.left_at.is_some(),
+                            std::cmp::Reverse(m.member.left_at.unwrap_or(i64::MAX)),
+                            revoked.len(),
+                            revoked,
+                            m.member.devices.len(),
+                            std::cmp::Reverse(m.signature.to_bytes()),
+                        )
+                    };
+                    if rank(authorized) > rank(existing) {
                         *existing = authorized.clone();
                     }
                 }
@@ -1086,6 +1204,9 @@ impl DmStateV1 {
             let creator = self
                 .member(&invite.created_by)
                 .ok_or_else(|| "invite creator is not a member".to_string())?;
+            if !matches!(creator.role, DmRole::Creator) {
+                return Err("only the conversation creator can issue invites".to_string());
+            }
             invite.verify(&creator.identity)?;
             if let Some(existing) = self
                 .invites
@@ -1153,6 +1274,9 @@ impl DmStateV1 {
     }
 
     fn merge_messages(&mut self, incoming: &[AuthorizedDmMessage]) -> Result<(), String> {
+        if incoming.len() > MAX_MESSAGES {
+            return Err("message cap reached; create a new generation".to_string());
+        }
         for authorized in incoming {
             if self
                 .messages
@@ -1161,9 +1285,6 @@ impl DmStateV1 {
                 .any(|existing| existing.message.id == authorized.message.id)
             {
                 continue;
-            }
-            if self.messages.messages.len() >= MAX_MESSAGES {
-                return Err("message cap reached; create a new generation".to_string());
             }
             let vk = self.device_vk(
                 &authorized.message.author,
@@ -1176,6 +1297,7 @@ impl DmStateV1 {
         self.messages
             .messages
             .sort_by_key(|message| (message.message.created_at, message.message.id));
+        self.messages.messages.truncate(MAX_MESSAGES);
         Ok(())
     }
 
@@ -1210,8 +1332,7 @@ impl DmStateV1 {
         if incoming.generation == 0 && incoming.signature == zero_signature() {
             return Ok(());
         }
-        let at = incoming.closed_at.unwrap_or(i64::MAX);
-        let vk = self.device_vk_any(&incoming.signer, at)?;
+        let vk = self.device_vk_for_generation(&incoming.signer, incoming.closed_at)?;
         incoming.verify(&vk)?;
         if incoming.generation > self.generation.generation
             || (incoming.generation == self.generation.generation
