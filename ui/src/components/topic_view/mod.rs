@@ -121,7 +121,6 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let mut mod_panel_open = use_signal(|| false);
     let mut additional_open = use_signal(|| false);
     let mut mobile_post_menu = use_signal(|| None::<MessageId>);
-    let mut quick_reply_open = use_signal(|| true);
     let mut quick_preview = use_signal(|| false);
     let mut quick_reply_info_open = use_signal(|| false);
 
@@ -2143,132 +2142,116 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 }
             }
 
-            // Classic SMF/Bitcointalk Quick Reply box at bottom of topic
+            // Compact Quick Reply (textarea + (i), Post, Preview)
             if can_reply_here {
-                div { class: "border border-border/70 rounded-xl overflow-hidden bg-panel mt-1",
-                    button {
-                        r#type: "button",
-                        class: "w-full bg-thread-head px-3 sm:px-4 py-1.5 flex items-center gap-2 text-xs font-semibold text-left",
-                        onclick: move |_| {
-                            let next = !*quick_reply_open.peek();
-                            quick_reply_open.set(next);
-                        },
-                        span { class: "inline-flex items-center justify-center w-4 h-4 rounded border border-current/40 text-[11px] leading-none",
-                            if *quick_reply_open.read() { "−" } else { "+" }
-                        }
-                        span { "Quick Reply" }
-                    }
-                    if *quick_reply_open.read() {
-                        div { class: "p-3 flex flex-col gap-2",
-                            if *quick_preview.read() {
-                                {
-                                    let qr_html = mention_dir.render_html(&reply.read(), Some(self_id));
-                                    rsx! {
-                                        div { class: "border border-border rounded-lg bg-surface/50 px-3 py-2.5 text-sm",
-                                            div { class: "text-[11px] font-semibold text-text-muted mb-1", "Preview" }
-                                            if qr_html.is_empty() {
-                                                p { class: "text-xs text-text-muted italic", "Nothing to preview yet." }
-                                            } else {
-                                                RichMessageBody {
-                                                    html: qr_html,
-                                                    images: Vec::new(),
-                                                    auto_load: true,
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            textarea {
-                                class: "w-full min-h-[115px] px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent resize-y",
-                                dir: "auto",
-                                placeholder: "Write a quick reply…",
-                                rows: "4",
-                                value: "{reply}",
-                                oninput: move |event| {
-                                    let value = event.value();
-                                    reply.set(value.clone());
-                                    BOARDS.with_mut(|boards| {
-                                        if let Some(board) = boards.map.get_mut(&owner) {
-                                            board.set_topic_draft(topic_id_value, &value);
-                                        }
-                                    });
-                                    let seq = draft_save_seq.peek().wrapping_add(1);
-                                    draft_save_seq.set(seq);
-                                    spawn(async move {
-                                        crate::util::sleep(std::time::Duration::from_millis(600)).await;
-                                        if *draft_save_seq.peek() == seq {
-                                            let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
-                                        }
-                                    });
-                                },
-                                onkeydown: move |event: KeyboardEvent| {
-                                    if event.key() == Key::Enter
-                                        && (event.modifiers().ctrl() || event.modifiers().meta())
-                                    {
-                                        event.prevent_default();
-                                        quick_preview.set(false);
-                                        trigger_send_reply();
-                                    }
-                                },
-                            }
-                            if *quick_reply_info_open.read() {
-                                div { class: "rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-text-muted space-y-1.5",
-                                    p {
-                                        "With "
-                                        em { class: "text-text not-italic font-medium", "Quick Reply" }
-                                        " you can use Markdown and @mentions. Press "
-                                        kbd { class: "px-1 py-0.5 rounded bg-panel border border-border text-[11px] font-mono text-text", "Ctrl+Enter" }
-                                        " to post."
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        class: "text-xs text-accent hover:underline font-medium",
-                                        onclick: move |_| {
-                                            quick_reply_info_open.set(false);
-                                            compose_open.set(true);
-                                        },
-                                        "Need images or a poll? Open full Reply →"
-                                    }
-                                }
-                            }
-                            div { class: "flex items-center justify-end gap-2 flex-wrap",
-                                button {
-                                    r#type: "button",
-                                    class: if *quick_reply_info_open.read() {
-                                        "inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent/15 text-accent border border-accent/40 transition-colors"
+                div { class: "mt-1 flex flex-col gap-2",
+                    if *quick_preview.read() {
+                        {
+                            let qr_html = mention_dir.render_html(&reply.read(), Some(self_id));
+                            rsx! {
+                                div { class: "border border-border/70 rounded-xl bg-panel px-3 py-2.5 text-sm",
+                                    div { class: "text-[11px] font-semibold text-text-muted mb-1", "Preview" }
+                                    if qr_html.is_empty() {
+                                        p { class: "text-xs text-text-muted italic", "Nothing to preview yet." }
                                     } else {
-                                        "inline-flex items-center justify-center w-8 h-8 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors"
-                                    },
-                                    title: "Quick Reply info",
-                                    aria_label: "Quick Reply info",
-                                    aria_expanded: "{quick_reply_info_open}",
-                                    onclick: move |_| {
-                                        let next = !*quick_reply_info_open.peek();
-                                        quick_reply_info_open.set(next);
-                                    },
-                                    Ld { icon: LdInfo, size: 15 }
-                                }
-                                button {
-                                    r#type: "button",
-                                    disabled: *busy.read() || reply.read().trim().is_empty(),
-                                    class: "px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-medium",
-                                    onclick: move |_| {
-                                        quick_preview.set(false);
-                                        trigger_send_reply();
-                                    },
-                                    if *busy.read() { "Posting…" } else { "Post" }
-                                }
-                                button {
-                                    r#type: "button",
-                                    class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium",
-                                    onclick: move |_| {
-                                        let next = !*quick_preview.peek();
-                                        quick_preview.set(next);
-                                    },
-                                    if *quick_preview.read() { "Hide Preview" } else { "Preview" }
+                                        RichMessageBody {
+                                            html: qr_html,
+                                            images: Vec::new(),
+                                            auto_load: true,
+                                        }
+                                    }
                                 }
                             }
+                        }
+                    }
+                    textarea {
+                        class: "w-full min-h-[115px] px-3 py-2 bg-surface border border-border rounded-xl text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent resize-y",
+                        dir: "auto",
+                        placeholder: "Write a quick reply…",
+                        rows: "4",
+                        value: "{reply}",
+                        oninput: move |event| {
+                            let value = event.value();
+                            reply.set(value.clone());
+                            BOARDS.with_mut(|boards| {
+                                if let Some(board) = boards.map.get_mut(&owner) {
+                                    board.set_topic_draft(topic_id_value, &value);
+                                }
+                            });
+                            let seq = draft_save_seq.peek().wrapping_add(1);
+                            draft_save_seq.set(seq);
+                            spawn(async move {
+                                crate::util::sleep(std::time::Duration::from_millis(600)).await;
+                                if *draft_save_seq.peek() == seq {
+                                    let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
+                                }
+                            });
+                        },
+                        onkeydown: move |event: KeyboardEvent| {
+                            if event.key() == Key::Enter
+                                && (event.modifiers().ctrl() || event.modifiers().meta())
+                            {
+                                event.prevent_default();
+                                quick_preview.set(false);
+                                trigger_send_reply();
+                            }
+                        },
+                    }
+                    if *quick_reply_info_open.read() {
+                        div { class: "rounded-xl border border-border/70 bg-panel px-3 py-2 text-xs text-text-muted space-y-1.5",
+                            p {
+                                "With "
+                                em { class: "text-text not-italic font-medium", "Quick Reply" }
+                                " you can use Markdown and @mentions. Press "
+                                kbd { class: "px-1 py-0.5 rounded bg-surface border border-border text-[11px] font-mono text-text", "Ctrl+Enter" }
+                                " to post."
+                            }
+                            button {
+                                r#type: "button",
+                                class: "text-xs text-accent hover:underline font-medium",
+                                onclick: move |_| {
+                                    quick_reply_info_open.set(false);
+                                    compose_open.set(true);
+                                },
+                                "Need images or a poll? Open full Reply →"
+                            }
+                        }
+                    }
+                    div { class: "flex items-center justify-end gap-2 flex-wrap",
+                        button {
+                            r#type: "button",
+                            class: if *quick_reply_info_open.read() {
+                                "inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent/15 text-accent border border-accent/40 transition-colors"
+                            } else {
+                                "inline-flex items-center justify-center w-8 h-8 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors"
+                            },
+                            title: "Quick Reply info",
+                            aria_label: "Quick Reply info",
+                            aria_expanded: "{quick_reply_info_open}",
+                            onclick: move |_| {
+                                let next = !*quick_reply_info_open.peek();
+                                quick_reply_info_open.set(next);
+                            },
+                            Ld { icon: LdInfo, size: 15 }
+                        }
+                        button {
+                            r#type: "button",
+                            disabled: *busy.read() || reply.read().trim().is_empty(),
+                            class: "px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-medium",
+                            onclick: move |_| {
+                                quick_preview.set(false);
+                                trigger_send_reply();
+                            },
+                            if *busy.read() { "Posting…" } else { "Post" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium",
+                            onclick: move |_| {
+                                let next = !*quick_preview.peek();
+                                quick_preview.set(next);
+                            },
+                            if *quick_preview.read() { "Hide Preview" } else { "Preview" }
                         }
                     }
                 }
