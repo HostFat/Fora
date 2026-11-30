@@ -1000,7 +1000,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 div { class: "bg-thread-head px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs font-semibold",
                     div { class: "flex items-center gap-3 min-w-0",
                         span { class: "hidden md:inline-block md:w-40 lg:w-44 flex-shrink-0 opacity-80", "Author" }
-                        span { class: "truncate", "Topic: {title}" }
+                        h1 { class: "break-words leading-snug text-xs sm:text-sm font-semibold", "Topic: {title}" }
                     }
                     span { class: "text-[11px] font-normal opacity-80 flex-shrink-0",
                         "{total_visible_posts} post(s)"
@@ -1081,20 +1081,17 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
 
                     // Right message column (full remaining width)
                     div { class: "flex-1 min-w-0 flex flex-col",
-                        // Desktop compact header row (title, timestamp, inline actions, #1)
-                        div { class: "hidden md:flex items-center justify-between gap-2 px-4 py-2 border-b border-border/50 text-xs",
-                            div { class: "min-w-0",
-                                h1 { class: "text-base font-semibold text-text break-words leading-snug", "{title}" }
-                                div { class: "flex items-center gap-1.5 text-[11px] text-text-muted mt-0.5",
-                                    if header.header.created_at > 0 {
-                                        span {
-                                            title: "{format_full_time(header.header.created_at)}",
-                                            "{format_full_time(header.header.created_at)}"
-                                        }
+                        // Desktop compact header row (timestamp, inline actions, #1)
+                        div { class: "hidden md:flex items-center justify-between gap-2 px-4 py-1.5 border-b border-border/50 text-xs",
+                            div { class: "flex items-center gap-1.5 text-[11px] text-text-muted min-w-0",
+                                if header.header.created_at > 0 {
+                                    span {
+                                        title: "{format_full_time(header.header.created_at)}",
+                                        "{format_full_time(header.header.created_at)}"
                                     }
-                                    if topic_edited {
-                                        span { class: "italic", "· edited" }
-                                    }
+                                }
+                                if topic_edited {
+                                    span { class: "italic", "· edited" }
                                 }
                             }
                             div { class: "flex items-center gap-1.5 flex-shrink-0",
@@ -1199,8 +1196,6 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
 
                         // Message body
                         div { class: "px-3 py-3 sm:px-4 sm:py-3.5 flex-1 min-w-0",
-                            // Mobile title
-                            h1 { class: "md:hidden text-lg font-semibold text-text break-words mb-2 leading-snug", "{title}" }
                             if let Some(destination) = merged_into {
                                 span {
                                     class: "inline-block mb-2 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300",

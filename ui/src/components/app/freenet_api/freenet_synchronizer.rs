@@ -236,6 +236,8 @@ impl FreenetSynchronizer {
                     }
                     SynchronizerMessage::PageBecameVisible => {
                         // Page became visible after being hidden (e.g., after sleep/wake)
+                        // Check whether the node received a newer UI bundle while suspended.
+                        crate::components::app::web_update::spawn_version_check(false);
                         // Check if we're still connected, if not trigger reconnection
                         info!("Page visibility changed to visible, checking connection status");
                         if !connection_manager.is_connected() {
@@ -317,6 +319,11 @@ impl FreenetSynchronizer {
                                     {
                                         error!("Failed to set up DM delegate: {}", e);
                                     }
+
+                                    // Subscribe to the web-container contract so node updates
+                                    // prompt an immediate page refresh.
+                                    crate::components::app::web_update::subscribe_to_web_container()
+                                        .await;
 
                                     info!("Processing boards after successful connection");
                                     if let Err(e) = response_handler

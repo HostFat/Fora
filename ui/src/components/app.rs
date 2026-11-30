@@ -14,6 +14,7 @@ pub mod freenet_api;
 pub mod notifications;
 pub mod sync_info;
 pub mod toasts;
+pub mod web_update;
 
 use super::{admin_view::AdminView, board_list::BoardList, members::MembersView, top_bar::TopBar};
 use crate::board_data::{Boards, CurrentBoard};
@@ -948,6 +949,7 @@ pub fn App() -> Element {
             AboutModal {}
             crate::components::members::GlobalExportIdentityModal {}
             crate::components::device_drawer::DeviceDrawer {}
+            web_update::WebUpdateModal {}
             DocumentTitleUpdater {}
         }
     }

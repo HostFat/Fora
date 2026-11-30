@@ -84,16 +84,12 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
     }
 
     rsx! {
-        // Backdrop
+        // Backdrop + Modal wrapper (clicking outside the card closes the modal)
         div {
-            class: "fixed inset-0 bg-black/50 z-40",
-            onclick: move |_| is_active.set(false)
-        }
-
-        // Modal
-        div { class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+            class: "fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4",
+            onclick: move |_| is_active.set(false),
             div {
-                class: "bg-panel rounded-xl shadow-xl max-w-lg w-full max-h-[90vh] overflow-y-auto",
+                class: "bg-panel border border-border rounded-xl shadow-xl max-w-lg w-full max-h-[90vh] overflow-y-auto",
                 onclick: move |e| e.stop_propagation(),
 
                 // Header

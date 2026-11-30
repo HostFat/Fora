@@ -132,20 +132,16 @@ pub fn CreateBoardModal() -> Element {
     }
 
     rsx! {
-        // Backdrop
+        // Backdrop + Modal wrapper (clicking outside the card closes the modal)
         div {
-            class: "fixed inset-0 bg-black/50 z-40",
+            class: "fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4",
             onclick: move |_| {
                 CREATE_BOARD_MODAL.with_mut(|modal| {
                     modal.show = false;
                 });
-            }
-        }
-
-        // Modal
-        div { class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+            },
             div {
-                class: "bg-panel rounded-xl shadow-xl max-w-md w-full",
+                class: "bg-panel border border-border rounded-xl shadow-xl max-w-md w-full",
                 onclick: move |e| e.stop_propagation(),
 
                 // Header

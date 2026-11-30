@@ -325,6 +325,10 @@ if ($currentJs) {
     }
 }
 
+# Publish a tiny version marker so connected clients can detect updates even
+# after sleep/reconnect without downloading the full web-container state.
+Set-Content -Path (Join-Path $publicDir.FullName 'version.txt') -Value "$chosenVersion" -NoNewline -Encoding ascii
+
 # Build the tar.xz exactly like deploy-tool: entries relative to public, no ./.
 # For local dev deploys use fast multi-threaded xz (level 1, all cores);
 # production keeps the default size-focused compression.

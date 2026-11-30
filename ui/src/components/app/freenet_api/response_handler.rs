@@ -73,6 +73,15 @@ impl ResponseHandler {
                 info!("Received OK response from API");
             }
             HostResponse::ContractResponse(contract_response) => {
+                if crate::components::app::web_update::is_web_container_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::web_update::handle_contract_response(
+                        contract_response,
+                    )
+                    .await;
+                    return Ok(flags);
+                }
                 if crate::components::app::dm_contract::is_dm_contract_response(
                     &contract_response,
                 ) {
