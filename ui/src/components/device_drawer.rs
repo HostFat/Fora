@@ -136,9 +136,7 @@ async fn restore_file(
             crate::util::backup::clear_selected_file(input_id);
             crate::components::app::toasts::show(format!("Restored {count} board(s). Reloading…"));
             crate::util::sleep(std::time::Duration::from_millis(800)).await;
-            if let Some(window) = window() {
-                let _ = window.location().reload();
-            }
+            crate::util::reload_app(None);
             Ok(())
         }
         Err(error) => {

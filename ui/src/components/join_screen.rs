@@ -84,27 +84,8 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                     }
                                     // A hash-router push to the same route with a
                                     // different token does not re-render here, so
-                                    // have the shell load the frame at the new URL.
-                                    let base = web_sys::window()
-                                        .and_then(|window| window.location().href().ok())
-                                        .map(|href| {
-                                            href.split('#').next().unwrap_or("").to_string()
-                                        })
-                                        .unwrap_or_default();
-                                    if base.is_empty() {
-                                        return;
-                                    }
-                                    let href = format!("{base}#/join/{token}");
-                                    if !crate::util::navigate_in_shell(&href) {
-                                        // Outside the gateway shell there is no
-                                        // auth bootstrap to lose: reload locally.
-                                        if let Some(window) = web_sys::window() {
-                                            let location = window.location();
-                                            let _ =
-                                                location.set_hash(&format!("/join/{token}"));
-                                            let _ = location.reload();
-                                        }
-                                    }
+                                    // reload the frame through the Freenet shell.
+                                    crate::util::reload_app(Some(&format!("/join/{token}")));
                                 },
                                 "Open link"
                             }

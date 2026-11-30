@@ -157,21 +157,7 @@ pub(crate) fn show_notification(
         let Some(window) = web_sys::window() else {
             return;
         };
-        let base = window
-            .location()
-            .href()
-            .ok()
-            .and_then(|href| href.split('#').next().map(str::to_string))
-            .unwrap_or_default();
-        if base.is_empty() {
-            return;
-        }
-        let href = format!("{base}#/board/{board_id}/post/{post_id}");
-        if !crate::util::navigate_in_shell(&href) {
-            let location = window.location();
-            let _ = location.set_hash(&format!("/board/{board_id}/post/{post_id}"));
-            let _ = location.reload();
-        }
+        crate::util::reload_app(Some(&format!("/board/{board_id}/post/{post_id}")));
         let _ = window.focus();
     }) as Box<dyn FnMut()>);
     notification.set_onclick(Some(callback.as_ref().unchecked_ref()));

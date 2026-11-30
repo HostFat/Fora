@@ -43,10 +43,7 @@ pub fn confirm_and_reset(skip_legacy: bool) {
                 toasts::show("Local data cleared. Reloading…");
                 // Let the delete requests and the toast reach the screen.
                 crate::util::sleep(Duration::from_millis(1000)).await;
-                if let Some(window) = web_sys::window() {
-                    let _ = window.location().set_hash("/");
-                    let _ = window.location().reload();
-                }
+                crate::util::reload_app(Some("/"));
             }
             Err(error) => {
                 toasts::show_error(format!("Could not clear the local data: {error}"));

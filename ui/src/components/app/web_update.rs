@@ -261,16 +261,7 @@ pub fn WebUpdateModal() -> Element {
                     r#type: "button",
                     class: "w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-sm font-semibold transition-colors",
                     onclick: move |_| {
-                        if let Some(win) = web_sys::window() {
-                            let loc = win.location();
-                            let pathname = loc.pathname().unwrap_or_else(|_| "/".to_string());
-                            let hash = loc.hash().unwrap_or_default();
-                            let ts = js_sys::Date::now() as u64;
-                            let url = format!("{pathname}?_reload={ts}{hash}");
-                            if !crate::util::navigate_in_shell(&url) {
-                                let _ = loc.set_href(&url);
-                            }
-                        }
+                        crate::util::reload_app(None);
                     },
                     Ld { icon: LdRefreshCw, size: 15 }
                     span { "Refresh page" }

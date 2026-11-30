@@ -1496,9 +1496,7 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
                 r#type: "button",
                 class: "px-4 py-2 bg-accent hover:bg-accent/80 text-white rounded-lg transition-colors inline-block",
                 onclick: move |_| {
-                    if let Some(win) = web_sys::window() {
-                        let _ = win.location().reload();
-                    }
+                    crate::util::reload_app(None);
                 },
                 "Reload"
             }

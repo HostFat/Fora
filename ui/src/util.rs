@@ -349,6 +349,87 @@ pub fn scroll_conversation_to_bottom(id: &str) {
     }
 }
 
+/// Build `(shell_url, fallback_url)` for reloading the app cleanly without
+/// losing the Freenet gateway's `?__sandbox=1` flag.
+///
+/// Dioxus `HashHistory` strips `?__sandbox=1` from `window.location.search` via
+/// `history.replaceState`, so a bare `location.reload()` or `set_href` without
+/// `__sandbox=1` reloads the outer shell URL inside `<iframe id="app">`, which
+/// the gateway serves with `X-Frame-Options: DENY` (`ERR_BLOCKED_BY_RESPONSE`).
+pub fn build_reload_urls(
+    pathname: &str,
+    hash: &str,
+    cache_bust: u64,
+    is_framed: bool,
+) -> (String, String) {
+    let normalized_hash = if hash.is_empty() {
+        String::new()
+    } else if hash.starts_with('#') {
+        hash.to_string()
+    } else {
+        format!("#{hash}")
+    };
+    let shell_url = format!("{pathname}?_reload={cache_bust}{normalized_hash}");
+    let is_contract_web = pathname.starts_with("/v1/contract/web/")
+        || pathname.starts_with("/v2/contract/web/");
+    let fallback_url = if is_framed && is_contract_web {
+        format!("{pathname}?__sandbox=1&_reload={cache_bust}{normalized_hash}")
+    } else {
+        shell_url.clone()
+    };
+    (shell_url, fallback_url)
+}
+
+/// Reload the app cleanly inside Freenet's sandboxed iframe (or standalone).
+///
+/// When `target_hash` is `None`, the current route hash is preserved.
+/// Inside Freenet's shell iframe, this asks the parent shell to navigate the
+/// frame (so old proxied WebSockets are closed and `__sandbox=1` is preserved).
+/// If no parent shell handles the message within 450ms (e.g. an older gateway
+/// shell), it falls back to setting `location.href` with `?__sandbox=1&_reload=...`,
+/// which never triggers `X-Frame-Options: DENY`.
+pub fn reload_app(target_hash: Option<&str>) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let loc = window.location();
+        let pathname = loc.pathname().unwrap_or_else(|_| "/".to_string());
+        let hash = match target_hash {
+            Some(h) => h.to_string(),
+            None => loc.hash().unwrap_or_default(),
+        };
+        let ts = js_sys::Date::now() as u64;
+        let is_framed = window
+            .parent()
+            .ok()
+            .flatten()
+            .map(|p| !js_sys::Object::is(p.as_ref(), window.as_ref()))
+            .unwrap_or(false);
+        let (shell_url, fallback_url) = build_reload_urls(&pathname, &hash, ts, is_framed);
+
+        if is_framed && navigate_in_shell(&shell_url) {
+            // If an older Freenet shell ignores `type: 'navigate'`, fall back
+            // to a direct sandboxed iframe reload after a brief grace period.
+            // Modern shells immediately replace `iframe.src`, tearing down this
+            // document before the timer fires.
+            safe_spawn_local(async move {
+                sleep(std::time::Duration::from_millis(450)).await;
+                if let Some(win) = web_sys::window() {
+                    let _ = win.location().set_href(&fallback_url);
+                }
+            });
+        } else {
+            let _ = loc.set_href(&fallback_url);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = target_hash;
+    }
+}
+
 pub fn navigate_in_shell(href: &str) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
@@ -785,5 +866,42 @@ mod share_url_tests {
         );
         assert_eq!(extract_route_from_search("?__sandbox=1"), None);
         assert_eq!(extract_route_from_search("?route=evil"), None);
+    }
+
+    #[test]
+    fn build_reload_urls_preserves_sandbox_when_framed_on_contract_path() {
+        let (shell, fallback) = build_reload_urls(
+            "/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/",
+            "#/board/abc",
+            1700000000,
+            true,
+        );
+        assert_eq!(
+            shell,
+            "/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?_reload=1700000000#/board/abc"
+        );
+        assert_eq!(
+            fallback,
+            "/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?__sandbox=1&_reload=1700000000#/board/abc"
+        );
+    }
+
+    #[test]
+    fn build_reload_urls_omits_sandbox_when_top_level_or_non_contract() {
+        let (shell, fallback) = build_reload_urls(
+            "/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/",
+            "/join/tok",
+            42,
+            false,
+        );
+        assert_eq!(
+            shell,
+            "/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?_reload=42#/join/tok"
+        );
+        assert_eq!(fallback, shell);
+
+        let (dev_shell, dev_fallback) = build_reload_urls("/", "", 99, true);
+        assert_eq!(dev_shell, "/?_reload=99");
+        assert_eq!(dev_fallback, "/?_reload=99");
     }
 }

@@ -145,20 +145,10 @@ mod imp {
                                 // 500ms should be enough for the messages to be queued and
                                 // sent over the WebSocket.
                                 sleep(Duration::from_millis(500)).await;
-                                // Navigate with cache-busting param to ensure the browser
-                                // fetches fresh HTML (with a new auth token) from the
-                                // gateway instead of serving a cached copy.
-                                if let Some(window) = web_sys::window() {
-                                    let path = window
-                                        .location()
-                                        .pathname()
-                                        .unwrap_or_else(|_| "/".to_string());
-                                    let bust = js_sys::Date::now() as u64;
-                                    let url = format!("{}?_reload={}", path, bust);
-                                    if let Err(e) = window.location().set_href(&url) {
-                                        error!("Failed to navigate for auth reload: {:?}", e);
-                                    }
-                                }
+                                // Reload through the Freenet shell (preserving __sandbox=1 on
+                                // fallback) with a cache-busting param so the frame never hits
+                                // X-Frame-Options: DENY inside the sandboxed iframe.
+                                crate::util::reload_app(None);
                             });
                             return; // Don't process this error further
                         }
