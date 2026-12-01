@@ -20,3 +20,10 @@ description = "wasm-opt 125 -Oz optimized DM delegate baseline"
 date = "2026-11-26"
 delegate_key = "4ec28cf0629fb04d914a981c44eec8331df9d37c78c59fc4aadbda1d1b264192"
 code_hash = "62f7d8d1adab653d9448f305ca678b0b18753beac20159d14420195ecda9a14f"
+
+[[entry]]
+version = "V4"
+description = "Origin-checked ExportAll and lossless active_identity backup"
+date = "2026-12-01"
+delegate_key = "26c6cccbced9538a07bb1c66dbe7cbbf66bf97932e849d356d66f07f509fa04a"
+code_hash = "e13ad1d693417930034fe34bdaad30b94f8395db7707318f7d9afd7bd219e935"

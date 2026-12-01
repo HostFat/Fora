@@ -184,6 +184,10 @@ pub enum DmDelegateRequestMsg {
         message: AuthorizedDmMessage,
     },
     ExportBackup,
+    /// Standardized origin-scoped full state export for forward-compatible
+    /// delegate-to-delegate migration. Returns `DmDelegateResponseMsg::Backup`
+    /// carrying a complete `DmBackupV1` snapshot for the caller's attested origin.
+    ExportAll,
     ImportBackup {
         bytes: Vec<u8>,
     },
@@ -274,6 +278,10 @@ impl std::fmt::Debug for DmIdentityBackup {
 pub struct DmBackupV1 {
     pub version: u16,
     pub identities: Vec<DmIdentityBackup>,
+    /// Last initialized/active DM identity on this device. Optional on the wire
+    /// so backups created by earlier delegate generations still decode cleanly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_identity: Option<DmIdentityId>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -14,6 +14,19 @@ use plaza_core::board_state::member_shards::{
     MemberShardDeltaV1, MemberShardParametersV1, MemberShardStateV1, MemberShardSummaryV1,
 };
 
+const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
+const MAX_STATE_BYTES: usize = 4 * 1024 * 1024;
+
+fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError> {
+    if bytes.len() > max {
+        return Err(ContractError::Deser(format!(
+            "{label} payload too large ({} bytes > {max} byte limit)",
+            bytes.len()
+        )));
+    }
+    Ok(())
+}
+
 #[allow(dead_code)]
 struct MemberShardContract;
 
@@ -24,6 +37,7 @@ impl ContractInterface for MemberShardContract {
         state: State<'static>,
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = from_reader::<MemberShardParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         params.verify().map_err(|error| ContractError::InvalidUpdateWithInfo {
@@ -32,6 +46,7 @@ impl ContractInterface for MemberShardContract {
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
+        check_size(state.as_ref(), MAX_STATE_BYTES, "member shard state")?;
         let shard = from_reader::<MemberShardStateV1, &[u8]>(state.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         shard
@@ -47,6 +62,7 @@ impl ContractInterface for MemberShardContract {
         state: State<'static>,
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = from_reader::<MemberShardParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         params.verify().map_err(|error| ContractError::InvalidUpdateWithInfo {
@@ -55,6 +71,7 @@ impl ContractInterface for MemberShardContract {
         let mut shard = if state.as_ref().is_empty() {
             MemberShardStateV1::default()
         } else {
+            check_size(state.as_ref(), MAX_STATE_BYTES, "member shard state")?;
             from_reader::<MemberShardStateV1, &[u8]>(state.as_ref())
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
@@ -64,6 +81,7 @@ impl ContractInterface for MemberShardContract {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(bytes.as_ref(), MAX_STATE_BYTES, "incoming member shard state")?;
                     let incoming = from_reader::<MemberShardStateV1, &[u8]>(bytes.as_ref())
                         .map_err(|error| ContractError::Deser(error.to_string()))?;
                     let delta = MemberShardDeltaV1 {
@@ -79,6 +97,7 @@ impl ContractInterface for MemberShardContract {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(bytes.as_ref(), MAX_STATE_BYTES, "member shard delta")?;
                     let delta = from_reader::<MemberShardDeltaV1, &[u8]>(bytes.as_ref())
                         .map_err(|error| ContractError::Deser(error.to_string()))?;
                     shard.apply_delta(&params, &delta).map_err(|error| {
@@ -92,6 +111,11 @@ impl ContractInterface for MemberShardContract {
                     delta: delta_bytes,
                 } => {
                     if !state_bytes.as_ref().is_empty() {
+                        check_size(
+                            state_bytes.as_ref(),
+                            MAX_STATE_BYTES,
+                            "incoming member shard state",
+                        )?;
                         let incoming =
                             from_reader::<MemberShardStateV1, &[u8]>(state_bytes.as_ref())
                                 .map_err(|error| ContractError::Deser(error.to_string()))?;
@@ -105,6 +129,7 @@ impl ContractInterface for MemberShardContract {
                         })?;
                     }
                     if !delta_bytes.as_ref().is_empty() {
+                        check_size(delta_bytes.as_ref(), MAX_STATE_BYTES, "member shard delta")?;
                         let delta =
                             from_reader::<MemberShardDeltaV1, &[u8]>(delta_bytes.as_ref())
                                 .map_err(|error| ContractError::Deser(error.to_string()))?;
@@ -121,16 +146,19 @@ impl ContractInterface for MemberShardContract {
         let mut updated = Vec::new();
         into_writer(&shard, &mut updated)
             .map_err(|error| ContractError::Deser(error.to_string()))?;
+        check_size(&updated, MAX_STATE_BYTES, "updated member shard state")?;
         Ok(UpdateModification::valid(updated.into()))
     }
 
     fn summarize_state(
-        _parameters: Parameters<'static>,
+        parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let shard = if state.as_ref().is_empty() {
             MemberShardStateV1::default()
         } else {
+            check_size(state.as_ref(), MAX_STATE_BYTES, "member shard state")?;
             from_reader::<MemberShardStateV1, &[u8]>(state.as_ref())
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
@@ -142,10 +170,13 @@ impl ContractInterface for MemberShardContract {
     }
 
     fn get_state_delta(
-        _parameters: Parameters<'static>,
+        parameters: Parameters<'static>,
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        check_size(state.as_ref(), MAX_STATE_BYTES, "member shard state")?;
+        check_size(summary.as_ref(), MAX_STATE_BYTES, "member shard summary")?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
@@ -286,5 +317,42 @@ mod tests {
         let empty_delta =
             MemberShardContract::get_state_delta(params, peer_b, summary_synced).unwrap();
         assert!(empty_delta.as_ref().is_empty());
+    }
+
+    #[test]
+    fn oversized_payloads_are_rejected_before_cbor_decode() {
+        let oversized_params = Parameters::from(vec![0u8; MAX_PARAMETERS_BYTES + 1]);
+        assert!(MemberShardContract::validate_state(
+            oversized_params,
+            State::from(Vec::new()),
+            RelatedContracts::default(),
+        )
+        .is_err());
+
+        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let params = Parameters::from(cbor!(&MemberShardParametersV1 {
+            owner: owner.verifying_key(),
+            bucket: 0,
+        }));
+        let oversized_state = State::from(vec![0u8; MAX_STATE_BYTES + 1]);
+        assert!(MemberShardContract::validate_state(
+            params.clone(),
+            oversized_state.clone(),
+            RelatedContracts::default(),
+        )
+        .is_err());
+        assert!(MemberShardContract::summarize_state(params.clone(), oversized_state).is_err());
+        assert!(MemberShardContract::update_state(
+            params.clone(),
+            State::from(Vec::new()),
+            vec![UpdateData::Delta(vec![0u8; MAX_STATE_BYTES + 1].into())],
+        )
+        .is_err());
+        assert!(MemberShardContract::get_state_delta(
+            params,
+            State::from(Vec::new()),
+            StateSummary::from(vec![0u8; MAX_STATE_BYTES + 1]),
+        )
+        .is_err());
     }
 }

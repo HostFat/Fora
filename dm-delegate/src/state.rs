@@ -875,9 +875,35 @@ impl DmIdentityStateV1 {
                 .iter_mut()
                 .find(|existing| existing.contract_key == conversation.contract_key)
             {
-                if conversation.last_message_at > existing.last_message_at {
-                    *existing = conversation;
+                let mut merged_versions = existing.key_versions.clone();
+                for version in &conversation.key_versions {
+                    if !merged_versions.contains(version) {
+                        merged_versions.push(*version);
+                    }
                 }
+                merged_versions.sort_unstable();
+                let merged_generation = existing.generation.max(conversation.generation);
+
+                if conversation.last_message_at > existing.last_message_at {
+                    let prev_title = existing.title.take();
+                    let prev_draft = existing.draft.take();
+                    *existing = conversation;
+                    if existing.title.is_none() {
+                        existing.title = prev_title;
+                    }
+                    if existing.draft.is_none() {
+                        existing.draft = prev_draft;
+                    }
+                } else {
+                    if existing.title.is_none() {
+                        existing.title = conversation.title;
+                    }
+                    if existing.draft.is_none() {
+                        existing.draft = conversation.draft;
+                    }
+                }
+                existing.generation = merged_generation;
+                existing.key_versions = merged_versions;
             } else {
                 if self.conversations.len() >= MAX_DELEGATE_CONVERSATIONS {
                     return Err("conversation cap reached during backup import".to_string());
@@ -1277,10 +1303,11 @@ impl DmDelegateStateV1 {
                 };
                 state.decrypt_message(contract_key, &message)
             }
-            DmDelegateRequestMsg::ExportBackup => {
+            DmDelegateRequestMsg::ExportBackup | DmDelegateRequestMsg::ExportAll => {
                 let backup = DmBackupV1 {
                     version: DM_DELEGATE_STORAGE_VERSION,
                     identities: self.identities.iter().map(|state| state.to_backup()).collect(),
+                    active_identity: self.active_identity,
                 };
                 let mut bytes = Vec::new();
                 if let Err(error) = ciborium::ser::into_writer(&backup, &mut bytes) {
@@ -1333,6 +1360,15 @@ impl DmDelegateStateV1 {
                             return DmDelegateResponseMsg::error(error);
                         }
                         next.identities.push(state);
+                    }
+                }
+                // Never-clobber: preserve any active_identity already set on the
+                // target delegate; only restore from backup when unset and valid.
+                if next.active_identity.is_none() {
+                    if let Some(active) = backup.active_identity {
+                        if next.identity(&active).is_some() {
+                            next.active_identity = Some(active);
+                        }
                     }
                 }
                 next.version = next.version.saturating_add(1);
@@ -2015,5 +2051,269 @@ mod tests {
             .unwrap()
             .verify(payload, &signature)
             .is_err());
+    }
+
+    #[test]
+    fn export_all_and_backup_round_trip_all_state_fields_losslessly() {
+        let mut original = DmDelegateStateV1::default();
+        let first = init(&mut original, [11u8; 32]);
+        let second = init(&mut original, [44u8; 32]);
+        // `active_identity` should be `Some(second)` (last initialized).
+        assert_eq!(original.active_identity, Some(second));
+
+        // Create two devices for `first` (one active, one revoked) and one for `second`.
+        let dev_a1 = create_device_with(
+            &mut original,
+            first,
+            [21u8; 32],
+            [31u8; 32],
+            vec![41u8; 64],
+        );
+        let dev_a2 = create_device_with(
+            &mut original,
+            first,
+            [23u8; 32],
+            [33u8; 32],
+            vec![43u8; 64],
+        );
+        assert!(matches!(
+            original.apply(DmDelegateRequestMsg::RevokeDevice {
+                identity: first,
+                device_id: dev_a2.device_id,
+                revoked_at: 5_000,
+            }),
+            DmDelegateResponseMsg::Ok
+        ));
+        let dev_b1 = create_device_with(
+            &mut original,
+            second,
+            [22u8; 32],
+            [32u8; 32],
+            vec![42u8; 64],
+        );
+
+        // Store multiple conversation keys/versions, read watermark, draft, and blocked peers.
+        let contract_a = [1u8; 32];
+        assert!(matches!(
+            original.apply(DmDelegateRequestMsg::StoreConversationKey {
+                identity: first,
+                contract_key: contract_a,
+                conversation_id: [10u8; 32],
+                key_version: 0,
+                key: [9u8; 32],
+                peer: second,
+                title: Some("Alice <-> Bob".to_string()),
+                generation: 2,
+                created_at: 1_000,
+            }),
+            DmDelegateResponseMsg::Ok
+        ));
+        assert!(matches!(
+            original.apply(DmDelegateRequestMsg::StoreConversationKey {
+                identity: first,
+                contract_key: contract_a,
+                conversation_id: [10u8; 32],
+                key_version: 1,
+                key: [19u8; 32],
+                peer: second,
+                title: Some("Alice <-> Bob".to_string()),
+                generation: 3,
+                created_at: 2_000,
+            }),
+            DmDelegateResponseMsg::Ok
+        ));
+        assert!(matches!(
+            original.apply(DmDelegateRequestMsg::UpdateRead {
+                identity: first,
+                contract_key: contract_a,
+                last_message: [0x55u8; 32],
+                unread: 4,
+                updated_at: 3_000,
+            }),
+            DmDelegateResponseMsg::Ok
+        ));
+        assert!(matches!(
+            original.apply(DmDelegateRequestMsg::SetDraft {
+                identity: first,
+                contract_key: contract_a,
+                draft: Some("draft message".to_string()),
+            }),
+            DmDelegateResponseMsg::Ok
+        ));
+        assert!(matches!(
+            original.apply(DmDelegateRequestMsg::BlockIdentity {
+                identity: first,
+                target: [0x77u8; 32],
+                blocked: true,
+            }),
+            DmDelegateResponseMsg::Ok
+        ));
+        store_key(&mut original, second, [2u8; 32], [8u8; 32]);
+
+        // Export via BOTH ExportAll and ExportBackup and confirm identical payloads.
+        let DmDelegateResponseMsg::Backup {
+            bytes: export_all_bytes,
+        } = original.apply(DmDelegateRequestMsg::ExportAll)
+        else {
+            panic!("ExportAll backup missing");
+        };
+        let DmDelegateResponseMsg::Backup {
+            bytes: export_backup_bytes,
+        } = original.apply(DmDelegateRequestMsg::ExportBackup)
+        else {
+            panic!("ExportBackup backup missing");
+        };
+        assert_eq!(export_all_bytes, export_backup_bytes);
+
+        // Restore into a fresh delegate state and verify EVERY single field matches.
+        let mut restored = DmDelegateStateV1::default();
+        assert!(matches!(
+            restored.apply(DmDelegateRequestMsg::ImportBackup {
+                bytes: export_all_bytes,
+            }),
+            DmDelegateResponseMsg::Ok
+        ));
+
+        assert_eq!(restored.active_identity, original.active_identity);
+        assert_eq!(restored.identities.len(), original.identities.len());
+
+        for orig_id in &original.identities {
+            let rest_id = restored
+                .identity(&orig_id.identity())
+                .expect("identity missing after restore");
+            assert_eq!(rest_id.identity_seed, orig_id.identity_seed);
+            assert_eq!(rest_id.blocked, orig_id.blocked);
+            assert_eq!(rest_id.conversations, orig_id.conversations);
+            assert_eq!(rest_id.devices.len(), orig_id.devices.len());
+            for (orig_dev, rest_dev) in orig_id.devices.iter().zip(rest_id.devices.iter()) {
+                assert_eq!(rest_dev.device, orig_dev.device);
+                assert_eq!(rest_dev.label, orig_dev.label);
+                assert_eq!(rest_dev.signing_seed, orig_dev.signing_seed);
+                assert_eq!(rest_dev.x25519_seed, orig_dev.x25519_seed);
+                assert_eq!(rest_dev.kem_seed, orig_dev.kem_seed);
+            }
+            assert_eq!(rest_id.keys.len(), orig_id.keys.len());
+            for (orig_k, rest_k) in orig_id.keys.iter().zip(rest_id.keys.iter()) {
+                assert_eq!(rest_k.contract_key, orig_k.contract_key);
+                assert_eq!(rest_k.key_version, orig_k.key_version);
+                assert_eq!(rest_k.key, orig_k.key);
+                assert_eq!(rest_k.created_at, orig_k.created_at);
+            }
+        }
+
+        // Verify cryptographic operations still work on the restored state.
+        let encrypted = match restored.apply(DmDelegateRequestMsg::EncryptMessage {
+            identity: first,
+            device_id: dev_a1.device_id,
+            contract_key: contract_a,
+            key_version: 1,
+            plaintext: b"post-migration secret".to_vec(),
+            content_type: CONTENT_TYPE_TEXT,
+            reply_to: None,
+            created_at: 6_000,
+            nonce: [12u8; 24],
+        }) {
+            DmDelegateResponseMsg::MessageCreated { message } => message,
+            other => panic!("encrypt failed after restore: {other:?}"),
+        };
+        let decrypted = restored.apply(DmDelegateRequestMsg::DecryptMessage {
+            identity: first,
+            contract_key: contract_a,
+            message: encrypted,
+        });
+        assert!(matches!(
+            decrypted,
+            DmDelegateResponseMsg::Plaintext { bytes } if bytes == b"post-migration secret"
+        ));
+        let _ = dev_b1;
+    }
+
+    #[test]
+    fn import_backup_never_clobbers_newer_active_identity_or_conversation_state() {
+        let mut legacy = DmDelegateStateV1::default();
+        let id1 = init(&mut legacy, [11u8; 32]);
+        let contract = [1u8; 32];
+        assert!(matches!(
+            legacy.apply(DmDelegateRequestMsg::StoreConversationKey {
+                identity: id1,
+                contract_key: contract,
+                conversation_id: [2u8; 32],
+                key_version: 0,
+                key: [9u8; 32],
+                peer: [3u8; 32],
+                title: Some("Old title".to_string()),
+                generation: 0,
+                created_at: 1_000,
+            }),
+            DmDelegateResponseMsg::Ok
+        ));
+        let DmDelegateResponseMsg::Backup { bytes } =
+            legacy.apply(DmDelegateRequestMsg::ExportAll)
+        else {
+            panic!("expected legacy backup");
+        };
+
+        // Current delegate already has newer identity active + newer conversation version.
+        let mut current = DmDelegateStateV1::default();
+        let _ = init(&mut current, [11u8; 32]);
+        let id2 = init(&mut current, [44u8; 32]);
+        assert_eq!(current.active_identity, Some(id2));
+        assert!(matches!(
+            current.apply(DmDelegateRequestMsg::StoreConversationKey {
+                identity: id1,
+                contract_key: contract,
+                conversation_id: [2u8; 32],
+                key_version: 1,
+                key: [19u8; 32],
+                peer: [3u8; 32],
+                title: Some("New title".to_string()),
+                generation: 2,
+                created_at: 5_000,
+            }),
+            DmDelegateResponseMsg::Ok
+        ));
+
+        assert!(matches!(
+            current.apply(DmDelegateRequestMsg::ImportBackup { bytes }),
+            DmDelegateResponseMsg::Ok
+        ));
+        // Current active_identity is NOT clobbered by older legacy active_identity.
+        assert_eq!(current.active_identity, Some(id2));
+        let conv = current
+            .identity(&id1)
+            .unwrap()
+            .conversations
+            .iter()
+            .find(|c| c.contract_key == contract)
+            .unwrap();
+        // Newer title/timestamp preserved, and older key version 0 merged in cleanly.
+        assert_eq!(conv.title.as_deref(), Some("New title"));
+        assert_eq!(conv.last_message_at, 5_000);
+        assert_eq!(conv.key_versions, vec![0, 1]);
+    }
+
+    #[test]
+    fn legacy_backup_without_active_identity_field_decodes_cleanly() {
+        #[derive(Serialize)]
+        struct OldDmBackupV1 {
+            version: u16,
+            identities: Vec<DmIdentityBackup>,
+        }
+        let mut legacy = DmDelegateStateV1::default();
+        let id = init(&mut legacy, [11u8; 32]);
+        let old = OldDmBackupV1 {
+            version: DM_DELEGATE_STORAGE_VERSION,
+            identities: vec![legacy.identity(&id).unwrap().to_backup()],
+        };
+        let mut bytes = Vec::new();
+        ciborium::ser::into_writer(&old, &mut bytes).unwrap();
+
+        let mut restored = DmDelegateStateV1::default();
+        assert!(matches!(
+            restored.apply(DmDelegateRequestMsg::ImportBackup { bytes }),
+            DmDelegateResponseMsg::Ok
+        ));
+        assert!(restored.identity(&id).is_some());
+        assert_eq!(restored.active_identity, None);
     }
 }

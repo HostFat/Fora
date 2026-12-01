@@ -478,3 +478,332 @@ fn a_generation_pointer_is_signed_and_stored() {
     assert_eq!(fixture.state.generation.next_contract, Some(next));
     fixture.state.verify(&fixture.params).unwrap();
 }
+
+fn sealed_key(
+    key_version: u32,
+    member: DmIdentityId,
+    device: DmDeviceId,
+    sealed_at: i64,
+    signer: &SigningKey,
+) -> AuthorizedSealedDmKey {
+    let record = SealedDmKey {
+        key_version,
+        member,
+        device,
+        suite: KEY_SUITE_X25519_MLKEM768_XCHACHA20,
+        ephemeral_x25519_pk: [4u8; 32],
+        kem_ciphertext: vec![9u8; 32],
+        ciphertext: vec![8u8; 48],
+        nonce: [1u8; 24],
+        sealed_at,
+    };
+    AuthorizedSealedDmKey::new(record, signer)
+}
+
+#[test]
+fn incremental_delta_sends_only_missing_items_and_respects_message_horizon() {
+    let mut peer_a = fixture();
+    let inv = invite(&mut peer_a, [4u8; 32], [9u8; 32], 1_100);
+    let invitee_identity = SigningKey::generate(&mut OsRng);
+    let invitee_device = SigningKey::generate(&mut OsRng);
+    join(
+        &mut peer_a,
+        &inv,
+        &invitee_identity,
+        &invitee_device,
+        1_200,
+    );
+
+    let creator_id = peer_a.creator_identity.clone();
+    let creator_dev = peer_a.creator_device.clone();
+    let m1 = message(&mut peer_a, &creator_id, &creator_dev, "hello 1", 1_300);
+
+    // peer_b catches up from peer_a.
+    let mut peer_b = peer_a.clone();
+    let m2 = message(&mut peer_a, &creator_id, &creator_dev, "hello 2", 1_400);
+
+    // peer_b summarizes -> peer_a computes delta -> ONLY m2 is included (not full state!).
+    let summary_b = peer_b.state.summarize();
+    let summary_roundtrip = decode_summary(&encode(&summary_b).unwrap()).unwrap();
+    assert_eq!(summary_roundtrip, summary_b);
+
+    let delta = peer_a
+        .state
+        .delta(&summary_roundtrip)
+        .expect("incremental delta expected");
+    assert!(delta.meta.is_none());
+    assert!(delta.members.is_none());
+    assert!(delta.invites.is_none());
+    assert!(delta.keys.is_none());
+    assert!(delta.read.is_none());
+    assert!(delta.generation.is_none());
+    let delta_msgs = delta.messages.as_ref().expect("messages present");
+    assert_eq!(delta_msgs.len(), 1);
+    assert_eq!(delta_msgs[0].message.id, m2.message.id);
+    assert_ne!(delta_msgs[0].message.id, m1.message.id);
+
+    // Applying incremental delta brings peer_b in sync -> next delta is None.
+    peer_b.state.apply_delta(&peer_b.params, &delta).unwrap();
+    assert_eq!(peer_b.state, peer_a.state);
+    assert!(peer_a.state.delta(&peer_b.state.summarize()).is_none());
+
+    // Now test message_horizon anti-entropy termination:
+    // Fill peer_a with 500 newer messages (ts 10_000..10_500) so m1 & m2 are evicted.
+    let mut batch = Vec::with_capacity(MAX_MESSAGES);
+    for i in 0..MAX_MESSAGES {
+        let text = format!("new {i}");
+        let msg = DmMessage {
+            id: [0u8; 32],
+            author: identity_id(&creator_id),
+            device: device_id(&creator_dev),
+            key_version: 0,
+            created_at: 10_000 + i as i64,
+            content_type: CONTENT_TYPE_TEXT,
+            ciphertext: text.as_bytes().to_vec(),
+            nonce: [3u8; 24],
+            reply_to: None,
+            declared_len: text.len() as u32,
+        };
+        batch.push(AuthorizedDmMessage::new(msg, &creator_dev));
+    }
+    peer_a
+        .state
+        .apply_delta(
+            &peer_a.params,
+            &DmStateDeltaV1 {
+                messages: Some(batch),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(peer_a.state.messages.messages.len(), MAX_MESSAGES);
+
+    let summary_a = peer_a.state.summarize();
+    assert_eq!(summary_a.message_horizon.unwrap().0, 10_000);
+    // Lagging peer_b only has m1 (1_300) and m2 (1_400), both strictly below peer_a's horizon.
+    // peer_b MUST return None when computing a delta for peer_a!
+    assert!(peer_b.state.delta(&summary_a).is_none());
+}
+
+#[test]
+fn message_cap_keeps_newest_messages_and_reply_survives_eviction() {
+    let mut base = fixture();
+    let creator_id = base.creator_identity.clone();
+    let creator_dev = base.creator_device.clone();
+
+    // Insert 500 initial messages (ts 2_000..2_500).
+    let mut initial = Vec::with_capacity(MAX_MESSAGES);
+    for i in 0..MAX_MESSAGES {
+        let text = format!("msg {i}");
+        let msg = DmMessage {
+            id: [0u8; 32],
+            author: identity_id(&creator_id),
+            device: device_id(&creator_dev),
+            key_version: 0,
+            created_at: 2_000 + i as i64,
+            content_type: CONTENT_TYPE_TEXT,
+            ciphertext: text.as_bytes().to_vec(),
+            nonce: [1u8; 24],
+            reply_to: None,
+            declared_len: text.len() as u32,
+        };
+        initial.push(AuthorizedDmMessage::new(msg, &creator_dev));
+    }
+    let oldest_id = initial[0].message.id;
+    base.state
+        .apply_delta(
+            &base.params,
+            &DmStateDeltaV1 {
+                messages: Some(initial),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(base.state.messages.messages.len(), MAX_MESSAGES);
+    assert_eq!(base.state.messages.messages[0].message.created_at, 2_000);
+
+    // Add 10 newer messages (ts 2_500..2_510), one replying to oldest_id (which will be evicted).
+    let mut newer = Vec::new();
+    for i in 0..10 {
+        let text = format!("newer {i}");
+        let msg = DmMessage {
+            id: [0u8; 32],
+            author: identity_id(&creator_id),
+            device: device_id(&creator_dev),
+            key_version: 0,
+            created_at: 2_500 + i as i64,
+            content_type: CONTENT_TYPE_TEXT,
+            ciphertext: text.as_bytes().to_vec(),
+            nonce: [2u8; 24],
+            reply_to: if i == 5 { Some(oldest_id) } else { None },
+            declared_len: text.len() as u32,
+        };
+        newer.push(AuthorizedDmMessage::new(msg, &creator_dev));
+    }
+    base.state
+        .apply_delta(
+            &base.params,
+            &DmStateDeltaV1 {
+                messages: Some(newer),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Newest 500 messages retained (2_010..=2_509) in canonical ascending order,
+    // and the reply pointing to evicted oldest_id still verifies!
+    assert_eq!(base.state.messages.messages.len(), MAX_MESSAGES);
+    assert_eq!(
+        base.state.messages.messages.first().unwrap().message.created_at,
+        2_010
+    );
+    assert_eq!(
+        base.state.messages.messages.last().unwrap().message.created_at,
+        2_509
+    );
+    assert!(!base
+        .state
+        .messages
+        .messages
+        .iter()
+        .any(|m| m.message.id == oldest_id));
+    assert!(base
+        .state
+        .messages
+        .messages
+        .iter()
+        .any(|m| m.message.reply_to == Some(oldest_id)));
+    base.state.verify(&base.params).unwrap();
+}
+
+#[test]
+fn total_keys_merge_evicts_oldest_deterministically() {
+    let base = fixture();
+    let creator_id = identity_id(&base.creator_identity);
+    let creator_dev = device_id(&base.creator_device);
+
+    let mut left = base.clone();
+    let mut right = base.clone();
+
+    // left has key versions 1..=256
+    let left_keys: Vec<_> = (1..=(MAX_KEYS as u32))
+        .map(|v| sealed_key(v, creator_id, creator_dev, 2_000 + v as i64, &base.creator_device))
+        .collect();
+    left.state
+        .apply_delta(
+            &left.params,
+            &DmStateDeltaV1 {
+                keys: Some(left_keys),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // right has key versions 129..=384
+    let right_keys: Vec<_> = (129..=(128 + MAX_KEYS as u32))
+        .map(|v| sealed_key(v, creator_id, creator_dev, 2_000 + v as i64, &base.creator_device))
+        .collect();
+    right
+        .state
+        .apply_delta(
+            &right.params,
+            &DmStateDeltaV1 {
+                keys: Some(right_keys),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Union has 384 > MAX_KEYS (256): merge must succeed in both orders and converge
+    // to the newest 256 keys (129..=384).
+    let mut ab = left.state.clone();
+    ab.merge(&base.params, &right.state).expect("left merge right succeeds");
+    let mut ba = right.state.clone();
+    ba.merge(&base.params, &left.state).expect("right merge left succeeds");
+
+    assert_eq!(ab, ba);
+    assert_eq!(ab.keys.keys.len(), MAX_KEYS);
+    assert_eq!(ab.keys.keys.first().unwrap().record.key_version, 129);
+    assert_eq!(ab.keys.keys.last().unwrap().record.key_version, 384);
+    ab.verify(&base.params).unwrap();
+
+    // Lagging left state (keys 1..=256) must NOT send keys 1..=128 to ab (key_horizon = 129).
+    let summary_ab = ab.summarize();
+    assert_eq!(summary_ab.key_horizon.unwrap().0, 129);
+    assert!(left.state.delta(&summary_ab).is_none());
+}
+
+#[test]
+fn signed_meta_and_fixpoint_validation() {
+    let mut f = fixture();
+    assert!(f.state.meta_signature.is_some());
+    f.state.verify(&f.params).unwrap();
+
+    // Tampering with meta.conversation_id (even setting to zero) is rejected.
+    let mut bad_conv = f.state.clone();
+    bad_conv.meta.conversation_id = [0u8; 32];
+    assert!(bad_conv.verify(&f.params).is_err());
+
+    // Tampering with meta.created_at is rejected.
+    let mut bad_ts = f.state.clone();
+    bad_ts.meta.created_at += 1;
+    assert!(bad_ts.verify(&f.params).is_err());
+
+    // Tampering with meta.state_version is rejected.
+    let mut bad_ver = f.state.clone();
+    bad_ver.meta.state_version += 5;
+    assert!(bad_ver.verify(&f.params).is_err());
+
+    // Setting meta.name without re-signing is rejected.
+    let mut unsigned_name = f.state.clone();
+    unsigned_name.meta.name = Some(b"tampered".to_vec());
+    assert!(unsigned_name.verify(&f.params).is_err());
+    unsigned_name.meta_signature = None;
+    assert!(unsigned_name.verify(&f.params).is_err());
+
+    // Signing meta.name with a non-creator key is rejected.
+    let rogue = SigningKey::generate(&mut OsRng);
+    let mut rogue_name = f.state.clone();
+    rogue_name
+        .set_signed_name(Some(b"rogue".to_vec()), &rogue)
+        .unwrap();
+    assert!(rogue_name.verify(&f.params).is_err());
+
+    // Signing meta.name with the creator's identity key verifies cleanly.
+    let mut named = f.state.clone();
+    named
+        .set_signed_name(Some(b"sealed-title".to_vec()), &f.creator_identity)
+        .unwrap();
+    named.verify(&f.params).unwrap();
+
+    // Unsigned non-default generation is rejected.
+    let mut forged_gen = f.state.clone();
+    forged_gen.generation.next_contract = Some([9u8; 32]);
+    assert!(forged_gen.verify(&f.params).is_err());
+
+    // Fixpoint: unsorted messages/invites/keys/members are rejected by verify().
+    let creator_id = f.creator_identity.clone();
+    let creator_dev = f.creator_device.clone();
+    let _ = message(&mut f, &creator_id, &creator_dev, "m1", 1_500);
+    let _ = message(&mut f, &creator_id, &creator_dev, "m2", 1_600);
+    f.state.verify(&f.params).unwrap();
+
+    let mut unsorted_msgs = f.state.clone();
+    unsorted_msgs.messages.messages.reverse();
+    let err = unsorted_msgs
+        .verify(&f.params)
+        .expect_err("unsorted messages must fail verify");
+    assert!(err.contains("canonical order"), "{err}");
+
+    let _ = invite(&mut f, [2u8; 32], [10u8; 32], 1_700);
+    let _ = invite(&mut f, [1u8; 32], [11u8; 32], 1_700);
+    f.state.verify(&f.params).unwrap();
+    let mut unsorted_invites = f.state.clone();
+    unsorted_invites.invites.invites.reverse();
+    assert!(unsorted_invites.verify(&f.params).is_err());
+
+    // Merging a valid state with itself is an exact fixpoint.
+    let before = f.state.clone();
+    f.state.merge(&f.params, &before).unwrap();
+    assert_eq!(f.state, before);
+}

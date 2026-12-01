@@ -521,37 +521,6 @@ pub(crate) fn is_member_suspended(
         .unwrap_or(false)
 }
 
-pub(crate) fn check_posts_rate_limit(
-    authority: &TopicAuthorityV1,
-    posts: &BTreeMap<MessageId, AuthorizedTopicPostV1>,
-    incoming: &[AuthorizedTopicPostV1],
-) -> Result<(), String> {
-    let policy = authority.policy();
-    if policy.max_posts_per_window == 0 || policy.rate_window_ms == 0 {
-        return Ok(());
-    }
-    let window = policy.rate_window_ms.min(i64::MAX as u64) as i64;
-    let limit = policy.max_posts_per_window as usize;
-    for post in incoming {
-        let author = post.post.author;
-        let at = post.post.created_at;
-        let floor = at.saturating_sub(window);
-        let mut count = 0usize;
-        for existing in posts.values() {
-            if existing.post.author == author
-                && existing.post.created_at <= at
-                && existing.post.created_at >= floor
-            {
-                count += 1;
-            }
-        }
-        if count > limit {
-            return Err("the author exceeded the topic rate limit".to_string());
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn post_cycle(posts: &BTreeMap<MessageId, AuthorizedTopicPostV1>, start: MessageId) -> bool {
     let mut seen = HashSet::new();
     let mut current = Some(start);
@@ -1020,10 +989,233 @@ pub(crate) fn merge_approval(
     }
 }
 
+pub(crate) fn hash_prefix<T: serde::Serialize>(value: &T) -> u64 {
+    let digest = value_hash(value);
+    u64::from_be_bytes([
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+    ])
+}
+
+pub(crate) fn verify_posts_rate_limit_state(
+    authority: &TopicAuthorityV1,
+    posts: &BTreeMap<MessageId, AuthorizedTopicPostV1>,
+) -> Result<(), String> {
+    let policy = authority.policy();
+    if policy.max_posts_per_window == 0 || policy.rate_window_ms == 0 {
+        return Ok(());
+    }
+    let window = policy.rate_window_ms.min(i64::MAX as u64) as i64;
+    let limit = policy.max_posts_per_window as usize;
+    let mut by_author: BTreeMap<MemberId, Vec<i64>> = BTreeMap::new();
+    for post in posts.values() {
+        if policy_applies_at(&policy, post.post.created_at) {
+            by_author
+                .entry(post.post.author)
+                .or_default()
+                .push(post.post.created_at);
+        }
+    }
+    for times in by_author.values() {
+        if plaza_core::board_state::rate_limit::exceeds_window(times, window, limit) {
+            return Err("the author exceeded the topic rate limit".to_string());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn enforce_posts_rate_limit_and_cap(
+    authority: &TopicAuthorityV1,
+    posts: &mut BTreeMap<MessageId, AuthorizedTopicPostV1>,
+    max_posts: usize,
+) {
+    let policy = authority.policy();
+    let window = policy.rate_window_ms.min(i64::MAX as u64) as i64;
+    let limit = policy.max_posts_per_window as usize;
+
+    if limit > 0 && window > 0 {
+        let mut by_author: BTreeMap<MemberId, Vec<(MessageId, AuthorizedTopicPostV1)>> =
+            BTreeMap::new();
+        let mut kept: BTreeMap<MessageId, AuthorizedTopicPostV1> = BTreeMap::new();
+        for (id, post) in std::mem::take(posts) {
+            if policy_applies_at(&policy, post.post.created_at) {
+                by_author.entry(post.post.author).or_default().push((id, post));
+            } else {
+                kept.insert(id, post);
+            }
+        }
+        for mut list in by_author.into_values() {
+            list.sort_by_key(|(id, post)| (post.post.created_at, *id));
+            let mut accepted_times: Vec<i64> = Vec::new();
+            for (id, post) in list {
+                let t = post.post.created_at;
+                let in_window = accepted_times
+                    .iter()
+                    .filter(|&&prev| t.saturating_sub(prev) < window)
+                    .count();
+                if in_window < limit {
+                    accepted_times.push(t);
+                    kept.insert(id, post);
+                }
+            }
+        }
+        *posts = kept;
+    }
+
+    if posts.len() > max_posts {
+        let mut ranked: Vec<(i64, MessageId)> = posts
+            .iter()
+            .map(|(id, post)| (post.post.created_at, *id))
+            .collect();
+        ranked.sort();
+        let keep_ids: HashSet<MessageId> = ranked
+            .into_iter()
+            .take(max_posts)
+            .map(|(_, id)| id)
+            .collect();
+        posts.retain(|id, _| keep_ids.contains(id));
+    }
+
+    // Drop any posts whose parent was trimmed so parent references stay valid.
+    loop {
+        let before = posts.len();
+        let live: HashSet<MessageId> = posts.keys().copied().collect();
+        posts.retain(|_, post| post.post.parent.is_none_or(|p| live.contains(&p)));
+        if posts.len() == before {
+            break;
+        }
+    }
+}
+
+pub(crate) fn enforce_participants_cap(
+    participants: &mut Vec<AuthorizedParticipantV1>,
+    protected: &HashSet<MemberId>,
+    max_participants: usize,
+) {
+    if participants.len() <= max_participants {
+        return;
+    }
+    participants.sort_by_key(|p| {
+        (
+            !protected.contains(&p.record.member_id),
+            p.record.joined_at,
+            p.record.member_id,
+        )
+    });
+    participants.truncate(max_participants);
+}
+
+fn action_priority(kind: TopicActionKind) -> u8 {
+    match kind {
+        TopicActionKind::Purge => 2,
+        TopicActionKind::React | TopicActionKind::Unreact | TopicActionKind::Vote => 0,
+        _ => 1,
+    }
+}
+
+pub(crate) fn enforce_actions_cap(
+    actions: &mut Vec<AuthorizedTopicActionV1>,
+    max_actions: usize,
+) {
+    if actions.len() <= max_actions {
+        return;
+    }
+    actions.sort_by(|a, b| {
+        let a_key = (
+            action_priority(a.action.kind),
+            a.action.created_at,
+            a.action.generation,
+            std::cmp::Reverse(a.id()),
+        );
+        let b_key = (
+            action_priority(b.action.kind),
+            b.action.created_at,
+            b.action.generation,
+            std::cmp::Reverse(b.id()),
+        );
+        b_key.cmp(&a_key)
+    });
+    actions.truncate(max_actions);
+}
+
+pub(crate) fn enforce_approvals_cap(
+    approvals: &mut Vec<AuthorizedTopicApprovalV1>,
+    max_approvals: usize,
+) {
+    if approvals.len() <= max_approvals {
+        return;
+    }
+    approvals.sort_by(|a, b| {
+        let a_key = (
+            a.approval.created_at,
+            a.approval.generation,
+            std::cmp::Reverse(a.approval.target),
+        );
+        let b_key = (
+            b.approval.created_at,
+            b.approval.generation,
+            std::cmp::Reverse(b.approval.target),
+        );
+        b_key.cmp(&a_key)
+    });
+    approvals.truncate(max_approvals);
+}
+
+pub(crate) fn verify_close_proof_authority(
+    authority: &TopicAuthorityV1,
+    participants: &[AuthorizedParticipantV1],
+    view: &ChatBoardStateV1,
+    board_params: &ChatBoardParametersV1,
+    params: &TopicParamsV1,
+    proof: &AuthorizedTopicCloseV1,
+    at_ms: i64,
+) -> Result<(), String> {
+    proof.verify_signature()?;
+    if proof.close.topic_id != params.topic_id || proof.close.part != params.part {
+        return Err("topic close proof does not match parameters".to_string());
+    }
+    if proof.close.next_part != params.part + 1 || proof.close.next_part > crate::MAX_PARTS {
+        return Err("topic close proof next_part is invalid".to_string());
+    }
+    let signer = proof.close.signer;
+    let at = system_time_from_ms(at_ms);
+    let owner_at = authority.ownership.owner_at(board_params, at);
+    if signer == owner_at {
+        let owner_key = authority.ownership.owner_key_at(board_params, at);
+        if proof.signer_key != owner_key {
+            return Err("topic close signer key does not match board owner".to_string());
+        }
+        return Ok(());
+    }
+    if is_owner_or_admin_at(view, board_params, &signer, at_ms) {
+        return Ok(());
+    }
+    let participant = participants
+        .iter()
+        .find(|p| p.record.member_id == signer)
+        .ok_or("topic close signer is not a board member")?;
+    if participant.record.member_vk != proof.signer_key {
+        return Err("topic close signer key does not match participant".to_string());
+    }
+    if is_member_banned(authority, signer, at_ms) || is_member_suspended(authority, signer, at_ms) {
+        return Err("a banned or suspended member cannot close a topic part".to_string());
+    }
+    Ok(())
+}
+
 pub(crate) fn merge_generation(
     left: &TopicGenerationV1,
     right: &TopicGenerationV1,
 ) -> TopicGenerationV1 {
+    let close_proof = match (&left.close_proof, &right.close_proof) {
+        (None, other) | (other, None) => other.clone(),
+        (Some(l), Some(r)) => {
+            if r.signature.to_bytes() < l.signature.to_bytes() {
+                Some(r.clone())
+            } else {
+                Some(l.clone())
+            }
+        }
+    };
     let key = |g: &TopicGenerationV1| {
         (
             g.part,
@@ -1033,9 +1225,11 @@ pub(crate) fn merge_generation(
             g.previous_hash,
         )
     };
-    if key(right) > key(left) {
+    let mut chosen = if key(right) > key(left) {
         right.clone()
     } else {
         left.clone()
-    }
+    };
+    chosen.close_proof = close_proof;
+    chosen
 }

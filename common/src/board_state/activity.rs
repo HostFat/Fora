@@ -59,11 +59,21 @@ pub struct ActivityDeltaV1 {
 }
 
 /// Compact summary for incremental Freenet state synchronization: maps
-/// `(topic_id, part)` to `(generation, last_activity)`.
+/// `(topic_id, part)` to `(generation, last_activity, sig_tie)` plus an
+/// optional eviction retention floor when at `MAX_ACTIVITY_ENTRIES`.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct ActivitySummaryV1 {
     #[serde(default)]
-    pub entries: BTreeMap<(MessageId, u32), (u64, i64)>,
+    pub entries: BTreeMap<(MessageId, u32), (u64, i64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_floor: Option<(i64, MessageId, u32)>,
+}
+
+fn sig_tie(signature: &ed25519_dalek::Signature) -> u64 {
+    let bytes = signature.to_bytes();
+    u64::from_be_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ])
 }
 
 impl ActivityEntryV1 {
@@ -78,9 +88,23 @@ impl ActivityEntryV1 {
         )
     }
 
+    fn summary_tuple(&self) -> (u64, i64, u64) {
+        (
+            self.activity.activity.generation,
+            self.activity.activity.last_activity,
+            sig_tie(&self.activity.signature),
+        )
+    }
+
     pub fn verify(&self, params: &ActivityParametersV1) -> Result<(), String> {
         if self.activity.activity.topic_id != self.topic_id {
             return Err("activity entry names another topic".to_string());
+        }
+        if self.activity.activity.part != self.part {
+            return Err("activity entry part does not match signed activity part".to_string());
+        }
+        if self.part > crate::board_state::topics::MAX_TOPIC_PARTS {
+            return Err("activity part is out of range".to_string());
         }
         if self.activity.activity.generation == 0 {
             return Err("activity generation must be positive".to_string());
@@ -135,6 +159,18 @@ impl ActivityStateV1 {
                 }
             }
         }
+        for pair in self.entries.windows(2) {
+            let ord = pair[1]
+                .activity
+                .activity
+                .last_activity
+                .cmp(&pair[0].activity.activity.last_activity)
+                .then_with(|| pair[0].topic_id.cmp(&pair[1].topic_id))
+                .then_with(|| pair[0].part.cmp(&pair[1].part));
+            if ord != std::cmp::Ordering::Less {
+                return Err("activity entries are not in canonical normalized order".to_string());
+            }
+        }
         Ok(())
     }
 
@@ -169,12 +205,29 @@ impl ActivityStateV1 {
     }
 
     pub fn summarize(&self) -> ActivitySummaryV1 {
+        let retention_floor = if self.entries.len() >= MAX_ACTIVITY_ENTRIES {
+            self.entries
+                .iter()
+                .max_by(|left, right| {
+                    right
+                        .activity
+                        .activity
+                        .last_activity
+                        .cmp(&left.activity.activity.last_activity)
+                        .then_with(|| left.topic_id.cmp(&right.topic_id))
+                        .then_with(|| left.part.cmp(&right.part))
+                })
+                .map(|tail| (tail.activity.activity.last_activity, tail.topic_id, tail.part))
+        } else {
+            None
+        };
         ActivitySummaryV1 {
             entries: self
                 .entries
                 .iter()
-                .map(|entry| (entry.key(), entry.version_tuple()))
+                .map(|entry| (entry.key(), entry.summary_tuple()))
                 .collect(),
+            retention_floor,
         }
     }
 
@@ -182,12 +235,25 @@ impl ActivityStateV1 {
         let missing: Vec<ActivityEntryV1> = self
             .entries
             .iter()
-            .filter(|entry| {
-                summary
-                    .entries
-                    .get(&entry.key())
-                    .copied()
-                    .is_none_or(|known| entry.version_tuple() > known)
+            .filter(|entry| match summary.entries.get(&entry.key()).copied() {
+                Some((known_gen, known_last, known_sig)) => {
+                    let ver = entry.version_tuple();
+                    ver > (known_gen, known_last)
+                        || (ver == (known_gen, known_last)
+                            && sig_tie(&entry.activity.signature) < known_sig)
+                }
+                None => {
+                    if let Some((floor_last, floor_topic, floor_part)) = summary.retention_floor {
+                        let last = entry.activity.activity.last_activity;
+                        if last < floor_last
+                            || (last == floor_last
+                                && (entry.topic_id, entry.part) > (floor_topic, floor_part))
+                        {
+                            return false;
+                        }
+                    }
+                    true
+                }
             })
             .cloned()
             .collect();
@@ -280,6 +346,7 @@ mod tests {
         let topic_id = MessageId::from_bytes([topic; 32]);
         let value = TopicActivityV1 {
             topic_id,
+            part: 0,
             last_activity: last,
             last_post_id: None,
             reply_count: replies,
@@ -341,6 +408,7 @@ mod tests {
                 let topic_id = MessageId::from_bytes(seed);
                 let value = TopicActivityV1 {
                     topic_id,
+                    part: 0,
                     last_activity: index as i64,
                     last_post_id: None,
                     reply_count: 1,
@@ -479,5 +547,144 @@ mod tests {
             .unwrap();
         assert_eq!(state.entries.len(), MAX_ACTIVITY_ENTRIES_PER_AUTHOR);
         state.verify(&params).unwrap();
+    }
+
+    #[test]
+    fn activity_entry_rejects_forged_part_mismatch() {
+        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let params = params_for(&owner);
+
+        // Signed for part 0, forged into entry.part = 1 -> rejected
+        let mut forged = activity(&owner, 1, 1, 100, 1);
+        forged.part = 1;
+        let mut state = ActivityStateV1::default();
+        assert!(state
+            .apply_delta(
+                &params,
+                &ActivityDeltaV1 {
+                    entries: vec![forged],
+                },
+            )
+            .is_err());
+
+        // Signed for part 2 with matching entry.part = 2 -> accepted
+        let topic_id = MessageId::from_bytes([1u8; 32]);
+        let value = TopicActivityV1 {
+            topic_id,
+            part: 2,
+            last_activity: 200,
+            last_post_id: None,
+            reply_count: 5,
+            pending_approvals: 0,
+            generation: 1,
+        };
+        let valid = ActivityEntryV1 {
+            topic_id,
+            part: 2,
+            activity: AuthorizedTopicActivityV1 {
+                signature: sign_struct(&value, &owner),
+                activity: value,
+                signer: Some(MemberId::from(&owner.verifying_key())),
+                signer_key: Some(owner.verifying_key()),
+            },
+            proof: None,
+        };
+        state
+            .apply_delta(
+                &params,
+                &ActivityDeltaV1 {
+                    entries: vec![valid],
+                },
+            )
+            .unwrap();
+        assert_eq!(state.entries[0].part, 2);
+        state.verify(&params).unwrap();
+    }
+
+    #[test]
+    fn activity_tie_breaker_retention_floor_and_fixpoint_verify() {
+        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let params = params_for(&owner);
+
+        // 1) Equal-generation tie heals via summary sig_tie
+        let mut peer_a = ActivityStateV1::default();
+        let mut peer_b = ActivityStateV1::default();
+        peer_a
+            .apply_delta(
+                &params,
+                &ActivityDeltaV1 {
+                    entries: vec![activity(&owner, 1, 1, 100, 1)],
+                },
+            )
+            .unwrap();
+        peer_b
+            .apply_delta(
+                &params,
+                &ActivityDeltaV1 {
+                    entries: vec![activity(&owner, 1, 1, 100, 2)],
+                },
+            )
+            .unwrap();
+        let d_ab = peer_a.delta(&peer_b.summarize());
+        let d_ba = peer_b.delta(&peer_a.summarize());
+        assert!(d_ab.is_some() ^ d_ba.is_some());
+        if let Some(d) = d_ba {
+            peer_a.apply_delta(&params, &d).unwrap();
+        }
+        if let Some(d) = d_ab {
+            peer_b.apply_delta(&params, &d).unwrap();
+        }
+        assert_eq!(peer_a, peer_b);
+        assert!(peer_a.delta(&peer_b.summarize()).is_none());
+
+        // 2) Retention floor stops re-sending evicted old entries
+        let mut full = ActivityStateV1::default();
+        let entries: Vec<ActivityEntryV1> = (10..(10 + MAX_ACTIVITY_ENTRIES))
+            .map(|i| {
+                let mut seed = [0u8; 32];
+                seed[..8].copy_from_slice(&(i as u64).to_le_bytes());
+                let topic_id = MessageId::from_bytes(seed);
+                let value = TopicActivityV1 {
+                    topic_id,
+                    part: 0,
+                    last_activity: (i as i64) * 10,
+                    last_post_id: None,
+                    reply_count: 1,
+                    pending_approvals: 0,
+                    generation: 1,
+                };
+                ActivityEntryV1 {
+                    topic_id,
+                    part: 0,
+                    activity: AuthorizedTopicActivityV1 {
+                        signature: sign_struct(&value, &owner),
+                        activity: value,
+                        signer: Some(MemberId::from(&owner.verifying_key())),
+                        signer_key: Some(owner.verifying_key()),
+                    },
+                    proof: None,
+                }
+            })
+            .collect();
+        full.apply_delta(&params, &ActivityDeltaV1 { entries }).unwrap();
+        let full_summary = full.summarize();
+        assert!(full_summary.retention_floor.is_some());
+
+        let mut stale = ActivityStateV1::default();
+        stale
+            .apply_delta(
+                &params,
+                &ActivityDeltaV1 {
+                    entries: vec![activity(&owner, 99, 1, 1, 1)],
+                },
+            )
+            .unwrap();
+        assert!(stale.delta(&full_summary).is_none());
+
+        // 3) Unsorted state fails verify() fixpoint check
+        let mut unsorted = ActivityStateV1::default();
+        unsorted.entries.push(activity(&owner, 1, 1, 10, 1));
+        unsorted.entries.push(activity(&owner, 2, 1, 20, 1));
+        assert!(unsorted.verify(&params).is_err());
     }
 }

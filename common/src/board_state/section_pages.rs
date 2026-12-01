@@ -504,27 +504,44 @@ impl SectionPageDeltaV1 {
     }
 }
 
+fn sig_tie(signature: &Signature) -> u64 {
+    let bytes = signature.to_bytes();
+    u64::from_be_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ])
+}
+
 /// Compact summary for incremental peer sync of [`SectionPageStateV1`].
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct SectionPageSummaryV1 {
     pub has_header: bool,
     pub ownership_transfers: usize,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ownership_transfer_sigs: BTreeMap<u64, u64>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ownership_deactivations: BTreeSet<(MemberId, u64, u64)>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub succession_votes: BTreeSet<(u64, MemberId, u64)>,
     pub sealed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seal_sig_tie: Option<u64>,
     pub entries: BTreeMap<TopicId, (u64, i64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub entry_edits: BTreeMap<TopicId, (u64, i64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_retention_ceiling: Option<(i64, TopicId)>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub authors: BTreeSet<MemberId>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub invites: BTreeSet<[u8; 16]>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub admins: BTreeSet<(MemberId, u64)>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub revoked_admins: BTreeSet<(MemberId, u64)>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub roles: BTreeSet<(RoleId, u64, bool)>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub role_assignments: BTreeSet<(RoleId, MemberId, u64, bool)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub invites: BTreeMap<[u8; 16], (u64, bool, u64)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub admins: BTreeMap<MemberId, (u64, u64)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub revoked_admins: BTreeMap<MemberId, (u64, u64)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub roles: BTreeMap<RoleId, (u64, bool, u64)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub role_assignments: BTreeMap<(RoleId, MemberId), (u64, bool, u64)>,
 }
 
 /// Member IDs referenced by an ownership transfer chain (successors and
@@ -1153,11 +1170,13 @@ impl SectionPageStateV1 {
                 .find(|t| t.token.id == token.token.id)
             {
                 Some(existing) => {
-                    if token.token.generation > existing.token.generation
+                    let take = token.token.generation > existing.token.generation
                         || (token.token.generation == existing.token.generation
-                            && token.token.deleted
-                            && !existing.token.deleted)
-                    {
+                            && ((token.token.deleted && !existing.token.deleted)
+                                || (token.token.deleted == existing.token.deleted
+                                    && token.signature.to_bytes()
+                                        < existing.signature.to_bytes())));
+                    if take {
                         *existing = token.clone();
                         new_invites.push(token.clone());
                     }
@@ -1176,11 +1195,13 @@ impl SectionPageStateV1 {
                 .find(|r| r.role.id == role.role.id)
             {
                 Some(existing) => {
-                    if role.role.generation > existing.role.generation
+                    let take = role.role.generation > existing.role.generation
                         || (role.role.generation == existing.role.generation
-                            && role.role.deleted
-                            && !existing.role.deleted)
-                    {
+                            && ((role.role.deleted && !existing.role.deleted)
+                                || (role.role.deleted == existing.role.deleted
+                                    && role.signature.to_bytes()
+                                        < existing.signature.to_bytes())));
+                    if take {
                         *existing = role.clone();
                         roles_changed = true;
                     }
@@ -1197,11 +1218,13 @@ impl SectionPageStateV1 {
                     && a.assignment.member_id == assignment.assignment.member_id
             }) {
                 Some(existing) => {
-                    if assignment.assignment.generation > existing.assignment.generation
+                    let take = assignment.assignment.generation > existing.assignment.generation
                         || (assignment.assignment.generation == existing.assignment.generation
-                            && assignment.assignment.revoked
-                            && !existing.assignment.revoked)
-                    {
+                            && ((assignment.assignment.revoked && !existing.assignment.revoked)
+                                || (assignment.assignment.revoked == existing.assignment.revoked
+                                    && assignment.signature.to_bytes()
+                                        < existing.signature.to_bytes())));
+                    if take {
                         *existing = assignment.clone();
                         roles_changed = true;
                     }
@@ -1294,28 +1317,45 @@ impl SectionPageStateV1 {
                     }
                 }
                 None => {
-                    if next.entries.len() >= max_entries {
-                        return Err("section page is full".to_string());
-                    }
                     next.entries.push(entry.clone());
                     touched_authors.insert(entry.entry.author);
                 }
             }
         }
 
-        // Enforce per-author topic creation rate limit for touched authors only.
-        if !touched_authors.is_empty()
-            && exceeding_member(
-                next.entries
-                    .iter()
-                    .filter(|entry| touched_authors.contains(&entry.entry.author))
-                    .map(|entry| (entry.entry.author, entry.entry.created_at)),
-                TOPIC_RATE_WINDOW_MS,
-                MAX_TOPICS_PER_WINDOW,
-            )
-            .is_some()
-        {
-            return Err("topic creation rate limit exceeded".to_string());
+        // Union-then-choose: deterministically enforce per-author rate limit and
+        // page capacity instead of rejecting valid concurrent merges.
+        if !touched_authors.is_empty() {
+            let mut by_author: BTreeMap<MemberId, Vec<AuthorizedTopicEntryV1>> = BTreeMap::new();
+            let mut kept_entries = Vec::with_capacity(next.entries.len());
+            for entry in std::mem::take(&mut next.entries) {
+                if touched_authors.contains(&entry.entry.author) {
+                    by_author.entry(entry.entry.author).or_default().push(entry);
+                } else {
+                    kept_entries.push(entry);
+                }
+            }
+            for mut list in by_author.into_values() {
+                list.sort_by_key(|entry| (entry.entry.created_at, entry.entry.topic_id));
+                let mut accepted_times: Vec<i64> = Vec::new();
+                for entry in list {
+                    let t = entry.entry.created_at;
+                    let in_window = accepted_times
+                        .iter()
+                        .filter(|&&prev| t.saturating_sub(prev) < TOPIC_RATE_WINDOW_MS)
+                        .count();
+                    if in_window < MAX_TOPICS_PER_WINDOW {
+                        accepted_times.push(t);
+                        kept_entries.push(entry);
+                    }
+                }
+            }
+            next.entries = kept_entries;
+        }
+        if next.entries.len() > max_entries {
+            next.entries
+                .sort_by_key(|entry| (entry.entry.created_at, entry.entry.topic_id));
+            next.entries.truncate(max_entries);
         }
 
         next.sort();
@@ -1443,10 +1483,44 @@ impl SectionPageStateV1 {
     }
 
     pub fn summarize(&self) -> SectionPageSummaryV1 {
+        let entry_retention_ceiling = if self.seal.is_none() {
+            self.header.as_ref().and_then(|header| {
+                let max_entries = (header.header.page_size as usize).min(MAX_TOPICS_PER_PAGE);
+                if max_entries > 0 && self.entries.len() >= max_entries {
+                    self.entries
+                        .iter()
+                        .map(|e| (e.entry.created_at, e.entry.topic_id))
+                        .max()
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
         SectionPageSummaryV1 {
             has_header: self.header.is_some(),
             ownership_transfers: self.ownership.transfers.len(),
+            ownership_transfer_sigs: self
+                .ownership
+                .transfers
+                .iter()
+                .map(|t| (t.transfer.generation, sig_tie(&t.signature)))
+                .collect(),
+            ownership_deactivations: self
+                .ownership
+                .deactivations
+                .iter()
+                .map(|d| (d.deactivation.member, d.deactivation.generation, sig_tie(&d.signature)))
+                .collect(),
+            succession_votes: self
+                .ownership
+                .succession_votes
+                .iter()
+                .map(|v| (v.vote.generation, v.vote.voter, sig_tie(&v.signature)))
+                .collect(),
             sealed_at: self.seal.as_ref().map(|s| s.seal.sealed_at),
+            seal_sig_tie: self.seal.as_ref().map(|s| sig_tie(&s.signature)),
             entries: self
                 .entries
                 .iter()
@@ -1457,34 +1531,51 @@ impl SectionPageStateV1 {
                 .iter()
                 .map(|e| (e.entry.topic_id, (e.entry.generation, e.digest())))
                 .collect(),
+            entry_retention_ceiling,
             authors: self.authors.iter().map(|m| m.member.id()).collect(),
-            invites: self.invites.iter().map(|t| t.token.id).collect(),
+            invites: self
+                .invites
+                .iter()
+                .map(|t| {
+                    (
+                        t.token.id,
+                        (t.token.generation, t.token.deleted, sig_tie(&t.signature)),
+                    )
+                })
+                .collect(),
             admins: self
                 .admin
                 .admins
                 .iter()
-                .map(|a| (a.admin.id(), a.admin.generation))
+                .map(|a| (a.admin.id(), (a.admin.generation, sig_tie(&a.signature))))
                 .collect(),
             revoked_admins: self
                 .admin
                 .revoked
                 .iter()
-                .map(|r| (r.id(), r.revocation.generation))
+                .map(|r| (r.id(), (r.revocation.generation, sig_tie(&r.signature))))
                 .collect(),
             roles: self
                 .roles
                 .iter()
-                .map(|r| (r.role.id, r.role.generation, r.role.deleted))
+                .map(|r| {
+                    (
+                        r.role.id,
+                        (r.role.generation, r.role.deleted, sig_tie(&r.signature)),
+                    )
+                })
                 .collect(),
             role_assignments: self
                 .role_assignments
                 .iter()
                 .map(|a| {
                     (
-                        a.assignment.role_id,
-                        a.assignment.member_id,
-                        a.assignment.generation,
-                        a.assignment.revoked,
+                        (a.assignment.role_id, a.assignment.member_id),
+                        (
+                            a.assignment.generation,
+                            a.assignment.revoked,
+                            sig_tie(&a.signature),
+                        ),
                     )
                 })
                 .collect(),
@@ -1496,24 +1587,52 @@ impl SectionPageStateV1 {
         if !summary.has_header {
             delta.header = self.header.clone();
         }
-        if self.ownership.transfers.len() > summary.ownership_transfers {
+        let need_ownership = self.ownership.transfers.iter().any(|t| {
+            summary
+                .ownership_transfer_sigs
+                .get(&t.transfer.generation)
+                .is_none_or(|&tie| sig_tie(&t.signature) < tie)
+        }) || self.ownership.transfers.len() > summary.ownership_transfers
+            || self.ownership.deactivations.iter().any(|d| {
+                !summary.ownership_deactivations.contains(&(
+                    d.deactivation.member,
+                    d.deactivation.generation,
+                    sig_tie(&d.signature),
+                ))
+            })
+            || self.ownership.succession_votes.iter().any(|v| {
+                !summary.succession_votes.contains(&(
+                    v.vote.generation,
+                    v.vote.voter,
+                    sig_tie(&v.signature),
+                ))
+            });
+        if need_ownership && !self.ownership.is_empty() {
             delta.ownership = Some(self.ownership.clone());
         }
         let missing_admins: Vec<_> = self
             .admin
             .admins
             .iter()
-            .filter(|a| !summary.admins.contains(&(a.admin.id(), a.admin.generation)))
+            .filter(|a| match summary.admins.get(&a.admin.id()).copied() {
+                None => true,
+                Some((gen, tie)) => {
+                    a.admin.generation > gen
+                        || (a.admin.generation == gen && sig_tie(&a.signature) < tie)
+                }
+            })
             .cloned()
             .collect();
         let missing_revoked: Vec<_> = self
             .admin
             .revoked
             .iter()
-            .filter(|r| {
-                !summary
-                    .revoked_admins
-                    .contains(&(r.id(), r.revocation.generation))
+            .filter(|r| match summary.revoked_admins.get(&r.id()).copied() {
+                None => true,
+                Some((gen, tie)) => {
+                    r.revocation.generation > gen
+                        || (r.revocation.generation == gen && sig_tie(&r.signature) < tie)
+                }
             })
             .cloned()
             .collect();
@@ -1524,10 +1643,13 @@ impl SectionPageStateV1 {
             });
         }
         if let Some(seal) = &self.seal {
-            let peer_has_seal = summary
-                .sealed_at
-                .is_some_and(|ts| ts >= seal.seal.sealed_at);
-            if !peer_has_seal {
+            let my_tie = sig_tie(&seal.signature);
+            let peer_wins_or_eq = summary.sealed_at.is_some_and(|ts| {
+                ts > seal.seal.sealed_at
+                    || (ts == seal.seal.sealed_at
+                        && summary.seal_sig_tie.is_some_and(|tie| tie <= my_tie))
+            });
+            if !peer_wins_or_eq {
                 delta.seal = Some(seal.clone());
             }
         }
@@ -1535,7 +1657,16 @@ impl SectionPageStateV1 {
             .entries
             .iter()
             .filter(|e| match summary.entries.get(&e.entry.topic_id) {
-                None => true,
+                None => {
+                    if self.seal.is_none() {
+                        if let Some((ceil_at, ceil_id)) = summary.entry_retention_ceiling {
+                            if (e.entry.created_at, e.entry.topic_id) > (ceil_at, ceil_id) {
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                }
                 Some(&(gen, digest)) => {
                     e.entry.generation > gen
                         || (e.entry.generation == gen && e.digest() < digest)
@@ -1564,16 +1695,28 @@ impl SectionPageStateV1 {
         delta.invites = self
             .invites
             .iter()
-            .filter(|t| !summary.invites.contains(&t.token.id))
+            .filter(|t| match summary.invites.get(&t.token.id).copied() {
+                None => true,
+                Some((gen, deleted, tie)) => {
+                    t.token.generation > gen
+                        || (t.token.generation == gen
+                            && ((t.token.deleted && !deleted)
+                                || (t.token.deleted == deleted && sig_tie(&t.signature) < tie)))
+                }
+            })
             .cloned()
             .collect();
         delta.roles = self
             .roles
             .iter()
-            .filter(|r| {
-                !summary
-                    .roles
-                    .contains(&(r.role.id, r.role.generation, r.role.deleted))
+            .filter(|r| match summary.roles.get(&r.role.id).copied() {
+                None => true,
+                Some((gen, deleted, tie)) => {
+                    r.role.generation > gen
+                        || (r.role.generation == gen
+                            && ((r.role.deleted && !deleted)
+                                || (r.role.deleted == deleted && sig_tie(&r.signature) < tie)))
+                }
             })
             .cloned()
             .collect();
@@ -1581,12 +1724,20 @@ impl SectionPageStateV1 {
             .role_assignments
             .iter()
             .filter(|a| {
-                !summary.role_assignments.contains(&(
-                    a.assignment.role_id,
-                    a.assignment.member_id,
-                    a.assignment.generation,
-                    a.assignment.revoked,
-                ))
+                match summary
+                    .role_assignments
+                    .get(&(a.assignment.role_id, a.assignment.member_id))
+                    .copied()
+                {
+                    None => true,
+                    Some((gen, revoked, tie)) => {
+                        a.assignment.generation > gen
+                            || (a.assignment.generation == gen
+                                && ((a.assignment.revoked && !revoked)
+                                    || (a.assignment.revoked == revoked
+                                        && sig_tie(&a.signature) < tie)))
+                    }
+                }
             })
             .cloned()
             .collect();
@@ -1946,5 +2097,119 @@ mod tests {
         assert!(page.authors.is_empty());
         assert_eq!(page.admin.admins.len(), 1);
         page.verify(&params).unwrap();
+    }
+
+    #[test]
+    fn section_page_total_merge_when_union_crosses_page_size_and_propagates_ownership_updates() {
+        use crate::board_state::ownership::{
+            AuthorizedKeyDeactivation, AuthorizedSuccessionVoteV1, KeyDeactivationV1,
+            SuccessionVoteV1,
+        };
+
+        let params = page_params(1);
+        let alice = SigningKey::from_bytes(&[2u8; 32]);
+        let bob = SigningKey::from_bytes(&[3u8; 32]);
+
+        let header = AuthorizedSectionPageHeaderV1::new(
+            SectionPageHeaderV1 {
+                board: owner().verifying_key().to_bytes(),
+                section: params.section,
+                section_chain: vec![params.section],
+                page: 1,
+                page_size: 2,
+                allowed_roles: Vec::new(),
+                created_at: 1_000,
+            },
+            &owner(),
+        );
+        let base = SectionPageStateV1 {
+            header: Some(header),
+            ..Default::default()
+        };
+
+        let mut peer_a = base.clone();
+        peer_a
+            .apply_delta(
+                &params,
+                &SectionPageDeltaV1 {
+                    authors: vec![make_member(&alice)],
+                    entries: vec![
+                        make_entry(&alice, 1, 2_000, 1, "A1"),
+                        make_entry(&alice, 2, 4_000, 1, "A2"),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let mut peer_b = base.clone();
+        peer_b
+            .apply_delta(
+                &params,
+                &SectionPageDeltaV1 {
+                    authors: vec![make_member(&bob)],
+                    entries: vec![
+                        make_entry(&bob, 3, 3_000, 1, "B1"),
+                        make_entry(&bob, 4, 5_000, 1, "B2"),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Both peers are valid and at page_size=2; union has 4 topics.
+        // Total merge must deterministically keep the 2 earliest topics and converge!
+        let mut ab = peer_a.clone();
+        ab.merge(&params, &peer_b).unwrap();
+        let mut ba = peer_b.clone();
+        ba.merge(&params, &peer_a).unwrap();
+        assert_eq!(ab, ba);
+        assert_eq!(ab.entries.len(), 2);
+        assert_eq!(ab.entries[0].entry.created_at, 2_000);
+        assert_eq!(ab.entries[1].entry.created_at, 3_000);
+        ab.verify(&params).unwrap();
+
+        // Retention ceiling in summary stops peer_b from re-sending its evicted 5_000 topic.
+        let sum_ab = ab.summarize();
+        assert_eq!(
+            sum_ab.entry_retention_ceiling.map(|(ts, _)| ts),
+            Some(3_000)
+        );
+        assert!(peer_b.delta(&sum_ab).is_none());
+
+        // Ownership deactivations & succession votes propagate via SectionPageSummaryV1 + delta!
+        let mut with_deact = ab.clone();
+        let deact = AuthorizedKeyDeactivation::new(
+            KeyDeactivationV1 {
+                member: MemberId::from(&owner().verifying_key()),
+                key: owner().verifying_key(),
+                generation: 1,
+                deactivated_at: system_time_from_ms(9_000),
+            },
+            &owner(),
+        );
+        let vote = AuthorizedSuccessionVoteV1::new(
+            SuccessionVoteV1 {
+                from: MemberId::from(&owner().verifying_key()),
+                to: MemberId::from(&alice.verifying_key()),
+                to_key: alice.verifying_key(),
+                generation: 1,
+                voter: MemberId::from(&owner().verifying_key()),
+                voter_key: owner().verifying_key(),
+                signed_at: system_time_from_ms(8_000),
+            },
+            &owner(),
+        );
+        with_deact.ownership.deactivations.push(deact);
+        with_deact.ownership.succession_votes.push(vote);
+        let sum_with = with_deact.summarize();
+        assert_eq!(sum_with.ownership_deactivations.len(), 1);
+        assert_eq!(sum_with.succession_votes.len(), 1);
+        let delta_own = with_deact
+            .delta(&ab.summarize())
+            .expect("deactivation and succession vote must be included in delta");
+        let own = delta_own.ownership.expect("ownership delta");
+        assert_eq!(own.deactivations.len(), 1);
+        assert_eq!(own.succession_votes.len(), 1);
     }
 }

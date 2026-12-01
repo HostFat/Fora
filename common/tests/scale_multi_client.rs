@@ -188,6 +188,7 @@ fn activity(
     seed[8] = 0x11;
     let value = TopicActivityV1 {
         topic_id: MessageId::from_bytes(seed),
+        part: 0,
         last_activity: 2_000_000 + index as i64,
         last_post_id: None,
         reply_count: 1,
@@ -325,6 +326,7 @@ fn activity_contract(members: usize, section: Option<MessageId>) -> ActivityStat
             let topic_id = MessageId::from_bytes(topic_seed(index));
             let value = TopicActivityV1 {
                 topic_id,
+                part: 0,
                 last_activity: 1_000_000 + index as i64,
                 last_post_id: None,
                 reply_count: 1,

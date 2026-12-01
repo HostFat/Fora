@@ -145,6 +145,22 @@ pub fn is_local_member_in_conversation(contract_id: ContractInstanceId) -> bool 
         .unwrap_or(false)
 }
 
+async fn sign_conversation_meta(
+    identity: plaza_dm_core::DmIdentityId,
+    state: &DmStateV1,
+) -> Result<ed25519_dalek::Signature, String> {
+    match dm_delegate::send_request(DmDelegateRequestMsg::SignIdentity {
+        identity,
+        bytes: state.meta_sign_bytes(),
+    })
+    .await?
+    {
+        DmDelegateResponseMsg::Signature { signature } => Ok(signature),
+        DmDelegateResponseMsg::Error { message } => Err(message),
+        other => Err(format!("unexpected SignIdentity response for DM meta: {other:?}")),
+    }
+}
+
 /// Create a 1:1 conversation contract AND embed a single-use invite token into
 /// the initial `ContractRequest::Put` state, then wait for `PutResponse`.
 ///
@@ -185,6 +201,7 @@ pub async fn create_conversation_with_invite(
         DmDelegateResponseMsg::Error { message } => return Err(message),
         other => return Err(format!("unexpected CreateConversation response: {other:?}")),
     };
+    state.meta_signature = Some(sign_conversation_meta(identity, &state).await?);
 
     // Embed the single-use invite directly into the initial Put state!
     let mut token = [0u8; 32];
@@ -312,7 +329,7 @@ pub async fn create_conversation_with_meta(
     OsRng.fill_bytes(&mut conversation_key);
     let created_at = chrono::Utc::now().timestamp_millis();
 
-    let state = match dm_delegate::send_request(DmDelegateRequestMsg::CreateConversation {
+    let mut state = match dm_delegate::send_request(DmDelegateRequestMsg::CreateConversation {
         identity,
         device_id: device.device_id,
         conversation_id,
@@ -324,6 +341,7 @@ pub async fn create_conversation_with_meta(
         DmDelegateResponseMsg::Error { message } => return Err(message),
         other => return Err(format!("unexpected CreateConversation response: {other:?}")),
     };
+    state.meta_signature = Some(sign_conversation_meta(identity, &state).await?);
     if let Err(error) = state.verify(&DmParamsV1 {
         protocol_version: DM_PROTOCOL_VERSION,
         contract_secret,

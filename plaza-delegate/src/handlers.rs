@@ -1,11 +1,10 @@
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
-use freenet_stdlib::prelude::DelegateCtx;
-use plaza_core::chat_delegate::{BoardKey, RequestId};
+use plaza_core::chat_delegate::{BoardKey, RequestId, SIGNING_KEY_EXPORT_PREFIX};
 
 /// Handle an application message using the host function API for direct secret access.
-pub(crate) fn handle_application_message(
-    ctx: &mut DelegateCtx,
+pub(crate) fn handle_application_message<S: SecretStore>(
+    ctx: &mut S,
     app_msg: ApplicationMessage,
     origin: &Origin,
 ) -> Result<Vec<OutboundDelegateMsg>, DelegateError> {
@@ -36,6 +35,10 @@ pub(crate) fn handle_application_message(
         ChatDelegateRequestMsg::ListRequest => {
             logging::info("Delegate received ListRequest");
             handle_list_request(ctx, origin)
+        }
+        ChatDelegateRequestMsg::ExportAllRequest => {
+            logging::info("Delegate received ExportAllRequest");
+            handle_export_all_request(ctx, origin)
         }
 
         // Signing key management
@@ -152,6 +155,7 @@ pub(crate) fn handle_application_message(
 const MAX_KEY_BYTES: usize = 1024;
 const MAX_VALUE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_INDEX_KEYS: usize = 4_096;
+pub(crate) const HOST_ENUMERATION_CAP: usize = 4_096;
 const MAX_SIGN_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 
 fn wipe_bytes(buf: &mut [u8]) {
@@ -163,9 +167,22 @@ fn wipe_bytes(buf: &mut [u8]) {
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
+fn write_secret<S: SecretStore>(
+    ctx: &mut S,
+    key: &[u8],
+    value: &[u8],
+    err_msg: &str,
+) -> Result<(), DelegateError> {
+    let ok = ctx.set_secret(key, value);
+    if ctx.fail_on_write_error() && !ok {
+        return Err(DelegateError::Other(err_msg.into()));
+    }
+    Ok(())
+}
+
 /// Handle a store request - stores value and updates the index
-fn handle_store_request(
-    ctx: &mut DelegateCtx,
+fn handle_store_request<S: SecretStore>(
+    ctx: &mut S,
     origin: &Origin,
     key: ChatDelegateKey,
     value: Vec<u8>,
@@ -208,15 +225,12 @@ fn handle_store_request(
     }
 
     // Store the value directly via host function
-    // Note: In WASM, set_secret returns true on success. In non-WASM tests, it always returns false.
-    #[cfg(target_family = "wasm")]
-    if !ctx.set_secret(&secret_key, &value) {
-        return Err(DelegateError::Other(
-            "Failed to store secret via host function".into(),
-        ));
-    }
-    #[cfg(not(target_family = "wasm"))]
-    let _ = ctx.set_secret(&secret_key, &value);
+    write_secret(
+        ctx,
+        &secret_key,
+        &value,
+        "Failed to store secret via host function",
+    )?;
 
     logging::info(&format!(
         "Stored secret with key length {}",
@@ -244,8 +258,8 @@ fn handle_store_request(
 }
 
 /// Handle a get request - retrieves value directly
-fn handle_get_request(
-    ctx: &mut DelegateCtx,
+fn handle_get_request<S: SecretStore>(
+    ctx: &mut S,
     origin: &Origin,
     key: ChatDelegateKey,
 ) -> Result<Vec<OutboundDelegateMsg>, DelegateError> {
@@ -271,8 +285,8 @@ fn handle_get_request(
 }
 
 /// Handle a delete request - removes value and updates the index
-fn handle_delete_request(
-    ctx: &mut DelegateCtx,
+fn handle_delete_request<S: SecretStore>(
+    ctx: &mut S,
     origin: &Origin,
     key: ChatDelegateKey,
 ) -> Result<Vec<OutboundDelegateMsg>, DelegateError> {
@@ -313,8 +327,8 @@ fn handle_delete_request(
 }
 
 /// Handle a list request - returns all keys for this origin
-fn handle_list_request(
-    ctx: &mut DelegateCtx,
+fn handle_list_request<S: SecretStore>(
+    ctx: &mut S,
     origin: &Origin,
 ) -> Result<Vec<OutboundDelegateMsg>, DelegateError> {
     let index_key = create_index_key(origin);
@@ -331,6 +345,115 @@ fn handle_list_request(
         keys: key_index.keys,
     };
 
+    Ok(vec![create_app_response(&response)?])
+}
+
+/// Export every KV secret and signing key strictly scoped to the verified caller `origin`.
+///
+/// Combines the per-origin key indexes (`{origin}:idx`, `{origin}:sk_idx`) with
+/// host prefix enumeration (`list_secrets`) so no origin-owned secret is missed.
+/// Refuses to return a partial snapshot if enumeration hits `HOST_ENUMERATION_CAP`
+/// (`entries: Vec::new(), truncated: true`).
+fn handle_export_all_request<S: SecretStore>(
+    ctx: &mut S,
+    origin: &Origin,
+) -> Result<Vec<OutboundDelegateMsg>, DelegateError> {
+    let index_key = create_index_key(origin);
+    let key_index = get_key_index(ctx, &index_key)?;
+    let data_prefix = create_origin_data_prefix(origin);
+    let listed_data_keys = ctx.list_secrets(&data_prefix);
+
+    let sk_index_key = create_signing_key_index_key(origin);
+    let sk_index = get_signing_key_index(ctx, &sk_index_key)?;
+    let sk_prefix = create_signing_key_prefix(origin);
+    let listed_sk_keys = ctx.list_secrets(&sk_prefix);
+
+    if key_index.keys.len() >= HOST_ENUMERATION_CAP
+        || listed_data_keys.len() >= HOST_ENUMERATION_CAP
+        || sk_index.keys.len() >= HOST_ENUMERATION_CAP
+        || listed_sk_keys.len() >= HOST_ENUMERATION_CAP
+    {
+        logging::info("ExportAllRequest refused: enumeration hit truncation cap");
+        let response = ChatDelegateResponseMsg::ExportAllResponse {
+            entries: Vec::new(),
+            truncated: true,
+        };
+        return Ok(vec![create_app_response(&response)?]);
+    }
+
+    // Collect deduplicated KV keys belonging strictly to `origin`.
+    let mut kv_keys: Vec<ChatDelegateKey> = key_index.keys;
+    for raw_key in listed_data_keys {
+        let Some(hex_suffix) = raw_key.strip_prefix(data_prefix.as_slice()) else {
+            continue;
+        };
+        let Some(decoded) = hex_decode(hex_suffix) else {
+            continue;
+        };
+        let k = ChatDelegateKey(decoded);
+        if !kv_keys.contains(&k) {
+            kv_keys.push(k);
+        }
+    }
+
+    // Collect deduplicated signing-key board IDs belonging strictly to `origin`.
+    let mut board_keys: Vec<BoardKey> = sk_index.keys;
+    for raw_key in listed_sk_keys {
+        let Some(b58_suffix) = raw_key.strip_prefix(sk_prefix.as_slice()) else {
+            continue;
+        };
+        let Ok(b58_str) = core::str::from_utf8(b58_suffix) else {
+            continue;
+        };
+        let Ok(decoded) = bs58::decode(b58_str).into_vec() else {
+            continue;
+        };
+        if let Ok(board_key) = <[u8; 32]>::try_from(decoded.as_slice()) {
+            if !board_keys.contains(&board_key) {
+                board_keys.push(board_key);
+            }
+        }
+    }
+
+    if kv_keys.len().saturating_add(board_keys.len()) >= HOST_ENUMERATION_CAP {
+        logging::info("ExportAllRequest refused: combined key count hit truncation cap");
+        let response = ChatDelegateResponseMsg::ExportAllResponse {
+            entries: Vec::new(),
+            truncated: true,
+        };
+        return Ok(vec![create_app_response(&response)?]);
+    }
+
+    let mut entries: Vec<(ChatDelegateKey, Vec<u8>)> =
+        Vec::with_capacity(kv_keys.len() + board_keys.len());
+
+    for key in kv_keys {
+        let secret_key = create_origin_key(origin, &key);
+        if let Some(value) = ctx.get_secret(&secret_key) {
+            entries.push((key, value));
+        }
+    }
+
+    for board_key in board_keys {
+        let secret_key = create_signing_key_secret_key(origin, &board_key);
+        if let Some(sk_bytes) = ctx.get_secret(&secret_key) {
+            let mut export_key =
+                Vec::with_capacity(SIGNING_KEY_EXPORT_PREFIX.len() + board_key.len());
+            export_key.extend_from_slice(SIGNING_KEY_EXPORT_PREFIX);
+            export_key.extend_from_slice(&board_key);
+            entries.push((ChatDelegateKey(export_key), sk_bytes));
+        }
+    }
+
+    logging::info(&format!(
+        "ExportAllRequest returning {} origin-scoped entries",
+        entries.len()
+    ));
+
+    let response = ChatDelegateResponseMsg::ExportAllResponse {
+        entries,
+        truncated: false,
+    };
     Ok(vec![create_app_response(&response)?])
 }
 
@@ -363,14 +486,14 @@ fn handle_list_request(
 /// Create a secret key for storing a signing key for a board.
 /// Format: "signing_key:{origin_base58}:{board_key_base58}"
 fn create_signing_key_secret_key(origin: &Origin, board_key: &BoardKey) -> Vec<u8> {
-    let origin_b58 = bs58::encode(&origin.0).into_string();
+    let origin_b58 = origin.to_b58();
     let board_key_b58 = bs58::encode(board_key).into_string();
-    format!("signing_key:{origin_b58}:{board_key_b58}").into_bytes()
+    format!("{SIGNING_KEY_PREFIX_TAG}{origin_b58}:{board_key_b58}").into_bytes()
 }
 
 /// Handle a store signing key request
-fn handle_store_signing_key(
-    ctx: &mut DelegateCtx,
+fn handle_store_signing_key<S: SecretStore>(
+    ctx: &mut S,
     origin: &Origin,
     board_key: BoardKey,
     mut signing_key_bytes: [u8; 32],
@@ -384,20 +507,31 @@ fn handle_store_signing_key(
     }
 
     let secret_key = create_signing_key_secret_key(origin, &board_key);
+    let sk_index_key = create_signing_key_index_key(origin);
+    let mut sk_index = get_signing_key_index(ctx, &sk_index_key)?;
+    let is_new_key = !sk_index.keys.contains(&board_key);
+    if is_new_key && sk_index.keys.len() >= MAX_INDEX_KEYS {
+        wipe_bytes(&mut signing_key_bytes);
+        let response = ChatDelegateResponseMsg::StoreSigningKeyResponse {
+            board_key,
+            result: Err(format!("Signing key index cap of {MAX_INDEX_KEYS} reached")),
+        };
+        return Ok(vec![create_app_response(&response)?]);
+    }
 
     // Store the signing key directly via host function
-    // Note: In WASM, set_secret returns true on success. In non-WASM tests, it always returns false.
-    #[cfg(target_family = "wasm")]
-    let stored = ctx.set_secret(&secret_key, &signing_key_bytes);
-    #[cfg(not(target_family = "wasm"))]
-    let _ = ctx.set_secret(&secret_key, &signing_key_bytes);
+    let write_result = write_secret(
+        ctx,
+        &secret_key,
+        &signing_key_bytes,
+        "Failed to store signing key via host function",
+    );
     wipe_bytes(&mut signing_key_bytes);
+    write_result?;
 
-    #[cfg(target_family = "wasm")]
-    if !stored {
-        return Err(DelegateError::Other(
-            "Failed to store signing key via host function".into(),
-        ));
+    if is_new_key {
+        sk_index.keys.push(board_key);
+        set_signing_key_index(ctx, &sk_index_key, &sk_index)?;
     }
 
     logging::info("Stored signing key for board");
@@ -412,8 +546,8 @@ fn handle_store_signing_key(
 }
 
 /// Handle a get public key request
-fn handle_get_public_key(
-    ctx: &mut DelegateCtx,
+fn handle_get_public_key<S: SecretStore>(
+    ctx: &mut S,
     origin: &Origin,
     board_key: BoardKey,
 ) -> Result<Vec<OutboundDelegateMsg>, DelegateError> {
@@ -452,8 +586,8 @@ fn handle_get_public_key(
 }
 
 /// Handle a sign request (for any signable type)
-fn handle_sign_request(
-    ctx: &mut DelegateCtx,
+fn handle_sign_request<S: SecretStore>(
+    ctx: &mut S,
     origin: &Origin,
     board_key: BoardKey,
     request_id: RequestId,
@@ -514,7 +648,7 @@ fn handle_sign_request(
 
 /// Get the key index from secrets, returning an error on corrupt CBOR instead
 /// of silently wiping the index.
-fn get_key_index(ctx: &mut DelegateCtx, index_key: &[u8]) -> Result<KeyIndex, DelegateError> {
+fn get_key_index<S: SecretStore>(ctx: &mut S, index_key: &[u8]) -> Result<KeyIndex, DelegateError> {
     match ctx.get_secret(index_key) {
         None => Ok(KeyIndex::default()),
         Some(data) => ciborium::from_reader::<KeyIndex, _>(data.as_slice())
@@ -523,8 +657,8 @@ fn get_key_index(ctx: &mut DelegateCtx, index_key: &[u8]) -> Result<KeyIndex, De
 }
 
 /// Set the key index in secrets
-fn set_key_index(
-    ctx: &mut DelegateCtx,
+fn set_key_index<S: SecretStore>(
+    ctx: &mut S,
     index_key: &[u8],
     key_index: &KeyIndex,
 ) -> Result<(), DelegateError> {
@@ -532,17 +666,42 @@ fn set_key_index(
     ciborium::ser::into_writer(key_index, &mut index_bytes)
         .map_err(|e| DelegateError::Deser(format!("Failed to serialize key index: {e}")))?;
 
-    // Note: In WASM, set_secret returns true on success. In non-WASM tests, it always returns false.
-    #[cfg(target_family = "wasm")]
-    if !ctx.set_secret(index_key, &index_bytes) {
-        return Err(DelegateError::Other(
-            "Failed to store key index via host function".into(),
-        ));
-    }
-    #[cfg(not(target_family = "wasm"))]
-    let _ = ctx.set_secret(index_key, &index_bytes);
+    write_secret(
+        ctx,
+        index_key,
+        &index_bytes,
+        "Failed to store key index via host function",
+    )
+}
 
-    Ok(())
+/// Get the signing-key index from secrets, returning an error on corrupt CBOR.
+fn get_signing_key_index<S: SecretStore>(
+    ctx: &mut S,
+    index_key: &[u8],
+) -> Result<SigningKeyIndex, DelegateError> {
+    match ctx.get_secret(index_key) {
+        None => Ok(SigningKeyIndex::default()),
+        Some(data) => ciborium::from_reader::<SigningKeyIndex, _>(data.as_slice())
+            .map_err(|e| DelegateError::Deser(format!("Corrupt signing key index: {e}"))),
+    }
+}
+
+/// Set the signing-key index in secrets
+fn set_signing_key_index<S: SecretStore>(
+    ctx: &mut S,
+    index_key: &[u8],
+    sk_index: &SigningKeyIndex,
+) -> Result<(), DelegateError> {
+    let mut index_bytes = Vec::new();
+    ciborium::ser::into_writer(sk_index, &mut index_bytes)
+        .map_err(|e| DelegateError::Deser(format!("Failed to serialize signing key index: {e}")))?;
+
+    write_secret(
+        ctx,
+        index_key,
+        &index_bytes,
+        "Failed to store signing key index via host function",
+    )
 }
 
 // ============================================================================
@@ -894,5 +1053,344 @@ mod tests {
             }
             _ => panic!("Expected SignResponse, got {:?}", response),
         }
+    }
+
+    #[derive(Default)]
+    struct MockSecretStore {
+        data: std::collections::BTreeMap<Vec<u8>, Vec<u8>>,
+    }
+
+    impl SecretStore for MockSecretStore {
+        fn get_secret(&self, key: &[u8]) -> Option<Vec<u8>> {
+            self.data.get(key).cloned()
+        }
+
+        fn set_secret(&mut self, key: &[u8], value: &[u8]) -> bool {
+            self.data.insert(key.to_vec(), value.to_vec());
+            true
+        }
+
+        fn remove_secret(&mut self, key: &[u8]) -> bool {
+            self.data.remove(key).is_some()
+        }
+
+        fn list_secrets(&self, prefix: &[u8]) -> Vec<Vec<u8>> {
+            self.data
+                .keys()
+                .filter(|k| k.starts_with(prefix))
+                .cloned()
+                .collect()
+        }
+
+        fn fail_on_write_error(&self) -> bool {
+            true
+        }
+    }
+
+    fn send_with_store(
+        store: &mut MockSecretStore,
+        origin: Option<MessageOrigin>,
+        request: ChatDelegateRequestMsg,
+    ) -> Result<ChatDelegateResponseMsg, DelegateError> {
+        let inbound_msg = InboundDelegateMsg::ApplicationMessage(create_app_message(request));
+        let out = crate::process_with_store(store, create_test_parameters(), origin, inbound_msg)?;
+        Ok(extract_response(out).expect("expected ChatDelegateResponseMsg"))
+    }
+
+    #[test]
+    fn test_error_on_delegate_origin_rejected_before_dispatch() {
+        use freenet_stdlib::prelude::{CodeHash, DelegateKey};
+
+        let delegate_key = DelegateKey::new([77u8; 32], CodeHash::new([88u8; 32]));
+        // Even an invalid/empty payload must be rejected by origin check BEFORE deserialization.
+        let inbound_msg = InboundDelegateMsg::ApplicationMessage(ApplicationMessage::new(vec![]));
+
+        let result = crate::ChatDelegate::process(
+            &mut DelegateCtx::default(),
+            create_test_parameters(),
+            Some(MessageOrigin::Delegate(delegate_key)),
+            inbound_msg,
+        );
+
+        assert!(result.is_err());
+        match result {
+            Err(DelegateError::Other(msg)) => {
+                assert!(
+                    msg.contains("does not accept inter-delegate calls"),
+                    "unexpected error: {msg}"
+                );
+            }
+            other => panic!("Expected DelegateError::Other, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_missing_origin_rejected_before_dispatch() {
+        // Invalid CBOR payload proves origin validation runs before message dispatch/deser.
+        let inbound_msg =
+            InboundDelegateMsg::ApplicationMessage(ApplicationMessage::new(vec![0xff, 0x00]));
+        let result = crate::ChatDelegate::process(
+            &mut DelegateCtx::default(),
+            create_test_parameters(),
+            None,
+            inbound_msg,
+        );
+        match result {
+            Err(DelegateError::Other(msg)) => {
+                assert!(msg.contains("missing message origin"), "got: {msg}");
+            }
+            other => panic!("Expected DelegateError::Other, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_export_all_returns_caller_secrets_only_and_isolates_origins() {
+        let mut store = MockSecretStore::default();
+        let origin_a = Some(MessageOrigin::WebApp(ContractInstanceId::new([1u8; 32])));
+        let origin_b = Some(MessageOrigin::WebApp(ContractInstanceId::new([2u8; 32])));
+        let origin_c = Some(MessageOrigin::WebApp(ContractInstanceId::new([3u8; 32])));
+
+        // Origin A stores multiple app keys + a board signing key.
+        let a_kv = vec![
+            (b"boards_data".to_vec(), b"origin-a-boards".to_vec()),
+            (b"owned_images_data".to_vec(), b"origin-a-images".to_vec()),
+            (b"pending_uploads_data".to_vec(), b"origin-a-pending".to_vec()),
+            (b"dm_ui_state_v1".to_vec(), b"origin-a-dm-ui".to_vec()),
+            (b"member_favorites_v1".to_vec(), b"origin-a-favs".to_vec()),
+        ];
+        for (k, v) in &a_kv {
+            let resp = send_with_store(
+                &mut store,
+                origin_a.clone(),
+                ChatDelegateRequestMsg::StoreRequest {
+                    key: ChatDelegateKey(k.clone()),
+                    value: v.clone(),
+                },
+            )
+            .unwrap();
+            assert!(matches!(
+                resp,
+                ChatDelegateResponseMsg::StoreResponse { result: Ok(()), .. }
+            ));
+        }
+        let board_a = [0xAAu8; 32];
+        let sk_a = [0x11u8; 32];
+        let resp = send_with_store(
+            &mut store,
+            origin_a.clone(),
+            ChatDelegateRequestMsg::StoreSigningKey {
+                board_key: board_a,
+                signing_key_bytes: sk_a,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            resp,
+            ChatDelegateResponseMsg::StoreSigningKeyResponse { result: Ok(()), .. }
+        ));
+
+        // Origin B stores its own data + signing key.
+        let _ = send_with_store(
+            &mut store,
+            origin_b.clone(),
+            ChatDelegateRequestMsg::StoreRequest {
+                key: ChatDelegateKey(b"boards_data".to_vec()),
+                value: b"origin-b-boards".to_vec(),
+            },
+        )
+        .unwrap();
+        let board_b = [0xBBu8; 32];
+        let sk_b = [0x22u8; 32];
+        let _ = send_with_store(
+            &mut store,
+            origin_b.clone(),
+            ChatDelegateRequestMsg::StoreSigningKey {
+                board_key: board_b,
+                signing_key_bytes: sk_b,
+            },
+        )
+        .unwrap();
+
+        // Origin A exports: gets ALL 5 KV keys + 1 signing key, ZERO of Origin B's data.
+        let resp_a = send_with_store(
+            &mut store,
+            origin_a.clone(),
+            ChatDelegateRequestMsg::ExportAllRequest,
+        )
+        .unwrap();
+        let ChatDelegateResponseMsg::ExportAllResponse { entries, truncated } = resp_a else {
+            panic!("Expected ExportAllResponse, got {resp_a:?}");
+        };
+        assert!(!truncated);
+        assert_eq!(entries.len(), a_kv.len() + 1);
+
+        for (k, v) in &a_kv {
+            assert!(
+                entries.contains(&(ChatDelegateKey(k.clone()), v.clone())),
+                "missing key {:?}",
+                String::from_utf8_lossy(k)
+            );
+        }
+        let expected_sk_key = [SIGNING_KEY_EXPORT_PREFIX, &board_a[..]].concat();
+        assert!(entries.contains(&(ChatDelegateKey(expected_sk_key), sk_a.to_vec())));
+        // Cross-origin check: none of Origin B's values or signing keys leak to Origin A.
+        assert!(!entries.iter().any(|(_, v)| v == b"origin-b-boards" || v == &sk_b));
+
+        // Origin B exports: gets ONLY Origin B's 1 KV key + 1 signing key.
+        let resp_b = send_with_store(
+            &mut store,
+            origin_b,
+            ChatDelegateRequestMsg::ExportAllRequest,
+        )
+        .unwrap();
+        let ChatDelegateResponseMsg::ExportAllResponse { entries, truncated } = resp_b else {
+            panic!("Expected ExportAllResponse, got {resp_b:?}");
+        };
+        assert!(!truncated);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.contains(&(
+            ChatDelegateKey(b"boards_data".to_vec()),
+            b"origin-b-boards".to_vec()
+        )));
+        let expected_sk_b_key = [SIGNING_KEY_EXPORT_PREFIX, &board_b[..]].concat();
+        assert!(entries.contains(&(ChatDelegateKey(expected_sk_b_key), sk_b.to_vec())));
+        assert!(!entries.iter().any(|(_, v)| v == b"origin-a-boards" || v == &sk_a));
+
+        // Origin C (empty) exports: gets empty entries, not truncated.
+        let resp_c = send_with_store(
+            &mut store,
+            origin_c,
+            ChatDelegateRequestMsg::ExportAllRequest,
+        )
+        .unwrap();
+        let ChatDelegateResponseMsg::ExportAllResponse { entries, truncated } = resp_c else {
+            panic!("Expected ExportAllResponse, got {resp_c:?}");
+        };
+        assert!(!truncated);
+        assert!(entries.is_empty());
+    }
+
+    #[test]
+    fn test_export_all_refuses_when_enumeration_hits_truncation_cap() {
+        let mut store = MockSecretStore::default();
+        let origin_raw = Origin([5u8; 32].to_vec());
+        let origin = Some(MessageOrigin::WebApp(ContractInstanceId::new([5u8; 32])));
+
+        // Seed HOST_ENUMERATION_CAP raw secrets under origin's data prefix.
+        for i in 0..HOST_ENUMERATION_CAP {
+            let k = ChatDelegateKey(format!("k_{i}").into_bytes());
+            let raw_key = create_origin_key(&origin_raw, &k);
+            store.set_secret(&raw_key, b"v");
+        }
+
+        let resp = send_with_store(
+            &mut store,
+            origin,
+            ChatDelegateRequestMsg::ExportAllRequest,
+        )
+        .unwrap();
+        match resp {
+            ChatDelegateResponseMsg::ExportAllResponse { entries, truncated } => {
+                assert!(truncated, "expected truncated=true at HOST_ENUMERATION_CAP");
+                assert!(
+                    entries.is_empty(),
+                    "expected fail-closed empty entries when truncated"
+                );
+            }
+            other => panic!("Expected ExportAllResponse, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_signing_key_round_trip_and_origin_isolation() {
+        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+
+        let mut store = MockSecretStore::default();
+        let origin_a = Some(MessageOrigin::WebApp(ContractInstanceId::new([10u8; 32])));
+        let origin_b = Some(MessageOrigin::WebApp(ContractInstanceId::new([20u8; 32])));
+        let board_key = [33u8; 32];
+        let sk_bytes = [44u8; 32];
+        let expected_vk = SigningKey::from_bytes(&sk_bytes).verifying_key();
+
+        let _ = send_with_store(
+            &mut store,
+            origin_a.clone(),
+            ChatDelegateRequestMsg::StoreSigningKey {
+                board_key,
+                signing_key_bytes: sk_bytes,
+            },
+        )
+        .unwrap();
+
+        // Origin A retrieves the public key and signs successfully.
+        let pk_resp = send_with_store(
+            &mut store,
+            origin_a.clone(),
+            ChatDelegateRequestMsg::GetPublicKey { board_key },
+        )
+        .unwrap();
+        assert!(matches!(
+            pk_resp,
+            ChatDelegateResponseMsg::GetPublicKeyResponse {
+                public_key: Some(pk),
+                ..
+            } if pk == expected_vk.to_bytes()
+        ));
+
+        let payload = b"board message".to_vec();
+        let sign_resp = send_with_store(
+            &mut store,
+            origin_a,
+            ChatDelegateRequestMsg::SignMessage {
+                board_key,
+                request_id: 7,
+                message_bytes: payload.clone(),
+            },
+        )
+        .unwrap();
+        let ChatDelegateResponseMsg::SignResponse {
+            signature: Ok(sig_bytes),
+            ..
+        } = sign_resp
+        else {
+            panic!("Expected Ok SignResponse, got {sign_resp:?}");
+        };
+        let sig = Signature::from_slice(&sig_bytes).unwrap();
+        VerifyingKey::from_bytes(&expected_vk.to_bytes())
+            .unwrap()
+            .verify(&payload, &sig)
+            .unwrap();
+
+        // Origin B cannot see or sign with Origin A's key.
+        let pk_b = send_with_store(
+            &mut store,
+            origin_b.clone(),
+            ChatDelegateRequestMsg::GetPublicKey { board_key },
+        )
+        .unwrap();
+        assert!(matches!(
+            pk_b,
+            ChatDelegateResponseMsg::GetPublicKeyResponse {
+                public_key: None,
+                ..
+            }
+        ));
+        let sign_b = send_with_store(
+            &mut store,
+            origin_b,
+            ChatDelegateRequestMsg::SignMessage {
+                board_key,
+                request_id: 8,
+                message_bytes: payload,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            sign_b,
+            ChatDelegateResponseMsg::SignResponse {
+                signature: Err(_),
+                ..
+            }
+        ));
     }
 }

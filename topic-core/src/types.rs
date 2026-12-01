@@ -144,6 +144,28 @@ impl AuthorizedTopicHeaderV1 {
             .map_err(|error| format!("invalid topic header signature: {error}"))
     }
 
+    pub fn is_erased(&self) -> bool {
+        self.header.body == SealedBytes::public(Vec::new()) && self.header.images.is_empty()
+    }
+
+    pub fn erase_content(&mut self) {
+        self.header.body = SealedBytes::public(Vec::new());
+        self.header.images.clear();
+    }
+
+    pub fn same_identity(&self, other: &Self) -> bool {
+        self.header.topic_id == other.header.topic_id
+            && self.header.author == other.header.author
+            && self.header.author_key == other.header.author_key
+            && self.header.section == other.header.section
+            && self.header.section_chain == other.header.section_chain
+            && self.header.title == other.header.title
+            && self.header.auto_moderated == other.header.auto_moderated
+            && self.header.created_at == other.header.created_at
+            && self.header.nonce == other.header.nonce
+            && self.signature == other.signature
+    }
+
     pub fn hash(&self) -> [u8; 32] {
         self.header.hash()
     }
@@ -456,6 +478,8 @@ impl TopicPostV1 {
 pub struct AuthorizedTopicPostV1 {
     pub post: TopicPostV1,
     pub signature: Signature,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purged_id: Option<MessageId>,
 }
 
 impl AuthorizedTopicPostV1 {
@@ -463,11 +487,32 @@ impl AuthorizedTopicPostV1 {
         Self {
             signature: sign_struct(&post, signing_key),
             post,
+            purged_id: None,
         }
     }
 
     pub fn id(&self) -> MessageId {
-        self.post.id()
+        self.purged_id.unwrap_or_else(|| self.post.id())
+    }
+
+    pub fn is_erased(&self) -> bool {
+        self.purged_id.is_some()
+            && self.post.content == SealedBytes::public(Vec::new())
+            && self.post.images.is_empty()
+    }
+
+    pub fn erase_content(&mut self, original_id: MessageId) {
+        self.purged_id = Some(original_id);
+        self.post.content = SealedBytes::public(Vec::new());
+        self.post.images.clear();
+    }
+
+    pub fn same_identity(&self, other: &Self) -> bool {
+        self.post.author == other.post.author
+            && self.post.parent == other.post.parent
+            && self.post.created_at == other.post.created_at
+            && self.post.nonce == other.post.nonce
+            && self.signature == other.signature
     }
 
     pub fn hash(&self) -> [u8; 32] {
@@ -572,6 +617,40 @@ pub struct AuthorizedTopicApprovalV1 {
     pub signature: Signature,
 }
 
+/// Signed authorization to close a topic part at capacity without a seal.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct TopicCloseV1 {
+    pub topic_id: [u8; 32],
+    pub part: u32,
+    pub next_part: u32,
+    pub signer: MemberId,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct AuthorizedTopicCloseV1 {
+    pub close: TopicCloseV1,
+    pub signer_key: VerifyingKey,
+    pub signature: Signature,
+}
+
+impl AuthorizedTopicCloseV1 {
+    pub fn new(close: TopicCloseV1, signing_key: &SigningKey) -> Self {
+        Self {
+            signature: sign_struct(&close, signing_key),
+            signer_key: signing_key.verifying_key(),
+            close,
+        }
+    }
+
+    pub fn verify_signature(&self) -> Result<(), String> {
+        if MemberId::from(&self.signer_key) != self.close.signer {
+            return Err("topic close signer key does not match signer".to_string());
+        }
+        verify_struct(&self.close, &self.signature, &self.signer_key)
+            .map_err(|error| format!("invalid topic close signature: {error}"))
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct TopicGenerationV1 {
     pub part: u32,
@@ -581,6 +660,10 @@ pub struct TopicGenerationV1 {
     pub next_part: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_hash: Option<[u8; 32]>,
+    /// Member/owner signature authorizing an unsealed close at capacity.
+    /// Omitted when open or when `posts_seal`/`seal` authorizes the close.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_proof: Option<AuthorizedTopicCloseV1>,
 }
 
 impl TopicGenerationV1 {
@@ -590,6 +673,7 @@ impl TopicGenerationV1 {
             closed_at: None,
             next_part: None,
             previous_hash: None,
+            close_proof: None,
         }
     }
 }
@@ -680,17 +764,19 @@ pub struct TopicStateSummaryV1 {
     #[serde(default)]
     pub participants: BTreeMap<MemberId, [u8; 32]>,
     #[serde(default)]
-    pub trust: BTreeMap<MemberId, u64>,
+    pub trust: BTreeMap<MemberId, (u64, bool, u64)>,
     #[serde(default)]
     pub posts: BTreeSet<MessageId>,
     #[serde(default)]
     pub actions: BTreeSet<[u8; 32]>,
     #[serde(default)]
-    pub approvals: BTreeMap<MessageId, u64>,
+    pub approvals: BTreeMap<MessageId, (u64, bool, u64)>,
     #[serde(default)]
     pub generation: TopicGenerationV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub posts_seal_hash: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub purged_targets: BTreeSet<MessageId>,
 }
 
 impl Default for TopicStateSummaryV1 {
@@ -707,6 +793,7 @@ impl Default for TopicStateSummaryV1 {
             approvals: BTreeMap::new(),
             generation: TopicGenerationV1::default(),
             posts_seal_hash: None,
+            purged_targets: BTreeSet::new(),
         }
     }
 }

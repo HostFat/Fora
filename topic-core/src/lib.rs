@@ -34,7 +34,7 @@ use plaza_core::board_state::ChatBoardParametersV1;
 use plaza_core::util::verify_struct;
 use plaza_core::ChatBoardStateV1;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub const PROTOCOL_VERSION: u16 = 1;
 /// The contract returns the full state on every update and subscribers receive
@@ -64,6 +64,22 @@ impl TopicStateV1 {
 
     pub fn is_closed_part(&self) -> bool {
         self.posts_seal.is_some() || self.generation.closed_at.is_some()
+    }
+
+    pub fn is_purged(&self, target: MessageId) -> bool {
+        self.actions
+            .iter()
+            .any(|entry| entry.action.target == target && entry.action.kind == TopicActionKind::Purge)
+    }
+
+    /// Deterministic timestamp derived strictly from signed records in `self`
+    /// (max `created_at` across header and posts), used for unsealed part closes.
+    pub fn deterministic_closed_at(&self) -> i64 {
+        let header_ts = self.header.as_ref().map(|h| h.header.created_at).unwrap_or(0);
+        self.posts
+            .values()
+            .map(|p| p.post.created_at)
+            .fold(header_ts, i64::max)
     }
 
     pub fn state_hash(&self) -> Result<[u8; 32], String> {
@@ -115,6 +131,15 @@ impl TopicStateV1 {
         {
             return Err("posts_seal counts do not match posts".to_string());
         }
+        for (id, entry) in &self.posts {
+            if self.is_purged(*id) {
+                if !entry.is_erased() || entry.purged_id != Some(*id) {
+                    return Err("purged post content must be erased".to_string());
+                }
+            } else if entry.purged_id.is_some() || entry.post.id() != *id {
+                return Err("post id does not match its content".to_string());
+            }
+        }
         if seal.seal.content_digest != self.posts_digest()? {
             return Err("posts_seal digest mismatch".to_string());
         }
@@ -133,12 +158,25 @@ impl TopicStateV1 {
         self.verify_section(&view, &board_params, params)?;
         self.verify_header_author(&view, &board_params, params)?;
         self.verify_trust(&view, &board_params)?;
+        self.verify_actions(&view, &board_params)?;
         if let Some(seal) = &self.posts_seal {
             self.verify_posts_seal(seal, &view, &board_params, params)?;
         } else {
             self.verify_posts(&view, &board_params, params)?;
+            verify_posts_rate_limit_state(&self.authority, &self.posts)?;
+            if let Some(proof) = &self.generation.close_proof {
+                let at_ms = self.deterministic_closed_at();
+                verify_close_proof_authority(
+                    &self.authority,
+                    &self.participants,
+                    &view,
+                    &board_params,
+                    params,
+                    proof,
+                    at_ms,
+                )?;
+            }
         }
-        self.verify_actions(&view, &board_params)?;
         self.verify_approvals(&view, &board_params)?;
 
         Ok(())
@@ -184,17 +222,38 @@ impl TopicStateV1 {
         if self.generation.part != params.part {
             return Err("topic generation does not match the parameters".to_string());
         }
-        if self.generation.next_part.is_some() && self.generation.closed_at.is_none() {
-            return Err("a continued topic must be closed".to_string());
-        }
-        if self
-            .generation
-            .next_part
-            .is_some_and(|part| part != params.part + 1 || part > MAX_PARTS)
+        if let Some(seal) = &self.posts_seal {
+            if self.generation.closed_at != Some(seal.seal.sealed_at)
+                || self.generation.next_part != Some(seal.seal.next_part)
+                || self.generation.close_proof.is_some()
+            {
+                return Err("sealed topic generation does not match posts_seal".to_string());
+            }
+        } else if self.generation.closed_at.is_some()
+            || self.generation.next_part.is_some()
+            || self.generation.close_proof.is_some()
         {
-            return Err("the next topic part is invalid".to_string());
-        }
-        if self.generation.closed_at.is_some() && self.posts_seal.is_none() {
+            let proof = self
+                .generation
+                .close_proof
+                .as_ref()
+                .ok_or("unsealed topic close requires a signed close_proof")?;
+            proof.verify_signature()?;
+            if proof.close.topic_id != params.topic_id || proof.close.part != params.part {
+                return Err("topic close proof does not match parameters".to_string());
+            }
+            if proof.close.next_part != params.part + 1 || proof.close.next_part > MAX_PARTS {
+                return Err("the next topic part is invalid".to_string());
+            }
+            if self.generation.next_part != Some(proof.close.next_part) {
+                return Err("topic generation next_part does not match close_proof".to_string());
+            }
+            if self.generation.closed_at != Some(self.deterministic_closed_at()) {
+                return Err(
+                    "unsealed topic closed_at must equal the deterministic state timestamp"
+                        .to_string(),
+                );
+            }
             let at_capacity = self.posts.len() >= DEFAULT_TOPIC_PAGE_SIZE
                 || encode(self)
                     .map(|bytes| bytes.len() >= MAX_TOPIC_STATE_BYTES * 3 / 4)
@@ -225,7 +284,14 @@ impl TopicStateV1 {
             }
             return Ok(false);
         };
-        header.verify(params)?;
+        if self.is_purged(header.header.id()) {
+            header.header.verify(params)?;
+            if !header.is_erased() {
+                return Err("purged topic header content must be erased".to_string());
+            }
+        } else {
+            header.verify(params)?;
+        }
         let header_owner = self.authority.ownership.owner_at(
             &params.board_parameters(),
             system_time_from_ms(header.header.created_at),
@@ -279,6 +345,32 @@ impl TopicStateV1 {
         if self.trust.len() > self.participants.len() {
             return Err("too many trust records".to_string());
         }
+        // Fixpoint check: collections must be canonically sorted and unique.
+        if self.participants.windows(2).any(|pair| {
+            (pair[0].record.member_id.0 .0, *pair[0].record.member_vk.as_bytes())
+                >= (pair[1].record.member_id.0 .0, *pair[1].record.member_vk.as_bytes())
+                || pair[0].record.member_id == pair[1].record.member_id
+        }) {
+            return Err("participants are not in canonical normalized order".to_string());
+        }
+        if self.trust.windows(2).any(|pair| {
+            pair[0].trust.member_id.0 .0 >= pair[1].trust.member_id.0 .0
+        }) {
+            return Err("trust records are not in canonical normalized order".to_string());
+        }
+        if self.actions.windows(2).any(|pair| {
+            let a = &pair[0];
+            let b = &pair[1];
+            (a.action.target.0 .0, a.action.kind, a.action.generation, a.action.signer.0 .0, a.id())
+                >= (b.action.target.0 .0, b.action.kind, b.action.generation, b.action.signer.0 .0, b.id())
+        }) {
+            return Err("actions are not in canonical normalized order".to_string());
+        }
+        if self.approvals.windows(2).any(|pair| {
+            pair[0].approval.target.0 .0 >= pair[1].approval.target.0 .0
+        }) {
+            return Err("approvals are not in canonical normalized order".to_string());
+        }
         Ok(true)
     }
 
@@ -312,18 +404,48 @@ impl TopicStateV1 {
         if !delta.trust.is_empty() {
             self.verify_trust(&view, &board_params)?;
         }
+        for entry in &delta.actions {
+            if matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
+                && self.is_purged(entry.action.target)
+            {
+                continue;
+            }
+            if self.actions.iter().any(|existing| existing.id() == entry.id()) {
+                self.verify_action_record(entry, &view, &board_params)?;
+            }
+        }
         if let Some(seal) = &delta.posts_seal {
             self.verify_posts_seal(seal, &view, &board_params, params)?;
         } else {
             for entry in &delta.posts {
-                self.verify_post_record(&entry.post.id(), entry, &view, &board_params, params)?;
+                let id = entry.id();
+                if let Some(stored) = self.posts.get(&id) {
+                    self.verify_post_record(&id, stored, &view, &board_params, params)?;
+                }
+            }
+            if let Some(proof) = &self.generation.close_proof {
+                if delta.generation.is_some() {
+                    let at_ms = self.deterministic_closed_at();
+                    verify_close_proof_authority(
+                        &self.authority,
+                        &self.participants,
+                        &view,
+                        &board_params,
+                        params,
+                        proof,
+                        at_ms,
+                    )?;
+                }
             }
         }
-        for entry in &delta.actions {
-            self.verify_action_record(entry, &view, &board_params)?;
-        }
         for entry in &delta.approvals {
-            self.verify_approval_record(entry, &view, &board_params)?;
+            if self
+                .approvals
+                .iter()
+                .any(|existing| existing.approval.target == entry.approval.target && existing == entry)
+            {
+                self.verify_approval_record(entry, &view, &board_params)?;
+            }
         }
         Ok(())
     }
@@ -454,8 +576,22 @@ impl TopicStateV1 {
     ) -> Result<(), String> {
         let policy = self.authority.policy();
         let post = &entry.post;
+        if self.is_purged(*id) {
+            if !entry.is_erased() || entry.purged_id != Some(*id) {
+                return Err("purged post content must be erased".to_string());
+            }
+            if let Some(parent) = post.parent {
+                if !self.posts.contains_key(&parent) {
+                    return Err("post parent does not exist".to_string());
+                }
+            }
+            if post_cycle(&self.posts, *id) {
+                return Err("circular reply chain".to_string());
+            }
+            return Ok(());
+        }
         let policy_active = policy_applies_at(&policy, post.created_at);
-        if post.id() != *id {
+        if entry.purged_id.is_some() || post.id() != *id {
             return Err("post id does not match its content".to_string());
         }
         if post.content.declared_len() > MAX_POST_BYTES
@@ -554,6 +690,11 @@ impl TopicStateV1 {
     ) -> Result<(), String> {
         let header = self.header.as_ref().ok_or("missing header")?;
         let action = &entry.action;
+        if matches!(action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
+            && self.is_purged(action.target)
+        {
+            return Err("edit action targets a purged record".to_string());
+        }
         if action.payload.declared_len() > MAX_BODY_BYTES {
             return Err("action payload is too large".to_string());
         }
@@ -741,19 +882,34 @@ impl TopicStateV1 {
         delta: &TopicDeltaV1,
     ) -> Result<(), String> {
         if let Some(header) = &delta.header {
-            header.verify(params)?;
+            header.header.verify(params)?;
             match &self.header {
                 None => self.header = Some(header.clone()),
                 Some(existing) if existing == header => {}
+                Some(existing) if existing.same_identity(header) && (existing.is_erased() || header.is_erased()) => {
+                    if header.is_erased() {
+                        self.header = Some(header.clone());
+                    }
+                }
                 Some(_) => return Err("topic header is immutable".to_string()),
             }
         }
         let already_closed = self.posts_seal.is_some() || self.generation.closed_at.is_some();
         let closing_without_seal = delta.posts_seal.is_none()
+            && delta.generation.as_ref().is_some_and(|generation| {
+                generation.closed_at.is_some()
+                    || generation.next_part.is_some()
+                    || generation.close_proof.is_some()
+            });
+        if closing_without_seal
+            && self.posts_seal.is_none()
             && delta
                 .generation
                 .as_ref()
-                .is_some_and(|generation| generation.closed_at.is_some());
+                .is_some_and(|generation| generation.close_proof.is_none())
+        {
+            return Err("unsealed topic close requires a signed close_proof".to_string());
+        }
         if (already_closed || closing_without_seal) && !delta.posts.is_empty() {
             return Err("the topic is closed to new posts".to_string());
         }
@@ -774,7 +930,17 @@ impl TopicStateV1 {
             merge_trust(&mut self.trust, trust);
         }
         for post in &delta.posts {
-            self.posts.entry(post.id()).or_insert_with(|| post.clone());
+            let id = post.id();
+            match self.posts.get_mut(&id) {
+                Some(existing) => {
+                    if post.is_erased() && existing.same_identity(post) {
+                        *existing = post.clone();
+                    }
+                }
+                None => {
+                    self.posts.insert(id, post.clone());
+                }
+            }
         }
         for action in &delta.actions {
             let id = action.id();
@@ -792,28 +958,131 @@ impl TopicStateV1 {
             match &self.posts_seal {
                 None => {
                     self.posts_seal = Some(seal.clone());
-                    if self.generation.closed_at.is_none() {
-                        self.generation.closed_at = Some(seal.seal.sealed_at);
-                    }
+                    self.generation.closed_at = Some(seal.seal.sealed_at);
                     self.generation.next_part = Some(seal.seal.next_part);
+                    self.generation.close_proof = None;
                 }
                 Some(existing) if existing == seal => {}
                 Some(existing) => {
                     if pages::compare_seals(seal, existing) == std::cmp::Ordering::Greater {
                         self.posts_seal = Some(seal.clone());
-                        if self.generation.closed_at.is_none() {
-                            self.generation.closed_at = Some(seal.seal.sealed_at);
-                        }
+                        self.generation.closed_at = Some(seal.seal.sealed_at);
                         self.generation.next_part = Some(seal.seal.next_part);
+                        self.generation.close_proof = None;
                     }
                 }
             }
         }
 
-        if !delta.posts.is_empty() && delta.posts_seal.is_none() {
-            self.check_rate_limit(&delta.posts)?;
+        // Verify incoming records before deterministic cap/rate-limit trimming
+        // so forged or unauthorized records are always rejected.
+        if self.header.is_some() {
+            let board_params = params.board_parameters();
+            let view = self.board_view(params);
+            for entry in &delta.actions {
+                if entry.action.kind == TopicActionKind::Purge {
+                    self.verify_action_record(entry, &view, &board_params)?;
+                }
+            }
+            for entry in &delta.actions {
+                if entry.action.kind == TopicActionKind::Purge {
+                    continue;
+                }
+                if matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
+                    && self.is_purged(entry.action.target)
+                {
+                    if entry.action.payload != SealedBytes::public(Vec::new()) {
+                        let key = resolve_signer_key(
+                            &view,
+                            &board_params,
+                            &entry.action.signer,
+                            entry.signer_key.as_ref(),
+                        )?;
+                        verify_struct(&entry.action, &entry.signature, &key)
+                            .map_err(|error| format!("invalid action signature: {error}"))?;
+                    }
+                    continue;
+                }
+                self.verify_action_record(entry, &view, &board_params)?;
+            }
+            if delta.posts_seal.is_none() && self.posts_seal.is_none() {
+                for entry in &delta.posts {
+                    let id = entry.id();
+                    if let Some(stored) = self.posts.get(&id) {
+                        if !self.is_purged(id) {
+                            self.verify_post_record(&id, stored, &view, &board_params, params)?;
+                        }
+                    }
+                }
+            }
+            for entry in &delta.approvals {
+                self.verify_approval_record(entry, &view, &board_params)?;
+            }
         }
+
+        self.enforce_caps();
         Ok(())
+    }
+
+    fn enforce_caps(&mut self) {
+        if self.posts_seal.is_none() {
+            enforce_posts_rate_limit_and_cap(&self.authority, &mut self.posts, MAX_POSTS);
+            let header_id = self.header.as_ref().map(|h| h.header.id());
+            self.actions.retain(|entry| {
+                Some(entry.action.target) == header_id
+                    || self.posts.contains_key(&entry.action.target)
+            });
+            self.approvals.retain(|entry| {
+                Some(entry.approval.target) == header_id
+                    || self.posts.contains_key(&entry.approval.target)
+            });
+        }
+        let mut protected: HashSet<MemberId> = HashSet::new();
+        if let Some(header) = &self.header {
+            protected.insert(header.header.author);
+        }
+        for post in self.posts.values() {
+            protected.insert(post.post.author);
+        }
+        if let Some(proof) = &self.generation.close_proof {
+            protected.insert(proof.close.signer);
+        }
+        enforce_participants_cap(&mut self.participants, &protected, MAX_PARTICIPANTS);
+        let live_participants: HashSet<MemberId> = self
+            .participants
+            .iter()
+            .map(|p| p.record.member_id)
+            .collect();
+        self.trust
+            .retain(|entry| live_participants.contains(&entry.trust.member_id));
+        enforce_actions_cap(&mut self.actions, MAX_ACTIONS);
+        enforce_approvals_cap(&mut self.approvals, MAX_APPROVALS);
+    }
+
+    fn apply_purges(&mut self) {
+        let purged: HashSet<MessageId> = self
+            .actions
+            .iter()
+            .filter(|entry| entry.action.kind == TopicActionKind::Purge)
+            .map(|entry| entry.action.target)
+            .collect();
+        if purged.is_empty() {
+            return;
+        }
+        if let Some(header) = &mut self.header {
+            if purged.contains(&header.header.id()) {
+                header.erase_content();
+            }
+        }
+        for (id, post) in &mut self.posts {
+            if purged.contains(id) {
+                post.erase_content(*id);
+            }
+        }
+        self.actions.retain(|entry| {
+            !(matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
+                && purged.contains(&entry.action.target))
+        });
     }
 
     /// Apply a delta and verify the whole state.
@@ -855,6 +1124,14 @@ impl TopicStateV1 {
             match &self.header {
                 None => self.header = Some(header.clone()),
                 Some(existing) if existing == header => {}
+                Some(existing)
+                    if existing.same_identity(header)
+                        && (existing.is_erased() || header.is_erased()) =>
+                {
+                    if header.is_erased() {
+                        self.header = Some(header.clone());
+                    }
+                }
                 Some(_) => return Err("cannot merge two different topic headers".to_string()),
             }
         }
@@ -875,7 +1152,16 @@ impl TopicStateV1 {
         match (&self.posts_seal, &other.posts_seal) {
             (None, None) => {
                 for (id, post) in &other.posts {
-                    self.posts.entry(*id).or_insert_with(|| post.clone());
+                    match self.posts.get_mut(id) {
+                        Some(existing) => {
+                            if post.is_erased() && existing.same_identity(post) {
+                                *existing = post.clone();
+                            }
+                        }
+                        None => {
+                            self.posts.insert(*id, post.clone());
+                        }
+                    }
                 }
             }
             (Some(_), None) => {}
@@ -911,20 +1197,25 @@ impl TopicStateV1 {
             });
         }
         self.generation = merge_generation(&self.generation, &other.generation);
-        if let Some(seal) = &self.posts_seal {
-            if self.generation.closed_at.is_none() {
-                self.generation.closed_at = Some(seal.seal.sealed_at);
-            }
-            self.generation.next_part = Some(seal.seal.next_part);
-        }
+        self.enforce_caps();
         self.normalize();
         self.verify(params)
     }
 
-    fn normalize(&mut self) {
+    pub fn normalize(&mut self) {
+        self.apply_purges();
+        let mut dedup_participants = Vec::with_capacity(self.participants.len());
+        for p in std::mem::take(&mut self.participants) {
+            merge_participant(&mut dedup_participants, &p);
+        }
+        self.participants = dedup_participants;
         self.participants
             .sort_by_key(|p| (p.record.member_id.0 .0, *p.record.member_vk.as_bytes()));
-        self.participants.dedup_by_key(|p| p.record.member_id);
+        let mut dedup_trust = Vec::with_capacity(self.trust.len());
+        for t in std::mem::take(&mut self.trust) {
+            merge_trust(&mut dedup_trust, &t);
+        }
+        self.trust = dedup_trust;
         self.trust.sort_by_key(|t| {
             (
                 t.trust.member_id.0 .0,
@@ -942,6 +1233,11 @@ impl TopicStateV1 {
             )
         });
         self.actions.dedup_by_key(|a| a.id());
+        let mut dedup_approvals = Vec::with_capacity(self.approvals.len());
+        for a in std::mem::take(&mut self.approvals) {
+            merge_approval(&mut dedup_approvals, &a);
+        }
+        self.approvals = dedup_approvals;
         self.approvals.sort_by_key(|a| {
             (
                 a.approval.target.0 .0,
@@ -949,10 +1245,14 @@ impl TopicStateV1 {
                 a.approval.signed_by.0 .0,
             )
         });
-    }
-
-    fn check_rate_limit(&self, incoming: &[AuthorizedTopicPostV1]) -> Result<(), String> {
-        check_posts_rate_limit(&self.authority, &self.posts, incoming)
+        if let Some(seal) = &self.posts_seal {
+            self.generation.closed_at = Some(seal.seal.sealed_at);
+            self.generation.next_part = Some(seal.seal.next_part);
+            self.generation.close_proof = None;
+        } else if let Some(proof) = &self.generation.close_proof {
+            self.generation.closed_at = Some(self.deterministic_closed_at());
+            self.generation.next_part = Some(proof.close.next_part);
+        }
     }
 
     pub fn summarize(&self) -> TopicStateSummaryV1 {
@@ -962,18 +1262,44 @@ impl TopicStateV1 {
         }
         let mut trust = BTreeMap::new();
         for entry in &self.trust {
-            let slot = trust.entry(entry.trust.member_id).or_insert(0);
-            if entry.trust.generation > *slot {
-                *slot = entry.trust.generation;
+            let candidate = (entry.trust.generation, entry.trust.trusted, hash_prefix(entry));
+            let replace = match trust.get(&entry.trust.member_id).copied() {
+                None => true,
+                Some((gen, trusted, tie)) => {
+                    candidate.0 > gen
+                        || (candidate.0 == gen && !candidate.1 && trusted)
+                        || (candidate.0 == gen && candidate.1 == trusted && candidate.2 < tie)
+                }
+            };
+            if replace {
+                trust.insert(entry.trust.member_id, candidate);
             }
         }
         let mut approvals = BTreeMap::new();
         for entry in &self.approvals {
-            let slot = approvals.entry(entry.approval.target).or_insert(0);
-            if entry.approval.generation > *slot {
-                *slot = entry.approval.generation;
+            let candidate = (
+                entry.approval.generation,
+                entry.approval.approved,
+                hash_prefix(entry),
+            );
+            let replace = match approvals.get(&entry.approval.target).copied() {
+                None => true,
+                Some((gen, approved, tie)) => {
+                    candidate.0 > gen
+                        || (candidate.0 == gen && !candidate.1 && approved)
+                        || (candidate.0 == gen && candidate.1 == approved && candidate.2 < tie)
+                }
+            };
+            if replace {
+                approvals.insert(entry.approval.target, candidate);
             }
         }
+        let purged_targets: BTreeSet<MessageId> = self
+            .actions
+            .iter()
+            .filter(|entry| entry.action.kind == TopicActionKind::Purge)
+            .map(|entry| entry.action.target)
+            .collect();
         TopicStateSummaryV1 {
             version: self.version,
             header_hash: self.header.as_ref().map(AuthorizedTopicHeaderV1::hash),
@@ -986,14 +1312,19 @@ impl TopicStateV1 {
             approvals,
             generation: self.generation.clone(),
             posts_seal_hash: self.posts_seal.as_ref().map(AuthorizedTopicPageSealV1::hash),
+            purged_targets,
         }
     }
 
     pub fn delta(&self, summary: &TopicStateSummaryV1) -> Option<TopicDeltaV1> {
         let mut delta = TopicDeltaV1::default();
-        let header_hash = self.header.as_ref().map(AuthorizedTopicHeaderV1::hash);
-        if summary.header_hash != header_hash {
-            delta.header = self.header.clone();
+        if let Some(header) = &self.header {
+            let header_hash = Some(header.hash());
+            let peer_purged_header = summary.header_hash.is_some()
+                && summary.purged_targets.contains(&header.header.id());
+            if summary.header_hash != header_hash && !peer_purged_header {
+                delta.header = Some(header.clone());
+            }
         }
         let section_hash = self.section.as_ref().map(AuthorizedSectionSnapshotV1::hash);
         if summary.section_hash != section_hash {
@@ -1012,8 +1343,17 @@ impl TopicStateV1 {
             }
         }
         for entry in &self.trust {
-            let known = summary.trust.get(&entry.trust.member_id).copied().unwrap_or(0);
-            if entry.trust.generation > known {
+            let send = match summary.trust.get(&entry.trust.member_id).copied() {
+                None => true,
+                Some((gen, trusted, tie)) => {
+                    entry.trust.generation > gen
+                        || (entry.trust.generation == gen && !entry.trust.trusted && trusted)
+                        || (entry.trust.generation == gen
+                            && entry.trust.trusted == trusted
+                            && hash_prefix(entry) < tie)
+                }
+            };
+            if send {
                 delta.trust.push(entry.clone());
             }
         }
@@ -1023,17 +1363,27 @@ impl TopicStateV1 {
             }
         }
         for action in &self.actions {
+            if matches!(action.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
+                && summary.purged_targets.contains(&action.action.target)
+            {
+                continue;
+            }
             if !summary.actions.contains(&action.id()) {
                 delta.actions.push(action.clone());
             }
         }
         for entry in &self.approvals {
-            let known = summary
-                .approvals
-                .get(&entry.approval.target)
-                .copied()
-                .unwrap_or(0);
-            if entry.approval.generation > known {
+            let send = match summary.approvals.get(&entry.approval.target).copied() {
+                None => true,
+                Some((gen, approved, tie)) => {
+                    entry.approval.generation > gen
+                        || (entry.approval.generation == gen && !entry.approval.approved && approved)
+                        || (entry.approval.generation == gen
+                            && entry.approval.approved == approved
+                            && hash_prefix(entry) < tie)
+                }
+            };
+            if send {
                 delta.approvals.push(entry.clone());
             }
         }
@@ -1299,6 +1649,9 @@ impl TopicStateV1 {
     }
 
     pub fn is_deleted(&self, target: MessageId) -> bool {
+        if self.is_purged(target) {
+            return true;
+        }
         let delete = self
             .actions
             .iter()

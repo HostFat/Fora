@@ -6,6 +6,10 @@ pub type BoardKey = [u8; 32];
 /// Unique identifier for a signing request (for request/response correlation)
 pub type RequestId = u64;
 
+/// Prefix used in `ExportAllResponse` entries for board/profile signing keys
+/// stored via `StoreSigningKey` (`b"signing_key:"` followed by the 32-byte `BoardKey`).
+pub const SIGNING_KEY_EXPORT_PREFIX: &[u8] = b"signing_key:";
+
 /// Messages sent from the App to the Chat Delegate
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ChatDelegateRequestMsg {
@@ -21,6 +25,10 @@ pub enum ChatDelegateRequestMsg {
         key: ChatDelegateKey,
     },
     ListRequest,
+    /// Export every secret belonging to the caller's attested origin.
+    /// Used for forward-compatible delegate-to-delegate migration without
+    /// relying on hardcoded key lists.
+    ExportAllRequest,
 
     // Signing key management
     /// Store a signing key for a board (board_key = owner's verifying key bytes)
@@ -123,6 +131,13 @@ pub enum ChatDelegateResponseMsg {
     DeleteResponse {
         key: ChatDelegateKey,
         result: Result<(), String>,
+    },
+    /// Response to ExportAllRequest containing all origin-scoped `(key, value)` pairs.
+    /// When `truncated` is true, key enumeration hit the host/index cap and `entries`
+    /// is empty (fail-closed) so callers never mistake a partial snapshot for a full export.
+    ExportAllResponse {
+        entries: Vec<(ChatDelegateKey, Vec<u8>)>,
+        truncated: bool,
     },
 
     // Signing key management responses

@@ -153,6 +153,11 @@ impl AuthorizedTopicPageListV1 {
         )
         .map_err(|_| "topic pages must be signed by the board owner or an active admin".to_string())
     }
+    pub fn summary_digest(&self) -> [u8; 32] {
+        let mut bytes = Vec::new();
+        let _ = ciborium::ser::into_writer(self, &mut bytes);
+        *blake3::hash(&bytes).as_bytes()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -184,7 +189,7 @@ impl TopicPageListV1 {
 
 impl ComposableState for TopicPageListV1 {
     type ParentState = ChatBoardStateV1;
-    type Summary = Option<AuthorizedTopicPageListV1>;
+    type Summary = Option<(i64, [u8; 32])>;
     type Delta = AuthorizedTopicPageListV1;
     type Parameters = ChatBoardParametersV1;
 
@@ -204,7 +209,9 @@ impl ComposableState for TopicPageListV1 {
         _parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
     ) -> Self::Summary {
-        self.0.clone()
+        self.0
+            .as_ref()
+            .map(|list| (list.data.updated_at, list.summary_digest()))
     }
 
     fn delta(
@@ -214,8 +221,14 @@ impl ComposableState for TopicPageListV1 {
         old_state_summary: &Self::Summary,
     ) -> Option<Self::Delta> {
         let current = self.0.as_ref()?;
+        let digest = current.summary_digest();
         match old_state_summary {
-            Some(previous) if previous.data.updated_at >= current.data.updated_at => None,
+            Some((prev_at, prev_digest))
+                if *prev_at > current.data.updated_at
+                    || (*prev_at == current.data.updated_at && *prev_digest == digest) =>
+            {
+                None
+            }
             _ => Some(current.clone()),
         }
     }
@@ -359,5 +372,56 @@ mod tests {
         assert!(TopicPageListV1(Some(stranger_list))
             .verify(&parent, &params(&owner))
             .is_err());
+    }
+
+    #[test]
+    fn compact_summary_suppresses_stale_and_heals_equal_timestamp_ties() {
+        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let section = SectionId::from_bytes([7u8; 32]);
+        let parent = ChatBoardStateV1::default();
+        let p = params(&owner);
+
+        let old = TopicPageListV1(Some(AuthorizedTopicPageListV1::new(
+            section,
+            vec![1],
+            50,
+            &owner,
+            10,
+        )));
+        let newer = TopicPageListV1(Some(AuthorizedTopicPageListV1::new(
+            section,
+            vec![1, 2],
+            50,
+            &owner,
+            20,
+        )));
+        let summary_newer: Option<(i64, [u8; 32])> = newer.summarize(&parent, &p);
+        assert_eq!(summary_newer.map(|(ts, _)| ts), Some(20));
+        assert!(old.delta(&parent, &p, &summary_newer).is_none());
+        assert!(newer
+            .delta(&parent, &p, &old.summarize(&parent, &p))
+            .is_some());
+
+        // Equal updated_at with different content/signatures heals deterministically.
+        let mut tied_a = TopicPageListV1(Some(AuthorizedTopicPageListV1::new(
+            section,
+            vec![1, 2],
+            50,
+            &owner,
+            20,
+        )));
+        let mut tied_b = TopicPageListV1(Some(AuthorizedTopicPageListV1::new(
+            section,
+            vec![1, 3],
+            50,
+            &owner,
+            20,
+        )));
+        let d_ab = tied_a.delta(&parent, &p, &tied_b.summarize(&parent, &p));
+        let d_ba = tied_b.delta(&parent, &p, &tied_a.summarize(&parent, &p));
+        assert!(d_ab.is_some() && d_ba.is_some());
+        tied_a.apply_delta(&parent, &p, &d_ba).unwrap();
+        tied_b.apply_delta(&parent, &p, &d_ab).unwrap();
+        assert_eq!(tied_a, tied_b);
     }
 }

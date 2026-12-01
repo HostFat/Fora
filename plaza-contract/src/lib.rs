@@ -208,6 +208,7 @@ impl ContractInterface for Contract {
         let mut updated_state = vec![];
         into_writer(&chat_state, &mut updated_state)
             .map_err(|e| ContractError::Deser(e.to_string()))?;
+        check_size(&updated_state, MAX_STATE_BYTES, "updated state")?;
 
         Ok(UpdateModification::valid(updated_state.into()))
     }

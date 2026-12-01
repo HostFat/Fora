@@ -17,3 +17,7 @@ default = ["freenet-main-contract"]
 contract = ["freenet-stdlib/contract"]
 freenet-main-contract = []
 trace = ["freenet-stdlib/trace"]
+
+[dev-dependencies]
+ed25519-dalek.workspace = true
+serde.workspace = true

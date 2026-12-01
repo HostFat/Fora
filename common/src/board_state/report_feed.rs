@@ -60,13 +60,43 @@ pub struct ReportFeedDeltaV1 {
 }
 
 /// Compact summary for incremental Freenet state synchronization: maps each
-/// report and resolution key to its current generation.
+/// report and resolution key to `(generation, sig_tie)` plus an eviction
+/// retention floor `(is_unresolved, created_at, key)` when at `MAX_REPORT_FEED`.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct ReportFeedSummaryV1 {
     #[serde(default)]
-    pub reports: BTreeMap<TopicReportKey, u64>,
+    pub reports: BTreeMap<TopicReportKey, (u64, u64)>,
     #[serde(default)]
-    pub resolutions: BTreeMap<TopicReportKey, u64>,
+    pub resolutions: BTreeMap<TopicReportKey, (u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_floor: Option<(bool, i64, TopicReportKey)>,
+}
+
+fn sig_tie(signature: &ed25519_dalek::Signature) -> u64 {
+    let bytes = signature.to_bytes();
+    u64::from_be_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ])
+}
+
+fn report_sort_key(
+    entry: &AuthorizedTopicReportV1,
+) -> ([u8; 32], Option<[u8; 32]>, [u8; 32]) {
+    (
+        *entry.report.topic_id.as_bytes(),
+        entry.report.post_id.map(|id| *id.as_bytes()),
+        *entry.report.reporter.as_bytes(),
+    )
+}
+
+fn resolution_sort_key(
+    entry: &AuthorizedTopicReportResolutionV1,
+) -> ([u8; 32], Option<[u8; 32]>, [u8; 32]) {
+    (
+        *entry.resolution.topic_id.as_bytes(),
+        entry.resolution.post_id.map(|id| *id.as_bytes()),
+        *entry.resolution.reporter.as_bytes(),
+    )
 }
 
 fn report_key(entry: &AuthorizedTopicReportV1) -> TopicReportKey {
@@ -228,13 +258,28 @@ impl ReportFeedStateV1 {
                 return Err("resolution targets a missing report".to_string());
             }
         }
+        if self
+            .reports
+            .windows(2)
+            .any(|pair| report_sort_key(&pair[0]) >= report_sort_key(&pair[1]))
+        {
+            return Err("reports are not in canonical normalized order".to_string());
+        }
+        if self
+            .resolutions
+            .windows(2)
+            .any(|pair| resolution_sort_key(&pair[0]) >= resolution_sort_key(&pair[1]))
+        {
+            return Err("report resolutions are not in canonical normalized order".to_string());
+        }
         Ok(())
     }
 
     /// Upsert reports first, so a delta can carry a report and its resolution
-    /// together. Enforces caps and per-reporter anti-spam quotas atomically so
-    /// a rejected delta leaves `self` unchanged and callers do not need to
-    /// re-verify existing entries.
+    /// together. Verifies signatures and authority atomically; when the union
+    /// of valid entries crosses caps or per-reporter quotas, deterministically
+    /// keeps the lawful subset (union-then-choose) so merging any two valid
+    /// states is total and convergent.
     pub fn apply_delta(
         &mut self,
         params: &ModerationParametersV1,
@@ -256,85 +301,159 @@ impl ReportFeedStateV1 {
             }
             upsert_resolution(&mut next.resolutions, entry);
         }
-        if next.reports.len() > MAX_REPORT_FEED {
-            // Deterministically evict the oldest *resolved* reports first so
-            // active moderation keeps the feed usable without letting spam
-            // evict open reports.
-            let mut resolved_keys: Vec<(i64, TopicReportKey)> = next
-                .resolutions
-                .iter()
-                .map(|r| (r.resolution.created_at, resolution_key(r)))
-                .collect();
-            resolved_keys.sort_by_key(|(created_at, key)| {
-                (
-                    *created_at,
-                    *key.0.as_bytes(),
-                    key.1.map(|id| *id.as_bytes()),
-                    *key.2.as_bytes(),
-                )
-            });
-            let excess = next.reports.len() - MAX_REPORT_FEED;
-            let drop_keys: HashSet<TopicReportKey> = resolved_keys
-                .into_iter()
-                .take(excess)
-                .map(|(_, key)| key)
-                .collect();
-            if !drop_keys.is_empty() {
-                next.reports
-                    .retain(|entry| !drop_keys.contains(&report_key(entry)));
-                next.resolutions
-                    .retain(|entry| !drop_keys.contains(&resolution_key(entry)));
+
+        // Enforce per-reporter hourly burst and total queue quotas deterministically
+        // (for non-owner reporters) before applying the global feed cap.
+        let owner_id = MemberId::from(&params.owner);
+        let resolved_set: HashSet<TopicReportKey> =
+            next.resolutions.iter().map(resolution_key).collect();
+        let mut by_reporter: BTreeMap<MemberId, Vec<AuthorizedTopicReportV1>> = BTreeMap::new();
+        let mut kept_reports = Vec::with_capacity(next.reports.len());
+        for entry in std::mem::take(&mut next.reports) {
+            if entry.report.reporter == owner_id {
+                kept_reports.push(entry);
+            } else {
+                by_reporter
+                    .entry(entry.report.reporter)
+                    .or_default()
+                    .push(entry);
             }
         }
+        for mut list in by_reporter.into_values() {
+            // 1) Greedy earliest-first sliding window acceptance for hourly burst limit.
+            list.sort_by_key(|entry| (entry.report.created_at, report_key(entry)));
+            let mut window_kept = Vec::with_capacity(list.len());
+            let mut accepted_times: Vec<i64> = Vec::new();
+            for entry in list {
+                let t = entry.report.created_at;
+                let in_window = accepted_times
+                    .iter()
+                    .filter(|&&prev| t.saturating_sub(prev) < REPORT_RATE_WINDOW_MS)
+                    .count();
+                if in_window < MAX_FEED_REPORTS_PER_HOUR {
+                    accepted_times.push(t);
+                    window_kept.push(entry);
+                }
+            }
+            // 2) Per-reporter cap: keep unresolved over resolved, then newest.
+            if window_kept.len() > MAX_REPORTS_PER_REPORTER {
+                window_kept.sort_by(|a, b| {
+                    let a_key = (!resolved_set.contains(&report_key(a)), a.report.created_at, report_key(a));
+                    let b_key = (!resolved_set.contains(&report_key(b)), b.report.created_at, report_key(b));
+                    b_key.cmp(&a_key)
+                });
+                window_kept.truncate(MAX_REPORTS_PER_REPORTER);
+            }
+            kept_reports.extend(window_kept);
+        }
+        next.reports = kept_reports;
+
+        // Global cap: keep unresolved reports over resolved reports, newest first.
         if next.reports.len() > MAX_REPORT_FEED {
-            return Err("too many reports".to_string());
+            next.reports.sort_by(|a, b| {
+                let a_key = (!resolved_set.contains(&report_key(a)), a.report.created_at, report_key(a));
+                let b_key = (!resolved_set.contains(&report_key(b)), b.report.created_at, report_key(b));
+                b_key.cmp(&a_key)
+            });
+            next.reports.truncate(MAX_REPORT_FEED);
         }
+
+        // Drop resolutions whose reports were evicted.
+        let live_reports: HashSet<TopicReportKey> = next.reports.iter().map(report_key).collect();
+        next.resolutions
+            .retain(|entry| live_reports.contains(&resolution_key(entry)));
         if next.resolutions.len() > MAX_REPORT_FEED_RESOLUTIONS {
-            return Err("too many report resolutions".to_string());
+            next.resolutions.sort_by(|a, b| {
+                (b.resolution.created_at, resolution_key(b))
+                    .cmp(&(a.resolution.created_at, resolution_key(a)))
+            });
+            next.resolutions.truncate(MAX_REPORT_FEED_RESOLUTIONS);
         }
-        check_reporter_quotas(&next.reports, params)?;
+
         next.normalize();
         *self = next;
         Ok(())
     }
 
     pub fn summarize(&self) -> ReportFeedSummaryV1 {
+        let resolved_set: HashSet<TopicReportKey> =
+            self.resolutions.iter().map(resolution_key).collect();
+        let retention_floor = if self.reports.len() >= MAX_REPORT_FEED {
+            self.reports
+                .iter()
+                .map(|entry| {
+                    let key = report_key(entry);
+                    (!resolved_set.contains(&key), entry.report.created_at, key)
+                })
+                .min()
+        } else {
+            None
+        };
         ReportFeedSummaryV1 {
             reports: self
                 .reports
                 .iter()
-                .map(|entry| (report_key(entry), entry.report.generation))
+                .map(|entry| (report_key(entry), (entry.report.generation, sig_tie(&entry.signature))))
                 .collect(),
             resolutions: self
                 .resolutions
                 .iter()
-                .map(|entry| (resolution_key(entry), entry.resolution.generation))
+                .map(|entry| {
+                    (
+                        resolution_key(entry),
+                        (entry.resolution.generation, sig_tie(&entry.signature)),
+                    )
+                })
                 .collect(),
+            retention_floor,
         }
     }
 
     pub fn delta(&self, summary: &ReportFeedSummaryV1) -> Option<ReportFeedDeltaV1> {
+        let resolved_set: HashSet<TopicReportKey> =
+            self.resolutions.iter().map(resolution_key).collect();
         let reports: Vec<AuthorizedTopicReportV1> = self
             .reports
             .iter()
             .filter(|entry| {
-                summary
-                    .reports
-                    .get(&report_key(entry))
-                    .copied()
-                    .is_none_or(|generation| entry.report.generation > generation)
+                let key = report_key(entry);
+                match summary.reports.get(&key).copied() {
+                    Some((generation, tie)) => {
+                        entry.report.generation > generation
+                            || (entry.report.generation == generation
+                                && sig_tie(&entry.signature) < tie)
+                    }
+                    None => {
+                        if let Some((floor_unres, floor_at, floor_key)) = summary.retention_floor {
+                            let rank = (!resolved_set.contains(&key), entry.report.created_at, key);
+                            if rank < (floor_unres, floor_at, floor_key) {
+                                return false;
+                            }
+                        }
+                        true
+                    }
+                }
             })
             .cloned()
             .collect();
+        let sent_report_keys: HashSet<TopicReportKey> = reports.iter().map(report_key).collect();
         let resolutions: Vec<AuthorizedTopicReportResolutionV1> = self
             .resolutions
             .iter()
             .filter(|entry| {
+                let key = resolution_key(entry);
+                if !summary.reports.contains_key(&key) && !sent_report_keys.contains(&key) {
+                    return false;
+                }
                 summary
                     .resolutions
-                    .get(&resolution_key(entry))
+                    .get(&key)
                     .copied()
-                    .is_none_or(|generation| entry.resolution.generation > generation)
+                    .is_none_or(|(generation, tie)| {
+                        entry.resolution.generation > generation
+                            || (entry.resolution.generation == generation
+                                && sig_tie(&entry.signature) < tie)
+                    })
             })
             .cloned()
             .collect();
@@ -595,7 +714,9 @@ mod tests {
         }
         let mut overflow = [0u8; 32];
         overflow[..8].copy_from_slice(&(MAX_REPORT_FEED as u64).to_le_bytes());
-        assert!(state
+        // Total merge: union exceeding MAX_REPORT_FEED deterministically keeps
+        // MAX_REPORT_FEED reports instead of failing.
+        state
             .apply_delta(
                 &params,
                 &ReportFeedDeltaV1 {
@@ -603,9 +724,11 @@ mod tests {
                     resolutions: Vec::new(),
                 },
             )
-            .is_err());
+            .unwrap();
         assert_eq!(state.reports.len(), MAX_REPORT_FEED);
+        state.verify(&params).unwrap();
 
+        // Raw over-cap state is still rejected by verify().
         state.reports.push(report(&owner, overflow, &owner, 1));
         assert!(state.verify(&params).is_err());
     }
@@ -677,19 +800,27 @@ mod tests {
                 )
                 .unwrap();
         }
-        // One more within the same hour must be rejected by the contract.
+        // One more within the same hour is deterministically dropped so the
+        // state remains within the hourly burst cap (total merge).
         let mut burst = report(&owner, [99u8; 32], &member, 1);
         burst.report.created_at = 10_500;
         burst.signature = sign_struct(&burst.report, &member);
-        assert!(state
+        state
             .apply_delta(
                 &params,
                 &ReportFeedDeltaV1 {
-                    reports: vec![burst],
+                    reports: vec![burst.clone()],
                     resolutions: Vec::new(),
                 },
             )
-            .is_err());
+            .unwrap();
+        assert_eq!(state.reports.len(), MAX_FEED_REPORTS_PER_HOUR);
+        state.verify(&params).unwrap();
+        // Raw over-burst state is rejected by verify().
+        let mut bad_burst = state.clone();
+        bad_burst.reports.push(burst);
+        bad_burst.normalize();
+        assert!(bad_burst.verify(&params).is_err());
 
         // Spread across many hours, still capped at MAX_REPORTS_PER_REPORTER.
         for i in MAX_FEED_REPORTS_PER_HOUR..MAX_REPORTS_PER_REPORTER {
@@ -712,14 +843,91 @@ mod tests {
         overflow.report.created_at =
             10_000 + (MAX_REPORTS_PER_REPORTER as i64 + 1) * (REPORT_RATE_WINDOW_MS + 1_000);
         overflow.signature = sign_struct(&overflow.report, &member);
-        assert!(state
+        state
             .apply_delta(
                 &params,
                 &ReportFeedDeltaV1 {
-                    reports: vec![overflow],
+                    reports: vec![overflow.clone()],
                     resolutions: Vec::new(),
                 },
             )
-            .is_err());
+            .unwrap();
+        assert_eq!(state.reports.len(), MAX_REPORTS_PER_REPORTER);
+        state.verify(&params).unwrap();
+        // Raw over-quota state is rejected by verify().
+        let mut bad_quota = state.clone();
+        bad_quota.reports.push(overflow);
+        bad_quota.normalize();
+        assert!(bad_quota.verify(&params).is_err());
+    }
+
+    #[test]
+    fn report_feed_total_merge_is_commutative_and_unsorted_state_fails_verify() {
+        let owner = SigningKey::from_bytes(&[2u8; 32]);
+        let member = SigningKey::from_bytes(&[12u8; 32]);
+        let params = ModerationParametersV1 {
+            owner: owner.verifying_key(),
+            section: None,
+        };
+
+        // Two valid states each at the hourly burst limit for the same reporter
+        // with disjoint topics -> merging in both directions must succeed and converge.
+        let mut a = ReportFeedStateV1::default();
+        let mut b = ReportFeedStateV1::default();
+        for i in 0..MAX_FEED_REPORTS_PER_HOUR {
+            let mut ta = [0u8; 32];
+            ta[0] = (i + 1) as u8;
+            let mut ra = report(&owner, ta, &member, 1);
+            ra.report.created_at = 50_000 + (i as i64) * 10;
+            ra.signature = sign_struct(&ra.report, &member);
+            a.apply_delta(
+                &params,
+                &ReportFeedDeltaV1 {
+                    reports: vec![ra],
+                    resolutions: Vec::new(),
+                },
+            )
+            .unwrap();
+
+            let mut tb = [0u8; 32];
+            tb[0] = (i + 100) as u8;
+            let mut rb = report(&owner, tb, &member, 1);
+            rb.report.created_at = 50_005 + (i as i64) * 10;
+            rb.signature = sign_struct(&rb.report, &member);
+            b.apply_delta(
+                &params,
+                &ReportFeedDeltaV1 {
+                    reports: vec![rb],
+                    resolutions: Vec::new(),
+                },
+            )
+            .unwrap();
+        }
+        let mut ab = a.clone();
+        ab.apply_delta(
+            &params,
+            &ReportFeedDeltaV1 {
+                reports: b.reports.clone(),
+                resolutions: b.resolutions.clone(),
+            },
+        )
+        .unwrap();
+        let mut ba = b.clone();
+        ba.apply_delta(
+            &params,
+            &ReportFeedDeltaV1 {
+                reports: a.reports.clone(),
+                resolutions: a.resolutions.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(ab, ba);
+        assert_eq!(ab.reports.len(), MAX_FEED_REPORTS_PER_HOUR);
+        ab.verify(&params).unwrap();
+
+        // Unsorted report state fails fixpoint verify().
+        let mut unsorted = ab.clone();
+        unsorted.reports.reverse();
+        assert!(unsorted.verify(&params).is_err());
     }
 }

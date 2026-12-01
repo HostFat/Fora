@@ -110,6 +110,11 @@ impl AuthorizedAuthorityRootV1 {
         verify_struct(&self.root, &self.signature, owner_key)
             .map_err(|error| format!("invalid authority root signature: {error}"))
     }
+    pub fn summary_digest(&self) -> [u8; 32] {
+        let mut bytes = Vec::new();
+        let _ = ciborium::ser::into_writer(self, &mut bytes);
+        *blake3::hash(&bytes).as_bytes()
+    }
 }
 
 /// The board's stored root. It is the last composable field, so its
@@ -119,7 +124,7 @@ pub struct AuthorityRootStateV1(pub Option<AuthorizedAuthorityRootV1>);
 
 impl ComposableState for AuthorityRootStateV1 {
     type ParentState = ChatBoardStateV1;
-    type Summary = Option<AuthorizedAuthorityRootV1>;
+    type Summary = Option<(i64, [u8; 32])>;
     type Delta = AuthorizedAuthorityRootV1;
     type Parameters = ChatBoardParametersV1;
 
@@ -148,7 +153,9 @@ impl ComposableState for AuthorityRootStateV1 {
         _parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
     ) -> Self::Summary {
-        self.0.clone()
+        self.0
+            .as_ref()
+            .map(|root| (root.root.epoch, root.summary_digest()))
     }
 
     fn delta(
@@ -158,8 +165,14 @@ impl ComposableState for AuthorityRootStateV1 {
         old_state_summary: &Self::Summary,
     ) -> Option<Self::Delta> {
         let current = self.0.as_ref()?;
+        let digest = current.summary_digest();
         match old_state_summary {
-            Some(previous) if previous.root.epoch >= current.root.epoch => None,
+            Some((prev_epoch, prev_digest))
+                if *prev_epoch > current.root.epoch
+                    || (*prev_epoch == current.root.epoch && *prev_digest == digest) =>
+            {
+                None
+            }
             _ => Some(current.clone()),
         }
     }
@@ -718,5 +731,39 @@ mod tests {
                 }),
             )
             .is_err());
+    }
+
+    #[test]
+    fn compact_authority_root_summary_skips_stale_epochs() {
+        use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+        let founder = SigningKey::from_bytes(&[71u8; 32]);
+        let params = ChatBoardParametersV1 {
+            owner: founder.verifying_key(),
+        };
+        let parent = ChatBoardStateV1 {
+            configuration: AuthorizedConfigurationV1::new(
+                Configuration {
+                    owner_member_id: MemberId::from(&founder.verifying_key()),
+                    ..Default::default()
+                },
+                &founder,
+            ),
+            ..Default::default()
+        };
+        let tree = AuthorityTreeV1::from_board(&parent);
+        let mut root_old = tree.root(1_000);
+        root_old.content_hash = tree.content_hash();
+        let old = AuthorityRootStateV1(Some(AuthorizedAuthorityRootV1::new(root_old, &founder)));
+
+        let mut root_new = tree.root(2_000);
+        root_new.content_hash = tree.content_hash();
+        let newer = AuthorityRootStateV1(Some(AuthorizedAuthorityRootV1::new(root_new, &founder)));
+
+        let summary_new: Option<(i64, [u8; 32])> = newer.summarize(&parent, &params);
+        assert_eq!(summary_new.map(|(epoch, _)| epoch), Some(2_000));
+        assert!(old.delta(&parent, &params, &summary_new).is_none());
+        assert!(newer
+            .delta(&parent, &params, &old.summarize(&parent, &params))
+            .is_some());
     }
 }

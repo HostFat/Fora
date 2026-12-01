@@ -649,6 +649,7 @@ pub async fn continue_topic(
             closed_at: None,
             next_part: None,
             previous_hash: Some(previous_hash),
+            close_proof: None,
         },
         seal: None,
         post_seal_actions: Vec::new(),
@@ -685,12 +686,6 @@ pub async fn continue_topic(
     })
     .await?;
 
-    let closed = plaza_topic_core::TopicGenerationV1 {
-        part,
-        closed_at: Some(now),
-        next_part: Some(next_part),
-        previous_hash: prev_previous_hash,
-    };
     let admin_seal_proof = if is_owner {
         None
     } else {
@@ -712,6 +707,19 @@ pub async fn continue_topic(
             })
     };
     let can_seal = is_owner || admin_seal_proof.is_some();
+    let close_participants = if !can_seal
+        && creator != board.current_owner_id()
+        && creator != MemberId::from(&owner)
+        && !conversation
+            .state
+            .participants()
+            .iter()
+            .any(|p| p.record.member_id == creator)
+    {
+        participant_for(&board, creator).into_iter().collect()
+    } else {
+        Vec::new()
+    };
     match &conversation.state {
         TopicPartState::Head(head) => {
             let posts_seal = if can_seal {
@@ -723,9 +731,36 @@ pub async fn continue_topic(
             } else {
                 None
             };
+            let closed = if posts_seal.is_some() {
+                plaza_topic_core::TopicGenerationV1 {
+                    part,
+                    closed_at: Some(now),
+                    next_part: Some(next_part),
+                    previous_hash: prev_previous_hash,
+                    close_proof: None,
+                }
+            } else {
+                let proof = plaza_topic_core::AuthorizedTopicCloseV1::new(
+                    plaza_topic_core::TopicCloseV1 {
+                        topic_id: *topic_id.as_bytes(),
+                        part,
+                        next_part,
+                        signer: creator,
+                    },
+                    &signer_sk,
+                );
+                plaza_topic_core::TopicGenerationV1 {
+                    part,
+                    closed_at: Some(head.deterministic_closed_at()),
+                    next_part: Some(next_part),
+                    previous_hash: prev_previous_hash,
+                    close_proof: Some(proof),
+                }
+            };
             publish_topic_delta(
                 *conversation.key.id(),
                 TopicDeltaV1 {
+                    participants: close_participants,
                     generation: Some(closed),
                     posts_seal,
                     ..Default::default()
@@ -741,9 +776,36 @@ pub async fn continue_topic(
             } else {
                 None
             };
+            let closed = if seal.is_some() {
+                plaza_topic_core::TopicGenerationV1 {
+                    part,
+                    closed_at: Some(now),
+                    next_part: Some(next_part),
+                    previous_hash: prev_previous_hash,
+                    close_proof: None,
+                }
+            } else {
+                let proof = plaza_topic_core::AuthorizedTopicCloseV1::new(
+                    plaza_topic_core::TopicCloseV1 {
+                        topic_id: *topic_id.as_bytes(),
+                        part,
+                        next_part,
+                        signer: creator,
+                    },
+                    &signer_sk,
+                );
+                plaza_topic_core::TopicGenerationV1 {
+                    part,
+                    closed_at: Some(page.deterministic_closed_at()),
+                    next_part: Some(next_part),
+                    previous_hash: prev_previous_hash,
+                    close_proof: Some(proof),
+                }
+            };
             publish_topic_page_delta(
                 *conversation.key.id(),
                 TopicPageDeltaV1 {
+                    participants: close_participants,
                     generation: Some(closed),
                     seal,
                     ..Default::default()
@@ -1540,6 +1602,7 @@ fn prepare_reply(
             .map(|activity| activity.activity.clone());
         let value = TopicActivityV1 {
             topic_id,
+            part,
             last_activity: now,
             last_post_id: Some(post_id),
             reply_count: current

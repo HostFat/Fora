@@ -412,6 +412,7 @@ mod tests {
                 closed_at: None,
                 next_part: None,
                 previous_hash: Some([0x22u8; 32]),
+                close_proof: None,
             },
             ..Default::default()
         };

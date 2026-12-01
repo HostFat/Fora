@@ -145,6 +145,11 @@ impl ContractInterface for DmInboxContract {
                 _ => {}
             }
         }
+        inbox
+            .verify(&params)
+            .map_err(|error| ContractError::InvalidUpdateWithInfo {
+                reason: format!("dm inbox state does not verify: {error}"),
+            })?;
         let mut updated = Vec::new();
         into_writer(&inbox, &mut updated)
             .map_err(|error| ContractError::Deser(error.to_string()))?;
@@ -153,9 +158,15 @@ impl ContractInterface for DmInboxContract {
     }
 
     fn summarize_state(
-        _parameters: Parameters<'static>,
+        parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let params = from_reader::<DmInboxParametersV1, &[u8]>(parameters.as_ref())
+            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        params
+            .verify()
+            .map_err(|error| ContractError::InvalidUpdateWithInfo { reason: error })?;
         let inbox = if state.as_ref().is_empty() {
             DmInboxStateV1::default()
         } else {
@@ -167,14 +178,21 @@ impl ContractInterface for DmInboxContract {
         let mut bytes = Vec::new();
         into_writer(&summary, &mut bytes)
             .map_err(|error| ContractError::Deser(error.to_string()))?;
+        check_size(&bytes, MAX_DM_INBOX_STATE_BYTES, "summary")?;
         Ok(StateSummary::from(bytes))
     }
 
     fn get_state_delta(
-        _parameters: Parameters<'static>,
+        parameters: Parameters<'static>,
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let params = from_reader::<DmInboxParametersV1, &[u8]>(parameters.as_ref())
+            .map_err(|error| ContractError::Deser(error.to_string()))?;
+        params
+            .verify()
+            .map_err(|error| ContractError::InvalidUpdateWithInfo { reason: error })?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
@@ -193,6 +211,7 @@ impl ContractInterface for DmInboxContract {
                 let mut bytes = Vec::new();
                 into_writer(&delta, &mut bytes)
                     .map_err(|error| ContractError::Deser(error.to_string()))?;
+                check_size(&bytes, MAX_DM_INBOX_STATE_BYTES, "delta")?;
                 Ok(StateDelta::from(bytes))
             }
             None => Ok(StateDelta::from(Vec::new())),
@@ -202,5 +221,121 @@ impl ContractInterface for DmInboxContract {
 
 #[no_mangle]
 pub extern "C" fn dm_inbox_contract_revision() -> u32 {
-    1
+    2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+    use plaza_core::dm_inbox::DmInboxEntryV1;
+
+    fn encode<T: serde::Serialize>(val: &T) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        into_writer(val, &mut bytes).expect("cbor");
+        bytes
+    }
+
+    #[test]
+    fn contract_enforces_size_limits_and_fixpoint() {
+        let recipient_sk = SigningKey::from_bytes(&[1u8; 32]);
+        let sender_a = SigningKey::from_bytes(&[2u8; 32]);
+        let sender_b = SigningKey::from_bytes(&[3u8; 32]);
+        let params = DmInboxParametersV1::new(recipient_sk.verifying_key());
+        let params_bytes = encode(&params);
+
+        // Oversized raw parameters / state / summary / delta rejected before CBOR decode.
+        assert!(DmInboxContract::validate_state(
+            Parameters::from(vec![0u8; MAX_PARAMETERS_BYTES + 1]),
+            State::from(Vec::new()),
+            RelatedContracts::default(),
+        )
+        .is_err());
+        assert!(DmInboxContract::validate_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(vec![0u8; MAX_DM_INBOX_STATE_BYTES + 1]),
+            RelatedContracts::default(),
+        )
+        .is_err());
+        assert!(DmInboxContract::summarize_state(
+            Parameters::from(vec![0u8; MAX_PARAMETERS_BYTES + 1]),
+            State::from(Vec::new()),
+        )
+        .is_err());
+
+        let e1 = DmInboxEntryV1::new(
+            &params.recipient_vk,
+            [0u8; 32],
+            &sender_a,
+            1_000,
+            [1u8; 32],
+            [1u8; 12],
+            vec![1, 2, 3],
+        );
+        let e2 = DmInboxEntryV1::new(
+            &params.recipient_vk,
+            [0u8; 32],
+            &sender_b,
+            2_000,
+            [2u8; 32],
+            [2u8; 12],
+            vec![4, 5, 6],
+        );
+
+        let delta = DmInboxDeltaV1 {
+            entries: vec![e1.clone(), e2.clone()],
+            dismissed: Vec::new(),
+        };
+        let mod_res = DmInboxContract::update_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(Vec::new()),
+            vec![UpdateData::Delta(StateDelta::from(encode(&delta)))],
+        )
+        .expect("update_state succeeds");
+        let new_state = mod_res.new_state.expect("new_state");
+
+        assert_eq!(
+            DmInboxContract::validate_state(
+                Parameters::from(params_bytes.clone()),
+                new_state.clone(),
+                RelatedContracts::default(),
+            )
+            .expect("canonical validates"),
+            ValidateResult::Valid
+        );
+
+        // Non-canonical order rejected by validate_state.
+        let non_canonical = DmInboxStateV1 {
+            entries: vec![e1, e2], // ascending instead of descending!
+            dismissed: Vec::new(),
+        };
+        assert!(DmInboxContract::validate_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(encode(&non_canonical)),
+            RelatedContracts::default(),
+        )
+        .is_err());
+
+        // Synced summary produces empty delta.
+        let summary = DmInboxContract::summarize_state(
+            Parameters::from(params_bytes.clone()),
+            new_state.clone(),
+        )
+        .expect("summarize");
+        let empty_delta = DmInboxContract::get_state_delta(
+            Parameters::from(params_bytes.clone()),
+            new_state.clone(),
+            summary,
+        )
+        .expect("delta");
+        assert!(empty_delta.as_ref().is_empty());
+
+        // Oversized summary rejected.
+        assert!(DmInboxContract::get_state_delta(
+            Parameters::from(params_bytes),
+            new_state,
+            StateSummary::from(vec![0u8; MAX_DM_INBOX_STATE_BYTES + 1]),
+        )
+        .is_err());
+    }
 }

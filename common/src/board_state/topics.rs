@@ -115,6 +115,8 @@ impl AuthorizedTopicEntryV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct TopicActivityV1 {
     pub topic_id: TopicId,
+    #[serde(default)]
+    pub part: u32,
     pub last_activity: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_post_id: Option<MessageId>,
@@ -266,16 +268,15 @@ pub struct TopicEntryState {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct TopicActivityState {
     pub generation: u64,
+    #[serde(default)]
+    pub sig_tie: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct TopicFlagState {
     pub generation: u64,
+    #[serde(default)]
     pub value: bool,
-    pub destination: Option<TopicId>,
-    pub section: Option<SectionId>,
-    pub section_chain: Vec<SectionId>,
-    pub part: Option<u32>,
     pub digest: i64,
 }
 
@@ -284,8 +285,15 @@ pub struct TopicIndexSummary {
     pub entries: BTreeMap<TopicId, TopicEntryState>,
     pub activity: BTreeMap<TopicId, TopicActivityState>,
     pub flags: BTreeMap<(TopicId, TopicFlagKind), TopicFlagState>,
-    pub reports: BTreeMap<TopicReportKey, u64>,
-    pub report_resolutions: BTreeMap<TopicReportKey, u64>,
+    pub reports: BTreeMap<TopicReportKey, (u64, u64)>,
+    pub report_resolutions: BTreeMap<TopicReportKey, (u64, u64)>,
+}
+
+fn sig_tie(signature: &Signature) -> u64 {
+    let bytes = signature.to_bytes();
+    u64::from_be_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ])
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -482,6 +490,9 @@ impl TopicIndexV1 {
         }
         if value.generation == 0 {
             return Err("activity generation must be positive".to_string());
+        }
+        if value.part > MAX_TOPIC_PARTS {
+            return Err("activity part is out of range".to_string());
         }
         if value.reply_count > 1_000_000 {
             return Err("topic reply count is out of range".to_string());
@@ -905,6 +916,7 @@ impl ComposableState for TopicIndexV1 {
                         entry.activity.topic_id,
                         TopicActivityState {
                             generation: entry.activity.generation,
+                            sig_tie: sig_tie(&entry.signature),
                         },
                     )
                 })
@@ -918,10 +930,6 @@ impl ComposableState for TopicIndexV1 {
                         TopicFlagState {
                             generation: entry.flag.generation,
                             value: entry.flag.value,
-                            destination: entry.flag.destination,
-                            section: entry.flag.section,
-                            section_chain: entry.flag.section_chain.clone(),
-                            part: entry.flag.part,
                             digest: entry.digest(),
                         },
                     )
@@ -937,7 +945,7 @@ impl ComposableState for TopicIndexV1 {
                             entry.report.post_id,
                             entry.report.reporter,
                         ),
-                        entry.report.generation,
+                        (entry.report.generation, sig_tie(&entry.signature)),
                     )
                 })
                 .collect(),
@@ -951,7 +959,7 @@ impl ComposableState for TopicIndexV1 {
                             entry.resolution.post_id,
                             entry.resolution.reporter,
                         ),
-                        entry.resolution.generation,
+                        (entry.resolution.generation, sig_tie(&entry.signature)),
                     )
                 })
                 .collect(),
@@ -972,8 +980,9 @@ impl ComposableState for TopicIndexV1 {
                     .entries
                     .get(&entry.entry.topic_id)
                     .map(|known| {
-                        known.generation != entry.entry.generation
-                            || known.digest != entry.digest()
+                        known.generation < entry.entry.generation
+                            || (known.generation == entry.entry.generation
+                                && entry.digest() < known.digest)
                     })
                     .unwrap_or(true)
             })
@@ -986,7 +995,11 @@ impl ComposableState for TopicIndexV1 {
                 old_state_summary
                     .activity
                     .get(&entry.activity.topic_id)
-                    .map(|known| known.generation < entry.activity.generation)
+                    .map(|known| {
+                        known.generation < entry.activity.generation
+                            || (known.generation == entry.activity.generation
+                                && sig_tie(&entry.signature) < known.sig_tie)
+                    })
                     .unwrap_or(true)
             })
             .cloned()
@@ -999,13 +1012,11 @@ impl ComposableState for TopicIndexV1 {
                     .flags
                     .get(&(entry.flag.topic_id, entry.flag.kind))
                     .map(|known| {
-                        known.generation != entry.flag.generation
-                            || known.value != entry.flag.value
-                            || known.destination != entry.flag.destination
-                            || known.section != entry.flag.section
-                            || known.section_chain != entry.flag.section_chain
-                            || known.part != entry.flag.part
-                            || known.digest != entry.digest()
+                        known.generation < entry.flag.generation
+                            || (known.generation == entry.flag.generation
+                                && ((!entry.flag.value && known.value)
+                                    || (entry.flag.value == known.value
+                                        && entry.digest() < known.digest)))
                     })
                     .unwrap_or(true)
             })
@@ -1022,7 +1033,11 @@ impl ComposableState for TopicIndexV1 {
                         entry.report.post_id,
                         entry.report.reporter,
                     ))
-                    .map(|known| *known < entry.report.generation)
+                    .map(|&(known_gen, known_tie)| {
+                        known_gen < entry.report.generation
+                            || (known_gen == entry.report.generation
+                                && sig_tie(&entry.signature) < known_tie)
+                    })
                     .unwrap_or(true)
             })
             .cloned()
@@ -1038,7 +1053,11 @@ impl ComposableState for TopicIndexV1 {
                         entry.resolution.post_id,
                         entry.resolution.reporter,
                     ))
-                    .map(|known| *known < entry.resolution.generation)
+                    .map(|&(known_gen, known_tie)| {
+                        known_gen < entry.resolution.generation
+                            || (known_gen == entry.resolution.generation
+                                && sig_tie(&entry.signature) < known_tie)
+                    })
                     .unwrap_or(true)
             })
             .cloned()
@@ -1433,6 +1452,7 @@ pub(crate) mod tests {
     pub(crate) fn activity(topic_id: TopicId, generation: u64) -> AuthorizedTopicActivityV1 {
         let value = TopicActivityV1 {
             topic_id,
+            part: 0,
             last_activity: 10,
             last_post_id: None,
             reply_count: 1,
@@ -1884,5 +1904,61 @@ mod report_tests {
         });
         index.verify(&state, &params()).unwrap();
         assert_eq!(index.report_count(&TopicId::from_bytes([7u8; 32])), 1);
+    }
+
+    #[test]
+    fn topic_index_delta_skips_stale_lower_generation_and_heals_equal_generation_ties() {
+        let state = board();
+        let p = params();
+
+        let make_entry = |gen: u64, title: &[u8]| {
+            AuthorizedTopicEntryV1::new(
+                TopicEntryV1 {
+                    topic_id: TopicId::from_bytes([7u8; 32]),
+                    part: 0,
+                    protocol_version: TOPIC_PROTOCOL_VERSION,
+                    author: MemberId::from(&member().verifying_key()),
+                    section: None,
+                    section_chain: Vec::new(),
+                    title: SealedBytes::public(title.to_vec()),
+                    preview: SealedBytes::public(b"Preview".to_vec()),
+                    header_hash: [9u8; 32],
+                    created_at: 100,
+                    generation: gen,
+                },
+                &member(),
+            )
+        };
+
+        let mut stale = TopicIndexV1::default();
+        stale.entries.push(make_entry(1, b"Old"));
+
+        let mut fresh = TopicIndexV1::default();
+        fresh.entries.push(make_entry(2, b"New"));
+
+        // Stale peer must NOT send gen-1 entry to gen-2 peer!
+        assert!(stale
+            .delta(&state, &p, &fresh.summarize(&state, &p))
+            .is_none());
+
+        // Fresh peer MUST send gen-2 entry to gen-1 peer.
+        let delta = fresh
+            .delta(&state, &p, &stale.summarize(&state, &p))
+            .expect("newer entry should be sent");
+        assert_eq!(delta.entries.len(), 1);
+        assert_eq!(delta.entries[0].entry.generation, 2);
+
+        // Equal-generation concurrent updates heal via digest/signature tie-breaker.
+        let mut tied_a = TopicIndexV1::default();
+        tied_a.entries.push(make_entry(2, b"Title A"));
+        let mut tied_b = TopicIndexV1::default();
+        tied_b.entries.push(make_entry(2, b"Title B"));
+
+        let d_ab = tied_a.delta(&state, &p, &tied_b.summarize(&state, &p));
+        let d_ba = tied_b.delta(&state, &p, &tied_a.summarize(&state, &p));
+        assert!(d_ab.is_some() ^ d_ba.is_some());
+        tied_a.apply_delta(&state, &p, &d_ba).unwrap();
+        tied_b.apply_delta(&state, &p, &d_ab).unwrap();
+        assert_eq!(tied_a, tied_b);
     }
 }

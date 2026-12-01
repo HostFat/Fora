@@ -28,3 +28,10 @@ description = "wasm-opt 125 -Oz optimized board delegate baseline"
 date = "2026-11-26"
 delegate_key = "a917912c876deef1635c621e45513641c3580b44ad4a3f532e89c5efb97c84a2"
 code_hash = "e83e4d7dd30861781678f9e1ddf562c860c7b9bbd49584917cc1953f16fc9b30"
+
+[[entry]]
+version = "V4"
+description = "Origin-scoped ExportAllRequest and SigningKeyIndex for full secret migration"
+date = "2026-12-01"
+delegate_key = "db7bd42c0ad652f59f1fb22e3683c4ab111db3e704d0b72f47fc38985715e0c3"
+code_hash = "c8709a71df4190cee7907aaa68d00337a512424b01af8e6a8fee43844d9af9e3"

@@ -11,8 +11,9 @@ use futures::channel::oneshot;
 use futures::future::{select, Either};
 use plaza_core::chat_delegate::{
     ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg, RequestId,
+    SIGNING_KEY_EXPORT_PREFIX,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -93,12 +94,22 @@ pub fn is_legacy_delegate_key(key_bytes: &[u8]) -> bool {
 }
 
 /// Check if an error message references a delegate generation older than this build.
+/// Also wakes any pending legacy migration waiter targeting the named delegate so
+/// migration moves on immediately instead of waiting for a timeout.
 pub fn is_legacy_delegate_error(error_msg: &str) -> bool {
     let current = bs58::encode(chat_delegate_key().bytes()).into_string();
-    LEGACY_DELEGATES.iter().any(|(dk, _)| {
-        let encoded = bs58::encode(dk).into_string();
-        encoded != current && error_msg.contains(&encoded)
-    })
+    let matched_keys: Vec<[u8; 32]> = LEGACY_DELEGATES
+        .iter()
+        .filter_map(|(dk, _)| {
+            let encoded = bs58::encode(dk).into_string();
+            (encoded != current && error_msg.contains(&encoded)).then_some(*dk)
+        })
+        .collect();
+    if matched_keys.is_empty() {
+        return false;
+    }
+    fail_pending_legacy_waiters(&matched_keys, "legacy delegate not found");
+    true
 }
 
 // Prefixes for different pending request types (disjoint per operation so
@@ -107,6 +118,7 @@ const GET_PREFIX: &[u8] = b"__get:";
 const STORE_PREFIX: &[u8] = b"__store:";
 const DELETE_PREFIX: &[u8] = b"__delete:";
 const LIST_REQUEST_KEY: &[u8] = b"__list_request__";
+const EXPORT_ALL_REQUEST_KEY: &[u8] = b"__export_all_request__";
 const SIGNING_KEY_PREFIX: &[u8] = b"__signing_key:";
 const PUBLIC_KEY_PREFIX: &[u8] = b"__public_key:";
 const SIGN_PREFIX: &[u8] = b"__sign:";
@@ -144,6 +156,27 @@ static PENDING_REQUESTS: std::sync::LazyLock<
     >,
 > = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Registry for pending legacy delegate migration requests, isolated from
+/// current-delegate `PENDING_REQUESTS` and keyed by `(delegate_key, op_key)` so
+/// responses from an older delegate generation never collide with current ops.
+static PENDING_LEGACY_REQUESTS: std::sync::LazyLock<
+    Mutex<
+        HashMap<
+            ([u8; 32], Vec<u8>),
+            std::collections::VecDeque<(
+                u64,
+                oneshot::Sender<Result<ChatDelegateResponseMsg, String>>,
+            )>,
+        >,
+    >,
+> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Tracks `(board_key -> verifying_key)` pairs already mirrored into the current
+/// `plaza-delegate`'s `signing_key:*` store so repeated saves do not spam IPC,
+/// while profile switches or new boards/profiles are immediately mirrored.
+static MIRRORED_SIGNING_KEYS: std::sync::LazyLock<Mutex<HashMap<[u8; 32], [u8; 32]>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
 fn prefixed_key(prefix: &[u8], suffix: &[u8]) -> Vec<u8> {
     let mut key = Vec::with_capacity(prefix.len() + suffix.len());
     key.extend_from_slice(prefix);
@@ -163,6 +196,7 @@ fn response_tracking_key(response: &ChatDelegateResponseMsg) -> Vec<u8> {
             prefixed_key(DELETE_PREFIX, key.as_bytes())
         }
         ChatDelegateResponseMsg::ListResponse { .. } => LIST_REQUEST_KEY.to_vec(),
+        ChatDelegateResponseMsg::ExportAllResponse { .. } => EXPORT_ALL_REQUEST_KEY.to_vec(),
         ChatDelegateResponseMsg::StoreSigningKeyResponse { board_key, .. } => {
             prefixed_key(SIGNING_KEY_PREFIX, board_key)
         }
@@ -186,6 +220,152 @@ fn response_tracking_key(response: &ChatDelegateResponseMsg) -> Vec<u8> {
 pub fn complete_pending_response(response: ChatDelegateResponseMsg) -> bool {
     let key_bytes = response_tracking_key(&response);
     complete_pending_request_bytes(&key_bytes, response)
+}
+
+/// Complete a pending legacy-delegate migration request matching `(delegate_key, response)`.
+pub fn complete_legacy_pending_response(
+    delegate_key_bytes: &[u8],
+    mut response: ChatDelegateResponseMsg,
+) -> bool {
+    let Ok(target_key) = <[u8; 32]>::try_from(delegate_key_bytes) else {
+        return false;
+    };
+    let op_key = response_tracking_key(&response);
+    let map_key = (target_key, op_key);
+    loop {
+        let sender = {
+            let Ok(mut pending) = PENDING_LEGACY_REQUESTS.lock() else {
+                return false;
+            };
+            let popped = pending
+                .get_mut(&map_key)
+                .and_then(|queue| queue.pop_front())
+                .map(|(_, sender)| sender);
+            if pending
+                .get(&map_key)
+                .is_some_and(|queue| queue.is_empty())
+            {
+                pending.remove(&map_key);
+            }
+            popped
+        };
+        let Some(sender) = sender else {
+            return false;
+        };
+        match sender.send(Ok(response)) {
+            Ok(()) => return true,
+            Err(Ok(unsent)) => response = unsent,
+            Err(Err(_)) => return false,
+        }
+    }
+}
+
+fn remove_pending_legacy_waiter(target_key: [u8; 32], op_key: &[u8], waiter_id: u64) {
+    if let Ok(mut pending) = PENDING_LEGACY_REQUESTS.lock() {
+        let map_key = (target_key, op_key.to_vec());
+        if let Some(queue) = pending.get_mut(&map_key) {
+            queue.retain(|(id, _)| *id != waiter_id);
+            if queue.is_empty() {
+                pending.remove(&map_key);
+            }
+        }
+    }
+}
+
+fn fail_pending_legacy_waiters(matched_keys: &[[u8; 32]], reason: &str) {
+    if let Ok(mut pending) = PENDING_LEGACY_REQUESTS.lock() {
+        let keys_to_remove: Vec<([u8; 32], Vec<u8>)> = pending
+            .keys()
+            .filter(|(target_key, _)| matched_keys.contains(target_key))
+            .cloned()
+            .collect();
+        for key in keys_to_remove {
+            if let Some(queue) = pending.remove(&key) {
+                for (_, sender) in queue {
+                    let _ = sender.send(Err(reason.to_string()));
+                }
+            }
+        }
+    }
+}
+
+/// Mirror every board's `self_sk` and every stored `IdentityProfile`'s
+/// `signing_key` into `plaza-delegate`'s `signing_key:*` store so private keys
+/// stay backed inside the delegate across saves, loads, and migrations.
+///
+/// Boards take precedence over profiles for any shared `BoardKey`, and
+/// already-mirrored `(board_key, verifying_key)` pairs are skipped so repeated
+/// saves do not issue redundant delegate round-trips.
+pub(crate) fn spawn_mirror_signing_keys(boards: &crate::board_data::Boards) {
+    let mut board_entries: Vec<(
+        ed25519_dalek::VerifyingKey,
+        [u8; 32],
+        ed25519_dalek::SigningKey,
+        bool,
+    )> = Vec::with_capacity(boards.map.len());
+    let mut claimed_keys: HashSet<[u8; 32]> = HashSet::with_capacity(boards.map.len());
+
+    for (owner_vk, board_data) in &boards.map {
+        let delegate_board_key = board_data.board_key();
+        claimed_keys.insert(delegate_board_key);
+        board_entries.push((
+            *owner_vk,
+            delegate_board_key,
+            board_data.self_sk.clone(),
+            board_data.key_migrated_to_delegate,
+        ));
+    }
+
+    let mut profile_entries: Vec<([u8; 32], ed25519_dalek::SigningKey)> = Vec::new();
+    for profile in &boards.profiles {
+        let profile_key = profile.signing_key.verifying_key().to_bytes();
+        if !claimed_keys.contains(&profile_key) {
+            claimed_keys.insert(profile_key);
+            profile_entries.push((profile_key, profile.signing_key.clone()));
+        }
+    }
+
+    let already_mirrored: HashMap<[u8; 32], [u8; 32]> = MIRRORED_SIGNING_KEYS
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+
+    for (board_owner_vk, delegate_board_key, signing_key, key_migrated_flag) in board_entries {
+        let vk_bytes = signing_key.verifying_key().to_bytes();
+        if already_mirrored.get(&delegate_board_key) == Some(&vk_bytes) && key_migrated_flag {
+            continue;
+        }
+        wasm_bindgen_futures::spawn_local(async move {
+            let migrated =
+                crate::signing::migrate_signing_key(delegate_board_key, &signing_key).await;
+            if migrated {
+                if let Ok(mut guard) = MIRRORED_SIGNING_KEYS.lock() {
+                    guard.insert(delegate_board_key, vk_bytes);
+                }
+                crate::util::defer(move || {
+                    BOARDS.with_mut(|boards| {
+                        if let Some(board_data) = boards.map.get_mut(&board_owner_vk) {
+                            board_data.key_migrated_to_delegate = true;
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    for (profile_key, signing_key) in profile_entries {
+        if already_mirrored.get(&profile_key) == Some(&profile_key) {
+            continue;
+        }
+        wasm_bindgen_futures::spawn_local(async move {
+            let migrated = crate::signing::migrate_signing_key(profile_key, &signing_key).await;
+            if migrated {
+                if let Ok(mut guard) = MIRRORED_SIGNING_KEYS.lock() {
+                    guard.insert(profile_key, profile_key);
+                }
+            }
+        });
+    }
 }
 
 /// Remove a specific waiter from `PENDING_REQUESTS` (on send failure or timeout).
@@ -428,6 +608,9 @@ pub(crate) static LOCAL_RESET: AtomicBool = AtomicBool::new(false);
 /// is set by the test reset so the legacy delegates are not migrated back.
 pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
     LOCAL_RESET.store(true, Ordering::SeqCst);
+    if let Ok(mut guard) = MIRRORED_SIGNING_KEYS.lock() {
+        guard.clear();
+    }
     for key in [
         BOARDS_STORAGE_KEY,
         OWNED_IMAGES_STORAGE_KEY,
@@ -566,7 +749,6 @@ pub async fn load_boards_direct() -> Result<usize, String> {
 
     if count > 0 {
         *crate::components::app::DELEGATE_HAD_BOARDS.write() = true;
-        mark_legacy_migration_done();
     }
 
     let had_legacy_images = !boards.owned_images.is_empty();
@@ -575,11 +757,8 @@ pub async fn load_boards_direct() -> Result<usize, String> {
         .values()
         .any(|board| !board.pending_uploads.is_empty());
     let board_keys: Vec<_> = boards.map.keys().copied().collect();
-    let signing_keys: Vec<_> = boards
-        .map
-        .iter()
-        .map(|(key, board_data)| (*key, board_data.board_key(), board_data.self_sk.clone()))
-        .collect();
+    // Mirror every loaded board and profile signing key into `plaza-delegate`.
+    spawn_mirror_signing_keys(&boards);
     let states_for_put: Vec<(ed25519_dalek::VerifyingKey, plaza_core::ChatBoardStateV1)> = boards
         .map
         .iter()
@@ -632,23 +811,6 @@ pub async fn load_boards_direct() -> Result<usize, String> {
     });
 
     crate::components::app::document_title::update_document_title();
-
-    // Migrate signing keys to delegate for loaded boards.
-    for (board_key, delegate_board_key, signing_key) in signing_keys {
-        wasm_bindgen_futures::spawn_local(async move {
-            let migrated =
-                crate::signing::migrate_signing_key(delegate_board_key, &signing_key).await;
-            if migrated {
-                crate::util::defer(move || {
-                    BOARDS.with_mut(|boards| {
-                        if let Some(board_data) = boards.map.get_mut(&board_key) {
-                            board_data.key_migrated_to_delegate = true;
-                        }
-                    });
-                });
-            }
-        });
-    }
 
     // Mark initial sync complete, register in SYNC_INFO, republish and subscribe.
     for board_key in board_keys {
@@ -719,6 +881,7 @@ pub async fn stored_boards_contain(
 pub async fn save_boards_direct() -> Result<(), String> {
     let boards_data = {
         let mut boards_clone = BOARDS.read().clone();
+        spawn_mirror_signing_keys(&boards_clone);
         boards_clone.current_board_key = CURRENT_BOARD.read().owner_key;
         let unsynced = crate::components::app::NEEDS_SYNC.read().clone();
         boards_clone.compact_for_delegate_storage(&unsynced);
@@ -820,6 +983,8 @@ async fn save_boards_once() -> Result<(), String> {
     // Get the current boards data - clone the data to avoid holding the read lock
     let boards_data = {
         let mut boards_clone = BOARDS.read().clone();
+        // Ensure every board and profile signing key stays mirrored in plaza-delegate.
+        spawn_mirror_signing_keys(&boards_clone);
         // Include the current board selection
         boards_clone.current_board_key = CURRENT_BOARD.read().owner_key;
         let unsynced = crate::components::app::NEEDS_SYNC.read().clone();
@@ -909,6 +1074,7 @@ fn get_request_key(request: &ChatDelegateRequestMsg) -> Vec<u8> {
             prefixed_key(DELETE_PREFIX, key.as_bytes())
         }
         ChatDelegateRequestMsg::ListRequest => LIST_REQUEST_KEY.to_vec(),
+        ChatDelegateRequestMsg::ExportAllRequest => EXPORT_ALL_REQUEST_KEY.to_vec(),
 
         // Signing key management
         ChatDelegateRequestMsg::StoreSigningKey { board_key, .. } => {
@@ -991,6 +1157,7 @@ fn describe_request(request: &ChatDelegateRequestMsg) -> String {
             String::from_utf8_lossy(key.as_bytes())
         ),
         ChatDelegateRequestMsg::ListRequest => "ListRequest".to_string(),
+        ChatDelegateRequestMsg::ExportAllRequest => "ExportAllRequest".to_string(),
         ChatDelegateRequestMsg::StoreSigningKey {
             signing_key_bytes, ..
         } => format!("StoreSigningKey key_bytes={}", signing_key_bytes.len()),
@@ -1047,6 +1214,10 @@ fn describe_response(response: &ChatDelegateResponseMsg) -> String {
         ChatDelegateResponseMsg::DeleteResponse { key, result } => format!(
             "DeleteResponse key={:?} result={result:?}",
             String::from_utf8_lossy(key.as_bytes())
+        ),
+        ChatDelegateResponseMsg::ExportAllResponse { entries, truncated } => format!(
+            "ExportAllResponse entries={} truncated={truncated}",
+            entries.len()
         ),
         ChatDelegateResponseMsg::StoreSigningKeyResponse { result, .. } => {
             format!("StoreSigningKeyResponse result={result:?}")
@@ -1141,18 +1312,39 @@ pub async fn send_delegate_request(
 // LEGACY DELEGATE MIGRATION IMPLEMENTATION
 // =============================================================================
 
-/// localStorage key to track whether legacy migration has been attempted
+/// localStorage key prefix to track whether legacy migration has been completed
+/// for the current delegate generation.
 #[allow(dead_code)]
 const LEGACY_MIGRATION_FLAG: &str = "freetalk_legacy_migration_done";
 
-/// Check if legacy migration has already been done (via localStorage)
+#[cfg(target_arch = "wasm32")]
+fn legacy_migration_storage_key() -> String {
+    format!(
+        "{LEGACY_MIGRATION_FLAG}:{}",
+        bs58::encode(chat_delegate_key().bytes()).into_string()
+    )
+}
+
+/// Known application KV keys to probe when falling back to V2/V3 legacy
+/// delegates (in addition to everything returned by `ListRequest`).
+const KNOWN_LEGACY_APP_KEYS: &[&[u8]] = &[
+    BOARDS_STORAGE_KEY,
+    OWNED_IMAGES_STORAGE_KEY,
+    PENDING_UPLOADS_STORAGE_KEY,
+    SECTION_BOARDS_STORAGE_KEY,
+    SEARCH_INDEX_STORAGE_KEY,
+    DM_UI_STATE_STORAGE_KEY,
+    MEMBER_FAVORITES_STORAGE_KEY,
+];
+
+/// Check if legacy migration has already been done for this delegate generation.
 fn is_legacy_migration_done() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(window) = web_sys::window() {
             if let Ok(Some(storage)) = window.local_storage() {
                 return storage
-                    .get_item(LEGACY_MIGRATION_FLAG)
+                    .get_item(&legacy_migration_storage_key())
                     .ok()
                     .flatten()
                     .is_some();
@@ -1167,13 +1359,13 @@ fn is_legacy_migration_done() -> bool {
     }
 }
 
-/// Mark legacy migration as done in localStorage
+/// Mark legacy migration as done in localStorage for the current delegate generation.
 pub fn mark_legacy_migration_done() {
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(window) = web_sys::window() {
             if let Ok(Some(storage)) = window.local_storage() {
-                if let Err(e) = storage.set_item(LEGACY_MIGRATION_FLAG, "true") {
+                if let Err(e) = storage.set_item(&legacy_migration_storage_key(), "true") {
                     warn!("Failed to set legacy migration flag: {:?}", e);
                 } else {
                     info!("Legacy migration marked as done");
@@ -1184,16 +1376,11 @@ pub fn mark_legacy_migration_done() {
 }
 
 /// Guard to prevent repeated legacy migration attempts within the same session.
-/// The migration is fire-and-forget: if the legacy delegates don't exist on the node,
-/// the node returns "delegate not found" errors that never reach the response handler's
-/// success path, so `mark_legacy_migration_done()` is never called. Without this guard,
-/// every WebSocket reconnect would re-fire all legacy delegate requests, creating a
-/// tight error spam loop.
 static LEGACY_MIGRATION_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 static LEGACY_MIGRATION_PENDING: AtomicUsize = AtomicUsize::new(0);
 
-/// Record that one legacy delegate request returned empty or not-found.
-/// Marks legacy migration done only once all queried legacy delegates have responded.
+/// Record that one fire-and-forget legacy delegate request returned empty or not-found.
+/// Retained for compatibility with `freenet_synchronizer.rs` error reporting.
 pub fn note_legacy_migration_response_empty() {
     let prev = LEGACY_MIGRATION_PENDING
         .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1));
@@ -1202,8 +1389,404 @@ pub fn note_legacy_migration_response_empty() {
     }
 }
 
-/// Fire requests to load boards from all known legacy delegates (fire and forget).
-/// If any legacy delegate has board data, the response handler will migrate it.
+/// Send a single request to a specific legacy delegate generation and wait for
+/// its correlated response (or immediate not-found error / timeout).
+async fn send_legacy_delegate_request(
+    delegate_key: DelegateKey,
+    request: ChatDelegateRequestMsg,
+    timeout_dur: std::time::Duration,
+) -> Result<ChatDelegateResponseMsg, String> {
+    let mut payload = Vec::new();
+    ciborium::ser::into_writer(&request, &mut payload)
+        .map_err(|e| format!("Failed to serialize legacy request: {e}"))?;
+
+    let target_key: [u8; 32] = delegate_key
+        .bytes()
+        .try_into()
+        .map_err(|_| "Invalid legacy delegate key length".to_string())?;
+    let op_key = get_request_key(&request);
+    let waiter_id = generate_request_id();
+    let (sender, receiver) = oneshot::channel();
+
+    {
+        let mut pending = PENDING_LEGACY_REQUESTS
+            .lock()
+            .map_err(|e| format!("Failed to lock legacy pending requests: {e}"))?;
+        pending
+            .entry((target_key, op_key.clone()))
+            .or_default()
+            .push_back((waiter_id, sender));
+    }
+
+    let app_msg = freenet_stdlib::prelude::ApplicationMessage::new(payload);
+    let delegate_request = DelegateOp(DelegateRequest::ApplicationMessages {
+        key: delegate_key,
+        params: Parameters::from(Vec::<u8>::new()),
+        inbound: vec![freenet_stdlib::prelude::InboundDelegateMsg::ApplicationMessage(app_msg)],
+    });
+
+    if let Err(e) = crate::components::app::send_client_request(delegate_request).await {
+        remove_pending_legacy_waiter(target_key, &op_key, waiter_id);
+        return Err(format!("Failed to send legacy delegate request: {e}"));
+    }
+
+    let timeout = Box::pin(crate::util::sleep(timeout_dur));
+    match select(receiver, timeout).await {
+        Either::Left((Ok(res), _)) => res,
+        Either::Left((Err(_), _)) => Err("Legacy response channel cancelled".to_string()),
+        Either::Right((_, _)) => {
+            remove_pending_legacy_waiter(target_key, &op_key, waiter_id);
+            Err("Timeout waiting for legacy delegate response".to_string())
+        }
+    }
+}
+
+enum LegacyFetchOutcome {
+    /// Legacy delegate is not present on this node.
+    NotPresent,
+    /// Exported entries ready for never-clobber migration.
+    /// `truncated` is true if `ExportAllResponse` hit the host/index cap.
+    Entries {
+        entries: Vec<(ChatDelegateKey, Vec<u8>)>,
+        truncated: bool,
+    },
+}
+
+/// Fetch all origin-scoped secrets from one legacy `plaza-delegate` generation.
+///
+/// Supports both:
+/// - New-generation predecessors (implementing `ExportAllRequest` -> single round-trip
+///   returning all KV keys + `signing_key:*` entries with a truncation guard).
+/// - Existing `V2`/`V3` predecessors (which reject `ExportAllRequest` and answer
+///   `ListRequest` + `GetRequest`).
+async fn fetch_legacy_delegate_entries(
+    legacy_delegate_key: DelegateKey,
+    current_keys: &Option<HashSet<Vec<u8>>>,
+) -> LegacyFetchOutcome {
+    let export_fut = Box::pin(send_legacy_delegate_request(
+        legacy_delegate_key.clone(),
+        ChatDelegateRequestMsg::ExportAllRequest,
+        std::time::Duration::from_secs(10),
+    ));
+    let list_fut = Box::pin(send_legacy_delegate_request(
+        legacy_delegate_key.clone(),
+        ChatDelegateRequestMsg::ListRequest,
+        std::time::Duration::from_secs(10),
+    ));
+
+    let (listed_keys, mut truncated) = match select(export_fut, list_fut).await {
+        Either::Left((Ok(ChatDelegateResponseMsg::ExportAllResponse { entries, truncated }), remaining_list)) => {
+            if !truncated {
+                return LegacyFetchOutcome::Entries {
+                    entries,
+                    truncated: false,
+                };
+            }
+            warn!("Legacy delegate ExportAllResponse reported truncation; falling back to key-by-key migration without marking complete");
+            let keys = match remaining_list.await {
+                Ok(ChatDelegateResponseMsg::ListResponse { keys }) => keys,
+                _ => Vec::new(),
+            };
+            (keys, true)
+        }
+        Either::Left((Err(err), _)) if err.contains("not found") => {
+            return LegacyFetchOutcome::NotPresent;
+        }
+        Either::Right((Err(err), _)) if err.contains("not found") => {
+            return LegacyFetchOutcome::NotPresent;
+        }
+        Either::Right((Ok(ChatDelegateResponseMsg::ListResponse { keys }), remaining_export)) => {
+            // Give a new-generation delegate a brief grace window if ListResponse
+            // raced ahead of ExportAllResponse; V2/V3 delegates reject ExportAllRequest
+            // immediately and fall through to ListRequest + GetRequest below.
+            let grace = Box::pin(crate::util::sleep(std::time::Duration::from_millis(250)));
+            match select(remaining_export, grace).await {
+                Either::Left((
+                    Ok(ChatDelegateResponseMsg::ExportAllResponse { entries, truncated }),
+                    _,
+                )) => {
+                    if !truncated {
+                        return LegacyFetchOutcome::Entries {
+                            entries,
+                            truncated: false,
+                        };
+                    }
+                    warn!("Legacy delegate ExportAllResponse reported truncation; falling back to key-by-key migration");
+                    (keys, true)
+                }
+                Either::Left((Err(err), _)) if err.contains("not found") => {
+                    return LegacyFetchOutcome::NotPresent;
+                }
+                _ => (keys, false),
+            }
+        }
+        Either::Left((_, remaining_list)) => match remaining_list.await {
+            Ok(ChatDelegateResponseMsg::ListResponse { keys }) => (keys, false),
+            Err(err) if err.contains("not found") => return LegacyFetchOutcome::NotPresent,
+            _ => return LegacyFetchOutcome::NotPresent,
+        },
+        Either::Right((_, remaining_export)) => match remaining_export.await {
+            Ok(ChatDelegateResponseMsg::ExportAllResponse { entries, truncated }) => {
+                return LegacyFetchOutcome::Entries { entries, truncated };
+            }
+            _ => return LegacyFetchOutcome::NotPresent,
+        },
+    };
+
+    // V2/V3 fallback (or truncated fallback): collect every listed key plus
+    // known app keys and fetch each needed key via GetRequest.
+    let mut keys_to_fetch: Vec<ChatDelegateKey> = Vec::new();
+    let mut seen: HashSet<Vec<u8>> = HashSet::new();
+    for key in listed_keys {
+        if key.as_bytes() == SKIP_LEGACY_STORAGE_KEY {
+            continue;
+        }
+        if seen.insert(key.0.clone()) {
+            keys_to_fetch.push(key);
+        }
+    }
+    for &known in KNOWN_LEGACY_APP_KEYS {
+        if seen.insert(known.to_vec()) {
+            keys_to_fetch.push(ChatDelegateKey::new(known.to_vec()));
+        }
+    }
+
+    let mut entries = Vec::new();
+    for key in keys_to_fetch {
+        // Never-clobber fast path: skip fetching keys the current delegate already
+        // holds, except `OWNED_IMAGES_STORAGE_KEY` which performs an additive merge.
+        if key.as_bytes() != OWNED_IMAGES_STORAGE_KEY
+            && current_keys
+                .as_ref()
+                .is_some_and(|existing| existing.contains(key.as_bytes()))
+        {
+            continue;
+        }
+        match send_legacy_delegate_request(
+            legacy_delegate_key.clone(),
+            ChatDelegateRequestMsg::GetRequest { key: key.clone() },
+            std::time::Duration::from_secs(15),
+        )
+        .await
+        {
+            Ok(ChatDelegateResponseMsg::GetResponse {
+                value: Some(value), ..
+            }) => {
+                entries.push((key, value));
+            }
+            Ok(ChatDelegateResponseMsg::GetResponse { value: None, .. }) => {}
+            Err(err) if err.contains("not found") => {
+                return LegacyFetchOutcome::NotPresent;
+            }
+            Err(err) => {
+                warn!(
+                    "Failed to fetch legacy key {:?}: {err}",
+                    String::from_utf8_lossy(key.as_bytes())
+                );
+                truncated = true;
+            }
+            Ok(_) => {}
+        }
+    }
+
+    LegacyFetchOutcome::Entries { entries, truncated }
+}
+
+/// Check whether the current delegate already holds `key_bytes`, falling back
+/// to a live `GetRequest` if the initial `ListRequest` was unavailable.
+async fn current_delegate_has_key(
+    current_keys: &Option<HashSet<Vec<u8>>>,
+    key_bytes: &[u8],
+) -> Result<bool, String> {
+    if let Some(existing) = current_keys {
+        return Ok(existing.contains(key_bytes));
+    }
+    match send_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(key_bytes.to_vec()),
+    })
+    .await?
+    {
+        ChatDelegateResponseMsg::GetResponse { value, .. } => Ok(value.is_some()),
+        other => Err(format!("Unexpected GetResponse while probing current delegate: {other:?}")),
+    }
+}
+
+/// Apply migrated `boards_data` bytes into runtime state, mirror all signing keys,
+/// republish & subscribe boards, and persist to the current delegate.
+async fn migrate_legacy_boards_bytes(boards_bytes: Vec<u8>) -> Result<bool, String> {
+    let Some(loaded_boards) = crate::board_data::Boards::decode(&boards_bytes) else {
+        return Err("Failed to decode legacy boards_data".to_string());
+    };
+    if loaded_boards.map.is_empty() {
+        return Ok(false);
+    }
+    if !BOARDS.read().map.is_empty() {
+        info!("Skipping legacy boards_data migration: current session already has boards");
+        return Ok(false);
+    }
+
+    *crate::components::app::DELEGATE_HAD_BOARDS.write() = true;
+    let had_legacy_images = !loaded_boards.owned_images.is_empty();
+    let had_legacy_pending = loaded_boards
+        .map
+        .values()
+        .any(|board| !board.pending_uploads.is_empty());
+    let board_keys: Vec<_> = loaded_boards.map.keys().copied().collect();
+    let states_for_put: Vec<(ed25519_dalek::VerifyingKey, plaza_core::ChatBoardStateV1)> =
+        loaded_boards
+            .map
+            .iter()
+            .map(|(key, board_data)| (*key, board_data.board_state.clone()))
+            .collect();
+
+    // Mirror every board and profile signing key into the current delegate.
+    spawn_mirror_signing_keys(&loaded_boards);
+
+    BOARDS.with_mut(|current| {
+        if let Err(error) = current.merge(loaded_boards) {
+            warn!("Could not merge legacy boards: {error}");
+        } else {
+            let profiles = current.profiles.clone();
+            for board_data in current.map.values_mut() {
+                if board_data.board_state.configuration.configuration.privacy_mode
+                    == plaza_core::board_state::privacy::PrivacyMode::Private
+                {
+                    let owner_vk = board_data.owner_vk;
+                    let extra_keys: Vec<ed25519_dalek::SigningKey> = profiles
+                        .iter()
+                        .flat_map(|profile| {
+                            [
+                                profile.signing_key.clone(),
+                                profile.derive_for_board(&owner_vk),
+                            ]
+                        })
+                        .collect();
+                    board_data.decrypt_board_secrets_with_extra_keys(&extra_keys);
+                    board_data.decrypt_pq_board_secrets();
+                    if board_data.is_current_owner()
+                        && board_data.distribute_missing_board_secrets()
+                    {
+                        crate::components::app::mark_needs_sync(board_data.owner_vk);
+                    }
+                }
+                board_data.decrypt_category_secrets();
+            }
+        }
+    });
+
+    crate::util::owned_images::note_legacy(had_legacy_images);
+    crate::util::pending_uploads::note_legacy(had_legacy_pending);
+    *crate::components::app::BOARDS_LOADED.write() = true;
+    crate::components::app::document_title::update_document_title();
+
+    for board_key in board_keys {
+        crate::components::app::notifications::mark_initial_sync_complete(&board_key);
+        crate::components::app::sync_info::SYNC_INFO.with_mut(|sync_info| {
+            sync_info.register_new_board(board_key);
+            sync_info.update_sync_status(
+                &board_key,
+                crate::components::app::sync_info::BoardSyncStatus::Subscribing,
+            );
+        });
+        if let Some((_, state)) = states_for_put.iter().find(|(key, _)| key == &board_key) {
+            if let Err(e) =
+                crate::components::app::freenet_api::response_handler::republish_board(
+                    board_key, state,
+                )
+                .await
+            {
+                warn!(
+                    "Legacy migration: failed to re-publish board {:?}: {e}",
+                    crate::util::owner_vk_to_contract_key(&board_key).id()
+                );
+            }
+        }
+        let contract_key = crate::util::owner_vk_to_contract_key(&board_key);
+        let subscribe_req = freenet_stdlib::client_api::ClientRequest::ContractOp(
+            freenet_stdlib::client_api::ContractRequest::Subscribe {
+                key: *contract_key.id(),
+                summary: None,
+            },
+        );
+        if let Err(e) = crate::components::app::send_client_request(subscribe_req).await {
+            warn!(
+                "Legacy migration: failed to subscribe to board {:?}: {e}",
+                contract_key.id()
+            );
+        }
+    }
+
+    save_boards_to_delegate().await?;
+    Ok(true)
+}
+
+/// Merge legacy `owned_images_data` entries into the current delegate without
+/// ever modifying or overwriting existing instances in the current delegate.
+async fn merge_legacy_owned_images(legacy_bytes: Vec<u8>) -> Result<(), String> {
+    let legacy_list: Vec<crate::board_data::OwnedImage> =
+        ciborium::from_reader(legacy_bytes.as_slice())
+            .map_err(|e| format!("decode legacy owned_images: {e}"))?;
+    if legacy_list.is_empty() {
+        return Ok(());
+    }
+
+    let current_bytes = match send_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(OWNED_IMAGES_STORAGE_KEY.to_vec()),
+    })
+    .await?
+    {
+        ChatDelegateResponseMsg::GetResponse { value, .. } => value,
+        other => return Err(format!("unexpected GetResponse for owned_images: {other:?}")),
+    };
+
+    let mut current_list: Vec<crate::board_data::OwnedImage> = match current_bytes {
+        Some(bytes) => ciborium::from_reader(bytes.as_slice()).unwrap_or_default(),
+        None => Vec::new(),
+    };
+
+    let existing_instances: HashSet<_> = current_list
+        .iter()
+        .map(|entry| entry.image.instance)
+        .collect();
+    let missing: Vec<crate::board_data::OwnedImage> = legacy_list
+        .into_iter()
+        .filter(|entry| !existing_instances.contains(&entry.image.instance))
+        .collect();
+
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    let missing_count = missing.len();
+    current_list.extend(missing.clone());
+    let mut merged_bytes = Vec::new();
+    ciborium::ser::into_writer(&current_list, &mut merged_bytes)
+        .map_err(|e| format!("encode merged owned_images: {e}"))?;
+
+    match send_delegate_request(ChatDelegateRequestMsg::StoreRequest {
+        key: ChatDelegateKey::new(OWNED_IMAGES_STORAGE_KEY.to_vec()),
+        value: merged_bytes,
+    })
+    .await?
+    {
+        ChatDelegateResponseMsg::StoreResponse { result: Ok(()), .. } => {
+            info!("Merged {missing_count} missing legacy owned image(s) into current delegate");
+            crate::util::defer(move || {
+                crate::util::owned_images::apply_loaded(Some(missing));
+            });
+            Ok(())
+        }
+        ChatDelegateResponseMsg::StoreResponse {
+            result: Err(err), ..
+        } => Err(err),
+        other => Err(format!("unexpected StoreResponse for owned_images: {other:?}")),
+    }
+}
+
+/// Migrate ALL origin-scoped secrets (boards, owned images, pending uploads,
+/// DM UI state, member favorites, section boards, search index, signing keys,
+/// and any future app keys) from previous `plaza-delegate` generations into the
+/// current delegate using strict never-clobber semantics.
 async fn fire_legacy_migration_request() {
     if skip_legacy_cached() {
         info!("Legacy migration disabled by the stored test choice");
@@ -1238,23 +1821,25 @@ async fn fire_legacy_migration_request() {
             }
         }
     }
-    // Check if migration has already been done (persistent across sessions)
+    // Check if migration has already been done for this delegate generation.
     if is_legacy_migration_done() {
-        info!("Legacy migration already done, skipping");
+        info!("Legacy migration already done for current delegate, skipping");
         return;
     }
 
     // Only attempt migration once per session to avoid error spam on reconnect.
-    // If the legacy delegates aren't installed, retrying won't help.
-    if LEGACY_MIGRATION_ATTEMPTED.swap(true, Ordering::Relaxed) {
+    if LEGACY_MIGRATION_ATTEMPTED.swap(true, Ordering::SeqCst) {
         info!("Legacy migration already attempted this session, skipping");
         return;
     }
 
+    // Iterate newest legacy generation first so newer legacy data takes precedence
+    // over older generations while never clobbering the current delegate.
     let legacy_targets: Vec<_> = LEGACY_DELEGATES
         .iter()
-        .enumerate()
-        .filter(|(_, (key_bytes, _))| chat_delegate_key().bytes() != key_bytes.as_slice())
+        .rev()
+        .filter(|(key_bytes, _)| chat_delegate_key().bytes() != key_bytes.as_slice())
+        .copied()
         .collect();
 
     if legacy_targets.is_empty() {
@@ -1263,57 +1848,261 @@ async fn fire_legacy_migration_request() {
     }
 
     info!(
-        "Attempting to migrate data from {} legacy delegate(s)",
+        "Attempting full secret migration from {} legacy delegate(s)",
         legacy_targets.len()
     );
-    LEGACY_MIGRATION_PENDING.store(legacy_targets.len(), Ordering::SeqCst);
 
-    for (i, (key_bytes, code_hash_bytes)) in legacy_targets {
-        let legacy_code_hash = CodeHash::new(*code_hash_bytes);
-        let legacy_delegate_key = DelegateKey::new(*key_bytes, legacy_code_hash);
-
-        let request = ChatDelegateRequestMsg::GetRequest {
-            key: ChatDelegateKey::new(BOARDS_STORAGE_KEY.to_vec()),
+    // Snapshot keys already held by the current delegate to enforce never-clobber.
+    let mut current_keys: Option<HashSet<Vec<u8>>> =
+        match send_delegate_request(ChatDelegateRequestMsg::ListRequest).await {
+            Ok(ChatDelegateResponseMsg::ListResponse { keys }) => {
+                Some(keys.into_iter().map(|k| k.0).collect())
+            }
+            _ => None,
         };
 
-        let mut payload = Vec::new();
-        if let Err(e) = ciborium::ser::into_writer(&request, &mut payload) {
-            error!("Failed to serialize legacy migration request #{}: {}", i, e);
-            note_legacy_migration_response_empty();
+    let mut any_incomplete = false;
+    let mut migrated_boards = false;
+
+    for (idx, (key_bytes, code_hash_bytes)) in legacy_targets.into_iter().enumerate() {
+        let legacy_delegate_key = DelegateKey::new(key_bytes, CodeHash::new(code_hash_bytes));
+        let entries = match fetch_legacy_delegate_entries(legacy_delegate_key, &current_keys).await
+        {
+            LegacyFetchOutcome::NotPresent => {
+                info!("Legacy delegate #{idx} not present on node");
+                continue;
+            }
+            LegacyFetchOutcome::Entries { entries, truncated } => {
+                if truncated {
+                    any_incomplete = true;
+                }
+                entries
+            }
+        };
+
+        if entries.is_empty() {
             continue;
         }
+        info!(
+            "Legacy delegate #{idx} returned {} secret(s) to check for migration",
+            entries.len()
+        );
 
-        let app_msg = freenet_stdlib::prelude::ApplicationMessage::new(payload);
+        for (key, value) in entries {
+            let key_bytes = key.as_bytes();
+            if key_bytes == SKIP_LEGACY_STORAGE_KEY {
+                continue;
+            }
 
-        let delegate_request = DelegateOp(DelegateRequest::ApplicationMessages {
-            key: legacy_delegate_key,
-            params: Parameters::from(Vec::<u8>::new()),
-            inbound: vec![freenet_stdlib::prelude::InboundDelegateMsg::ApplicationMessage(app_msg)],
-        });
+            // 1. Exported signing keys (`signing_key:<32-byte board_key>`).
+            if let Some(board_key_slice) = key_bytes.strip_prefix(SIGNING_KEY_EXPORT_PREFIX) {
+                if let (Ok(board_key), Ok(signing_key_bytes)) = (
+                    <[u8; 32]>::try_from(board_key_slice),
+                    <[u8; 32]>::try_from(value.as_slice()),
+                ) {
+                    match send_delegate_request(ChatDelegateRequestMsg::GetPublicKey { board_key })
+                        .await
+                    {
+                        Ok(ChatDelegateResponseMsg::GetPublicKeyResponse {
+                            public_key: None,
+                            ..
+                        }) => {
+                            match send_delegate_request(ChatDelegateRequestMsg::StoreSigningKey {
+                                board_key,
+                                signing_key_bytes,
+                            })
+                            .await
+                            {
+                                Ok(ChatDelegateResponseMsg::StoreSigningKeyResponse {
+                                    result: Ok(()),
+                                    ..
+                                }) => {
+                                    info!("Migrated legacy signing key into current delegate");
+                                }
+                                Ok(other) => {
+                                    warn!("Failed migrating legacy signing key: {other:?}");
+                                    any_incomplete = true;
+                                }
+                                Err(err) => {
+                                    warn!("Failed migrating legacy signing key: {err}");
+                                    any_incomplete = true;
+                                }
+                            }
+                        }
+                        Ok(ChatDelegateResponseMsg::GetPublicKeyResponse {
+                            public_key: Some(_),
+                            ..
+                        }) => {
+                            // Never-clobber: current delegate already holds a signing key.
+                        }
+                        _ => {
+                            any_incomplete = true;
+                        }
+                    }
+                }
+                continue;
+            }
 
-        let api_result = crate::components::app::send_client_request(delegate_request).await;
+            // 2. Primary board map (`boards_data`): strict never-clobber.
+            if key_bytes == BOARDS_STORAGE_KEY {
+                match current_delegate_has_key(&current_keys, BOARDS_STORAGE_KEY).await {
+                    Ok(true) => {
+                        info!("Current delegate already holds boards_data; preserving current data");
+                    }
+                    Ok(false) => match migrate_legacy_boards_bytes(value).await {
+                        Ok(did_migrate) => {
+                            if did_migrate {
+                                migrated_boards = true;
+                                if let Some(ref mut set) = current_keys {
+                                    set.insert(BOARDS_STORAGE_KEY.to_vec());
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            warn!("Legacy boards_data migration failed: {err}");
+                            any_incomplete = true;
+                        }
+                    },
+                    Err(err) => {
+                        warn!("Could not check current boards_data before migration: {err}");
+                        any_incomplete = true;
+                    }
+                }
+                continue;
+            }
 
-        match api_result {
-            Ok(_) => info!("Legacy migration request #{} sent", i),
-            Err(e) => {
-                info!(
-                    "Could not send legacy migration request #{} (expected if delegate not present): {}",
-                    i, e
-                );
-                note_legacy_migration_response_empty();
+            // 3. Owned images (`owned_images_data`): additive never-clobber merge.
+            if key_bytes == OWNED_IMAGES_STORAGE_KEY {
+                match current_delegate_has_key(&current_keys, OWNED_IMAGES_STORAGE_KEY).await {
+                    Ok(true) => {
+                        if let Err(err) = merge_legacy_owned_images(value).await {
+                            warn!("Legacy owned_images merge failed: {err}");
+                            any_incomplete = true;
+                        }
+                    }
+                    Ok(false) => {
+                        let value_for_ui = value.clone();
+                        match send_delegate_request(ChatDelegateRequestMsg::StoreRequest {
+                            key: key.clone(),
+                            value,
+                        })
+                        .await
+                        {
+                            Ok(ChatDelegateResponseMsg::StoreResponse {
+                                result: Ok(()), ..
+                            }) => {
+                                info!("Migrated legacy owned_images_data to current delegate");
+                                if let Some(ref mut set) = current_keys {
+                                    set.insert(OWNED_IMAGES_STORAGE_KEY.to_vec());
+                                }
+                                if let Ok(list) = ciborium::from_reader::<
+                                    Vec<crate::board_data::OwnedImage>,
+                                    _,
+                                >(value_for_ui.as_slice())
+                                {
+                                    crate::util::defer(move || {
+                                        crate::util::owned_images::apply_loaded(Some(list));
+                                    });
+                                }
+                            }
+                            other => {
+                                warn!("Failed to migrate owned_images_data: {other:?}");
+                                any_incomplete = true;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        warn!("Could not probe current owned_images_data: {err}");
+                        any_incomplete = true;
+                    }
+                }
+                continue;
+            }
+
+            // 4. All other keys (pending_uploads_data, dm_ui_state_v1,
+            //    member_favorites_v1, section_boards_data, search_index_data,
+            //    dm_inbox_meta, and any future app keys): strict never-clobber copy.
+            match current_delegate_has_key(&current_keys, key_bytes).await {
+                Ok(true) => continue,
+                Ok(false) => {
+                    let value_for_ui = value.clone();
+                    match send_delegate_request(ChatDelegateRequestMsg::StoreRequest {
+                        key: key.clone(),
+                        value,
+                    })
+                    .await
+                    {
+                        Ok(ChatDelegateResponseMsg::StoreResponse {
+                            result: Ok(()), ..
+                        }) => {
+                            info!(
+                                "Migrated legacy key {:?} to current delegate",
+                                String::from_utf8_lossy(key_bytes)
+                            );
+                            if let Some(ref mut set) = current_keys {
+                                set.insert(key_bytes.to_vec());
+                            }
+                            if key_bytes == PENDING_UPLOADS_STORAGE_KEY {
+                                if let Some(store) =
+                                    crate::util::pending_uploads::decode_store(&value_for_ui)
+                                {
+                                    crate::util::defer(move || {
+                                        crate::util::pending_uploads::apply_store(Some(store));
+                                    });
+                                }
+                            } else if key_bytes == DM_UI_STATE_STORAGE_KEY {
+                                crate::util::defer(move || {
+                                    crate::components::app::dm_inbox_contract::apply_persisted_ui_state(
+                                        Some(value_for_ui),
+                                    );
+                                });
+                            } else if key_bytes == MEMBER_FAVORITES_STORAGE_KEY {
+                                crate::util::defer(move || {
+                                    crate::components::members::apply_persisted_favorites(Some(
+                                        value_for_ui,
+                                    ));
+                                });
+                            }
+                        }
+                        other => {
+                            warn!(
+                                "Failed to migrate legacy key {:?}: {other:?}",
+                                String::from_utf8_lossy(key_bytes)
+                            );
+                            any_incomplete = true;
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!(
+                        "Could not probe current key {:?}: {err}",
+                        String::from_utf8_lossy(key_bytes)
+                    );
+                    any_incomplete = true;
+                }
             }
         }
     }
+
+    if !any_incomplete {
+        mark_legacy_migration_done();
+        if migrated_boards {
+            compact_older_legacy_delegates().await;
+        }
+    } else {
+        warn!("Legacy migration was incomplete or truncated; will retry on next startup");
+    }
 }
 
-/// Compact `b"boards"` on legacy delegate generations older than the single
-/// newest rollback generation (`index >= 1`) after data has been verified in
-/// the current delegate. Keeps all keys and unrecoverable fields intact while
-/// stripping bulky re-fetchable contract caches so hosted-node secret quotas
-/// are never exhausted across upgrades.
+/// Compact `boards_data` on legacy delegate generations older than the single
+/// newest rollback generation after data has been verified in the current
+/// delegate. Keeps all keys and unrecoverable fields intact while stripping
+/// bulky re-fetchable contract caches so hosted-node secret quotas are never
+/// exhausted across upgrades.
 pub async fn compact_older_legacy_delegates() {
     let legacy_targets: Vec<_> = LEGACY_DELEGATES
         .iter()
+        .rev()
         .filter(|(key_bytes, _)| chat_delegate_key().bytes() != key_bytes.as_slice())
         .collect();
     // Keep the newest legacy generation intact as the rollback fallback.
@@ -1350,7 +2139,7 @@ pub async fn compact_older_legacy_delegates() {
             inbound: vec![freenet_stdlib::prelude::InboundDelegateMsg::ApplicationMessage(app_msg)],
         });
         if let Err(e) = crate::components::app::send_client_request(delegate_request).await {
-            debug!("Skipping legacy delegate compaction #{idx}: {e}");
+            info!("Skipping legacy delegate compaction #{idx}: {e}");
         }
     }
 }

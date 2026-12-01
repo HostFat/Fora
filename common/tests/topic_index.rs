@@ -105,6 +105,7 @@ fn report(index: u8, created_at: i64) -> AuthorizedTopicReportV1 {
 fn activity() -> AuthorizedTopicActivityV1 {
     let value = TopicActivityV1 {
         topic_id: MessageId::from_bytes([7u8; 32]),
+        part: 0,
         last_activity: 20,
         last_post_id: None,
         reply_count: 1,
@@ -361,6 +362,7 @@ fn scale_board(topics: usize, members: usize, reports: usize) -> ChatBoardStateV
 
         let activity = TopicActivityV1 {
             topic_id,
+            part: 0,
             last_activity: created_at + 1,
             last_post_id: None,
             reply_count: 1,
@@ -474,6 +476,7 @@ fn scale_board_benchmark() {
                     signature: sign_struct(
                         &TopicActivityV1 {
                             topic_id: MessageId::from_bytes(topic_seed(0)),
+                            part: 0,
                             last_activity: 9_000_000,
                             last_post_id: None,
                             reply_count: 2,
@@ -484,6 +487,7 @@ fn scale_board_benchmark() {
                     ),
                     activity: TopicActivityV1 {
                         topic_id: MessageId::from_bytes(topic_seed(0)),
+                        part: 0,
                         last_activity: 9_000_000,
                         last_post_id: None,
                         reply_count: 2,

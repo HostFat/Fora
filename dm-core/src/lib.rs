@@ -10,7 +10,7 @@ pub mod delegate;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_MEMBERS: usize = 2;
@@ -26,6 +26,7 @@ pub const MAX_STATE_BYTES: usize = 1_048_576;
 pub const MAX_NAME_BYTES: usize = 256;
 
 const DM_SIGN_DOMAIN: &[u8] = b"plaza-dm-sig-v2\0";
+const DM_META_SIGN_DOMAIN: &[u8] = b"plaza-dm-meta-v1\0";
 
 pub const CONTENT_TYPE_TEXT: u16 = 1;
 pub const CONTENT_TYPE_SYSTEM: u16 = 2;
@@ -67,6 +68,53 @@ fn verify_value<T: Serialize>(
     verifying_key
         .verify(&bytes, signature)
         .map_err(|error| format!("invalid signature: {error}"))
+}
+
+fn sig_digest(signature: &Signature) -> [u8; 32] {
+    *blake3::hash(&signature.to_bytes()).as_bytes()
+}
+
+/// Domain-separated canonical bytes covered by the creator's `meta_signature`.
+/// Intentionally excludes the derived `state_version`.
+pub fn meta_sign_bytes(meta: &DmMetaV1) -> Vec<u8> {
+    let mut bytes = DM_META_SIGN_DOMAIN.to_vec();
+    let payload = (meta.conversation_id, meta.created_at, &meta.name);
+    let _ = ciborium::ser::into_writer(&payload, &mut bytes);
+    bytes
+}
+
+pub fn sign_meta(meta: &DmMetaV1, creator_identity: &SigningKey) -> Signature {
+    creator_identity.sign(&meta_sign_bytes(meta))
+}
+
+pub fn verify_meta_signature(
+    meta: &DmMetaV1,
+    signature: &Signature,
+    creator_vk: &VerifyingKey,
+) -> Result<(), String> {
+    creator_vk
+        .verify(&meta_sign_bytes(meta), signature)
+        .map_err(|error| format!("invalid meta signature: {error}"))
+}
+
+fn sealed_key_digest(key: &AuthorizedSealedDmKey) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"plaza-dm-key-digest-v1\0");
+    hasher.update(&key.record.key_version.to_le_bytes());
+    hasher.update(&key.record.member);
+    hasher.update(&key.record.device);
+    hasher.update(&key.record.sealed_at.to_le_bytes());
+    hasher.update(&key.signature.to_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+fn sealed_key_retention_key(key: &AuthorizedSealedDmKey) -> DmKeyHorizon {
+    (
+        key.record.key_version,
+        key.record.sealed_at,
+        key.record.member,
+        key.record.device,
+    )
 }
 
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
@@ -490,6 +538,9 @@ fn unsigned_generation(value: &DmGenerationV1) -> DmGenerationV1 {
     copy
 }
 
+pub type DmKeyHorizon = (u32, i64, DmIdentityId, DmDeviceId);
+pub type DmMessageHorizon = (i64, DmMessageId);
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DmStateV1 {
     pub meta: DmMetaV1,
@@ -499,6 +550,10 @@ pub struct DmStateV1 {
     pub messages: DmMessagesV1,
     pub read: DmReadV1,
     pub generation: DmGenerationV1,
+    /// Creator identity signature over `meta_sign_bytes(&meta)`. Required when
+    /// `meta.name.is_some()` and verified whenever present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta_signature: Option<Signature>,
 }
 
 impl Default for DmStateV1 {
@@ -511,6 +566,7 @@ impl Default for DmStateV1 {
             messages: DmMessagesV1::default(),
             read: DmReadV1::default(),
             generation: DmGenerationV1::default(),
+            meta_signature: None,
         }
     }
 }
@@ -524,6 +580,8 @@ pub struct DmStateDeltaV1 {
     pub messages: Option<Vec<AuthorizedDmMessage>>,
     pub read: Option<Vec<AuthorizedDmRead>>,
     pub generation: Option<DmGenerationV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta_signature: Option<Signature>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -531,7 +589,40 @@ pub struct DmStateSummaryV1 {
     pub state_version: u32,
     #[serde(default)]
     pub state_hash: [u8; 32],
+    #[serde(default)]
+    pub meta_present: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta_hash: Option<[u8; 32]>,
+    #[serde(default)]
+    pub meta_signed: bool,
+    /// `identity -> (member.version, sig_digest)`
+    #[serde(default)]
+    pub members: BTreeMap<DmIdentityId, (u32, [u8; 32])>,
+    /// `invite_id -> (is_used, sig_digest)`
+    #[serde(default)]
+    pub invites: BTreeMap<[u8; 32], (bool, [u8; 32])>,
+    /// Digests of retained sealed keys.
+    #[serde(default)]
+    pub key_digests: BTreeSet<[u8; 32]>,
+    /// Minimum retained `(key_version, sealed_at, member, device)` when `keys` is at cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_horizon: Option<DmKeyHorizon>,
+    /// Retained message IDs.
+    #[serde(default)]
+    pub message_ids: BTreeSet<DmMessageId>,
+    /// Minimum retained `(created_at, id)` when `messages` is at cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_horizon: Option<DmMessageHorizon>,
+    /// `(member, device) -> (version, updated_at, sig_digest)`
+    #[serde(default)]
+    pub read_cursors: BTreeMap<(DmIdentityId, DmDeviceId), (u32, i64, [u8; 32])>,
+    /// Signed generation pointer `(generation, sig_digest)` if non-default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<(u32, [u8; 32])>,
 }
+
+pub type DmSummaryV1 = DmStateSummaryV1;
+pub type DmDeltaV1 = DmStateDeltaV1;
 
 impl DmStateV1 {
     pub fn new(
@@ -561,13 +652,15 @@ impl DmStateV1 {
             conversation_id,
             join_token: None,
         };
+        let meta = DmMetaV1 {
+            conversation_id,
+            created_at: now,
+            state_version: 1,
+            name: None,
+        };
+        let meta_signature = Some(sign_meta(&meta, identity));
         Self {
-            meta: DmMetaV1 {
-                conversation_id,
-                created_at: now,
-                state_version: 1,
-                name: None,
-            },
+            meta,
             members: DmMembersV1 {
                 members: vec![AuthorizedDmMember::new(member, identity)],
             },
@@ -576,7 +669,31 @@ impl DmStateV1 {
             messages: DmMessagesV1::default(),
             read: DmReadV1::default(),
             generation: DmGenerationV1::default(),
+            meta_signature,
         }
+    }
+
+    pub fn meta_sign_bytes(&self) -> Vec<u8> {
+        meta_sign_bytes(&self.meta)
+    }
+
+    pub fn sign_meta(&mut self, creator_identity: &SigningKey) {
+        self.meta_signature = Some(sign_meta(&self.meta, creator_identity));
+    }
+
+    pub fn set_signed_name(
+        &mut self,
+        name: Option<Vec<u8>>,
+        creator_identity: &SigningKey,
+    ) -> Result<(), String> {
+        if let Some(ref bytes) = name {
+            if bytes.len() > MAX_NAME_BYTES {
+                return Err("conversation name is too large".to_string());
+            }
+        }
+        self.meta.name = name;
+        self.meta_signature = Some(sign_meta(&self.meta, creator_identity));
+        Ok(())
     }
 
     pub fn member(&self, identity: &DmIdentityId) -> Option<&DmMember> {
@@ -712,12 +829,39 @@ impl DmStateV1 {
             }
         }
         self.verify_members()?;
+        self.verify_meta()?;
         self.verify_invites()?;
         self.verify_member_invites()?;
         self.verify_keys()?;
         self.verify_messages()?;
         self.verify_read()?;
         self.verify_generation()?;
+        if self.meta.state_version != self.derived_state_version() {
+            return Err("state version does not match derived version".to_string());
+        }
+        Ok(())
+    }
+
+    fn verify_meta(&self) -> Result<(), String> {
+        let creator = self
+            .members
+            .members
+            .iter()
+            .find(|m| matches!(m.member.role, DmRole::Creator))
+            .ok_or_else(|| "conversation has no creator".to_string())?;
+        if self.meta.conversation_id != creator.member.conversation_id {
+            return Err("meta conversation_id does not match signed creator".to_string());
+        }
+        if self.meta.created_at != creator.member.joined_at {
+            return Err("meta created_at does not match signed creator".to_string());
+        }
+        if self.meta.name.is_some() && self.meta_signature.is_none() {
+            return Err("conversation name requires creator meta signature".to_string());
+        }
+        if let Some(sig) = &self.meta_signature {
+            let creator_vk = vk_from_bytes(&creator.member.identity)?;
+            verify_meta_signature(&self.meta, sig, &creator_vk)?;
+        }
         Ok(())
     }
 
@@ -731,16 +875,17 @@ impl DmStateV1 {
         let mut identities = HashSet::new();
         let mut devices = HashSet::new();
         let mut creators = 0usize;
-        for authorized in &self.members.members {
+        for (idx, authorized) in self.members.members.iter().enumerate() {
             authorized.verify()?;
             let member = &authorized.member;
-            if self.meta.conversation_id != [0u8; 32]
-                && member.conversation_id != self.meta.conversation_id
-            {
+            if member.conversation_id != self.meta.conversation_id {
                 return Err("member belongs to another conversation".to_string());
             }
             if !identities.insert(member.identity) {
                 return Err("duplicate member identity".to_string());
+            }
+            if idx > 0 && self.members.members[idx - 1].member.identity >= member.identity {
+                return Err("members are not in canonical order".to_string());
             }
             if matches!(member.role, DmRole::Creator) {
                 creators += 1;
@@ -769,9 +914,12 @@ impl DmStateV1 {
             return Err("too many invites".to_string());
         }
         let mut ids = HashSet::new();
-        for invite in &self.invites.invites {
+        for (idx, invite) in self.invites.invites.iter().enumerate() {
             if !ids.insert(invite.invite_id) {
                 return Err("duplicate invite id".to_string());
+            }
+            if idx > 0 && self.invites.invites[idx - 1].invite_id >= invite.invite_id {
+                return Err("invites are not in canonical order".to_string());
             }
             let creator = self
                 .member(&invite.created_by)
@@ -845,7 +993,7 @@ impl DmStateV1 {
             return Err("too many sealed keys".to_string());
         }
         let mut seen = HashSet::new();
-        for authorized in &self.keys.keys {
+        for (idx, authorized) in self.keys.keys.iter().enumerate() {
             let record = &authorized.record;
             if record.suite != KEY_SUITE_X25519_MLKEM768_XCHACHA20 {
                 return Err("unsupported key suite".to_string());
@@ -863,8 +1011,16 @@ impl DmStateV1 {
             if self.device(&record.member, &record.device).is_none() {
                 return Err("sealed key targets a missing device".to_string());
             }
-            if !seen.insert((record.key_version, record.member, record.device)) {
+            let key_id = (record.key_version, record.member, record.device);
+            if !seen.insert(key_id) {
                 return Err("duplicate sealed key".to_string());
+            }
+            if idx > 0 {
+                let prev = &self.keys.keys[idx - 1].record;
+                let prev_id = (prev.key_version, prev.member, prev.device);
+                if prev_id >= key_id {
+                    return Err("sealed keys are not in canonical order".to_string());
+                }
             }
         }
         Ok(())
@@ -883,7 +1039,7 @@ impl DmStateV1 {
         if ids.len() != self.messages.messages.len() {
             return Err("duplicate message id".to_string());
         }
-        for authorized in &self.messages.messages {
+        for (idx, authorized) in self.messages.messages.iter().enumerate() {
             let message = &authorized.message;
             if message.declared_len as usize > MAX_MESSAGE_BYTES
                 || message.ciphertext.len() > MAX_MESSAGE_BYTES
@@ -894,8 +1050,14 @@ impl DmStateV1 {
                 return Err("unsupported message content type".to_string());
             }
             if let Some(reply) = message.reply_to {
-                if !ids.contains(&reply) {
-                    return Err("reply target is not in this conversation".to_string());
+                if reply == message.id {
+                    return Err("message cannot reply to itself".to_string());
+                }
+            }
+            if idx > 0 {
+                let prev = &self.messages.messages[idx - 1].message;
+                if (prev.created_at, prev.id) >= (message.created_at, message.id) {
+                    return Err("messages are not in canonical order".to_string());
                 }
             }
             let vk = self.device_vk(&message.author, &message.device, message.created_at)?;
@@ -915,10 +1077,17 @@ impl DmStateV1 {
             .map(|message| message.message.id)
             .collect();
         let mut seen = HashSet::new();
-        for authorized in &self.read.entries {
+        for (idx, authorized) in self.read.entries.iter().enumerate() {
             let entry = &authorized.entry;
-            if !seen.insert((entry.member, entry.device)) {
+            let key = (entry.member, entry.device);
+            if !seen.insert(key) {
                 return Err("duplicate read entry".to_string());
+            }
+            if idx > 0 {
+                let prev = &self.read.entries[idx - 1].entry;
+                if (prev.member, prev.device) >= key {
+                    return Err("read entries are not in canonical order".to_string());
+                }
             }
             let vk = self.device_vk(&entry.member, &entry.device, entry.updated_at)?;
             authorized.verify(&vk)?;
@@ -931,15 +1100,27 @@ impl DmStateV1 {
 
     fn verify_generation(&self) -> Result<(), String> {
         let generation = &self.generation;
-        if generation.generation == 0 && generation.signature == zero_signature() {
+        if generation == &DmGenerationV1::default() {
             return Ok(());
         }
         let vk = self.device_vk_for_generation(&generation.signer, generation.closed_at)?;
         generation.verify(&vk)
     }
 
+    pub fn meta_digest(&self) -> [u8; 32] {
+        let payload = (
+            self.meta.conversation_id,
+            self.meta.created_at,
+            &self.meta.name,
+            self.meta_signature.map(|s| s.to_bytes().to_vec()),
+        );
+        let bytes = encode(&payload).unwrap_or_default();
+        *blake3::hash(&bytes).as_bytes()
+    }
+
     pub fn content_hash(&self) -> [u8; 32] {
         let payload = (
+            self.meta_digest(),
             &self.members,
             &self.invites,
             &self.keys,
@@ -952,9 +1133,73 @@ impl DmStateV1 {
     }
 
     pub fn summarize(&self) -> DmStateSummaryV1 {
+        let initialized = !self.members.members.is_empty() || self.meta.state_version > 0;
+        let members = self
+            .members
+            .members
+            .iter()
+            .map(|m| (m.member.identity, (m.member.version, sig_digest(&m.signature))))
+            .collect();
+        let invites = self
+            .invites
+            .invites
+            .iter()
+            .map(|i| (i.invite_id, (i.used_at.is_some(), sig_digest(&i.signature))))
+            .collect();
+        let key_digests = self.keys.keys.iter().map(sealed_key_digest).collect();
+        let key_horizon = if self.keys.keys.len() >= MAX_KEYS {
+            self.keys.keys.iter().map(sealed_key_retention_key).min()
+        } else {
+            None
+        };
+        let message_ids = self
+            .messages
+            .messages
+            .iter()
+            .map(|m| m.message.id)
+            .collect();
+        let message_horizon = if self.messages.messages.len() >= MAX_MESSAGES {
+            self.messages
+                .messages
+                .iter()
+                .map(|m| (m.message.created_at, m.message.id))
+                .min()
+        } else {
+            None
+        };
+        let read_cursors = self
+            .read
+            .entries
+            .iter()
+            .map(|r| {
+                (
+                    (r.entry.member, r.entry.device),
+                    (r.entry.version, r.entry.updated_at, sig_digest(&r.signature)),
+                )
+            })
+            .collect();
+        let generation = if self.generation != DmGenerationV1::default() {
+            Some((
+                self.generation.generation,
+                sig_digest(&self.generation.signature),
+            ))
+        } else {
+            None
+        };
         DmStateSummaryV1 {
             state_version: self.meta.state_version,
             state_hash: self.content_hash(),
+            meta_present: initialized,
+            meta_hash: initialized.then(|| self.meta_digest()),
+            meta_signed: self.meta_signature.is_some(),
+            members,
+            invites,
+            key_digests,
+            key_horizon,
+            message_ids,
+            message_horizon,
+            read_cursors,
+            generation,
         }
     }
 
@@ -970,20 +1215,173 @@ impl DmStateV1 {
             messages: Some(self.messages.messages.clone()),
             read: Some(self.read.entries.clone()),
             generation: Some(self.generation.clone()),
+            meta_signature: self.meta_signature,
         }
     }
 
     pub fn delta(&self, summary: &DmStateSummaryV1) -> Option<DmStateDeltaV1> {
         let current_hash = self.content_hash();
-        let matches_content = if summary.state_hash != [0u8; 32] {
-            summary.state_hash == current_hash
+        if summary.state_hash != [0u8; 32] && summary.state_hash == current_hash {
+            return None;
+        }
+        let is_self_initialized = !self.members.members.is_empty() || self.meta.state_version > 0;
+        if !is_self_initialized {
+            return None;
+        }
+
+        let my_meta_digest = self.meta_digest();
+        let need_meta = !summary.meta_present
+            || (self.meta_signature.is_some()
+                && (!summary.meta_signed || summary.meta_hash != Some(my_meta_digest)));
+
+        let missing_members: Vec<AuthorizedDmMember> = self
+            .members
+            .members
+            .iter()
+            .filter(|m| {
+                let my_sig = sig_digest(&m.signature);
+                match summary.members.get(&m.member.identity) {
+                    None => true,
+                    Some(&(peer_ver, peer_sig)) => {
+                        m.member.version > peer_ver
+                            || (m.member.version == peer_ver && my_sig != peer_sig)
+                    }
+                }
+            })
+            .cloned()
+            .collect();
+
+        let missing_invites: Vec<DmInvite> = self
+            .invites
+            .invites
+            .iter()
+            .filter(|i| {
+                let my_used = i.used_at.is_some();
+                let my_sig = sig_digest(&i.signature);
+                match summary.invites.get(&i.invite_id) {
+                    None => true,
+                    Some(&(peer_used, peer_sig)) => {
+                        if peer_used && !my_used {
+                            false
+                        } else {
+                            my_used != peer_used || my_sig != peer_sig
+                        }
+                    }
+                }
+            })
+            .cloned()
+            .collect();
+
+        let missing_keys: Vec<AuthorizedSealedDmKey> = self
+            .keys
+            .keys
+            .iter()
+            .filter(|k| {
+                if summary.key_digests.contains(&sealed_key_digest(k)) {
+                    return false;
+                }
+                if let Some(horizon) = summary.key_horizon {
+                    if sealed_key_retention_key(k) < horizon {
+                        return false;
+                    }
+                }
+                true
+            })
+            .cloned()
+            .collect();
+
+        let missing_messages: Vec<AuthorizedDmMessage> = self
+            .messages
+            .messages
+            .iter()
+            .filter(|m| {
+                if summary.message_ids.contains(&m.message.id) {
+                    return false;
+                }
+                if let Some(horizon) = summary.message_horizon {
+                    if (m.message.created_at, m.message.id) < horizon {
+                        return false;
+                    }
+                }
+                true
+            })
+            .cloned()
+            .collect();
+
+        let missing_read: Vec<AuthorizedDmRead> = self
+            .read
+            .entries
+            .iter()
+            .filter(|r| {
+                if r.entry.last_message != [0u8; 32] {
+                    if let Some(horizon) = summary.message_horizon {
+                        if let Some(target) = self
+                            .messages
+                            .messages
+                            .iter()
+                            .find(|m| m.message.id == r.entry.last_message)
+                        {
+                            if (target.message.created_at, target.message.id) < horizon {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                let my_sig = sig_digest(&r.signature);
+                match summary.read_cursors.get(&(r.entry.member, r.entry.device)) {
+                    None => true,
+                    Some(&(peer_ver, peer_ts, peer_sig)) => {
+                        r.entry.version > peer_ver
+                            || (r.entry.version == peer_ver
+                                && (r.entry.updated_at > peer_ts
+                                    || (r.entry.updated_at == peer_ts && my_sig != peer_sig)))
+                    }
+                }
+            })
+            .cloned()
+            .collect();
+
+        let missing_generation = if self.generation != DmGenerationV1::default() {
+            let my_sig = sig_digest(&self.generation.signature);
+            match summary.generation {
+                None => Some(self.generation.clone()),
+                Some((peer_gen, peer_sig)) => {
+                    if self.generation.generation > peer_gen
+                        || (self.generation.generation == peer_gen && my_sig != peer_sig)
+                    {
+                        Some(self.generation.clone())
+                    } else {
+                        None
+                    }
+                }
+            }
         } else {
-            summary.state_version >= self.meta.state_version
+            None
         };
-        if matches_content {
+
+        let delta = DmStateDeltaV1 {
+            meta: need_meta.then(|| self.meta.clone()),
+            members: (!missing_members.is_empty()).then_some(missing_members),
+            invites: (!missing_invites.is_empty()).then_some(missing_invites),
+            keys: (!missing_keys.is_empty()).then_some(missing_keys),
+            messages: (!missing_messages.is_empty()).then_some(missing_messages),
+            read: (!missing_read.is_empty()).then_some(missing_read),
+            generation: missing_generation,
+            meta_signature: if need_meta { self.meta_signature } else { None },
+        };
+
+        if delta.meta.is_none()
+            && delta.members.is_none()
+            && delta.invites.is_none()
+            && delta.keys.is_none()
+            && delta.messages.is_none()
+            && delta.read.is_none()
+            && delta.generation.is_none()
+            && delta.meta_signature.is_none()
+        {
             None
         } else {
-            Some(self.full_delta(self.meta.state_version))
+            Some(delta)
         }
     }
 
@@ -994,7 +1392,8 @@ impl DmStateV1 {
     ) -> Result<(), String> {
         let is_uninitialized =
             self.members.members.is_empty() && self.meta.state_version == 0;
-        let has_signed_payload = delta.members.as_ref().is_some_and(|v| !v.is_empty())
+        let has_signed_payload = delta.meta_signature.is_some()
+            || delta.members.as_ref().is_some_and(|v| !v.is_empty())
             || delta.invites.as_ref().is_some_and(|v| !v.is_empty())
             || delta.keys.as_ref().is_some_and(|v| !v.is_empty())
             || delta.messages.as_ref().is_some_and(|v| !v.is_empty())
@@ -1002,7 +1401,7 @@ impl DmStateV1 {
             || delta
                 .generation
                 .as_ref()
-                .is_some_and(|g| g.generation > 0 || g.signature != zero_signature());
+                .is_some_and(|g| g != &DmGenerationV1::default());
 
         let mut next = self.clone();
         if let Some(meta) = &delta.meta {
@@ -1028,6 +1427,16 @@ impl DmStateV1 {
                 }
                 if meta.name != self.meta.name {
                     return Err("conversation name is immutable".to_string());
+                }
+            }
+        }
+        if let Some(incoming_sig) = delta.meta_signature {
+            match next.meta_signature {
+                None => next.meta_signature = Some(incoming_sig),
+                Some(existing_sig) => {
+                    if incoming_sig.to_bytes() < existing_sig.to_bytes() {
+                        next.meta_signature = Some(incoming_sig);
+                    }
                 }
             }
         }
@@ -1061,16 +1470,7 @@ impl DmStateV1 {
         next.read.entries.retain(|r| {
             r.entry.last_message == [0u8; 32] || kept_msg_ids.contains(&r.entry.last_message)
         });
-        let changed = is_uninitialized
-            || next.members != self.members
-            || next.invites != self.invites
-            || next.keys != self.keys
-            || next.messages != self.messages
-            || next.read != self.read
-            || next.generation != self.generation;
-        if changed {
-            next.meta.state_version = next.derived_state_version();
-        }
+        next.meta.state_version = next.derived_state_version();
         next.verify(params)?;
         *self = next;
         Ok(())
@@ -1250,22 +1650,45 @@ impl DmStateV1 {
     fn merge_keys(&mut self, incoming: &[AuthorizedSealedDmKey]) -> Result<(), String> {
         for authorized in incoming {
             let record = &authorized.record;
+            if record.suite != KEY_SUITE_X25519_MLKEM768_XCHACHA20 {
+                return Err("unsupported key suite".to_string());
+            }
+            if record.ciphertext.len() > MAX_KEY_CIPHERTEXT_BYTES {
+                return Err("sealed key is too large".to_string());
+            }
+            if record.kem_ciphertext.is_empty()
+                || record.kem_ciphertext.len() > MAX_KEM_CIPHERTEXT_BYTES
+            {
+                return Err("invalid ML-KEM ciphertext size".to_string());
+            }
             let signer_vk = self.device_vk_any(&authorized.signer, record.sealed_at)?;
             authorized.verify(&signer_vk)?;
+            if self.device(&record.member, &record.device).is_none() {
+                return Err("sealed key targets a missing device".to_string());
+            }
             if let Some(existing) = self.keys.keys.iter_mut().find(|existing| {
                 existing.record.key_version == record.key_version
                     && existing.record.member == record.member
                     && existing.record.device == record.device
             }) {
-                if authorized.signature.to_bytes() < existing.signature.to_bytes() {
+                let take = record.sealed_at > existing.record.sealed_at
+                    || (record.sealed_at == existing.record.sealed_at
+                        && authorized.signature.to_bytes() < existing.signature.to_bytes());
+                if take {
                     *existing = authorized.clone();
                 }
                 continue;
             }
-            if self.keys.keys.len() >= MAX_KEYS {
-                return Err("too many sealed keys".to_string());
-            }
             self.keys.keys.push(authorized.clone());
+        }
+        // Total merge: when the union exceeds MAX_KEYS, retain the newest MAX_KEYS
+        // deterministically by (key_version, sealed_at, member, device) descending,
+        // then store in canonical ascending order by (key_version, member, device).
+        if self.keys.keys.len() > MAX_KEYS {
+            self.keys.keys.sort_by(|a, b| {
+                sealed_key_retention_key(b).cmp(&sealed_key_retention_key(a))
+            });
+            self.keys.keys.truncate(MAX_KEYS);
         }
         self.keys
             .keys
@@ -1286,18 +1709,29 @@ impl DmStateV1 {
             {
                 continue;
             }
-            let vk = self.device_vk(
-                &authorized.message.author,
-                &authorized.message.device,
-                authorized.message.created_at,
-            )?;
+            let message = &authorized.message;
+            if message.declared_len as usize > MAX_MESSAGE_BYTES
+                || message.ciphertext.len() > MAX_MESSAGE_BYTES
+            {
+                return Err("message is too large".to_string());
+            }
+            if !(CONTENT_TYPE_TEXT..=CONTENT_TYPE_ATTACHMENT).contains(&message.content_type) {
+                return Err("unsupported message content type".to_string());
+            }
+            if message.reply_to == Some(message.id) {
+                return Err("message cannot reply to itself".to_string());
+            }
+            let vk = self.device_vk(&message.author, &message.device, message.created_at)?;
             authorized.verify(&vk)?;
             self.messages.messages.push(authorized.clone());
         }
-        self.messages
-            .messages
-            .sort_by_key(|message| (message.message.created_at, message.message.id));
+        // Keep the newest MAX_MESSAGES by (created_at, id) descending, then
+        // store in canonical ascending order.
+        self.messages.messages.sort_by(|a, b| {
+            (b.message.created_at, b.message.id).cmp(&(a.message.created_at, a.message.id))
+        });
         self.messages.messages.truncate(MAX_MESSAGES);
+        self.messages.messages.reverse();
         Ok(())
     }
 
@@ -1329,7 +1763,7 @@ impl DmStateV1 {
     }
 
     fn merge_generation(&mut self, incoming: &DmGenerationV1) -> Result<(), String> {
-        if incoming.generation == 0 && incoming.signature == zero_signature() {
+        if incoming == &DmGenerationV1::default() {
             return Ok(());
         }
         let vk = self.device_vk_for_generation(&incoming.signer, incoming.closed_at)?;

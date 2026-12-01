@@ -168,6 +168,7 @@ fn update_compact_page(
     let mut updated_state = vec![];
     into_writer(&page_state, &mut updated_state)
         .map_err(|e| ContractError::Deser(e.to_string()))?;
+    check_size(&updated_state, MAX_COMPACT_PAGE_BYTES, "updated compact page state")?;
     Ok(UpdateModification::valid(updated_state.into()))
 }
 
@@ -431,6 +432,7 @@ impl ContractInterface for SectionContract {
         let mut updated_state = vec![];
         into_writer(&chat_state, &mut updated_state)
             .map_err(|e| ContractError::Deser(e.to_string()))?;
+        check_size(&updated_state, MAX_STATE_BYTES, "updated section state")?;
         Ok(UpdateModification::valid(updated_state.into()))
     }
 

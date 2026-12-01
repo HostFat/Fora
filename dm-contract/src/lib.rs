@@ -1,8 +1,7 @@
 //! Freenet contract entry point for `plaza-dm`.
 //!
-//! This is the skeleton contract: it validates state, applies deltas, exposes
-//! a version summary and serves full deltas. Encryption and the client UI are
-//! outside this crate.
+//! Validates conversation state, applies incremental deltas, exposes compact
+//! summaries with retention horizons, and serves incremental deltas.
 
 use ciborium::ser::into_writer;
 use freenet_stdlib::prelude::*;
@@ -59,11 +58,11 @@ impl ContractInterface for Contract {
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
         check_params_size(parameters.as_ref())?;
+        let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
         check_size(state.as_ref(), "state")?;
-        let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         let state = decode_state(state.as_ref()).map_err(ContractError::Deser)?;
         state.verify(&params).map_err(contract_error)?;
         let _bytes = state_bytes(&state)?;
@@ -166,6 +165,7 @@ impl ContractInterface for Contract {
         let mut bytes = Vec::new();
         into_writer(&summary, &mut bytes)
             .map_err(|error| ContractError::Deser(error.to_string()))?;
+        check_size(&bytes, "summary")?;
         Ok(StateSummary::from(bytes))
     }
 
@@ -193,6 +193,7 @@ impl ContractInterface for Contract {
                 let mut bytes = Vec::new();
                 into_writer(&delta, &mut bytes)
                     .map_err(|error| ContractError::Deser(error.to_string()))?;
+                check_size(&bytes, "delta")?;
                 Ok(StateDelta::from(bytes))
             }
             None => Ok(StateDelta::from(Vec::new())),
@@ -203,5 +204,161 @@ impl ContractInterface for Contract {
 /// Revision marker: a bump changes the wasm hash and therefore the contract key.
 #[no_mangle]
 pub extern "C" fn plaza_dm_contract_revision() -> u32 {
-    2
+    3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+    use plaza_dm_core::{
+        device_id, identity_id, AuthorizedDmMessage, DmMessage, DmParamsV1, DmStateDeltaV1,
+        CONTENT_TYPE_TEXT, PROTOCOL_VERSION,
+    };
+
+    #[test]
+    fn contract_enforces_sizes_fixpoint_and_incremental_delta() {
+        let creator_id_sk = SigningKey::from_bytes(&[1u8; 32]);
+        let creator_dev_sk = SigningKey::from_bytes(&[2u8; 32]);
+        let params = DmParamsV1 {
+            protocol_version: PROTOCOL_VERSION,
+            contract_secret: [9u8; 32],
+        };
+        let params_bytes = encode(&params).unwrap();
+
+        // Oversized raw parameters / state / delta / summary rejected.
+        assert!(Contract::validate_state(
+            Parameters::from(vec![0u8; MAX_PARAMETERS_BYTES + 1]),
+            State::from(Vec::new()),
+            RelatedContracts::default(),
+        )
+        .is_err());
+        assert!(Contract::validate_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(vec![0u8; MAX_STATE_BYTES + 1]),
+            RelatedContracts::default(),
+        )
+        .is_err());
+
+        let mut state_a = DmStateV1::new(
+            [7u8; 32],
+            &creator_id_sk,
+            &creator_dev_sk,
+            [3u8; 32],
+            vec![4u8; 64],
+            1_000,
+        );
+        let msg1 = AuthorizedDmMessage::new(
+            DmMessage {
+                id: [0u8; 32],
+                author: identity_id(&creator_id_sk),
+                device: device_id(&creator_dev_sk),
+                key_version: 0,
+                created_at: 1_100,
+                content_type: CONTENT_TYPE_TEXT,
+                ciphertext: b"first".to_vec(),
+                nonce: [1u8; 24],
+                reply_to: None,
+                declared_len: 5,
+            },
+            &creator_dev_sk,
+        );
+        state_a
+            .apply_delta(
+                &params,
+                &DmStateDeltaV1 {
+                    messages: Some(vec![msg1.clone()]),
+                    ..Default::default()
+                },
+            )
+            .expect("msg1");
+
+        let state_a_bytes = encode(&state_a).unwrap();
+        assert_eq!(
+            Contract::validate_state(
+                Parameters::from(params_bytes.clone()),
+                State::from(state_a_bytes.clone()),
+                RelatedContracts::default(),
+            )
+            .expect("valid state"),
+            ValidateResult::Valid
+        );
+
+        let summary_a = Contract::summarize_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(state_a_bytes.clone()),
+        )
+        .expect("summary_a");
+
+        // Add msg2 to state_b; delta against summary_a must carry ONLY msg2.
+        let mut state_b = state_a.clone();
+        let msg2 = AuthorizedDmMessage::new(
+            DmMessage {
+                id: [0u8; 32],
+                author: identity_id(&creator_id_sk),
+                device: device_id(&creator_dev_sk),
+                key_version: 0,
+                created_at: 1_200,
+                content_type: CONTENT_TYPE_TEXT,
+                ciphertext: b"second".to_vec(),
+                nonce: [2u8; 24],
+                reply_to: Some(msg1.message.id),
+                declared_len: 6,
+            },
+            &creator_dev_sk,
+        );
+        state_b
+            .apply_delta(
+                &params,
+                &DmStateDeltaV1 {
+                    messages: Some(vec![msg2.clone()]),
+                    ..Default::default()
+                },
+            )
+            .expect("msg2");
+
+        let state_b_bytes = encode(&state_b).unwrap();
+        let delta_bytes = Contract::get_state_delta(
+            Parameters::from(params_bytes.clone()),
+            State::from(state_b_bytes.clone()),
+            summary_a,
+        )
+        .expect("delta");
+        assert!(!delta_bytes.as_ref().is_empty());
+        let decoded_delta = decode_delta(delta_bytes.as_ref()).expect("decode delta");
+        assert!(decoded_delta.meta.is_none());
+        assert!(decoded_delta.members.is_none());
+        let sent_msgs = decoded_delta.messages.expect("only missing message");
+        assert_eq!(sent_msgs.len(), 1);
+        assert_eq!(sent_msgs[0].message.id, msg2.message.id);
+
+        // Applying incremental delta to state_a converges to state_b.
+        let updated = Contract::update_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(state_a_bytes),
+            vec![UpdateData::Delta(delta_bytes)],
+        )
+        .expect("apply delta");
+        let converged = updated.new_state.expect("converged");
+        let summary_converged = Contract::summarize_state(
+            Parameters::from(params_bytes.clone()),
+            converged,
+        )
+        .expect("summary_converged");
+        let empty = Contract::get_state_delta(
+            Parameters::from(params_bytes.clone()),
+            State::from(state_b_bytes.clone()),
+            summary_converged,
+        )
+        .expect("synced delta");
+        assert!(empty.as_ref().is_empty());
+
+        // Oversized summary rejected.
+        assert!(Contract::get_state_delta(
+            Parameters::from(params_bytes),
+            State::from(state_b_bytes),
+            StateSummary::from(vec![0u8; MAX_STATE_BYTES + 1]),
+        )
+        .is_err());
+    }
 }

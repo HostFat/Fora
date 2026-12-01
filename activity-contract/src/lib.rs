@@ -144,6 +144,7 @@ impl ContractInterface for ActivityContract {
         let mut updated = Vec::new();
         into_writer(&activity, &mut updated)
             .map_err(|error| ContractError::Deser(error.to_string()))?;
+        check_size(&updated, MAX_STATE_BYTES, "updated activity state")?;
         Ok(UpdateModification::valid(updated.into()))
     }
 
@@ -170,11 +171,11 @@ impl ContractInterface for ActivityContract {
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
+        check_size(state.as_ref(), MAX_STATE_BYTES, "activity state")?;
+        check_size(summary.as_ref(), MAX_STATE_BYTES, "activity summary")?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
-        check_size(state.as_ref(), MAX_STATE_BYTES, "activity state")?;
-        check_size(summary.as_ref(), MAX_STATE_BYTES, "activity summary")?;
         let activity = from_reader::<ActivityStateV1, &[u8]>(state.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         let old_summary = if summary.as_ref().is_empty() {
@@ -222,6 +223,7 @@ mod tests {
         let topic_id = MessageId::from_bytes([topic; 32]);
         let value = TopicActivityV1 {
             topic_id,
+            part: 0,
             last_activity: last,
             last_post_id: None,
             reply_count: generation as u32,

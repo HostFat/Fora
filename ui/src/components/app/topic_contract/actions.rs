@@ -818,6 +818,7 @@ pub async fn approve_post(
     {
         let activity = TopicActivityV1 {
             topic_id,
+            part,
             last_activity: current.last_activity,
             last_post_id: current.last_post_id,
             reply_count: current.reply_count,

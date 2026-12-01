@@ -302,6 +302,7 @@ fn slo_sharded_activity_and_moderation_feeds() {
 
         let act_val = TopicActivityV1 {
             topic_id,
+            part: 0,
             last_activity: 100_000 + i as i64,
             last_post_id: None,
             reply_count: 1,

@@ -713,6 +713,9 @@ pub struct MemberShardDeltaV1 {
 pub struct MemberShardSummaryV1 {
     #[serde(default)]
     pub member_ids: BTreeSet<MemberId>,
+    /// Maximum retained `MemberId` when the shard is at `MAX_MEMBERS_PER_SHARD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_floor: Option<MemberId>,
 }
 
 impl MemberShardStateV1 {
@@ -732,48 +735,65 @@ impl MemberShardStateV1 {
             }
             entry.verify(params)?;
         }
+        if self
+            .entries
+            .windows(2)
+            .any(|pair| pair[0].member_id().as_bytes() >= pair[1].member_id().as_bytes())
+        {
+            return Err("member shard entries are not in canonical normalized order".to_string());
+        }
         Ok(())
     }
 
     /// Apply a delta verifying only the incoming entries. Existing entries are
-    /// already verified; duplicate member ids are ignored idempotently.
+    /// already verified; duplicate member ids are resolved deterministically
+    /// and union exceeding `MAX_MEMBERS_PER_SHARD` is capped deterministically
+    /// (lowest `MemberId` bytes) for total, convergent merges.
     pub fn apply_delta(
         &mut self,
         params: &MemberShardParametersV1,
         delta: &MemberShardDeltaV1,
     ) -> Result<(), String> {
         params.verify()?;
-        let mut existing: HashSet<MemberId> =
-            self.entries.iter().map(MemberShardEntryV1::member_id).collect();
-        let mut accepted = Vec::new();
+        let mut by_id: std::collections::BTreeMap<[u8; 32], MemberShardEntryV1> = self
+            .entries
+            .iter()
+            .cloned()
+            .map(|entry| (*entry.member_id().as_bytes(), entry))
+            .collect();
 
         for entry in &delta.entries {
-            let id = entry.member_id();
-            if existing.contains(&id) {
+            let key = *entry.member_id().as_bytes();
+            if let Some(existing) = by_id.get(&key) {
+                if existing == entry {
+                    continue;
+                }
+                entry.verify(params)?;
+                if entry.member.signature.to_bytes() < existing.member.signature.to_bytes() {
+                    by_id.insert(key, entry.clone());
+                }
                 continue;
             }
             entry.verify(params)?;
-            existing.insert(id);
-            accepted.push(entry.clone());
+            by_id.insert(key, entry.clone());
         }
 
-        if self.entries.len() + accepted.len() > MAX_MEMBERS_PER_SHARD {
-            return Err(format!(
-                "member shard exceeds cap after delta: {} > {}",
-                self.entries.len() + accepted.len(),
-                MAX_MEMBERS_PER_SHARD
-            ));
-        }
-
-        self.entries.extend(accepted);
-        self.entries
-            .sort_by_key(|entry| *entry.member_id().as_bytes());
+        self.entries = by_id.into_values().take(MAX_MEMBERS_PER_SHARD).collect();
         Ok(())
     }
 
     pub fn summarize(&self) -> MemberShardSummaryV1 {
+        let retention_floor = if self.entries.len() >= MAX_MEMBERS_PER_SHARD {
+            self.entries
+                .iter()
+                .map(MemberShardEntryV1::member_id)
+                .max_by_key(|id| *id.as_bytes())
+        } else {
+            None
+        };
         MemberShardSummaryV1 {
             member_ids: self.entries.iter().map(MemberShardEntryV1::member_id).collect(),
+            retention_floor,
         }
     }
 
@@ -781,7 +801,18 @@ impl MemberShardStateV1 {
         let missing: Vec<MemberShardEntryV1> = self
             .entries
             .iter()
-            .filter(|entry| !summary.member_ids.contains(&entry.member_id()))
+            .filter(|entry| {
+                let id = entry.member_id();
+                if summary.member_ids.contains(&id) {
+                    return false;
+                }
+                if let Some(max_id) = summary.retention_floor {
+                    if id.as_bytes() > max_id.as_bytes() {
+                        return false;
+                    }
+                }
+                true
+            })
             .cloned()
             .collect();
         if missing.is_empty() {
@@ -1565,5 +1596,71 @@ mod tests {
             "deposed owner cannot appoint admin post-transfer"
         );
         let _ = t0;
+    }
+
+    #[test]
+    fn member_shard_unsorted_fails_verify_and_total_merge_converges() {
+        let owner = SigningKey::from_bytes(&[31u8; 32]);
+        let params = MemberShardParametersV1 {
+            owner: owner.verifying_key(),
+            bucket: 0,
+        };
+        let mut keys = Vec::new();
+        let mut seed = 1u64;
+        while keys.len() < 2 {
+            let mut bytes = [0u8; 32];
+            bytes[..8].copy_from_slice(&seed.to_le_bytes());
+            seed += 1;
+            let sk = SigningKey::from_bytes(&bytes);
+            let id = MemberId::from(&sk.verifying_key());
+            if member_shard_bucket(&id) == 0 {
+                keys.push(sk);
+            }
+        }
+        let make_entry = |sk: &SigningKey| MemberShardEntryV1 {
+            member: AuthorizedMember::new(
+                Member {
+                    owner_member_id: MemberId::from(&owner.verifying_key()),
+                    invited_by: MemberId::from(&owner.verifying_key()),
+                    member_vk: sk.verifying_key(),
+                    join_proof: None,
+                },
+                &owner,
+            ),
+            invite_chain: Vec::new(),
+            invite_token: None,
+            ownership_transfers: Vec::new(),
+            transfer_admins: Vec::new(),
+        };
+
+        let mut a = MemberShardStateV1::default();
+        a.apply_delta(
+            &params,
+            &MemberShardDeltaV1 {
+                entries: vec![make_entry(&keys[0])],
+            },
+        )
+        .unwrap();
+        let mut b = MemberShardStateV1::default();
+        b.apply_delta(
+            &params,
+            &MemberShardDeltaV1 {
+                entries: vec![make_entry(&keys[1])],
+            },
+        )
+        .unwrap();
+
+        let mut ab = a.clone();
+        ab.apply_delta(&params, &b.delta(&a.summarize()).unwrap())
+            .unwrap();
+        let mut ba = b.clone();
+        ba.apply_delta(&params, &a.delta(&b.summarize()).unwrap())
+            .unwrap();
+        assert_eq!(ab, ba);
+        ab.verify(&params).unwrap();
+
+        let mut unsorted = ab.clone();
+        unsorted.entries.reverse();
+        assert!(unsorted.verify(&params).is_err());
     }
 }

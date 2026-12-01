@@ -143,6 +143,7 @@ impl ContractInterface for ModerationContract {
         let mut updated = Vec::new();
         into_writer(&feed, &mut updated)
             .map_err(|error| ContractError::Deser(error.to_string()))?;
+        check_size(&updated, MAX_STATE_BYTES, "updated moderation state")?;
         Ok(UpdateModification::valid(updated.into()))
     }
 
@@ -169,11 +170,11 @@ impl ContractInterface for ModerationContract {
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
+        check_size(state.as_ref(), MAX_STATE_BYTES, "moderation state")?;
+        check_size(summary.as_ref(), MAX_STATE_BYTES, "moderation summary")?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
-        check_size(state.as_ref(), MAX_STATE_BYTES, "moderation state")?;
-        check_size(summary.as_ref(), MAX_STATE_BYTES, "moderation summary")?;
         let feed = from_reader::<ReportFeedStateV1, &[u8]>(state.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         let old_summary = if summary.as_ref().is_empty() {

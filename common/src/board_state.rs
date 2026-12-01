@@ -607,6 +607,7 @@ impl ChatBoardStateV1 {
         // configuration trims the collection deterministically instead of
         // leaving a state that `verify` rejects forever.
         let mut bans = std::mem::take(&mut self.bans);
+        bans.enforce_rate_limit(self);
         bans.enforce_cap(self, parameters);
         self.bans = bans;
 

@@ -429,6 +429,7 @@ fn build_seeded_topic(
     let activity = if reply_count > 0 {
         let act = TopicActivityV1 {
             topic_id,
+            part: 0,
             last_post_id,
             last_activity,
             reply_count,

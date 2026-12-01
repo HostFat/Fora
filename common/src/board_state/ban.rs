@@ -6,7 +6,7 @@ use crate::ChatBoardStateV1;
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::time::SystemTime;
@@ -200,7 +200,7 @@ impl BansV1 {
         parent_state: &ChatBoardStateV1,
         parameters: &ChatBoardParametersV1,
         allow_missing_banner: bool,
-    ) -> HashMap<BanId, BanValidationError> {
+    ) -> BTreeMap<BanId, BanValidationError> {
         let member_map = parent_state.members.members_by_member_id();
         let admin_ids: HashSet<MemberId> = parent_state
             .admin
@@ -214,7 +214,7 @@ impl BansV1 {
             .iter()
             .map(|entry| entry.id())
             .collect();
-        let mut invalid_bans = HashMap::new();
+        let mut invalid_bans = BTreeMap::new();
         let banned_user_ids: HashSet<MemberId> = self.0.iter().map(|b| b.ban.banned_user).collect();
 
         // Validate each ban
@@ -247,7 +247,7 @@ impl BansV1 {
         ownership: &crate::board_state::ownership::OwnershipV1,
         admin_ids: &HashSet<MemberId>,
         revoked_admin_ids: &HashSet<MemberId>,
-        invalid_bans: &mut HashMap<BanId, BanValidationError>,
+        invalid_bans: &mut BTreeMap<BanId, BanValidationError>,
         banned_user_ids: &HashSet<MemberId>,
         allow_missing_banner: bool,
     ) {
@@ -368,7 +368,7 @@ impl BansV1 {
     fn identify_excess_bans(
         &self,
         parent_state: &ChatBoardStateV1,
-        invalid_bans: &mut HashMap<BanId, BanValidationError>,
+        invalid_bans: &mut BTreeMap<BanId, BanValidationError>,
     ) {
         let max_bans = parent_state.configuration.configuration.max_user_bans;
         let extra_bans = self.0.len().saturating_sub(max_bans);
@@ -391,9 +391,20 @@ impl BansV1 {
     }
 }
 
+/// Compact summary for incremental ban sync: known ban IDs plus an eviction
+/// retention floor `(is_owner_ban, banned_at_ms, ban_id)` when the peer is at
+/// `max_user_bans`, stopping anti-entropy spin on evicted bans.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+pub struct BansSummaryV1 {
+    #[serde(default)]
+    pub ids: BTreeSet<BanId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_floor: Option<(bool, i64, BanId)>,
+}
+
 impl ComposableState for BansV1 {
     type ParentState = ChatBoardStateV1;
-    type Summary = BTreeSet<BanId>;
+    type Summary = BansSummaryV1;
     type Delta = Vec<AuthorizedUserBan>;
     type Parameters = ChatBoardParametersV1;
 
@@ -467,30 +478,71 @@ impl ComposableState for BansV1 {
 
     /// Creates a summary of the current ban state
     ///
-    /// Returns a set of all ban IDs currently in the collection
+    /// Returns the set of ban IDs plus a retention floor when at `max_user_bans`.
     fn summarize(
         &self,
-        _parent_state: &Self::ParentState,
-        _parameters: &Self::Parameters,
+        parent_state: &Self::ParentState,
+        parameters: &Self::Parameters,
     ) -> Self::Summary {
-        self.0.iter().map(|ban| ban.id()).collect()
+        let max_bans = parent_state.configuration.configuration.max_user_bans;
+        let owner_id = parameters.owner_id();
+        let current_owner = parent_state.ownership.current_owner(parameters);
+        let retention_floor = if max_bans > 0 && self.0.len() >= max_bans {
+            self.0
+                .iter()
+                .map(|ban| {
+                    let is_owner = ban.banned_by == owner_id || ban.banned_by == current_owner;
+                    (
+                        is_owner,
+                        crate::board_state::rate_limit::system_time_ms(ban.ban.banned_at),
+                        ban.id(),
+                    )
+                })
+                .min()
+        } else {
+            None
+        };
+        BansSummaryV1 {
+            ids: self.0.iter().map(|ban| ban.id()).collect(),
+            retention_floor,
+        }
     }
 
     /// Computes the difference between current ban state and old state
     ///
     /// Returns a vector of bans that exist in the current state but not in the old state,
-    /// or None if there are no differences
+    /// skipping bans strictly below the peer's retention floor, or None if empty.
     fn delta(
         &self,
-        _parent_state: &Self::ParentState,
-        _parameters: &Self::Parameters,
+        parent_state: &Self::ParentState,
+        parameters: &Self::Parameters,
         old_state_summary: &Self::Summary,
     ) -> Option<Self::Delta> {
-        // Identify bans in self.0 that are not in old_state_summary
+        let owner_id = parameters.owner_id();
+        let current_owner = parent_state.ownership.current_owner(parameters);
         let delta = self
             .0
             .iter()
-            .filter(|ban| !old_state_summary.contains(&ban.id()))
+            .filter(|ban| {
+                let id = ban.id();
+                if old_state_summary.ids.contains(&id) {
+                    return false;
+                }
+                if let Some((floor_owner, floor_ms, ref floor_id)) =
+                    old_state_summary.retention_floor
+                {
+                    let is_owner = ban.banned_by == owner_id || ban.banned_by == current_owner;
+                    let key = (
+                        is_owner,
+                        crate::board_state::rate_limit::system_time_ms(ban.ban.banned_at),
+                        id,
+                    );
+                    if key < (floor_owner, floor_ms, floor_id.clone()) {
+                        return false;
+                    }
+                }
+                true
+            })
             .cloned()
             .collect::<Vec<_>>();
         if delta.is_empty() {
@@ -503,12 +555,10 @@ impl ComposableState for BansV1 {
     /// Applies changes from a delta to the current ban state
     ///
     /// This method:
-    /// - Checks for duplicate bans
-    /// - Verifies all new bans are valid
-    /// - Adds the new bans to the collection
-    /// - Removes oldest bans if the total exceeds max_user_bans
-    ///
-    /// Returns an error if any ban in the delta is invalid or already exists
+    /// - Deduplicates bans idempotently
+    /// - Verifies all new bans are cryptographically valid and authorized
+    /// - Deterministically enforces per-banner rate limits (union-then-choose)
+    /// - Removes oldest bans if the total exceeds max_user_bans (keeping owner bans)
     fn apply_delta(
         &mut self,
         parent_state: &Self::ParentState,
@@ -530,9 +580,70 @@ impl ComposableState for BansV1 {
                 return Ok(());
             }
 
+            // Verify every incoming ban's authority and signature BEFORE
+            // trimming caps/rate limits so forged bans are always rejected.
+            {
+                let incoming_view = BansV1(new_bans.clone());
+                let member_map = parent_state.members.members_by_member_id();
+                let admin_ids: HashSet<MemberId> = parent_state
+                    .admin
+                    .admins
+                    .iter()
+                    .map(|a| a.admin.id())
+                    .collect();
+                let revoked_admin_ids: HashSet<MemberId> = parent_state
+                    .admin
+                    .revoked
+                    .iter()
+                    .map(|entry| entry.id())
+                    .collect();
+                let mut invalid_incoming = BTreeMap::new();
+                let banned_user_ids: HashSet<MemberId> = self
+                    .0
+                    .iter()
+                    .chain(new_bans.iter())
+                    .map(|b| b.ban.banned_user)
+                    .collect();
+                for ban in &new_bans {
+                    incoming_view.validate_single_ban(
+                        ban,
+                        &member_map,
+                        parameters,
+                        &parent_state.ownership,
+                        &admin_ids,
+                        &revoked_admin_ids,
+                        &mut invalid_incoming,
+                        &banned_user_ids,
+                        true,
+                    );
+                }
+                if !invalid_incoming.is_empty() {
+                    let error_messages: Vec<String> = invalid_incoming
+                        .iter()
+                        .map(|(id, error)| format!("{:?}: {}", id, error))
+                        .collect();
+                    return Err(format!("Invalid delta: Invalid bans: {}", error_messages.join(", ")));
+                }
+                for ban in &new_bans {
+                    let key = crate::board_state::roles::resolve_signer_key(
+                        parent_state,
+                        parameters,
+                        &ban.banned_by,
+                        ban.signer_key.as_ref(),
+                    )
+                    .map_err(|e| format!("Invalid delta: {e}"))?;
+                    ban.verify_signature(&key)
+                        .map_err(|e| format!("Invalid delta: Invalid ban signature: {}", e))?;
+                }
+            }
+
             // Create a temporary BansV1 with the new bans
             let mut temp_bans = self.clone();
             temp_bans.0.extend(new_bans);
+
+            // Deterministically keep canonical allowed bans per banner window
+            // (union-then-choose instead of failing on valid concurrent merges).
+            temp_bans.enforce_rate_limit(parent_state);
 
             // Enforce the cap, keeping owner bans
             temp_bans.enforce_cap(parent_state, parameters);
@@ -541,21 +652,6 @@ impl ComposableState for BansV1 {
             // same update is deferred to the final state verification.
             if let Err(e) = temp_bans.verify_for_apply(parent_state, parameters) {
                 return Err(format!("Invalid delta: {}", e));
-            }
-
-            // Enforce the per-banner window before committing the delta.
-            let configuration = &parent_state.configuration.configuration;
-            if let Some(banner) = crate::board_state::rate_limit::exceeding_member(
-                temp_bans.0.iter().map(|ban| {
-                    (
-                        ban.banned_by,
-                        crate::board_state::rate_limit::system_time_ms(ban.ban.banned_at),
-                    )
-                }),
-                configuration.rate_window() as i64,
-                configuration.ban_limit() as usize,
-            ) {
-                return Err(format!("Banner {banner:?} exceeded the ban rate limit"));
             }
 
             // If verification passes, update the actual board_state
@@ -584,6 +680,50 @@ impl BansV1 {
             return;
         }
         self.0.retain(|ban| !invalid.contains_key(&ban.id()));
+    }
+
+    /// Deterministically trim bans that exceed a banner's per-window rate limit,
+    /// keeping the earliest canonical bans `(banned_at, ban_id)` per banner so
+    /// merging two valid concurrent states always produces a lawful state.
+    pub fn enforce_rate_limit(&mut self, parent_state: &ChatBoardStateV1) {
+        let configuration = &parent_state.configuration.configuration;
+        let window_ms = configuration.rate_window() as i64;
+        let limit = configuration.ban_limit() as usize;
+        if limit == 0 || window_ms <= 0 {
+            return;
+        }
+        let mut by_banner: BTreeMap<MemberId, Vec<AuthorizedUserBan>> = BTreeMap::new();
+        for ban in std::mem::take(&mut self.0) {
+            by_banner.entry(ban.banned_by).or_default().push(ban);
+        }
+        let mut kept = Vec::new();
+        for mut list in by_banner.into_values() {
+            list.sort_by(|a, b| {
+                a.ban
+                    .banned_at
+                    .cmp(&b.ban.banned_at)
+                    .then_with(|| a.id().cmp(&b.id()))
+            });
+            let mut accepted_times: Vec<i64> = Vec::new();
+            for ban in list {
+                let t = crate::board_state::rate_limit::system_time_ms(ban.ban.banned_at);
+                let in_window = accepted_times
+                    .iter()
+                    .filter(|&&prev| t.saturating_sub(prev) < window_ms)
+                    .count();
+                if in_window < limit {
+                    accepted_times.push(t);
+                    kept.push(ban);
+                }
+            }
+        }
+        kept.sort_by(|a, b| {
+            a.ban
+                .banned_at
+                .cmp(&b.ban.banned_at)
+                .then_with(|| a.id().cmp(&b.id()))
+        });
+        self.0 = kept;
     }
 
     /// Trim the collection to `max_user_bans`.
@@ -1146,9 +1286,9 @@ mod tests {
         let bans = BansV1(vec![ban1.clone(), ban2.clone()]);
         let summary = bans.summarize(&state, &params);
 
-        assert_eq!(summary.len(), 2);
-        assert!(summary.contains(&ban1.id()));
-        assert!(summary.contains(&ban2.id()));
+        assert_eq!(summary.ids.len(), 2);
+        assert!(summary.ids.contains(&ban1.id()));
+        assert!(summary.ids.contains(&ban2.id()));
     }
 
     #[test]
@@ -1188,17 +1328,23 @@ mod tests {
         let bans = BansV1(vec![ban1.clone(), ban2.clone()]);
 
         // Test 1: Empty old summary
-        let empty_summary = BTreeSet::new();
+        let empty_summary = BansSummaryV1::default();
         let delta = bans.delta(&state, &params, &empty_summary);
         assert_eq!(delta, Some(vec![ban1.clone(), ban2.clone()]));
 
         // Test 2: Partial old summary
-        let partial_summary: BTreeSet<BanId> = vec![ban1.id()].into_iter().collect();
+        let partial_summary = BansSummaryV1 {
+            ids: vec![ban1.id()].into_iter().collect(),
+            retention_floor: None,
+        };
         let delta = bans.delta(&state, &params, &partial_summary);
         assert_eq!(delta, Some(vec![ban2.clone()]));
 
         // Test 3: Full old summary
-        let full_summary: BTreeSet<BanId> = vec![ban1.id(), ban2.id()].into_iter().collect();
+        let full_summary = BansSummaryV1 {
+            ids: vec![ban1.id(), ban2.id()].into_iter().collect(),
+            retention_floor: None,
+        };
         let delta = bans.delta(&state, &params, &full_summary);
         assert_eq!(delta, None);
     }
@@ -1820,5 +1966,102 @@ mod revocation_tests {
         state
             .verify(&state.clone(), &params)
             .expect("the state verifies after cleanup");
+    }
+
+    #[test]
+    fn bans_total_merge_across_rate_limit_and_retention_horizon() {
+        use crate::board_state::rate_limit::system_time_from_ms;
+
+        let owner_sk = SigningKey::from_bytes(&[21u8; 32]);
+        let owner_id = MemberId::from(&owner_sk.verifying_key());
+        let params = ChatBoardParametersV1 {
+            owner: owner_sk.verifying_key(),
+        };
+        let mut cfg = Configuration::default();
+        cfg.owner_member_id = owner_id;
+        cfg.max_user_bans = 4;
+        let mut base = ChatBoardStateV1 {
+            configuration: AuthorizedConfigurationV1::new(cfg, &owner_sk),
+            ..Default::default()
+        };
+
+        // Add enough members to ban concurrently.
+        let mut targets = Vec::new();
+        for i in 1..=10 {
+            let mut seed = [0u8; 32];
+            seed[0] = (i + 50) as u8;
+            let sk = SigningKey::from_bytes(&seed);
+            let id = MemberId::from(&sk.verifying_key());
+            base.members.members.push(AuthorizedMember::new(
+                Member {
+                    owner_member_id: owner_id,
+                    invited_by: owner_id,
+                    member_vk: sk.verifying_key(),
+                    join_proof: None,
+                },
+                &owner_sk,
+            ));
+            targets.push(id);
+        }
+
+        // Two valid ban states each with 4 bans (at cap), distinct targets -> total merge!
+        let make_ban = |target: MemberId, ts_ms: i64| {
+            AuthorizedUserBan::new(
+                UserBan {
+                    owner_member_id: owner_id,
+                    banned_at: system_time_from_ms(ts_ms),
+                    banned_user: target,
+                    expires_at: None,
+                    target_member: None,
+                    invite_chain: Vec::new(),
+                },
+                owner_id,
+                &owner_sk,
+            )
+        };
+
+        let mut peer_a = base.clone();
+        peer_a
+            .bans
+            .apply_delta(
+                &base,
+                &params,
+                &Some(vec![
+                    make_ban(targets[0], 10_000),
+                    make_ban(targets[1], 10_100),
+                    make_ban(targets[2], 10_200),
+                    make_ban(targets[3], 10_300),
+                ]),
+            )
+            .unwrap();
+        let mut peer_b = base.clone();
+        peer_b
+            .bans
+            .apply_delta(
+                &base,
+                &params,
+                &Some(vec![
+                    make_ban(targets[4], 10_400),
+                    make_ban(targets[5], 10_500),
+                    make_ban(targets[6], 10_600),
+                    make_ban(targets[7], 10_700),
+                ]),
+            )
+            .unwrap();
+
+        // Retention floor prevents stale peer_a from sending evicted older bans to peer_b.
+        let sum_b = peer_b.bans.summarize(&peer_b, &params);
+        assert!(sum_b.retention_floor.is_some());
+        assert!(peer_a.bans.delta(&peer_a, &params, &sum_b).is_none());
+
+        // Commutative union-then-choose merge.
+        let mut ab = peer_a.bans.clone();
+        let delta_b = Some(peer_b.bans.0.clone());
+        ab.apply_delta(&base, &params, &delta_b).unwrap();
+        let mut ba = peer_b.bans.clone();
+        let delta_a = Some(peer_a.bans.0.clone());
+        ba.apply_delta(&base, &params, &delta_a).unwrap();
+        assert_eq!(ab.0.len(), 4);
+        assert_eq!(ab, ba);
     }
 }

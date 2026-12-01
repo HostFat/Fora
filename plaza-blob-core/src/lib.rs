@@ -287,8 +287,11 @@ impl BlobStateV1 {
             if self.live_signature.is_some() {
                 return Err("Retired blob cannot carry a live metadata signature".to_string());
             }
-            if !self.mime.is_empty() && !ALLOWED_MIME_TYPES.contains(&self.mime.as_str()) {
-                return Err(format!("Retired blob mime type not allowed: {}", self.mime));
+            if !self.mime.is_empty() {
+                return Err("Retired blob must have an empty mime type".to_string());
+            }
+            if self.width != 0 || self.height != 0 {
+                return Err("Retired blob must have zero dimensions".to_string());
             }
             if !self.data.is_empty() || !self.chunks.is_empty() {
                 return Err("Retired blob still carries content".to_string());
@@ -402,9 +405,9 @@ impl BlobStateV1 {
         };
         BlobStateV1 {
             uploader: template.uploader,
-            mime: template.mime.clone(),
-            width: template.width,
-            height: template.height,
+            mime: String::new(),
+            width: 0,
+            height: 0,
             data: Vec::new(),
             chunks: Vec::new(),
             nonce: None,
@@ -435,9 +438,9 @@ impl BlobStateV1 {
         };
         Ok(Self {
             uploader: self.uploader,
-            mime: self.mime.clone(),
-            width: self.width,
-            height: self.height,
+            mime: String::new(),
+            width: 0,
+            height: 0,
             data: Vec::new(),
             chunks: Vec::new(),
             nonce: None,
@@ -772,6 +775,62 @@ mod tests {
             .expect("a retired chunk verifies");
         assert!(retired.retired);
         assert!(retired.data.is_empty());
+        assert!(retired.mime.is_empty());
+        assert_eq!(retired.width, 0);
+        assert_eq!(retired.height, 0);
+    }
+
+    #[test]
+    fn retired_blob_rejects_tampered_metadata() {
+        let (parameters, state, signers) = setup();
+        let retired = state.retire(&parameters, &signers[0]).expect("retire");
+        assert!(retired.mime.is_empty());
+        assert_eq!(retired.width, 0);
+        assert_eq!(retired.height, 0);
+        retired.validate(&parameters).expect("canonical retired passes");
+
+        // Any peer attempting to vary mime/width/height to grind a lower
+        // canonical_blob_hash must be rejected.
+        let mut bad_mime = retired.clone();
+        bad_mime.mime = "image/png".to_string();
+        assert!(bad_mime.validate(&parameters).is_err());
+        assert!(merge_states(&retired, &bad_mime, &parameters).is_err());
+
+        let mut bad_width = retired.clone();
+        bad_width.width = 1;
+        assert!(bad_width.validate(&parameters).is_err());
+
+        let mut bad_height = retired.clone();
+        bad_height.height = 1;
+        assert!(bad_height.validate(&parameters).is_err());
+
+        let mut with_live_sig = retired.clone();
+        with_live_sig.live_signature = state.live_signature;
+        assert!(with_live_sig.validate(&parameters).is_err());
+
+        // retired_by also normalizes mime/width/height.
+        let client_retired = BlobStateV1::retired_by(
+            &state,
+            parameters.sha256,
+            &signers[1],
+            RetirementRole::OwnerFounding,
+        );
+        assert!(client_retired.mime.is_empty());
+        assert_eq!(client_retired.width, 0);
+        assert_eq!(client_retired.height, 0);
+        client_retired
+            .validate(&parameters)
+            .expect("client retired passes");
+
+        // Merging two distinct valid retirements is commutative and deterministic.
+        let ab = merge_states(&retired, &client_retired, &parameters).expect("ab");
+        let ba = merge_states(&client_retired, &retired, &parameters).expect("ba");
+        assert_eq!(ab, ba);
+        // Fixpoint: merging a valid state with itself is unchanged.
+        assert_eq!(
+            merge_states(&ab, &ab, &parameters).expect("fixpoint"),
+            ab
+        );
     }
 }
 

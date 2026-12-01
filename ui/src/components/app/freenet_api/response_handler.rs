@@ -8,9 +8,9 @@ use super::board_synchronizer::BoardSynchronizer;
 use super::error::SynchronizerError;
 use crate::board_data::Boards;
 use crate::components::app::chat_delegate::{
-    complete_pending_response, is_legacy_delegate_key, mark_legacy_migration_done,
-    note_legacy_migration_response_empty, save_boards_to_delegate, set_skip_legacy_cached,
-    BOARDS_STORAGE_KEY, SKIP_LEGACY_STORAGE_KEY,
+    complete_legacy_pending_response, complete_pending_response, is_legacy_delegate_key,
+    mark_legacy_migration_done, note_legacy_migration_response_empty, save_boards_to_delegate,
+    set_skip_legacy_cached, spawn_mirror_signing_keys, BOARDS_STORAGE_KEY, SKIP_LEGACY_STORAGE_KEY,
 };
 use crate::components::app::dm_delegate::{complete_dm_pending, is_dm_delegate_key};
 use crate::components::app::document_title::update_document_title;
@@ -276,6 +276,13 @@ impl ResponseHandler {
                                     ChatDelegateResponseMsg::DeleteResponse { key, result } => {
                                         format!("DeleteResponse key={key:?} result={result:?}")
                                     }
+                                    ChatDelegateResponseMsg::ExportAllResponse {
+                                        entries,
+                                        truncated,
+                                    } => format!(
+                                        "ExportAllResponse entries={} truncated={truncated}",
+                                        entries.len()
+                                    ),
                                     ChatDelegateResponseMsg::StoreSigningKeyResponse {
                                         board_key,
                                         result,
@@ -302,8 +309,24 @@ impl ResponseHandler {
                                     "Successfully deserialized as ChatDelegateResponseMsg: {summary}"
                                 );
 
+                                // Route legacy delegate responses to legacy migration waiters first
+                                // so they never collide with current-delegate pending requests.
+                                if is_legacy_delegate {
+                                    if complete_legacy_pending_response(
+                                        key.bytes(),
+                                        response.clone(),
+                                    ) {
+                                        info!("Completed pending legacy delegate migration request");
+                                        continue;
+                                    }
+                                }
+
                                 // Try to complete any pending request waiting for this response
-                                let completed = complete_pending_response(response.clone());
+                                let completed = if is_legacy_delegate {
+                                    false
+                                } else {
+                                    complete_pending_response(response.clone())
+                                };
 
                                 if completed {
                                     info!("Completed pending delegate request");
@@ -376,24 +399,14 @@ impl ResponseHandler {
                                                                 !board.pending_uploads.is_empty()
                                                             });
 
-                                                        // Collect board keys and signing keys before merge
-                                                        // (must extract before loaded_boards is moved into defer)
+                                                        // Collect board keys and mirror all board + profile signing keys
+                                                        // before loaded_boards is moved into defer.
                                                         let board_keys: Vec<_> = loaded_boards
                                                             .map
                                                             .keys()
                                                             .copied()
                                                             .collect();
-                                                        let signing_keys: Vec<_> = loaded_boards
-                                                            .map
-                                                            .iter()
-                                                            .map(|(key, board_data)| {
-                                                                (
-                                                                    *key,
-                                                                    board_data.board_key(),
-                                                                    board_data.self_sk.clone(),
-                                                                )
-                                                            })
-                                                            .collect();
+                                                        spawn_mirror_signing_keys(&loaded_boards);
                                                         // Keep the states so each one can be put back on
                                                         // the node after a contract re-key.
                                                         let states_for_put: Vec<(
@@ -489,48 +502,6 @@ impl ResponseHandler {
                                                         crate::util::defer(|| {
                                                             update_document_title();
                                                         });
-
-                                                        // Migrate signing keys to delegate for each loaded board
-                                                        // (uses pre-extracted signing_keys since BOARDS merge is deferred)
-                                                        info!("Migrating signing keys to delegate for {} boards", signing_keys.len());
-                                                        for (
-                                                            board_key,
-                                                            delegate_board_key,
-                                                            signing_key,
-                                                        ) in &signing_keys
-                                                        {
-                                                            {
-                                                                // Spawn async migration task
-                                                                let board_key_copy = *board_key;
-                                                                let delegate_board_key =
-                                                                    *delegate_board_key;
-                                                                let signing_key =
-                                                                    signing_key.clone();
-                                                                wasm_bindgen_futures::spawn_local(
-                                                                    async move {
-                                                                        let migrated = crate::signing::migrate_signing_key(
-                                                                        delegate_board_key,
-                                                                        &signing_key,
-                                                                    )
-                                                                    .await;
-
-                                                                        if migrated {
-                                                                            // Must defer signal mutations from spawn_local to
-                                                                            // avoid RefCell already borrowed panics in Dioxus runtime
-                                                                            crate::util::defer(
-                                                                                move || {
-                                                                                    BOARDS.with_mut(|boards| {
-                                                                                if let Some(board_data) = boards.map.get_mut(&board_key_copy) {
-                                                                                    board_data.key_migrated_to_delegate = true;
-                                                                                }
-                                                                            });
-                                                                                },
-                                                                            );
-                                                                        }
-                                                                    },
-                                                                );
-                                                            }
-                                                        }
 
                                                         // Mark all loaded boards as having completed initial sync
                                                         // and subscribe to receive updates
@@ -636,9 +607,6 @@ impl ResponseHandler {
                                                             } else {
                                                                 note_legacy_migration_response_empty();
                                                             }
-                                                        } else if !loaded_is_empty {
-                                                            // Current delegate returned non-empty boards - no migration needed
-                                                            mark_legacy_migration_done();
                                                         }
                                                     }
                                                     Err(e) => {
@@ -782,6 +750,16 @@ impl ResponseHandler {
                                                 e
                                             ),
                                         }
+                                    }
+                                    ChatDelegateResponseMsg::ExportAllResponse {
+                                        entries,
+                                        truncated,
+                                    } => {
+                                        info!(
+                                            "Received ExportAllResponse with {} entries (truncated={})",
+                                            entries.len(),
+                                            truncated
+                                        );
                                     }
                                     // Signing key management responses
                                     ChatDelegateResponseMsg::StoreSigningKeyResponse {

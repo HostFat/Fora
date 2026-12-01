@@ -20,6 +20,43 @@ mod logging;
 use plaza_core::chat_delegate::*;
 use serde::{Deserialize, Serialize};
 
+/// Abstraction over persistent delegate secret storage.
+///
+/// Production code uses `DelegateCtx` host functions; unit tests plug in an
+/// in-memory store so origin isolation, signing, and `ExportAllRequest` can be
+/// exercised end-to-end on native targets where `DelegateCtx` stubs return empty.
+pub(crate) trait SecretStore {
+    fn get_secret(&self, key: &[u8]) -> Option<Vec<u8>>;
+    fn set_secret(&mut self, key: &[u8], value: &[u8]) -> bool;
+    fn remove_secret(&mut self, key: &[u8]) -> bool;
+    fn list_secrets(&self, prefix: &[u8]) -> Vec<Vec<u8>>;
+
+    /// Whether a `false` return from `set_secret` is a hard storage failure.
+    /// In WASM host execution `set_secret` returns `true` on success; on native
+    /// test targets `DelegateCtx::set_secret` is a no-op stub returning `false`.
+    fn fail_on_write_error(&self) -> bool {
+        cfg!(target_family = "wasm")
+    }
+}
+
+impl SecretStore for DelegateCtx {
+    fn get_secret(&self, key: &[u8]) -> Option<Vec<u8>> {
+        DelegateCtx::get_secret(self, key)
+    }
+
+    fn set_secret(&mut self, key: &[u8], value: &[u8]) -> bool {
+        DelegateCtx::set_secret(self, key, value)
+    }
+
+    fn remove_secret(&mut self, key: &[u8]) -> bool {
+        DelegateCtx::remove_secret(self, key)
+    }
+
+    fn list_secrets(&self, prefix: &[u8]) -> Vec<Vec<u8>> {
+        DelegateCtx::list_secrets(self, prefix)
+    }
+}
+
 /// Chat delegate for storing and retrieving data in the Freenet secret storage.
 ///
 /// This delegate provides a key-value store interface for chat applications,
@@ -30,71 +67,62 @@ pub struct ChatDelegate;
 impl DelegateInterface for ChatDelegate {
     fn process(
         ctx: &mut DelegateCtx,
-        _parameters: Parameters<'static>,
+        parameters: Parameters<'static>,
         origin: Option<MessageOrigin>,
         message: InboundDelegateMsg,
     ) -> Result<Vec<OutboundDelegateMsg>, DelegateError> {
-        let message_type = match message {
-            InboundDelegateMsg::ApplicationMessage(_) => "application message",
-            InboundDelegateMsg::UserResponse(_) => "user response",
-            InboundDelegateMsg::GetContractResponse(_) => "get contract response",
-            InboundDelegateMsg::PutContractResponse(_) => "put contract response",
-            InboundDelegateMsg::UpdateContractResponse(_) => "update contract response",
-            InboundDelegateMsg::SubscribeContractResponse(_) => "subscribe contract response",
-            InboundDelegateMsg::ContractNotification(_) => "contract notification",
-            InboundDelegateMsg::DelegateMessage(_) => "delegate message",
-            _ => "unknown message",
-        };
-
-        logging::info(&format!("Delegate received message of type {message_type}"));
-
-        let caller_origin: Origin = check_origin(origin, message_type)?;
-
-        let result = match message {
-            InboundDelegateMsg::ApplicationMessage(app_msg) => {
-                if app_msg.processed {
-                    logging::info("Received already processed message");
-                    Err(DelegateError::Other(
-                        "cannot process an already processed message".into(),
-                    ))
-                } else {
-                    handle_application_message(ctx, app_msg, &caller_origin)
-                }
-            }
-
-            InboundDelegateMsg::UserResponse(_) => {
-                logging::info("Received unexpected UserResponse");
-                Err(DelegateError::Other(
-                    "unexpected message type: UserResponse".into(),
-                ))
-            }
-
-            InboundDelegateMsg::GetContractResponse(_)
-            | InboundDelegateMsg::PutContractResponse(_)
-            | InboundDelegateMsg::UpdateContractResponse(_)
-            | InboundDelegateMsg::SubscribeContractResponse(_)
-            | InboundDelegateMsg::ContractNotification(_)
-            | InboundDelegateMsg::DelegateMessage(_) => {
-                logging::info(&format!("Received unexpected message: {message_type}"));
-                Err(DelegateError::Other(format!(
-                    "unexpected message type: {message_type}"
-                )))
-            }
-            _ => {
-                logging::info("Received unknown message type");
-                Err(DelegateError::Other(format!(
-                    "unknown message type: {message_type}"
-                )))
-            }
-        };
-
-        match &result {
-            Ok(msgs) => logging::info(&format!("Process returning {} messages", msgs.len())),
-            Err(e) => logging::info(&format!("Process returning error: {e}")),
-        }
-
-        result
+        process_with_store(ctx, parameters, origin, message)
     }
+}
+
+pub(crate) fn process_with_store<S: SecretStore>(
+    store: &mut S,
+    _parameters: Parameters<'static>,
+    origin: Option<MessageOrigin>,
+    message: InboundDelegateMsg,
+) -> Result<Vec<OutboundDelegateMsg>, DelegateError> {
+    let message_type = match message {
+        InboundDelegateMsg::ApplicationMessage(_) => "application message",
+        InboundDelegateMsg::UserResponse(_) => "user response",
+        InboundDelegateMsg::GetContractResponse(_) => "get contract response",
+        InboundDelegateMsg::PutContractResponse(_) => "put contract response",
+        InboundDelegateMsg::UpdateContractResponse(_) => "update contract response",
+        InboundDelegateMsg::SubscribeContractResponse(_) => "subscribe contract response",
+        InboundDelegateMsg::ContractNotification(_) => "contract notification",
+        InboundDelegateMsg::DelegateMessage(_) => "delegate message",
+        _ => "unknown message",
+    };
+
+    logging::info(&format!("Delegate received message of type {message_type}"));
+
+    // Fail-closed: authenticate origin BEFORE inspecting or dispatching any message.
+    let caller_origin: Origin = check_origin(origin, message_type)?;
+
+    let result = match message {
+        InboundDelegateMsg::ApplicationMessage(app_msg) => {
+            if app_msg.processed {
+                logging::info("Received already processed message");
+                Err(DelegateError::Other(
+                    "cannot process an already processed message".into(),
+                ))
+            } else {
+                handle_application_message(store, app_msg, &caller_origin)
+            }
+        }
+        _ => {
+            logging::info(&format!("Received unexpected message: {message_type}"));
+            Err(DelegateError::Other(format!(
+                "unexpected message type: {message_type}"
+            )))
+        }
+    };
+
+    match &result {
+        Ok(msgs) => logging::info(&format!("Process returning {} messages", msgs.len())),
+        Err(e) => logging::info(&format!("Process returning error: {e}")),
+    }
+
+    result
 }
 
 /// Verify that the request carried an authenticated origin.

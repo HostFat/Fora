@@ -338,14 +338,15 @@ async fn send_request_to(
     }
 }
 
-/// Ask each previous DM delegate for its backup and import what it returns.
+/// Ask each previous DM delegate (newest generation first) for its backup and
+/// import what it returns using never-clobber merge semantics.
 /// The current generation is skipped. Runs at most once per session so
 /// reconnects do not re-probe absent generations.
 async fn fire_legacy_dm_migration() {
     if LEGACY_DM_MIGRATION_ATTEMPTED.swap(true, Ordering::SeqCst) {
         return;
     }
-    for (key_bytes, code_hash_bytes) in LEGACY_DM_DELEGATES {
+    for (key_bytes, code_hash_bytes) in LEGACY_DM_DELEGATES.iter().rev() {
         if is_dm_delegate_key(key_bytes) {
             continue;
         }

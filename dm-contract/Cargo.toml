@@ -16,3 +16,6 @@ crate-type = ["cdylib", "rlib"]
 default = ["freenet-main-contract"]
 contract = ["freenet-stdlib/contract"]
 freenet-main-contract = []
+
+[dev-dependencies]
+ed25519-dalek.workspace = true

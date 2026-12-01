@@ -15,6 +15,19 @@ use plaza_core::board_state::profiles::{
     ProfileDeltaV1, ProfileShardParametersV1, ProfileStateV1, ProfileSummaryV1,
 };
 
+const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
+const MAX_STATE_BYTES: usize = 4 * 1024 * 1024;
+
+fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError> {
+    if bytes.len() > max {
+        return Err(ContractError::Deser(format!(
+            "{label} payload too large ({} bytes > {max} byte limit)",
+            bytes.len()
+        )));
+    }
+    Ok(())
+}
+
 #[allow(dead_code)]
 struct ProfileContract;
 
@@ -25,6 +38,7 @@ impl ContractInterface for ProfileContract {
         state: State<'static>,
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = from_reader::<ProfileShardParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         params
@@ -35,6 +49,7 @@ impl ContractInterface for ProfileContract {
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
+        check_size(state.as_ref(), MAX_STATE_BYTES, "profile state")?;
         let profiles = from_reader::<ProfileStateV1, &[u8]>(state.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         profiles
@@ -50,6 +65,7 @@ impl ContractInterface for ProfileContract {
         state: State<'static>,
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = from_reader::<ProfileShardParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|error| ContractError::Deser(error.to_string()))?;
         params
@@ -60,6 +76,7 @@ impl ContractInterface for ProfileContract {
         let mut profiles = if state.as_ref().is_empty() {
             ProfileStateV1::default()
         } else {
+            check_size(state.as_ref(), MAX_STATE_BYTES, "profile state")?;
             from_reader::<ProfileStateV1, &[u8]>(state.as_ref())
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
@@ -69,6 +86,7 @@ impl ContractInterface for ProfileContract {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(bytes.as_ref(), MAX_STATE_BYTES, "incoming profile state")?;
                     // Additive, so creating or repairing the shard never drops
                     // profiles written by another client.
                     let next = from_reader::<ProfileStateV1, &[u8]>(bytes.as_ref())
@@ -88,6 +106,7 @@ impl ContractInterface for ProfileContract {
                     if bytes.as_ref().is_empty() {
                         continue;
                     }
+                    check_size(bytes.as_ref(), MAX_STATE_BYTES, "profile delta")?;
                     let delta = from_reader::<ProfileDeltaV1, &[u8]>(bytes.as_ref())
                         .map_err(|error| ContractError::Deser(error.to_string()))?;
                     profiles.apply_delta(&params, &delta).map_err(|error| {
@@ -101,6 +120,11 @@ impl ContractInterface for ProfileContract {
                     delta: delta_bytes,
                 } => {
                     if !state_bytes.as_ref().is_empty() {
+                        check_size(
+                            state_bytes.as_ref(),
+                            MAX_STATE_BYTES,
+                            "incoming profile state",
+                        )?;
                         let next = from_reader::<ProfileStateV1, &[u8]>(state_bytes.as_ref())
                             .map_err(|error| ContractError::Deser(error.to_string()))?;
                         profiles
@@ -115,6 +139,7 @@ impl ContractInterface for ProfileContract {
                             })?;
                     }
                     if !delta_bytes.as_ref().is_empty() {
+                        check_size(delta_bytes.as_ref(), MAX_STATE_BYTES, "profile delta")?;
                         let delta = from_reader::<ProfileDeltaV1, &[u8]>(delta_bytes.as_ref())
                             .map_err(|error| ContractError::Deser(error.to_string()))?;
                         profiles.apply_delta(&params, &delta).map_err(|error| {
@@ -130,16 +155,19 @@ impl ContractInterface for ProfileContract {
         let mut updated = Vec::new();
         into_writer(&profiles, &mut updated)
             .map_err(|error| ContractError::Deser(error.to_string()))?;
+        check_size(&updated, MAX_STATE_BYTES, "updated profile state")?;
         Ok(UpdateModification::valid(updated.into()))
     }
 
     fn summarize_state(
-        _parameters: Parameters<'static>,
+        parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let profiles = if state.as_ref().is_empty() {
             ProfileStateV1::default()
         } else {
+            check_size(state.as_ref(), MAX_STATE_BYTES, "profile state")?;
             from_reader::<ProfileStateV1, &[u8]>(state.as_ref())
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
@@ -151,10 +179,13 @@ impl ContractInterface for ProfileContract {
     }
 
     fn get_state_delta(
-        _parameters: Parameters<'static>,
+        parameters: Parameters<'static>,
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        check_size(state.as_ref(), MAX_STATE_BYTES, "profile state")?;
+        check_size(summary.as_ref(), MAX_STATE_BYTES, "profile summary")?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
@@ -313,5 +344,42 @@ mod tests {
         let empty_delta =
             ProfileContract::get_state_delta(params, peer_b, summary_synced).unwrap();
         assert!(empty_delta.as_ref().is_empty());
+    }
+
+    #[test]
+    fn oversized_payloads_are_rejected_before_cbor_decode() {
+        let oversized_params = Parameters::from(vec![0u8; MAX_PARAMETERS_BYTES + 1]);
+        assert!(ProfileContract::validate_state(
+            oversized_params,
+            State::from(Vec::new()),
+            RelatedContracts::default(),
+        )
+        .is_err());
+
+        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let params = Parameters::from(cbor!(&ProfileShardParametersV1 {
+            owner: owner.verifying_key(),
+            bucket: 0,
+        }));
+        let oversized_state = State::from(vec![0u8; MAX_STATE_BYTES + 1]);
+        assert!(ProfileContract::validate_state(
+            params.clone(),
+            oversized_state.clone(),
+            RelatedContracts::default(),
+        )
+        .is_err());
+        assert!(ProfileContract::summarize_state(params.clone(), oversized_state).is_err());
+        assert!(ProfileContract::update_state(
+            params.clone(),
+            State::from(Vec::new()),
+            vec![UpdateData::Delta(vec![0u8; MAX_STATE_BYTES + 1].into())],
+        )
+        .is_err());
+        assert!(ProfileContract::get_state_delta(
+            params,
+            State::from(Vec::new()),
+            StateSummary::from(vec![0u8; MAX_STATE_BYTES + 1]),
+        )
+        .is_err());
     }
 }

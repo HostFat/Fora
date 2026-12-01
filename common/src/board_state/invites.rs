@@ -202,7 +202,7 @@ impl ComposableState for InviteTokensV1 {
 
     fn summarize(
         &self,
-        _parent_state: &Self::ParentState,
+        parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
     ) -> Self::Summary {
         let mut states = BTreeMap::new();
@@ -212,30 +212,65 @@ impl ComposableState for InviteTokensV1 {
                 TokenState {
                     generation: token.token.generation,
                     deleted: token.token.deleted,
+                    sig_tie: token_sig_tie(&token.signature),
                 },
             );
         }
-        InviteTokensSummary { states }
+        let watermark = parent_state.deterministic_watermark_ms();
+        let prune_cutoff_ms = (watermark > ChatBoardStateV1::EXPIRED_RECORD_RETENTION_MS)
+            .then_some(watermark - ChatBoardStateV1::EXPIRED_RECORD_RETENTION_MS);
+        InviteTokensSummary {
+            states,
+            prune_cutoff_ms,
+        }
     }
 
     fn delta(
         &self,
-        _parent_state: &Self::ParentState,
+        parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
         old_state_summary: &Self::Summary,
     ) -> Option<Self::Delta> {
+        let referenced_by_self: std::collections::HashSet<TokenId> = parent_state
+            .members
+            .members
+            .iter()
+            .filter_map(|m| m.member.join_proof.as_ref().map(|p| p.token_id))
+            .collect();
         let tokens = self
             .tokens
             .iter()
-            .filter(|t| {
-                old_state_summary
-                    .states
-                    .get(&t.token.id)
-                    .map(|s| {
-                        s.generation < t.token.generation
-                            || (s.generation == t.token.generation && !s.deleted && t.token.deleted)
-                    })
-                    .unwrap_or(true)
+            .filter(|t| match old_state_summary.states.get(&t.token.id) {
+                Some(s) => {
+                    s.generation < t.token.generation
+                        || (s.generation == t.token.generation
+                            && ((!s.deleted && t.token.deleted)
+                                || (s.deleted == t.token.deleted
+                                    && token_sig_tie(&t.signature) < s.sig_tie)))
+                }
+                None => {
+                    if let Some(cutoff) = old_state_summary.prune_cutoff_ms {
+                        if !referenced_by_self.contains(&t.token.id) {
+                            if t.token.deleted {
+                                let created = t
+                                    .token
+                                    .created_at
+                                    .map(crate::board_state::rate_limit::system_time_ms)
+                                    .unwrap_or(0);
+                                if created < cutoff {
+                                    return false;
+                                }
+                            } else if let Some(not_after) = t.token.not_after {
+                                if crate::board_state::rate_limit::system_time_ms(not_after)
+                                    < cutoff
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                    true
+                }
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -358,15 +393,29 @@ pub fn members_joined_via(
         .collect()
 }
 
+fn token_sig_tie(signature: &Signature) -> u64 {
+    let bytes = signature.to_bytes();
+    u64::from_be_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ])
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct InviteTokensSummary {
     pub states: BTreeMap<TokenId, TokenState>,
+    /// Deterministic prune cutoff (`watermark - EXPIRED_RECORD_RETENTION_MS`) of
+    /// the peer; unreferenced expired/deleted tokens below this cutoff would be
+    /// pruned on arrival.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prune_cutoff_ms: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TokenState {
     pub generation: u64,
     pub deleted: bool,
+    #[serde(default)]
+    pub sig_tie: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]

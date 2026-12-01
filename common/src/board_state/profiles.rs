@@ -159,11 +159,21 @@ pub struct ProfileDeltaV1 {
 }
 
 /// Compact summary for incremental Freenet state synchronization: maps each
-/// member id in this shard to its latest nickname version.
+/// member id in this shard to `(version, sig_tie)` plus an eviction floor
+/// when at `MAX_PROFILES_PER_SHARD`.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct ProfileSummaryV1 {
     #[serde(default)]
-    pub versions: BTreeMap<MemberId, u32>,
+    pub versions: BTreeMap<MemberId, (u32, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_floor: Option<MemberId>,
+}
+
+fn sig_tie(signature: &Signature) -> u64 {
+    let bytes = signature.to_bytes();
+    u64::from_be_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ])
 }
 
 fn should_replace(existing: &ProfileEntryV1, incoming: &ProfileEntryV1) -> bool {
@@ -185,12 +195,21 @@ impl ProfileStateV1 {
                 return Err("duplicate member profile".to_string());
             }
         }
+        if self
+            .entries
+            .windows(2)
+            .any(|pair| pair[0].info.member_id.as_bytes() >= pair[1].info.member_id.as_bytes())
+        {
+            return Err("member profiles are not in canonical normalized order".to_string());
+        }
         Ok(())
     }
 
     /// Verify only the entries the delta carries; the rest of the state was
     /// validated when it was written. Applies atomically so a rejected delta
-    /// leaves `self` unchanged.
+    /// leaves `self` unchanged; when the union of valid entries exceeds
+    /// `MAX_PROFILES_PER_SHARD`, applies a deterministic tie-broken cap
+    /// (lowest `MemberId` bytes) so merges are total and convergent.
     pub fn apply_delta(
         &mut self,
         params: &ProfileShardParametersV1,
@@ -217,25 +236,28 @@ impl ProfileStateV1 {
                 }
             }
         }
-        if by_member.len() > MAX_PROFILES_PER_SHARD {
-            return Err(format!(
-                "profile shard exceeds cap after delta: {} > {}",
-                by_member.len(),
-                MAX_PROFILES_PER_SHARD
-            ));
-        }
         self.entries = by_member.into_values().collect();
         self.normalize();
+        self.entries.truncate(MAX_PROFILES_PER_SHARD);
         Ok(())
     }
 
     pub fn summarize(&self) -> ProfileSummaryV1 {
+        let retention_floor = if self.entries.len() >= MAX_PROFILES_PER_SHARD {
+            self.entries
+                .iter()
+                .map(|entry| entry.info.member_id)
+                .max_by_key(|id| *id.as_bytes())
+        } else {
+            None
+        };
         ProfileSummaryV1 {
             versions: self
                 .entries
                 .iter()
-                .map(|entry| (entry.info.member_id, entry.info.version))
+                .map(|entry| (entry.info.member_id, (entry.info.version, sig_tie(&entry.signature))))
                 .collect(),
+            retention_floor,
         }
     }
 
@@ -243,12 +265,19 @@ impl ProfileStateV1 {
         let missing: Vec<ProfileEntryV1> = self
             .entries
             .iter()
-            .filter(|entry| {
-                summary
-                    .versions
-                    .get(&entry.info.member_id)
-                    .copied()
-                    .is_none_or(|version| entry.info.version > version)
+            .filter(|entry| match summary.versions.get(&entry.info.member_id).copied() {
+                Some((version, tie)) => {
+                    entry.info.version > version
+                        || (entry.info.version == version && sig_tie(&entry.signature) < tie)
+                }
+                None => {
+                    if let Some(max_id) = summary.retention_floor {
+                        if entry.info.member_id.as_bytes() > max_id.as_bytes() {
+                            return false;
+                        }
+                    }
+                    true
+                }
             })
             .cloned()
             .collect();
@@ -525,15 +554,16 @@ mod tests {
             state.entries.push(entry_for_key(&key, 1, "Member"));
         }
         let (overflow_key, _) = key_for_bucket(0, seed);
-        assert!(state
+        state
             .apply_delta(
                 &params,
                 &ProfileDeltaV1 {
                     entries: vec![entry_for_key(&overflow_key, 1, "Overflow")],
                 },
             )
-            .is_err());
+            .unwrap();
         assert_eq!(state.entries.len(), MAX_PROFILES_PER_SHARD);
+        state.verify(&params).unwrap();
 
         state.entries.push(entry_for_key(&overflow_key, 1, "Overflow"));
         assert!(state.verify(&params).is_err());
@@ -574,5 +604,64 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    #[test]
+    fn profiles_tie_breaker_healing_total_merge_and_unsorted_rejection() {
+        let params = ProfileShardParametersV1 {
+            owner: owner_vk(),
+            bucket: 0,
+        };
+        let (key1, next) = key_for_bucket(0, 1);
+        let (key2, _) = key_for_bucket(0, next);
+
+        // 1) Equal-version tie heals deterministically via sig_tie in summary
+        let mut peer_a = ProfileStateV1::default();
+        let mut peer_b = ProfileStateV1::default();
+        peer_a
+            .apply_delta(
+                &params,
+                &ProfileDeltaV1 {
+                    entries: vec![entry_for_key(&key1, 1, "Alice A")],
+                },
+            )
+            .unwrap();
+        peer_b
+            .apply_delta(
+                &params,
+                &ProfileDeltaV1 {
+                    entries: vec![entry_for_key(&key1, 1, "Alice B")],
+                },
+            )
+            .unwrap();
+        let d_ab = peer_a.delta(&peer_b.summarize());
+        let d_ba = peer_b.delta(&peer_a.summarize());
+        assert!(d_ab.is_some() ^ d_ba.is_some());
+        if let Some(d) = d_ba {
+            peer_a.apply_delta(&params, &d).unwrap();
+        }
+        if let Some(d) = d_ab {
+            peer_b.apply_delta(&params, &d).unwrap();
+        }
+        assert_eq!(peer_a, peer_b);
+        assert!(peer_a.delta(&peer_b.summarize()).is_none());
+
+        // 2) Unsorted profile state fails fixpoint verify()
+        let mut sorted = ProfileStateV1::default();
+        sorted
+            .apply_delta(
+                &params,
+                &ProfileDeltaV1 {
+                    entries: vec![
+                        entry_for_key(&key1, 1, "Alice"),
+                        entry_for_key(&key2, 1, "Bob"),
+                    ],
+                },
+            )
+            .unwrap();
+        sorted.verify(&params).unwrap();
+        let mut unsorted = sorted.clone();
+        unsorted.entries.reverse();
+        assert!(unsorted.verify(&params).is_err());
     }
 }

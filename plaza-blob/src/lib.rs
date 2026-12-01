@@ -6,8 +6,25 @@
 
 use ciborium::{de::from_reader, ser::into_writer};
 use freenet_stdlib::prelude::*;
-use plaza_blob_core::{canonical_blob_hash, merge_states, BlobParametersV1, BlobStateV1};
+use plaza_blob_core::{
+    canonical_blob_hash, merge_states, BlobParametersV1, BlobStateV1, MAX_BLOB_BYTES,
+};
 use serde::{Deserialize, Serialize};
+
+const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
+const MAX_SUMMARY_BYTES: usize = 4 * 1024;
+/// Raw CBOR envelope bound for a single blob contract state or delta: payload
+/// cap plus metadata/CBOR overhead.
+const MAX_BLOB_STATE_BYTES: usize = MAX_BLOB_BYTES + 64 * 1024;
+
+fn check_size(bytes: &[u8], limit: usize, label: &str) -> Result<(), ContractError> {
+    if bytes.len() > limit {
+        return Err(ContractError::InvalidUpdateWithInfo {
+            reason: format!("{label} exceeds {limit} bytes"),
+        });
+    }
+    Ok(())
+}
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 struct BlobSummary {
@@ -27,17 +44,22 @@ impl ContractInterface for Contract {
         state: State<'static>,
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let parameters = from_reader::<BlobParametersV1, &[u8]>(parameters.as_ref())
+            .map_err(|e| ContractError::Deser(e.to_string()))?;
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
-        let parameters = from_reader::<BlobParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        check_size(state.as_ref(), MAX_BLOB_STATE_BYTES, "state")?;
         let state = from_reader::<BlobStateV1, &[u8]>(state.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
         state
             .validate(&parameters)
-            .map(|_| ValidateResult::Valid)
-            .map_err(|e| ContractError::InvalidUpdateWithInfo { reason: e })
+            .map_err(|e| ContractError::InvalidUpdateWithInfo { reason: e })?;
+        let mut canonical = Vec::new();
+        into_writer(&state, &mut canonical).map_err(|e| ContractError::Deser(e.to_string()))?;
+        check_size(&canonical, MAX_BLOB_STATE_BYTES, "state")?;
+        Ok(ValidateResult::Valid)
     }
 
     fn update_state(
@@ -45,12 +67,14 @@ impl ContractInterface for Contract {
         state: State<'static>,
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let parameters = from_reader::<BlobParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
 
         let mut current: Option<BlobStateV1> = if state.as_ref().is_empty() {
             None
         } else {
+            check_size(state.as_ref(), MAX_BLOB_STATE_BYTES, "state")?;
             Some(
                 from_reader::<BlobStateV1, &[u8]>(state.as_ref())
                     .map_err(|e| ContractError::Deser(e.to_string()))?,
@@ -58,10 +82,11 @@ impl ContractInterface for Contract {
         };
 
         for update in data {
-            let mut apply_incoming = |bytes: &[u8]| -> Result<(), ContractError> {
+            let mut apply_incoming = |bytes: &[u8], label: &str| -> Result<(), ContractError> {
                 if bytes.is_empty() {
                     return Ok(());
                 }
+                check_size(bytes, MAX_BLOB_STATE_BYTES, label)?;
                 let incoming = from_reader::<BlobStateV1, &[u8]>(bytes)
                     .map_err(|e| ContractError::Deser(e.to_string()))?;
                 current = Some(match current.take() {
@@ -72,11 +97,13 @@ impl ContractInterface for Contract {
                 Ok(())
             };
             match update {
-                UpdateData::State(new_state) => apply_incoming(new_state.as_ref())?,
-                UpdateData::Delta(delta) => apply_incoming(delta.as_ref())?,
+                UpdateData::State(new_state) => {
+                    apply_incoming(new_state.as_ref(), "incoming state")?
+                }
+                UpdateData::Delta(delta) => apply_incoming(delta.as_ref(), "delta")?,
                 UpdateData::StateAndDelta { state, delta } => {
-                    apply_incoming(state.as_ref())?;
-                    apply_incoming(delta.as_ref())?;
+                    apply_incoming(state.as_ref(), "incoming state")?;
+                    apply_incoming(delta.as_ref(), "delta")?;
                 }
                 _ => {}
             }
@@ -90,6 +117,7 @@ impl ContractInterface for Contract {
             .map_err(|e| ContractError::InvalidUpdateWithInfo { reason: e })?;
         let mut bytes = Vec::new();
         into_writer(&state, &mut bytes).map_err(|e| ContractError::Deser(e.to_string()))?;
+        check_size(&bytes, MAX_BLOB_STATE_BYTES, "updated state")?;
         Ok(UpdateModification::valid(bytes.into()))
     }
 
@@ -97,11 +125,13 @@ impl ContractInterface for Contract {
         parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let parameters = from_reader::<BlobParametersV1, &[u8]>(parameters.as_ref())
+            .map_err(|e| ContractError::Deser(e.to_string()))?;
         if state.as_ref().is_empty() {
             return Ok(StateSummary::from(Vec::new()));
         }
-        let parameters = from_reader::<BlobParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        check_size(state.as_ref(), MAX_BLOB_STATE_BYTES, "state")?;
         let state = from_reader::<BlobStateV1, &[u8]>(state.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
         let summary = BlobSummary {
@@ -111,6 +141,7 @@ impl ContractInterface for Contract {
         };
         let mut bytes = Vec::new();
         into_writer(&summary, &mut bytes).map_err(|e| ContractError::Deser(e.to_string()))?;
+        check_size(&bytes, MAX_SUMMARY_BYTES, "summary")?;
         Ok(StateSummary::from(bytes))
     }
 
@@ -119,11 +150,13 @@ impl ContractInterface for Contract {
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let parameters = from_reader::<BlobParametersV1, &[u8]>(parameters.as_ref())
+            .map_err(|e| ContractError::Deser(e.to_string()))?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
-        let parameters = from_reader::<BlobParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        check_size(state.as_ref(), MAX_BLOB_STATE_BYTES, "state")?;
         let state = from_reader::<BlobStateV1, &[u8]>(state.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
         let current = BlobSummary {
@@ -134,6 +167,7 @@ impl ContractInterface for Contract {
         let known = if summary.as_ref().is_empty() {
             None
         } else {
+            check_size(summary.as_ref(), MAX_SUMMARY_BYTES, "summary")?;
             Some(
                 from_reader::<BlobSummary, &[u8]>(summary.as_ref())
                     .map_err(|e| ContractError::Deser(e.to_string()))?,
@@ -144,6 +178,125 @@ impl ContractInterface for Contract {
         }
         let mut bytes = Vec::new();
         into_writer(&state, &mut bytes).map_err(|e| ContractError::Deser(e.to_string()))?;
+        check_size(&bytes, MAX_BLOB_STATE_BYTES, "delta")?;
         Ok(StateDelta::from(bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::SigningKey;
+    use plaza_blob_core::sha256;
+
+    fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        into_writer(value, &mut bytes).expect("cbor serialize");
+        bytes
+    }
+
+    fn fixture() -> (BlobParametersV1, Vec<u8>, BlobStateV1, SigningKey) {
+        let uploader = SigningKey::from_bytes(&[1u8; 32]);
+        let founding = SigningKey::from_bytes(&[2u8; 32]);
+        let current = SigningKey::from_bytes(&[3u8; 32]);
+        let payload = b"hello blob".to_vec();
+        let params = BlobParametersV1::new(
+            sha256(&payload),
+            uploader.verifying_key(),
+            founding.verifying_key(),
+            current.verifying_key(),
+        );
+        let state = BlobStateV1::live(&params, "image/png".to_string(), 16, 16, payload)
+            .sign_live(&params, &uploader);
+        let params_bytes = encode(&params);
+        (params, params_bytes, state, uploader)
+    }
+
+    #[test]
+    fn rejects_oversized_raw_payloads() {
+        let (_params, params_bytes, state, _uploader) = fixture();
+        let state_bytes = encode(&state);
+
+        let huge_params = vec![0u8; MAX_PARAMETERS_BYTES + 1];
+        assert!(Contract::validate_state(
+            Parameters::from(huge_params.clone()),
+            State::from(Vec::new()),
+            RelatedContracts::default(),
+        )
+        .is_err());
+        assert!(Contract::summarize_state(
+            Parameters::from(huge_params),
+            State::from(Vec::new()),
+        )
+        .is_err());
+
+        let huge_state = vec![0u8; MAX_BLOB_STATE_BYTES + 1];
+        assert!(Contract::validate_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(huge_state.clone()),
+            RelatedContracts::default(),
+        )
+        .is_err());
+        assert!(Contract::update_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(Vec::new()),
+            vec![UpdateData::Delta(StateDelta::from(huge_state))],
+        )
+        .is_err());
+
+        let huge_summary = vec![0u8; MAX_SUMMARY_BYTES + 1];
+        assert!(Contract::get_state_delta(
+            Parameters::from(params_bytes),
+            State::from(state_bytes),
+            StateSummary::from(huge_summary),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn retired_tampering_rejected_and_delta_empty_when_synced() {
+        let (params, params_bytes, state, uploader) = fixture();
+        let live_bytes = encode(&state);
+        assert_eq!(
+            Contract::validate_state(
+                Parameters::from(params_bytes.clone()),
+                State::from(live_bytes.clone()),
+                RelatedContracts::default(),
+            )
+            .expect("valid live"),
+            ValidateResult::Valid
+        );
+
+        let retired = state.retire(&params, &uploader).expect("retire");
+        let mut tampered_retired = retired.clone();
+        tampered_retired.mime = "image/png".to_string();
+        assert!(Contract::validate_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(encode(&tampered_retired)),
+            RelatedContracts::default(),
+        )
+        .is_err());
+
+        let retired_bytes = encode(&retired);
+        let updated = Contract::update_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(live_bytes),
+            vec![UpdateData::State(State::from(retired_bytes.clone()))],
+        )
+        .expect("update to retired");
+        let new_state = updated.new_state.expect("new state");
+
+        let summary = Contract::summarize_state(
+            Parameters::from(params_bytes.clone()),
+            new_state.clone(),
+        )
+        .expect("summarize");
+        let delta = Contract::get_state_delta(
+            Parameters::from(params_bytes),
+            new_state,
+            summary,
+        )
+        .expect("delta");
+        assert!(delta.as_ref().is_empty());
     }
 }

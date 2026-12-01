@@ -350,6 +350,10 @@ fn record_digest<T: serde::Serialize>(value: &T) -> i64 {
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub struct SuspensionsSummary {
     pub suspensions: BTreeMap<MemberId, SuspensionState>,
+    /// Deterministic prune cutoff (`watermark - EXPIRED_RECORD_RETENTION_MS`) of
+    /// the peer; suspensions with `until < cutoff` would be pruned on arrival.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prune_cutoff_ms: Option<i64>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -470,11 +474,15 @@ impl ComposableState for SuspensionsV1 {
 
     fn summarize(
         &self,
-        _parent_state: &Self::ParentState,
+        parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
     ) -> Self::Summary {
+        let watermark = parent_state.deterministic_watermark_ms();
+        let prune_cutoff_ms = (watermark > ChatBoardStateV1::EXPIRED_RECORD_RETENTION_MS)
+            .then_some(watermark - ChatBoardStateV1::EXPIRED_RECORD_RETENTION_MS);
         SuspensionsSummary {
             suspensions: suspension_map(&self.suspensions),
+            prune_cutoff_ms,
         }
     }
 
@@ -488,13 +496,19 @@ impl ComposableState for SuspensionsV1 {
             .suspensions
             .iter()
             .filter(|entry| {
+                if old_state
+                    .prune_cutoff_ms
+                    .is_some_and(|cutoff| entry.suspension.until < cutoff)
+                {
+                    return false;
+                }
                 old_state
                     .suspensions
                     .get(&entry.suspension.target)
                     .map(|old| {
                         old.generation < entry.suspension.generation
                             || (old.generation == entry.suspension.generation
-                                && old.digest != record_digest(&entry.suspension))
+                                && record_digest(&entry.suspension) < old.digest)
                     })
                     .unwrap_or(true)
             })

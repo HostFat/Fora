@@ -646,15 +646,21 @@ pub(crate) mod tests {
         let mut policy = state.authority.policy().clone();
         policy.max_posts_per_window = 2;
         state.authority.policy = Some(AuthorizedTopicPolicyV1::new(policy, &owner()));
+        let p1 = post(&member(), "one", 10, 1);
+        let p2 = post(&member(), "two", 20, 2);
+        let p3 = post(&member(), "three", 30, 3);
         let delta = TopicDeltaV1 {
-            posts: vec![
-                post(&member(), "one", 10, 1),
-                post(&member(), "two", 20, 2),
-                post(&member(), "three", 30, 3),
-            ],
+            posts: vec![p1.clone(), p2.clone(), p3.clone()],
             ..Default::default()
         };
-        assert!(state.apply_delta(&params(), &delta).is_err());
+        // Union-then-choose: apply_delta deterministically retains the lawful 2-post subset
+        state.apply_delta(&params(), &delta).unwrap();
+        assert_eq!(state.posts.len(), 2);
+        state.verify(&params()).unwrap();
+
+        // Direct state injection of the 3rd post exceeding rate limit is still rejected by verify()
+        state.posts.insert(p3.id(), p3);
+        assert!(state.verify(&params()).is_err());
     }
 }
 
@@ -823,14 +829,14 @@ mod phase1_policy_tests {
     fn a_purged_topic_is_deleted() {
         let mut state = base_state();
         let target = state.header.as_ref().unwrap().header.id();
-        state.actions.push(action(
-            &owner(),
-            TopicActionKind::Purge,
-            target,
-            1,
-        ));
+        let delta = TopicDeltaV1 {
+            actions: vec![action(&owner(), TopicActionKind::Purge, target, 1)],
+            ..Default::default()
+        };
+        state.apply_delta(&params(), &delta).unwrap();
         state.verify(&params()).unwrap();
         assert!(state.is_deleted(target));
+        assert!(state.header.as_ref().unwrap().is_erased());
     }
 
     fn sample_image() -> ImageRef {
@@ -940,7 +946,7 @@ mod phase1_policy_tests {
             authority: None,
         });
         let summary = state.summarize();
-        assert_eq!(summary.approvals.get(&id), Some(&1));
+        assert_eq!(summary.approvals.get(&id).map(|(g, a, _)| (*g, *a)), Some((1, true)));
     }
 }
 
@@ -1322,6 +1328,7 @@ mod continuation_tests {
             closed_at: None,
             next_part: None,
             previous_hash: Some([1u8; 32]),
+            close_proof: None,
         };
         let params = TopicParamsV1::new(owner().verifying_key(), [7u8; 32], 1);
         state.verify(&params).unwrap();
@@ -1335,5 +1342,248 @@ mod continuation_tests {
         let mut state = base_state();
         state.generation.previous_hash = Some([1u8; 32]);
         assert!(state.verify(&params()).is_err());
+    }
+
+    #[test]
+    fn signed_close_proof_enforces_deterministic_closed_at_and_rejects_unsigned_close() {
+        let mut state = base_state();
+        for i in 0..DEFAULT_TOPIC_PAGE_SIZE {
+            let p = post(&member(), &format!("post {i}"), 1_000 + i as i64, (i & 0xff) as u8);
+            state.posts.insert(p.id(), p);
+        }
+        state.normalize();
+        state.verify(&params()).unwrap();
+
+        // 1) Unsigned close without posts_seal is rejected
+        let unsigned_close = TopicGenerationV1 {
+            part: 0,
+            closed_at: Some(state.deterministic_closed_at()),
+            next_part: Some(1),
+            previous_hash: None,
+            close_proof: None,
+        };
+        let mut attempt = state.clone();
+        assert!(attempt
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    generation: Some(unsigned_close),
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        // 2) Signed close_proof with tampered arbitrary closed_at is rejected by verify()
+        let proof = AuthorizedTopicCloseV1::new(
+            TopicCloseV1 {
+                topic_id: params().topic_id,
+                part: 0,
+                next_part: 1,
+                signer: member_id(),
+            },
+            &member(),
+        );
+        let mut bad_ts = state.clone();
+        bad_ts.generation = TopicGenerationV1 {
+            part: 0,
+            closed_at: Some(999_999_999),
+            next_part: Some(1),
+            previous_hash: None,
+            close_proof: Some(proof.clone()),
+        };
+        assert!(bad_ts.verify(&params()).is_err());
+
+        // 3) Valid signed close_proof at capacity with deterministic closed_at verifies
+        let valid_close = TopicGenerationV1 {
+            part: 0,
+            closed_at: Some(state.deterministic_closed_at()),
+            next_part: Some(1),
+            previous_hash: None,
+            close_proof: Some(proof),
+        };
+        let mut closed = state.clone();
+        closed
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    generation: Some(valid_close),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(closed.generation.closed_at, Some(state.deterministic_closed_at()));
+        closed.verify(&params()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod purge_tombstone_and_total_merge_tests {
+    use super::tests::*;
+    use super::*;
+
+    fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    #[test]
+    fn purge_physically_erases_post_edit_and_header_bytes_and_converges() {
+        let secret_header = b"ILLEGAL_HEADER_BODY_XYZ";
+        let secret_post = b"ILLEGAL_POST_PAYLOAD_XYZ";
+        let secret_edit = b"ILLEGAL_EDIT_PAYLOAD_XYZ";
+
+        let mut base = base_state();
+        {
+            let h = base.header.as_mut().unwrap();
+            h.header.body = SealedBytes::public(secret_header.to_vec());
+            h.signature = sign_struct(&h.header, &owner());
+        }
+        let target_header = base.header.as_ref().unwrap().header.id();
+        let entry = post(&member(), std::str::from_utf8(secret_post).unwrap(), 100, 1);
+        let target_post = entry.id();
+        base.posts.insert(target_post, entry);
+
+        let edit_action_val = TopicActionV1 {
+            kind: TopicActionKind::Edit,
+            target: target_post,
+            payload: SealedBytes::public(secret_edit.to_vec()),
+            generation: 1,
+            created_at: 110,
+            signer: member_id(),
+        };
+        let edit_action = AuthorizedTopicActionV1 {
+            signature: sign_struct(&edit_action_val, &member()),
+            action: edit_action_val,
+            signer_key: Some(member().verifying_key()),
+            authority: None,
+        };
+        base.actions.push(edit_action);
+        base.normalize();
+        base.verify(&params()).unwrap();
+
+        // Confirm secrets are present in the serialized CBOR before Purge.
+        let enc_header = encode(&secret_header.to_vec()).unwrap();
+        let enc_post = encode(&secret_post.to_vec()).unwrap();
+        let enc_edit = encode(&secret_edit.to_vec()).unwrap();
+        let before_bytes = encode(&base).unwrap();
+        assert!(contains_subslice(&before_bytes, &enc_header));
+        assert!(contains_subslice(&before_bytes, &enc_post));
+        assert!(contains_subslice(&before_bytes, &enc_edit));
+
+        // Peer B receives Purge for BOTH the post and the topic header.
+        let mut purged_peer = base.clone();
+        let purge_delta = TopicDeltaV1 {
+            actions: vec![
+                action(&owner(), TopicActionKind::Purge, target_post, 1),
+                action(&owner(), TopicActionKind::Purge, target_header, 2),
+            ],
+            ..Default::default()
+        };
+        purged_peer.apply_delta(&params(), &purge_delta).unwrap();
+        purged_peer.verify(&params()).unwrap();
+
+        // Physical erasure: NONE of the illegal bytes exist in the serialized CBOR!
+        let after_bytes = encode(&purged_peer).unwrap();
+        assert!(!contains_subslice(&after_bytes, &enc_header));
+        assert!(!contains_subslice(&after_bytes, &enc_post));
+        assert!(!contains_subslice(&after_bytes, &enc_edit));
+        assert!(purged_peer.header.as_ref().unwrap().is_erased());
+        assert!(purged_peer.posts.get(&target_post).unwrap().is_erased());
+        assert!(purged_peer.is_deleted(target_post));
+        assert!(purged_peer.is_deleted(target_header));
+
+        // Unpurged peer A does NOT re-send unpurged header/post/edit to purged_peer.
+        let stale_delta = base.delta(&purged_peer.summarize());
+        if let Some(d) = &stale_delta {
+            assert!(d.header.is_none(), "must not re-send unpurged header");
+            assert!(d.posts.is_empty(), "must not re-send unpurged post");
+            assert!(
+                !d.actions
+                    .iter()
+                    .any(|a| matches!(a.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)),
+                "must not re-send unpurged edit"
+            );
+        }
+
+        // Bidirectional merge (A.merge(B) and B.merge(A)) converges to identical wiped state!
+        let mut ab = base.clone();
+        ab.merge(&params(), &purged_peer).unwrap();
+        let mut ba = purged_peer.clone();
+        ba.merge(&params(), &base).unwrap();
+        assert_eq!(ab, ba);
+        assert_eq!(ab, purged_peer);
+        ab.verify(&params()).unwrap();
+
+        // Fresh peer bootstrapping from purged_peer via delta converges cleanly!
+        let bootstrap_delta = purged_peer
+            .delta(&TopicStateSummaryV1::default())
+            .expect("bootstrap delta");
+        let mut fresh = TopicStateV1::default();
+        fresh.apply_delta(&params(), &bootstrap_delta).unwrap();
+        assert_eq!(fresh, purged_peer);
+        fresh.verify(&params()).unwrap();
+
+        // Forged erasure (erasing post or header WITHOUT a valid Purge action) is REJECTED!
+        let mut forged_post = base.clone();
+        forged_post
+            .posts
+            .get_mut(&target_post)
+            .unwrap()
+            .erase_content(target_post);
+        assert!(forged_post.verify(&params()).is_err());
+
+        let mut forged_header = base.clone();
+        forged_header.header.as_mut().unwrap().erase_content();
+        assert!(forged_header.verify(&params()).is_err());
+
+        // Non-normalized purged state (has Purge action but unpurged content left intact) is REJECTED!
+        let mut unnormalized = base.clone();
+        unnormalized
+            .actions
+            .push(action(&owner(), TopicActionKind::Purge, target_post, 1));
+        assert!(unnormalized.verify(&params()).is_err());
+    }
+
+    #[test]
+    fn topic_total_merge_converges_across_rate_limit() {
+        let mut base = base_state();
+        let mut policy = base.authority.policy().clone();
+        policy.max_posts_per_window = 2;
+        base.authority.policy = Some(AuthorizedTopicPolicyV1::new(policy, &owner()));
+
+        let mut peer_a = base.clone();
+        peer_a
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    posts: vec![
+                        post(&member(), "a1", 100, 1),
+                        post(&member(), "a2", 120, 2),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let mut peer_b = base.clone();
+        peer_b
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    posts: vec![
+                        post(&member(), "b1", 110, 3),
+                        post(&member(), "b2", 130, 4),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let mut ab = peer_a.clone();
+        ab.merge(&params(), &peer_b).unwrap();
+        let mut ba = peer_b.clone();
+        ba.merge(&params(), &peer_a).unwrap();
+        assert_eq!(ab, ba);
+        assert_eq!(ab.posts.len(), 2);
+        ab.verify(&params()).unwrap();
     }
 }
