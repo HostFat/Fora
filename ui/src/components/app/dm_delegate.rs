@@ -10,8 +10,8 @@ use dioxus::prelude::{Global, GlobalSignal, ReadableExt};
 use freenet_stdlib::client_api::ClientRequest::DelegateOp;
 use freenet_stdlib::client_api::DelegateRequest;
 use freenet_stdlib::prelude::{
-    ApplicationMessage, CodeHash, DelegateCode, DelegateContainer, DelegateKey,
-    DelegateWasmAPIVersion, InboundDelegateMsg, Parameters,
+    ApplicationMessage, CodeHash, DelegateContainer, DelegateKey, DelegateWasmAPIVersion,
+    InboundDelegateMsg, Parameters,
 };
 use futures::channel::oneshot;
 use futures::future::{select, Either};
@@ -54,10 +54,10 @@ static LAST_ENSURED_PROFILE: LazyLock<Mutex<Option<[u8; 32]>>> =
     LazyLock::new(|| Mutex::new(None));
 
 static DELEGATE_KEY: LazyLock<DelegateKey> = LazyLock::new(|| {
-    match delegate_container() {
-        DelegateContainer::Wasm(DelegateWasmAPIVersion::V1(delegate)) => delegate.key().clone(),
-        _ => unreachable!("DM delegate is always a Wasm V1 container"),
-    }
+    crate::constants::delegate_key_for(
+        crate::constants::WasmAsset::DmDelegate,
+        Parameters::from(Vec::<u8>::new()),
+    )
 });
 
 const ACTIVE_IDENTITY_STORAGE_KEY: &str = "plaza_dm_active_identity_v1";
@@ -89,12 +89,12 @@ fn remember_active_identity(identity: DmIdentityId) {
     }
 }
 
-fn delegate_container() -> DelegateContainer {
-    let bytes = include_bytes!("../../../public/contracts/plaza_dm_delegate.wasm");
-    let code = DelegateCode::from(bytes.to_vec());
+async fn delegate_container() -> Result<DelegateContainer, String> {
+    let code =
+        crate::constants::load_delegate_code(crate::constants::WasmAsset::DmDelegate).await?;
     let params = Parameters::from(Vec::<u8>::new());
     let delegate = freenet_stdlib::prelude::Delegate::from((&code, &params));
-    DelegateContainer::Wasm(DelegateWasmAPIVersion::V1(delegate))
+    Ok(DelegateContainer::Wasm(DelegateWasmAPIVersion::V1(delegate)))
 }
 
 pub fn is_dm_delegate_key(bytes: &[u8]) -> bool {
@@ -155,7 +155,7 @@ pub fn complete_dm_pending(request_id: u64, response: DmDelegateResponseMsg) -> 
 /// Register the delegate. Safe to call on every reconnect; the node treats an
 /// existing registration idempotently.
 pub async fn set_up_dm_delegate() -> Result<(), String> {
-    let delegate = delegate_container();
+    let delegate = delegate_container().await?;
     let result = crate::components::app::send_client_request(DelegateOp(
         DelegateRequest::RegisterDelegate {
             delegate,

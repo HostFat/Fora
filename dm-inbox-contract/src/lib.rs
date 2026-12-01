@@ -88,6 +88,7 @@ impl ContractInterface for DmInboxContract {
                             &DmInboxDeltaV1 {
                                 entries: next.entries,
                                 dismissed: next.dismissed,
+                                policy: next.policy,
                             },
                         )
                         .map_err(|error| ContractError::InvalidUpdateWithInfo {
@@ -125,6 +126,7 @@ impl ContractInterface for DmInboxContract {
                                 &DmInboxDeltaV1 {
                                     entries: next.entries,
                                     dismissed: next.dismissed,
+                                    policy: next.policy,
                                 },
                             )
                             .map_err(|error| ContractError::InvalidUpdateWithInfo {
@@ -221,14 +223,16 @@ impl ContractInterface for DmInboxContract {
 
 #[no_mangle]
 pub extern "C" fn dm_inbox_contract_revision() -> u32 {
-    2
+    3
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use plaza_core::dm_inbox::DmInboxEntryV1;
+    use plaza_core::dm_inbox::{
+        derive_board_commitment_tag, DmInboxEntryV1, DmInboxPolicyV1,
+    };
 
     fn encode<T: serde::Serialize>(val: &T) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -238,6 +242,7 @@ mod tests {
 
     #[test]
     fn contract_enforces_size_limits_and_fixpoint() {
+        assert_eq!(dm_inbox_contract_revision(), 3);
         let recipient_sk = SigningKey::from_bytes(&[1u8; 32]);
         let sender_a = SigningKey::from_bytes(&[2u8; 32]);
         let sender_b = SigningKey::from_bytes(&[3u8; 32]);
@@ -285,6 +290,7 @@ mod tests {
         let delta = DmInboxDeltaV1 {
             entries: vec![e1.clone(), e2.clone()],
             dismissed: Vec::new(),
+            policy: None,
         };
         let mod_res = DmInboxContract::update_state(
             Parameters::from(params_bytes.clone()),
@@ -308,6 +314,7 @@ mod tests {
         let non_canonical = DmInboxStateV1 {
             entries: vec![e1, e2], // ascending instead of descending!
             dismissed: Vec::new(),
+            policy: None,
         };
         assert!(DmInboxContract::validate_state(
             Parameters::from(params_bytes.clone()),
@@ -335,6 +342,179 @@ mod tests {
             Parameters::from(params_bytes),
             new_state,
             StateSummary::from(vec![0u8; MAX_DM_INBOX_STATE_BYTES + 1]),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn contract_enforces_blind_board_commitment_policy_and_converges() {
+        let recipient_sk = SigningKey::from_bytes(&[11u8; 32]);
+        let sender_member = SigningKey::from_bytes(&[12u8; 32]);
+        let sender_outsider = SigningKey::from_bytes(&[13u8; 32]);
+        let attacker_sk = SigningKey::from_bytes(&[14u8; 32]);
+        let params = DmInboxParametersV1::new(recipient_sk.verifying_key());
+        let params_bytes = encode(&params);
+
+        let board_secret = [0x55u8; 32];
+        let wrong_secret = [0x66u8; 32];
+        let tag = derive_board_commitment_tag(&board_secret, &params.recipient_vk);
+        let policy = DmInboxPolicyV1::new(&recipient_sk, 1, true, vec![tag]);
+
+        let valid_entry = DmInboxEntryV1::new_with_board_proof(
+            &params.recipient_vk,
+            [0u8; 32],
+            &sender_member,
+            2_000,
+            [1u8; 32],
+            [1u8; 12],
+            vec![10, 20, 30],
+            Some(&board_secret),
+        );
+        let unproved_entry = DmInboxEntryV1::new(
+            &params.recipient_vk,
+            [0u8; 32],
+            &sender_outsider,
+            1_000,
+            [2u8; 32],
+            [2u8; 12],
+            vec![40, 50, 60],
+        );
+        let wrong_board_entry = DmInboxEntryV1::new_with_board_proof(
+            &params.recipient_vk,
+            [0u8; 32],
+            &sender_outsider,
+            3_000,
+            [3u8; 32],
+            [3u8; 12],
+            vec![70, 80, 90],
+            Some(&wrong_secret),
+        );
+
+        // Start from an open inbox state containing an unproved entry.
+        let open_state_res = DmInboxContract::update_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(Vec::new()),
+            vec![UpdateData::Delta(StateDelta::from(encode(
+                &DmInboxDeltaV1 {
+                    entries: vec![unproved_entry.clone()],
+                    dismissed: Vec::new(),
+                    policy: None,
+                },
+            )))],
+        )
+        .expect("open state update succeeds");
+        let open_state = open_state_res.new_state.expect("open state");
+
+        // Apply private-only policy + valid & wrong-board entries.
+        let locked_res = DmInboxContract::update_state(
+            Parameters::from(params_bytes.clone()),
+            open_state.clone(),
+            vec![UpdateData::Delta(StateDelta::from(encode(
+                &DmInboxDeltaV1 {
+                    entries: vec![valid_entry.clone(), wrong_board_entry.clone()],
+                    dismissed: Vec::new(),
+                    policy: Some(policy.clone()),
+                },
+            )))],
+        )
+        .expect("locked policy update succeeds");
+        let locked_state = locked_res.new_state.expect("locked state");
+
+        assert_eq!(
+            DmInboxContract::validate_state(
+                Parameters::from(params_bytes.clone()),
+                locked_state.clone(),
+                RelatedContracts::default(),
+            )
+            .expect("locked state validates"),
+            ValidateResult::Valid
+        );
+        let decoded: DmInboxStateV1 =
+            from_reader(locked_state.as_ref()).expect("decode locked state");
+        assert_eq!(decoded.policy, Some(policy.clone()));
+        assert_eq!(decoded.entries.len(), 1);
+        assert_eq!(decoded.entries[0].id, valid_entry.id);
+
+        // Merging the old open state (as UpdateData::State) into locked_state succeeds
+        // and keeps only the valid proved entry (total merge + fixpoint).
+        let merged_res = DmInboxContract::update_state(
+            Parameters::from(params_bytes.clone()),
+            locked_state.clone(),
+            vec![UpdateData::State(open_state.clone())],
+        )
+        .expect("total merge with old open state succeeds");
+        let merged_state = merged_res.new_state.expect("merged state");
+        let decoded_merged: DmInboxStateV1 =
+            from_reader(merged_state.as_ref()).expect("decode merged state");
+        assert_eq!(decoded_merged, decoded);
+
+        // Merging locked_state (as UpdateData::State) into open_state converges identically!
+        let reverse_res = DmInboxContract::update_state(
+            Parameters::from(params_bytes.clone()),
+            open_state.clone(),
+            vec![UpdateData::State(locked_state.clone())],
+        )
+        .expect("reverse merge succeeds");
+        let reverse_state = reverse_res.new_state.expect("reverse state");
+        let decoded_reverse: DmInboxStateV1 =
+            from_reader(reverse_state.as_ref()).expect("decode reverse state");
+        assert_eq!(decoded_reverse, decoded);
+
+        // Delta from locked_state to open_state summary delivers the signed policy.
+        let open_summary = DmInboxContract::summarize_state(
+            Parameters::from(params_bytes.clone()),
+            open_state,
+        )
+        .expect("open summary");
+        let delta_bytes = DmInboxContract::get_state_delta(
+            Parameters::from(params_bytes.clone()),
+            locked_state.clone(),
+            open_summary,
+        )
+        .expect("delta");
+        let delta: DmInboxDeltaV1 =
+            from_reader(delta_bytes.as_ref()).expect("decode policy delta");
+        assert_eq!(delta.policy, Some(policy.clone()));
+
+        // Synced summary yields empty delta.
+        let locked_summary = DmInboxContract::summarize_state(
+            Parameters::from(params_bytes.clone()),
+            locked_state.clone(),
+        )
+        .expect("locked summary");
+        let empty_delta = DmInboxContract::get_state_delta(
+            Parameters::from(params_bytes.clone()),
+            locked_state.clone(),
+            locked_summary,
+        )
+        .expect("empty delta");
+        assert!(empty_delta.as_ref().is_empty());
+
+        // Forged policy signed by attacker is rejected.
+        let forged_policy = DmInboxPolicyV1::new(&attacker_sk, 2, false, Vec::new());
+        assert!(DmInboxContract::update_state(
+            Parameters::from(params_bytes.clone()),
+            locked_state.clone(),
+            vec![UpdateData::Delta(StateDelta::from(encode(
+                &DmInboxDeltaV1 {
+                    entries: Vec::new(),
+                    dismissed: Vec::new(),
+                    policy: Some(forged_policy),
+                },
+            )))],
+        )
+        .is_err());
+
+        // Fixpoint: state with private-only policy + unproved entry rejected by validate_state.
+        let invalid_state = DmInboxStateV1 {
+            entries: vec![unproved_entry],
+            dismissed: Vec::new(),
+            policy: Some(policy),
+        };
+        assert!(DmInboxContract::validate_state(
+            Parameters::from(params_bytes),
+            State::from(encode(&invalid_state)),
+            RelatedContracts::default(),
         )
         .is_err());
     }

@@ -13,6 +13,7 @@ pub const DM_INBOX_PROTOCOL_VERSION: u16 = 1;
 pub const MAX_DM_INBOX_ENTRIES: usize = 64;
 pub const MAX_DM_INBOX_ENTRIES_PER_SENDER: usize = 4;
 pub const MAX_DM_INBOX_DISMISSED: usize = 256;
+pub const MAX_DM_INBOX_COMMITMENTS: usize = 64;
 pub const MAX_DM_INBOX_CIPHERTEXT_BYTES: usize = 2048;
 pub const MAX_DM_INBOX_STATE_BYTES: usize = 256 * 1024;
 /// Minimum leading zero bits required on `blake3(POW_DOMAIN || ... || pow_nonce)`
@@ -22,6 +23,37 @@ pub const DM_INBOX_POW_BITS: u8 = 15;
 const ENTRY_SIGN_DOMAIN: &[u8] = b"plaza-dm-inbox-entry-v1\0";
 const DISMISS_SIGN_DOMAIN: &[u8] = b"plaza-dm-inbox-dismiss-v1\0";
 const POW_DOMAIN: &[u8] = b"plaza-dm-inbox-pow-v1\0";
+const BOARD_KEY_CONTEXT: &str = "plaza-dm-inbox-board-key-v1";
+const BOARD_PROOF_DOMAIN: &[u8] = b"plaza-dm-inbox-board-proof-v1\0";
+const POLICY_SIGN_DOMAIN: &[u8] = b"plaza-dm-inbox-policy-v1\0";
+
+/// Derive a blind, recipient-specific Ed25519 signing key from a private board
+/// secret and the recipient's public verifying key.
+///
+/// Because the key is derived from both `board_secret` and `recipient_vk`, the
+/// corresponding public tag reveals nothing about which board the user belongs
+/// to and is completely unlinkable across two recipients on the same board.
+pub fn derive_board_commitment_key(
+    board_secret: &[u8; 32],
+    recipient_vk: &VerifyingKey,
+) -> SigningKey {
+    let mut material = [0u8; 64];
+    material[..32].copy_from_slice(board_secret);
+    material[32..].copy_from_slice(recipient_vk.as_bytes());
+    let seed = blake3::derive_key(BOARD_KEY_CONTEXT, &material);
+    SigningKey::from_bytes(&seed)
+}
+
+/// Derive the 32-byte blind, unlinkable board commitment tag for
+/// `(board_secret, recipient_vk)`.
+pub fn derive_board_commitment_tag(
+    board_secret: &[u8; 32],
+    recipient_vk: &VerifyingKey,
+) -> [u8; 32] {
+    derive_board_commitment_key(board_secret, recipient_vk)
+        .verifying_key()
+        .to_bytes()
+}
 
 fn leading_zero_bits(hash: &[u8; 32]) -> u32 {
     let mut count = 0u32;
@@ -126,6 +158,111 @@ pub struct DmInboxPayloadV1 {
     pub sender_nickname: String,
 }
 
+/// Recipient-signed inbox access policy allowing a user to optionally require
+/// senders to prove membership in one of the recipient's private boards without
+/// revealing which boards the recipient belongs to.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct DmInboxPolicyV1 {
+    pub generation: u64,
+    pub require_board_commitment: bool,
+    /// Canonically sorted, deduplicated blind board tags (<= MAX_DM_INBOX_COMMITMENTS).
+    pub allowed_tags: Vec<[u8; 32]>,
+    pub signature: Signature,
+}
+
+impl DmInboxPolicyV1 {
+    fn sign_bytes(
+        recipient_vk: &VerifyingKey,
+        generation: u64,
+        require_board_commitment: bool,
+        allowed_tags: &[[u8; 32]],
+    ) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(
+            POLICY_SIGN_DOMAIN.len() + 32 + 8 + 1 + 4 + allowed_tags.len() * 32,
+        );
+        buf.extend_from_slice(POLICY_SIGN_DOMAIN);
+        buf.extend_from_slice(recipient_vk.as_bytes());
+        buf.extend_from_slice(&generation.to_le_bytes());
+        buf.push(u8::from(require_board_commitment));
+        buf.extend_from_slice(&(allowed_tags.len() as u32).to_le_bytes());
+        for tag in allowed_tags {
+            buf.extend_from_slice(tag);
+        }
+        buf
+    }
+
+    pub fn new(
+        recipient_sk: &SigningKey,
+        generation: u64,
+        require_board_commitment: bool,
+        mut allowed_tags: Vec<[u8; 32]>,
+    ) -> Self {
+        allowed_tags.sort();
+        allowed_tags.dedup();
+        allowed_tags.truncate(MAX_DM_INBOX_COMMITMENTS);
+        let recipient_vk = recipient_sk.verifying_key();
+        let msg = Self::sign_bytes(
+            &recipient_vk,
+            generation,
+            require_board_commitment,
+            &allowed_tags,
+        );
+        let signature = recipient_sk.sign(&msg);
+        Self {
+            generation,
+            require_board_commitment,
+            allowed_tags,
+            signature,
+        }
+    }
+
+    pub fn verify(&self, recipient_vk: &VerifyingKey) -> Result<(), String> {
+        if self.generation == 0 {
+            return Err("dm inbox policy generation must be >= 1".to_string());
+        }
+        if self.allowed_tags.len() > MAX_DM_INBOX_COMMITMENTS {
+            return Err("dm inbox policy has too many allowed tags".to_string());
+        }
+        for pair in self.allowed_tags.windows(2) {
+            if pair[0] >= pair[1] {
+                return Err(
+                    "dm inbox policy allowed_tags must be strictly sorted and unique".to_string(),
+                );
+            }
+        }
+        let msg = Self::sign_bytes(
+            recipient_vk,
+            self.generation,
+            self.require_board_commitment,
+            &self.allowed_tags,
+        );
+        recipient_vk
+            .verify_strict(&msg, &self.signature)
+            .map_err(|e| format!("invalid dm inbox policy signature: {e}"))
+    }
+
+    /// Deterministic blake3 digest used in `DmInboxSummaryV1` for policy sync.
+    pub fn digest(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(POLICY_SIGN_DOMAIN);
+        hasher.update(&self.generation.to_le_bytes());
+        hasher.update(&[u8::from(self.require_board_commitment)]);
+        hasher.update(&(self.allowed_tags.len() as u32).to_le_bytes());
+        for tag in &self.allowed_tags {
+            hasher.update(tag);
+        }
+        hasher.update(&self.signature.to_bytes());
+        *hasher.finalize().as_bytes()
+    }
+}
+
+/// Zero-knowledge blind board membership proof attached to a `DmInboxEntryV1`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct DmInboxBoardProofV1 {
+    pub tag: [u8; 32],
+    pub signature: Signature,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct DmInboxEntryV1 {
     pub id: [u8; 32],
@@ -137,6 +274,8 @@ pub struct DmInboxEntryV1 {
     #[serde(default)]
     pub pow_nonce: u64,
     pub signature: Signature,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_proof: Option<DmInboxBoardProofV1>,
 }
 
 impl DmInboxEntryV1 {
@@ -166,7 +305,26 @@ impl DmInboxEntryV1 {
         buf
     }
 
-    pub fn new(
+    fn board_proof_sign_bytes(
+        recipient_vk: &VerifyingKey,
+        id: &[u8; 32],
+        sender_vk: &VerifyingKey,
+        created_at: i64,
+        ciphertext: &[u8],
+    ) -> Vec<u8> {
+        let ct_hash = blake3::hash(ciphertext);
+        let mut buf = Vec::with_capacity(BOARD_PROOF_DOMAIN.len() + 32 + 32 + 32 + 8 + 32);
+        buf.extend_from_slice(BOARD_PROOF_DOMAIN);
+        buf.extend_from_slice(recipient_vk.as_bytes());
+        buf.extend_from_slice(id);
+        buf.extend_from_slice(sender_vk.as_bytes());
+        buf.extend_from_slice(&created_at.to_le_bytes());
+        buf.extend_from_slice(ct_hash.as_bytes());
+        buf
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_board_proof(
         recipient_vk: &VerifyingKey,
         _id: [u8; 32],
         sender_sk: &SigningKey,
@@ -174,6 +332,7 @@ impl DmInboxEntryV1 {
         ephemeral_pk: [u8; 32],
         nonce: [u8; 12],
         ciphertext: Vec<u8>,
+        board_secret: Option<&[u8; 32]>,
     ) -> Self {
         let sender_vk = sender_sk.verifying_key();
         let pow_nonce = grind_pow(
@@ -198,6 +357,22 @@ impl DmInboxEntryV1 {
         );
         let signature = sender_sk.sign(&msg);
         let id = *blake3::hash(&signature.to_bytes()).as_bytes();
+        let board_proof = board_secret.map(|secret| {
+            let board_sk = derive_board_commitment_key(secret, recipient_vk);
+            let tag = board_sk.verifying_key().to_bytes();
+            let proof_msg = Self::board_proof_sign_bytes(
+                recipient_vk,
+                &id,
+                &sender_vk,
+                created_at,
+                &ciphertext,
+            );
+            let proof_sig = board_sk.sign(&proof_msg);
+            DmInboxBoardProofV1 {
+                tag,
+                signature: proof_sig,
+            }
+        });
         Self {
             id,
             sender_vk,
@@ -207,7 +382,29 @@ impl DmInboxEntryV1 {
             ciphertext,
             pow_nonce,
             signature,
+            board_proof,
         }
+    }
+
+    pub fn new(
+        recipient_vk: &VerifyingKey,
+        id: [u8; 32],
+        sender_sk: &SigningKey,
+        created_at: i64,
+        ephemeral_pk: [u8; 32],
+        nonce: [u8; 12],
+        ciphertext: Vec<u8>,
+    ) -> Self {
+        Self::new_with_board_proof(
+            recipient_vk,
+            id,
+            sender_sk,
+            created_at,
+            ephemeral_pk,
+            nonce,
+            ciphertext,
+            None,
+        )
     }
 
     pub fn verify_pow(&self, params: &DmInboxParametersV1) -> Result<(), String> {
@@ -250,7 +447,22 @@ impl DmInboxEntryV1 {
         );
         self.sender_vk
             .verify(&msg, &self.signature)
-            .map_err(|e| format!("invalid dm inbox entry signature: {e}"))
+            .map_err(|e| format!("invalid dm inbox entry signature: {e}"))?;
+        if let Some(ref proof) = self.board_proof {
+            let tag_vk = VerifyingKey::from_bytes(&proof.tag)
+                .map_err(|e| format!("invalid dm inbox board proof tag: {e}"))?;
+            let proof_msg = Self::board_proof_sign_bytes(
+                &params.recipient_vk,
+                &self.id,
+                &self.sender_vk,
+                self.created_at,
+                &self.ciphertext,
+            );
+            tag_vk
+                .verify_strict(&proof_msg, &proof.signature)
+                .map_err(|e| format!("invalid dm inbox board proof signature: {e}"))?;
+        }
+        Ok(())
     }
 }
 
@@ -289,12 +501,21 @@ impl DmInboxDismissalV1 {
     }
 }
 
+fn entry_proof_rank(e: &DmInboxEntryV1) -> (bool, [u8; 32], [u8; 64]) {
+    match &e.board_proof {
+        Some(p) => (true, p.tag, p.signature.to_bytes()),
+        None => (false, [0u8; 32], [0u8; 64]),
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct DmInboxStateV1 {
     #[serde(default)]
     pub entries: Vec<DmInboxEntryV1>,
     #[serde(default)]
     pub dismissed: Vec<DmInboxDismissalV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<DmInboxPolicyV1>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
@@ -303,6 +524,8 @@ pub struct DmInboxDeltaV1 {
     pub entries: Vec<DmInboxEntryV1>,
     #[serde(default)]
     pub dismissed: Vec<DmInboxDismissalV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<DmInboxPolicyV1>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
@@ -317,6 +540,9 @@ pub struct DmInboxSummaryV1 {
     /// Minimum retained `(dismissed_at, entry_id)` when `dismissed` is at `MAX_DM_INBOX_DISMISSED`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissed_horizon: Option<(i64, [u8; 32])>,
+    /// Active policy `(generation, blake3_digest)` when a signed policy is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<(u64, [u8; 32])>,
 }
 
 impl DmInboxStateV1 {
@@ -333,6 +559,15 @@ impl DmInboxStateV1 {
 
     pub fn verify(&self, params: &DmInboxParametersV1) -> Result<(), String> {
         params.verify()?;
+        if let Some(ref policy) = self.policy {
+            policy.verify(&params.recipient_vk)?;
+        }
+        let required_tags: Option<&[[u8; 32]]> = self
+            .policy
+            .as_ref()
+            .filter(|p| p.require_board_commitment)
+            .map(|p| p.allowed_tags.as_slice());
+
         if self.entries.len() > MAX_DM_INBOX_ENTRIES {
             return Err("too many dm inbox entries".to_string());
         }
@@ -359,6 +594,19 @@ impl DmInboxStateV1 {
         let mut per_sender: HashMap<[u8; 32], usize> = HashMap::new();
         for (idx, e) in self.entries.iter().enumerate() {
             e.verify(params)?;
+            if let Some(tags) = required_tags {
+                let Some(ref proof) = e.board_proof else {
+                    return Err(
+                        "dm inbox entry missing required board commitment proof".to_string(),
+                    );
+                };
+                if tags.binary_search(&proof.tag).is_err() {
+                    return Err(
+                        "dm inbox entry board commitment tag is not allowed by inbox policy"
+                            .to_string(),
+                    );
+                }
+            }
             if !seen_entries.insert(e.id) {
                 return Err("duplicate dm inbox entry".to_string());
             }
@@ -395,11 +643,29 @@ impl DmInboxStateV1 {
         delta: &DmInboxDeltaV1,
     ) -> Result<(), String> {
         params.verify()?;
+        if let Some(ref policy) = delta.policy {
+            policy.verify(&params.recipient_vk)?;
+        }
         for d in &delta.dismissed {
             d.verify(params)?;
         }
         for e in &delta.entries {
             e.verify(params)?;
+        }
+
+        // Merge policy: keep higher generation, breaking equal-generation ties
+        // deterministically by signature bytes.
+        if let Some(ref incoming) = delta.policy {
+            let take = match &self.policy {
+                None => true,
+                Some(existing) => {
+                    (incoming.generation, incoming.signature.to_bytes())
+                        > (existing.generation, existing.signature.to_bytes())
+                }
+            };
+            if take {
+                self.policy = Some(incoming.clone());
+            }
         }
 
         let mut dismissed_by_id: HashMap<[u8; 32], DmInboxDismissalV1> =
@@ -434,6 +700,12 @@ impl DmInboxStateV1 {
         let dismissed_set: HashSet<[u8; 32]> = dismissed.iter().map(|d| d.entry_id).collect();
         self.dismissed = dismissed;
 
+        let required_tags: Option<&[[u8; 32]]> = self
+            .policy
+            .as_ref()
+            .filter(|p| p.require_board_commitment)
+            .map(|p| p.allowed_tags.as_slice());
+
         let mut entries_by_id: HashMap<[u8; 32], DmInboxEntryV1> =
             HashMap::with_capacity(self.entries.len() + delta.entries.len());
         for e in self.entries.iter().chain(delta.entries.iter()) {
@@ -443,14 +715,27 @@ impl DmInboxStateV1 {
             if min_dismissed_at.is_some_and(|floor| e.created_at < floor) {
                 continue;
             }
+            if let Some(tags) = required_tags {
+                let allowed = e
+                    .board_proof
+                    .as_ref()
+                    .is_some_and(|proof| tags.binary_search(&proof.tag).is_ok());
+                if !allowed {
+                    continue;
+                }
+            }
             entries_by_id
                 .entry(e.id)
                 .and_modify(|existing| {
-                    let take = (e.created_at, std::cmp::Reverse(e.signature.to_bytes()))
-                        > (
-                            existing.created_at,
-                            std::cmp::Reverse(existing.signature.to_bytes()),
-                        );
+                    let take = (
+                        e.created_at,
+                        std::cmp::Reverse(e.signature.to_bytes()),
+                        entry_proof_rank(e),
+                    ) > (
+                        existing.created_at,
+                        std::cmp::Reverse(existing.signature.to_bytes()),
+                        entry_proof_rank(existing),
+                    );
                     if take {
                         *existing = e.clone();
                     }
@@ -497,6 +782,7 @@ impl DmInboxStateV1 {
             dismissed_ids: self.dismissed.iter().map(|d| d.entry_id).collect(),
             entries_horizon,
             dismissed_horizon,
+            policy: self.policy.as_ref().map(|p| (p.generation, p.digest())),
         }
     }
 
@@ -528,10 +814,27 @@ impl DmInboxStateV1 {
             })
             .cloned()
             .collect();
-        if entries.is_empty() && dismissed.is_empty() {
+        let policy = match (&self.policy, summary.policy) {
+            (Some(local), None) => Some(local.clone()),
+            (Some(local), Some((remote_gen, remote_digest))) => {
+                if local.generation > remote_gen
+                    || (local.generation == remote_gen && local.digest() != remote_digest)
+                {
+                    Some(local.clone())
+                } else {
+                    None
+                }
+            }
+            (None, _) => None,
+        };
+        if entries.is_empty() && dismissed.is_empty() && policy.is_none() {
             None
         } else {
-            Some(DmInboxDeltaV1 { entries, dismissed })
+            Some(DmInboxDeltaV1 {
+                entries,
+                dismissed,
+                policy,
+            })
         }
     }
 }
@@ -627,6 +930,7 @@ mod tests {
                 &DmInboxDeltaV1 {
                     entries: vec![e1.clone(), e2.clone()],
                     dismissed: Vec::new(),
+                    policy: None,
                 },
             )
             .expect("apply");
@@ -649,6 +953,7 @@ mod tests {
                 &DmInboxDeltaV1 {
                     entries: Vec::new(),
                     dismissed: vec![d1, d2],
+                    policy: None,
                 },
             )
             .expect("apply dismissals");
@@ -685,6 +990,7 @@ mod tests {
                 &DmInboxDeltaV1 {
                     entries,
                     dismissed: Vec::new(),
+                    policy: None,
                 },
             )
             .expect("fill peer_a");
@@ -703,6 +1009,7 @@ mod tests {
                 &DmInboxDeltaV1 {
                     entries: vec![old_entry.clone()],
                     dismissed: Vec::new(),
+                    policy: None,
                 },
             )
             .expect("old entry on peer_b");
@@ -724,6 +1031,7 @@ mod tests {
                 &DmInboxDeltaV1 {
                     entries: Vec::new(),
                     dismissed: dismissals,
+                    policy: None,
                 },
             )
             .expect("fill dismissed");
@@ -743,6 +1051,7 @@ mod tests {
                 &DmInboxDeltaV1 {
                     entries: Vec::new(),
                     dismissed: vec![old_dismissal],
+                    policy: None,
                 },
             )
             .expect("old dismissal on peer_b");
@@ -755,6 +1064,7 @@ mod tests {
                 &DmInboxDeltaV1 {
                     entries: vec![old_entry.clone()],
                     dismissed: Vec::new(),
+                    policy: None,
                 },
             )
             .expect("apply old entry");
@@ -764,5 +1074,256 @@ mod tests {
         let mut forged_resurrection = peer_a.clone();
         forged_resurrection.entries.push(old_entry);
         assert!(forged_resurrection.verify(&params).is_err());
+    }
+
+    #[test]
+    fn blind_board_tags_are_unlinkable_across_recipients_and_boards() {
+        let alice = key(101).verifying_key();
+        let bob = key(102).verifying_key();
+        let board_secret_1 = [0x42u8; 32];
+        let board_secret_2 = [0x99u8; 32];
+
+        let tag_alice_b1 = derive_board_commitment_tag(&board_secret_1, &alice);
+        let tag_bob_b1 = derive_board_commitment_tag(&board_secret_1, &bob);
+        let tag_alice_b2 = derive_board_commitment_tag(&board_secret_2, &alice);
+
+        // Two recipients on the exact same private board produce completely distinct tags.
+        assert_ne!(tag_alice_b1, tag_bob_b1);
+        // Same recipient on two different boards produces distinct tags.
+        assert_ne!(tag_alice_b1, tag_alice_b2);
+        // Derivation is deterministic.
+        assert_eq!(
+            tag_alice_b1,
+            derive_board_commitment_tag(&board_secret_1, &alice)
+        );
+        // Every derived tag is a valid Ed25519 verifying key.
+        VerifyingKey::from_bytes(&tag_alice_b1).expect("valid ed25519 key");
+        VerifyingKey::from_bytes(&tag_bob_b1).expect("valid ed25519 key");
+    }
+
+    #[test]
+    fn private_only_policy_accepts_valid_proof_and_prunes_unproved_or_wrong_board() {
+        let recipient_sk = key(110);
+        let sender_member = key(111);
+        let sender_outsider = key(112);
+        let params = DmInboxParametersV1::new(recipient_sk.verifying_key());
+
+        let board_secret = [0xAAu8; 32];
+        let wrong_secret = [0xBBu8; 32];
+        let allowed_tag = derive_board_commitment_tag(&board_secret, &params.recipient_vk);
+        let policy = DmInboxPolicyV1::new(&recipient_sk, 1, true, vec![allowed_tag]);
+        policy
+            .verify(&params.recipient_vk)
+            .expect("valid signed policy");
+
+        let valid_entry = DmInboxEntryV1::new_with_board_proof(
+            &params.recipient_vk,
+            [0u8; 32],
+            &sender_member,
+            1_000,
+            [1u8; 32],
+            [1u8; 12],
+            vec![1, 2, 3],
+            Some(&board_secret),
+        );
+        let unproved_entry = make_entry(&params.recipient_vk, &sender_outsider, 2_000, 2);
+        let wrong_board_entry = DmInboxEntryV1::new_with_board_proof(
+            &params.recipient_vk,
+            [0u8; 32],
+            &sender_outsider,
+            3_000,
+            [3u8; 32],
+            [3u8; 12],
+            vec![4, 5, 6],
+            Some(&wrong_secret),
+        );
+
+        // All three entries are individually well-formed (valid PoW + sender sig + own proof if any).
+        valid_entry.verify(&params).expect("valid entry verifies");
+        unproved_entry.verify(&params).expect("unproved entry verifies");
+        wrong_board_entry
+            .verify(&params)
+            .expect("wrong board entry verifies");
+
+        // Apply policy + all 3 entries: total merge succeeds and keeps ONLY valid_entry.
+        let mut inbox = DmInboxStateV1::default();
+        inbox
+            .apply_delta(
+                &params,
+                &DmInboxDeltaV1 {
+                    entries: vec![
+                        valid_entry.clone(),
+                        unproved_entry.clone(),
+                        wrong_board_entry.clone(),
+                    ],
+                    dismissed: Vec::new(),
+                    policy: Some(policy),
+                },
+            )
+            .expect("total merge succeeds");
+        inbox.verify(&params).expect("resulting state verifies");
+        assert_eq!(inbox.entries.len(), 1);
+        assert_eq!(inbox.entries[0].id, valid_entry.id);
+
+        // Fixpoint: manually injecting unproved or wrong-board entry into private-only state fails verify().
+        let mut forged_unproved = inbox.clone();
+        forged_unproved.entries.insert(0, unproved_entry);
+        assert!(forged_unproved.verify(&params).is_err());
+
+        let mut forged_wrong = inbox.clone();
+        forged_wrong.entries.insert(0, wrong_board_entry);
+        assert!(forged_wrong.verify(&params).is_err());
+
+        // Tampering with board_proof signature fails entry verification.
+        let mut bad_proof_entry = valid_entry.clone();
+        let mut proof = bad_proof_entry.board_proof.take().expect("has proof");
+        let mut sig_bytes = proof.signature.to_bytes();
+        sig_bytes[0] ^= 0xFF;
+        proof.signature = Signature::from_bytes(&sig_bytes);
+        bad_proof_entry.board_proof = Some(proof);
+        assert!(bad_proof_entry.verify(&params).is_err());
+    }
+
+    #[test]
+    fn policy_rejects_forged_signature_generation_zero_unsorted_and_duplicates() {
+        let recipient_sk = key(120);
+        let attacker_sk = key(121);
+        let recipient_vk = recipient_sk.verifying_key();
+
+        let tag_a = derive_board_commitment_tag(&[1u8; 32], &recipient_vk);
+        let tag_b = derive_board_commitment_tag(&[2u8; 32], &recipient_vk);
+
+        // Forged policy signed by attacker instead of recipient.
+        let forged_signer = DmInboxPolicyV1::new(&attacker_sk, 1, true, vec![tag_a]);
+        assert!(forged_signer.verify(&recipient_vk).is_err());
+
+        // Generation 0 rejected even if signed by recipient.
+        let zero_gen = DmInboxPolicyV1::new(&recipient_sk, 0, true, vec![tag_a]);
+        assert!(zero_gen.verify(&recipient_vk).is_err());
+
+        // Unsorted allowed_tags rejected (even if validly signed over the unsorted list).
+        let (lo, hi) = if tag_a < tag_b {
+            (tag_a, tag_b)
+        } else {
+            (tag_b, tag_a)
+        };
+        let unsorted_tags = vec![hi, lo];
+        let unsorted_msg = DmInboxPolicyV1::sign_bytes(&recipient_vk, 1, true, &unsorted_tags);
+        let unsorted_policy = DmInboxPolicyV1 {
+            generation: 1,
+            require_board_commitment: true,
+            allowed_tags: unsorted_tags,
+            signature: recipient_sk.sign(&unsorted_msg),
+        };
+        assert!(unsorted_policy.verify(&recipient_vk).is_err());
+
+        // Duplicate allowed_tags rejected (even if validly signed over the duplicate list).
+        let dup_tags = vec![lo, lo];
+        let dup_msg = DmInboxPolicyV1::sign_bytes(&recipient_vk, 1, true, &dup_tags);
+        let dup_policy = DmInboxPolicyV1 {
+            generation: 1,
+            require_board_commitment: true,
+            allowed_tags: dup_tags,
+            signature: recipient_sk.sign(&dup_msg),
+        };
+        assert!(dup_policy.verify(&recipient_vk).is_err());
+
+        // Too many tags (> MAX_DM_INBOX_COMMITMENTS) rejected.
+        let mut too_many: Vec<[u8; 32]> = (0..=MAX_DM_INBOX_COMMITMENTS)
+            .map(|i| {
+                let mut t = [0u8; 32];
+                t[0] = (i & 0xff) as u8;
+                t[1] = ((i >> 8) & 0xff) as u8;
+                t
+            })
+            .collect();
+        too_many.sort();
+        too_many.dedup();
+        let too_many_msg = DmInboxPolicyV1::sign_bytes(&recipient_vk, 1, true, &too_many);
+        let too_many_policy = DmInboxPolicyV1 {
+            generation: 1,
+            require_board_commitment: true,
+            allowed_tags: too_many,
+            signature: recipient_sk.sign(&too_many_msg),
+        };
+        assert!(too_many_policy.verify(&recipient_vk).is_err());
+    }
+
+    #[test]
+    fn total_merge_converges_between_open_peer_and_private_only_peer() {
+        let recipient_sk = key(130);
+        let sender_a = key(131);
+        let sender_b = key(132);
+        let params = DmInboxParametersV1::new(recipient_sk.verifying_key());
+
+        let board_secret = [0x77u8; 32];
+        let tag = derive_board_commitment_tag(&board_secret, &params.recipient_vk);
+        let policy = DmInboxPolicyV1::new(&recipient_sk, 1, true, vec![tag]);
+
+        let old_open_entry = make_entry(&params.recipient_vk, &sender_a, 1_000, 1);
+        let proved_entry = DmInboxEntryV1::new_with_board_proof(
+            &params.recipient_vk,
+            [0u8; 32],
+            &sender_b,
+            2_000,
+            [2u8; 32],
+            [2u8; 12],
+            vec![9, 8, 7],
+            Some(&board_secret),
+        );
+
+        // Peer 1 still has no policy and holds an old unproved entry.
+        let mut peer_open = DmInboxStateV1::default();
+        peer_open
+            .apply_delta(
+                &params,
+                &DmInboxDeltaV1 {
+                    entries: vec![old_open_entry.clone()],
+                    dismissed: Vec::new(),
+                    policy: None,
+                },
+            )
+            .expect("peer_open");
+
+        // Peer 2 has the private-only policy and a valid proved entry.
+        let mut peer_private = DmInboxStateV1::default();
+        peer_private
+            .apply_delta(
+                &params,
+                &DmInboxDeltaV1 {
+                    entries: vec![proved_entry.clone()],
+                    dismissed: Vec::new(),
+                    policy: Some(policy.clone()),
+                },
+            )
+            .expect("peer_private");
+
+        // Exchange deltas in both directions (simulating concurrent anti-entropy).
+        let delta_for_private = peer_open.delta(&peer_private.summarize());
+        let delta_for_open = peer_private.delta(&peer_open.summarize());
+        assert!(delta_for_open.as_ref().and_then(|d| d.policy.as_ref()).is_some());
+
+        if let Some(d) = delta_for_private {
+            peer_private
+                .apply_delta(&params, &d)
+                .expect("merging old unproved entry into private inbox must succeed");
+        }
+        if let Some(d) = delta_for_open {
+            peer_open
+                .apply_delta(&params, &d)
+                .expect("merging private policy into open inbox must succeed");
+        }
+
+        // Both peers converge to the exact same canonical, verified state.
+        assert_eq!(peer_open, peer_private);
+        peer_open.verify(&params).expect("peer_open verifies");
+        peer_private.verify(&params).expect("peer_private verifies");
+        assert_eq!(peer_private.entries.len(), 1);
+        assert_eq!(peer_private.entries[0].id, proved_entry.id);
+        assert_eq!(peer_private.policy, Some(policy));
+
+        // Once converged, deltas in both directions are None (no anti-entropy spin).
+        assert!(peer_open.delta(&peer_private.summarize()).is_none());
+        assert!(peer_private.delta(&peer_open.summarize()).is_none());
     }
 }

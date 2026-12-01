@@ -1779,9 +1779,8 @@ fn test_can_send_message_after_self_sk_update() {
     let stale_sk = SigningKey::generate(&mut rng);
     let params = ChatBoardParametersV1 { owner: owner_vk };
     let params_bytes = to_cbor_vec(&params);
-    let contract_code = ContractCode::from(BOARD_CONTRACT_WASM);
     let contract_key =
-        ContractKey::from_params_and_code(Parameters::from(params_bytes), &contract_code);
+        contract_key_for(WasmAsset::BoardContract, Parameters::from(params_bytes));
 
     let mut board_data = BoardData {
         owner_vk,
@@ -1864,9 +1863,8 @@ fn test_capture_self_membership_data_preserves_nickname() {
 
     let params = ChatBoardParametersV1 { owner: owner_vk };
     let params_bytes = to_cbor_vec(&params);
-    let contract_code = ContractCode::from(BOARD_CONTRACT_WASM);
     let contract_key =
-        ContractKey::from_params_and_code(Parameters::from(params_bytes), &contract_code);
+        contract_key_for(WasmAsset::BoardContract, Parameters::from(params_bytes));
 
     let mut board_data = BoardData {
         owner_vk,
@@ -1932,9 +1930,8 @@ fn test_is_awaiting_initial_sync() {
 
     let params = ChatBoardParametersV1 { owner: owner_vk };
     let params_bytes = to_cbor_vec(&params);
-    let contract_code = ContractCode::from(BOARD_CONTRACT_WASM);
     let contract_key =
-        ContractKey::from_params_and_code(Parameters::from(params_bytes), &contract_code);
+        contract_key_for(WasmAsset::BoardContract, Parameters::from(params_bytes));
 
     let make_board = |sk: SigningKey, members: Vec<AuthorizedMember>| {
         let config = AuthorizedConfigurationV1::new(Configuration::default(), &owner_sk);

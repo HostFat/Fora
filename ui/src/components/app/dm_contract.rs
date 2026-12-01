@@ -5,13 +5,13 @@
 //! responses. The Messages UI is built on top of this module.
 
 use crate::components::app::dm_delegate;
-use crate::constants::DM_CONTRACT_WASM;
+use crate::constants::{load_contract_code, WasmAsset};
 use crate::util::to_cbor_vec;
 use dioxus::prelude::*;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
-    ContractCode, ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion,
-    Parameters, UpdateData, WrappedContract, WrappedState,
+    ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
+    UpdateData, WrappedContract, WrappedState,
 };
 use plaza_dm_core::delegate::{DmDelegateRequestMsg, DmDelegateResponseMsg};
 use plaza_dm_core::{
@@ -21,7 +21,6 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 pub const DM_PROTOCOL_VERSION: u16 = PROTOCOL_VERSION;
 pub const DM_REACTION_PREFIX: &str = "\x01plaza-dm-react:v1:";
@@ -101,8 +100,7 @@ pub fn is_decrypt_failed(msg_id: &plaza_dm_core::DmMessageId) -> bool {
 
 pub fn contract_key_for(params: &DmParamsV1) -> ContractKey {
     let parameters = Parameters::from(to_cbor_vec(params));
-    let code = ContractCode::from(DM_CONTRACT_WASM);
-    ContractKey::from_params_and_code(parameters, &code)
+    crate::constants::contract_key_for(WasmAsset::DmContract, parameters)
 }
 
 pub fn is_known_conversation(key: &ContractInstanceId) -> bool {
@@ -265,6 +263,8 @@ pub async fn create_conversation_with_invite(
         other => return Err(format!("unexpected StoreConversationKey response: {other:?}")),
     }
 
+    let code = load_contract_code(WasmAsset::DmContract).await?;
+
     DM_CONVERSATIONS.with_mut(|conversations| {
         conversations.insert(
             contract_id,
@@ -279,7 +279,7 @@ pub async fn create_conversation_with_invite(
 
     let parameters = Parameters::from(to_cbor_vec(&params));
     let contract = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        Arc::new(ContractCode::from(DM_CONTRACT_WASM)),
+        code,
         parameters,
     )));
     let request = ContractRequest::Put {
@@ -378,6 +378,8 @@ pub async fn create_conversation_with_meta(
         other => return Err(format!("unexpected StoreConversationKey response: {other:?}")),
     }
 
+    let code = load_contract_code(WasmAsset::DmContract).await?;
+
     DM_CONVERSATIONS.with_mut(|conversations| {
         conversations.insert(
             contract_id,
@@ -392,7 +394,7 @@ pub async fn create_conversation_with_meta(
 
     let parameters = Parameters::from(to_cbor_vec(&params));
     let contract = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        Arc::new(ContractCode::from(DM_CONTRACT_WASM)),
+        code,
         parameters,
     )));
     let request = ContractRequest::Put {
@@ -844,8 +846,8 @@ pub async fn join_conversation_with_meta(
     peer: [u8; 32],
     title: Option<String>,
 ) -> Result<(), String> {
-    let code = ContractCode::from(DM_CONTRACT_WASM);
-    let contract_key = ContractKey::from_id_and_code(contract_id, *code.hash());
+    let code_hash = WasmAsset::DmContract.code_hash();
+    let contract_key = ContractKey::from_id_and_code(contract_id, code_hash);
     let params = DmParamsV1 {
         protocol_version: DM_PROTOCOL_VERSION,
         contract_secret: [0u8; 32],
@@ -1277,7 +1279,7 @@ pub async fn load_conversations() -> Result<(), String> {
         DmDelegateResponseMsg::Error { message } => return Err(message),
         other => return Err(format!("unexpected ListConversations response: {other:?}")),
     };
-    let code = ContractCode::from(DM_CONTRACT_WASM);
+    let code_hash = WasmAsset::DmContract.code_hash();
     static LOADED_DM_IDENTITY: std::sync::LazyLock<
         std::sync::Mutex<Option<plaza_dm_core::DmIdentityId>>,
     > = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
@@ -1302,7 +1304,7 @@ pub async fn load_conversations() -> Result<(), String> {
             conversation.title.clone(),
         );
         if !DM_CONVERSATIONS.read().contains_key(&contract_id) {
-            let key = ContractKey::from_id_and_code(contract_id, *code.hash());
+            let key = ContractKey::from_id_and_code(contract_id, code_hash);
             DM_CONVERSATIONS.with_mut(|conversations| {
                 conversations.insert(
                     contract_id,

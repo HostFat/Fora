@@ -12,8 +12,8 @@ use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
-    ContractCode, ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion,
-    Parameters, UpdateData, WrappedContract, WrappedState,
+    ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
+    UpdateData, WrappedContract, WrappedState,
 };
 use plaza_core::board_state::activity::{
     ActivityDeltaV1, ActivityEntryV1, ActivityParametersV1, ActivityStateV1,
@@ -22,10 +22,9 @@ use plaza_core::board_state::message::MessageId;
 use plaza_core::board_state::sections::SectionId;
 use plaza_core::board_state::topics::AuthorizedTopicActivityV1;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crate::components::app::send_client_request;
-use crate::constants::ACTIVITY_CONTRACT_WASM;
+use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
 use crate::util::to_cbor_vec;
 
 /// Cooldown before retrying a GET for an unsynced (not yet created) feed.
@@ -76,15 +75,17 @@ pub static ACTIVITY_BOARDS: GlobalSignal<HashMap<ContractInstanceId, ActivityBoa
 pub fn activity_key(owner: VerifyingKey, section: Option<SectionId>) -> ContractKey {
     let params = ActivityParametersV1 { owner, section };
     let parameters = Parameters::from(to_cbor_vec(&params));
-    let code = ContractCode::from(ACTIVITY_CONTRACT_WASM);
-    ContractKey::from_params_and_code(parameters, &code)
+    contract_key_for(WasmAsset::ActivityContract, parameters)
 }
 
-fn activity_contract(owner: VerifyingKey, section: Option<SectionId>) -> ContractContainer {
+async fn activity_contract(
+    owner: VerifyingKey,
+    section: Option<SectionId>,
+) -> Result<ContractContainer, String> {
     let params = ActivityParametersV1 { owner, section };
-    ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        Arc::new(ContractCode::from(ACTIVITY_CONTRACT_WASM)),
-        Parameters::from(to_cbor_vec(&params)),
+    let code = load_contract_code(WasmAsset::ActivityContract).await?;
+    Ok(ContractContainer::from(ContractWasmAPIVersion::V1(
+        WrappedContract::new(code, Parameters::from(to_cbor_vec(&params))),
     )))
 }
 
@@ -400,8 +401,9 @@ pub async fn record_activity(
             .get(&contract_id)
             .map(|board| board.state.clone())
             .unwrap_or_default();
+        let contract = activity_contract(owner, section).await?;
         send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
-            contract: activity_contract(owner, section),
+            contract,
             state: WrappedState::new(to_cbor_vec(&state)),
             related_contracts: Default::default(),
             subscribe: true,

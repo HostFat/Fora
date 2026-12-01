@@ -10,10 +10,13 @@ pub use boards::{BoardIdentityMode, Boards, CurrentBoard, IdentityProfile, Profi
 use crate::util::ecies::encrypt_secret_for_member;
 use crate::util::get_current_system_time;
 use crate::util::mail::MailVisibility;
-use crate::{constants::BOARD_CONTRACT_WASM, util::to_cbor_vec};
+use crate::{
+    constants::{contract_key_for, WasmAsset},
+    util::to_cbor_vec,
+};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
-use freenet_stdlib::prelude::{ContractCode, ContractKey, Parameters};
+use freenet_stdlib::prelude::{ContractKey, Parameters};
 use plaza_core::board_state::category_secrets::{CategorySecretSetDelta, CategorySecretsDelta};
 use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 use plaza_core::board_state::content::CategoryContentV1;

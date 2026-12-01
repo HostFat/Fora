@@ -10,7 +10,7 @@
 
 use crate::components::app::{dm_contract, dm_delegate, send_client_request, BOARDS, CURRENT_BOARD};
 use crate::components::messages_view::DM_SELECTED;
-use crate::constants::DM_INBOX_CONTRACT_WASM;
+use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
 use crate::util::to_cbor_vec;
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
@@ -18,19 +18,19 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::serde_json;
 use freenet_stdlib::prelude::{
-    ContractCode, ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion,
-    Parameters, UpdateData, WrappedContract, WrappedState,
+    ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
+    UpdateData, WrappedContract, WrappedState,
 };
 use plaza_core::board_state::member::MemberId;
 use plaza_core::dm_inbox::{
-    DmInboxDeltaV1, DmInboxDismissalV1, DmInboxEntryV1, DmInboxParametersV1, DmInboxPayloadV1,
-    DmInboxStateV1,
+    derive_board_commitment_tag, DmInboxDeltaV1, DmInboxDismissalV1, DmInboxEntryV1,
+    DmInboxParametersV1, DmInboxPayloadV1, DmInboxPolicyV1, DmInboxStateV1,
+    MAX_DM_INBOX_COMMITMENTS,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use x25519_dalek::PublicKey as X25519PublicKey;
 
 const PEER_STORAGE_KEY: &str = "plaza_dm_peers_v1";
@@ -40,6 +40,7 @@ const UNOPENED_DM_STORAGE_KEY: &str = "plaza_dm_unopened_v1";
 const MUTED_DM_STORAGE_KEY: &str = "plaza_dm_muted_v1";
 const ARCHIVED_DM_STORAGE_KEY: &str = "plaza_dm_archived_v1";
 const BLOCKED_DM_STORAGE_KEY: &str = "plaza_dm_blocked_v1";
+const PRIVATE_BOARDS_ONLY_STORAGE_KEY: &str = "plaza_dm_inbox_private_only_v1";
 const UNSYNCED_RETRY_COOLDOWN_MS: i64 = 15_000;
 
 fn now_ms() -> i64 {
@@ -136,6 +137,24 @@ fn save_blocked(map: &HashMap<String, BlockedMemberRecord>) {
     }
 }
 
+fn load_private_boards_only() -> HashMap<String, bool> {
+    let Some(raw) = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(PRIVATE_BOARDS_ONLY_STORAGE_KEY).ok().flatten())
+    else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_private_boards_only(map: &HashMap<String, bool>) {
+    if let Ok(json) = serde_json::to_string(map) {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(PRIVATE_BOARDS_ONLY_STORAGE_KEY, &json);
+        }
+    }
+}
+
 pub static DM_LAST_READ: GlobalSignal<HashMap<String, i64>> = Global::new(load_last_read);
 pub static DM_UNOPENED: GlobalSignal<HashSet<String>> = Global::new(load_unopened);
 pub static DM_MUTED: GlobalSignal<HashSet<String>> = Global::new(load_muted);
@@ -144,6 +163,8 @@ pub static DM_CLEARED_BEFORE: GlobalSignal<HashMap<String, i64>> = Global::new(H
 pub static DM_DELETED_MESSAGES: GlobalSignal<HashSet<String>> = Global::new(HashSet::new);
 pub static DM_BLOCKED_MEMBERS: GlobalSignal<HashMap<String, BlockedMemberRecord>> =
     Global::new(load_blocked);
+pub static DM_PRIVATE_BOARDS_ONLY: GlobalSignal<HashMap<String, bool>> =
+    Global::new(load_private_boards_only);
 static DM_UI_STATE_LOADED: GlobalSignal<bool> = Global::new(|| cfg!(feature = "no-sync"));
 static DM_UI_STATE_DIRTY: GlobalSignal<bool> = Global::new(|| false);
 
@@ -176,6 +197,8 @@ struct PersistedDmUiState {
     deleted_messages: HashSet<String>,
     #[serde(default)]
     blocked_members: HashMap<String, BlockedMemberRecord>,
+    #[serde(default)]
+    private_boards_only: HashMap<String, bool>,
 }
 
 fn schedule_persist_ui_state() {
@@ -192,6 +215,7 @@ fn schedule_persist_ui_state() {
         cleared_before: DM_CLEARED_BEFORE.peek().clone(),
         deleted_messages: DM_DELETED_MESSAGES.peek().clone(),
         blocked_members: DM_BLOCKED_MEMBERS.peek().clone(),
+        private_boards_only: DM_PRIVATE_BOARDS_ONLY.peek().clone(),
     };
     if let Ok(bytes) = serde_json::to_vec(&snapshot) {
         crate::util::safe_spawn_local(async move {
@@ -284,6 +308,19 @@ pub fn apply_persisted_ui_state(raw: Option<Vec<u8>>) {
             needs_save = true;
         }
         save_blocked(map);
+    });
+
+    DM_PRIVATE_BOARDS_ONLY.with_mut(|map| {
+        for (k, &v) in loaded.private_boards_only.iter() {
+            map.entry(k.clone()).or_insert(v);
+        }
+        if map
+            .iter()
+            .any(|(k, v)| loaded.private_boards_only.get(k) != Some(v))
+        {
+            needs_save = true;
+        }
+        save_private_boards_only(map);
     });
 
     // Any conversation with a persisted read watermark is no longer "unopened".
@@ -1085,15 +1122,14 @@ pub static DM_INBOXES: GlobalSignal<HashMap<ContractInstanceId, DmInboxRecord>> 
 pub fn inbox_key(recipient_vk: VerifyingKey) -> ContractKey {
     let params = DmInboxParametersV1::new(recipient_vk);
     let parameters = Parameters::from(to_cbor_vec(&params));
-    let code = ContractCode::from(DM_INBOX_CONTRACT_WASM);
-    ContractKey::from_params_and_code(parameters, &code)
+    contract_key_for(WasmAsset::DmInboxContract, parameters)
 }
 
-fn inbox_contract(recipient_vk: VerifyingKey) -> ContractContainer {
+async fn inbox_contract(recipient_vk: VerifyingKey) -> Result<ContractContainer, String> {
     let params = DmInboxParametersV1::new(recipient_vk);
-    ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        Arc::new(ContractCode::from(DM_INBOX_CONTRACT_WASM)),
-        Parameters::from(to_cbor_vec(&params)),
+    let code = load_contract_code(WasmAsset::DmInboxContract).await?;
+    Ok(ContractContainer::from(ContractWasmAPIVersion::V1(
+        WrappedContract::new(code, Parameters::from(to_cbor_vec(&params))),
     )))
 }
 
@@ -1109,6 +1145,290 @@ pub fn is_dm_inbox_contract_response(response: &ContractResponse) -> bool {
         | ContractResponse::UpdateNotification { key, .. }
         | ContractResponse::SubscribeResponse { key, .. } => is_known_dm_inbox_contract(key.id()),
         _ => false,
+    }
+}
+
+fn current_own_inbox_identity() -> Option<(Option<VerifyingKey>, SigningKey)> {
+    let current = CURRENT_BOARD.peek().owner_key;
+    if let Some(owner) = current {
+        if let Some(data) = BOARDS.peek().map.get(&owner) {
+            return Some((Some(owner), data.self_sk.clone()));
+        }
+    }
+    if let Some((board_owner, sk)) = DM_INBOXES
+        .peek()
+        .values()
+        .find_map(|rec| rec.own_sk.as_ref().map(|sk| (rec.board_owner, sk.clone())))
+    {
+        return Some((board_owner, sk));
+    }
+    BOARDS
+        .peek()
+        .map
+        .iter()
+        .next()
+        .map(|(owner, data)| (Some(*owner), data.self_sk.clone()))
+}
+
+fn sync_local_private_only_flag(recipient_vk: &VerifyingKey, enabled: bool) {
+    let vk_key = bs58::encode(recipient_vk.as_bytes()).into_string();
+    let mut changed = false;
+    DM_PRIVATE_BOARDS_ONLY.with_mut(|map| {
+        if map.get(&vk_key).copied() != Some(enabled) {
+            map.insert(vk_key, enabled);
+            save_private_boards_only(map);
+            changed = true;
+        }
+    });
+    if changed {
+        schedule_persist_ui_state();
+    }
+}
+
+/// Whether the current user's active DM inbox requires senders to attach a
+/// blind board membership commitment from one of the user's private boards.
+pub fn is_inbox_private_boards_only() -> bool {
+    let recipient_vk = {
+        let current = CURRENT_BOARD.read().owner_key;
+        let boards = BOARDS.read();
+        current
+            .and_then(|owner| boards.map.get(&owner).map(|b| b.self_sk.verifying_key()))
+            .or_else(|| {
+                DM_INBOXES
+                    .read()
+                    .values()
+                    .find_map(|rec| rec.own_sk.as_ref().map(|sk| sk.verifying_key()))
+            })
+    };
+    let Some(vk) = recipient_vk else {
+        return false;
+    };
+    let cid = *inbox_key(vk).id();
+    if let Some(policy) = DM_INBOXES
+        .read()
+        .get(&cid)
+        .and_then(|rec| rec.state.policy.clone())
+    {
+        return policy.require_board_commitment;
+    }
+    let vk_key = bs58::encode(vk.as_bytes()).into_string();
+    DM_PRIVATE_BOARDS_ONLY
+        .read()
+        .get(&vk_key)
+        .copied()
+        .unwrap_or(false)
+}
+
+/// Collect canonically sorted, deduplicated blind board commitment tags for
+/// `recipient_vk` across all private boards with decrypted secrets in `BOARDS`.
+///
+/// Prioritizes each board's latest secret version first, then fills remaining
+/// capacity (up to `MAX_DM_INBOX_COMMITMENTS`) with recent rotated secret
+/// versions so secret rotation remains smooth.
+pub fn collect_own_private_board_tags(recipient_vk: &VerifyingKey) -> Vec<[u8; 32]> {
+    let boards = BOARDS.peek();
+    let mut latest_matching: Vec<[u8; 32]> = Vec::new();
+    let mut latest_other: Vec<[u8; 32]> = Vec::new();
+    let mut prior_matching: Vec<[u8; 32]> = Vec::new();
+    let mut prior_other: Vec<[u8; 32]> = Vec::new();
+
+    for board in boards.map.values() {
+        if !board.is_private() || board.secrets.is_empty() {
+            continue;
+        }
+        let same_vk = board.self_sk.verifying_key() == *recipient_vk;
+        let mut versions: Vec<(u32, [u8; 32])> =
+            board.secrets.iter().map(|(&v, &s)| (v, s)).collect();
+        versions.sort_by(|a, b| b.0.cmp(&a.0));
+
+        // Prefer `current_secret()` as latest if available; otherwise highest version.
+        let latest = board
+            .current_secret()
+            .copied()
+            .unwrap_or_else(|| versions[0].1);
+        let latest_tag = derive_board_commitment_tag(&latest, recipient_vk);
+        if same_vk {
+            latest_matching.push(latest_tag);
+        } else {
+            latest_other.push(latest_tag);
+        }
+
+        for (_, secret) in versions.into_iter().take(4) {
+            if secret == latest {
+                continue;
+            }
+            let tag = derive_board_commitment_tag(&secret, recipient_vk);
+            if same_vk {
+                prior_matching.push(tag);
+            } else {
+                prior_other.push(tag);
+            }
+        }
+    }
+
+    let mut selected: Vec<[u8; 32]> = Vec::new();
+    let mut seen: HashSet<[u8; 32]> = HashSet::new();
+    for tag in latest_matching
+        .into_iter()
+        .chain(latest_other)
+        .chain(prior_matching)
+        .chain(prior_other)
+    {
+        if selected.len() >= MAX_DM_INBOX_COMMITMENTS {
+            break;
+        }
+        if seen.insert(tag) {
+            selected.push(tag);
+        }
+    }
+    selected.sort();
+    selected.dedup();
+    selected.truncate(MAX_DM_INBOX_COMMITMENTS);
+    selected
+}
+
+async fn publish_own_inbox_policy(
+    board_owner: Option<VerifyingKey>,
+    own_sk: SigningKey,
+    policy: DmInboxPolicyV1,
+) -> Result<(), String> {
+    let recipient_vk = own_sk.verifying_key();
+    let key = inbox_key(recipient_vk);
+    let contract_id = *key.id();
+    let params = DmInboxParametersV1::new(recipient_vk);
+    let enabled = policy.require_board_commitment;
+    let delta = DmInboxDeltaV1 {
+        entries: Vec::new(),
+        dismissed: Vec::new(),
+        policy: Some(policy),
+    };
+
+    let (already_synced, merged_state) = {
+        let mut synced = false;
+        let mut state_out = DmInboxStateV1::default();
+        let mut apply_err = None;
+        DM_INBOXES.with_mut(|map| {
+            let rec = map.entry(contract_id).or_insert(DmInboxRecord {
+                key,
+                params: params.clone(),
+                state: DmInboxStateV1::default(),
+                own_sk: Some(own_sk.clone()),
+                board_owner,
+                synced: false,
+                last_fetch: now_ms(),
+            });
+            rec.own_sk = Some(own_sk.clone());
+            if board_owner.is_some() {
+                rec.board_owner = board_owner;
+            }
+            if let Err(err) = rec.state.apply_delta(&params, &delta) {
+                apply_err = Some(err);
+                return;
+            }
+            synced = rec.synced;
+            state_out = rec.state.clone();
+        });
+        if let Some(err) = apply_err {
+            return Err(format!("invalid DM inbox policy: {err}"));
+        }
+        (synced, state_out)
+    };
+
+    sync_local_private_only_flag(&recipient_vk, enabled);
+
+    #[cfg(feature = "no-sync")]
+    {
+        let _ = (already_synced, merged_state, delta, key);
+        return Ok(());
+    }
+
+    #[cfg(not(feature = "no-sync"))]
+    {
+        if already_synced {
+            let bytes = to_cbor_vec(&delta);
+            send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
+                key,
+                data: UpdateData::Delta(bytes.into()),
+            }))
+            .await
+            .map_err(|e| format!("update DM inbox policy: {e}"))
+        } else {
+            let container = inbox_contract(recipient_vk).await?;
+            let state_bytes = to_cbor_vec(&merged_state);
+            send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+                contract: container,
+                state: WrappedState::new(state_bytes),
+                related_contracts: Default::default(),
+                subscribe: true,
+                blocking_subscribe: false,
+            }))
+            .await
+            .map_err(|e| format!("publish DM inbox policy: {e}"))
+        }
+    }
+}
+
+/// Enable or disable the private-boards-only DM inbox policy for the active
+/// identity, signing a new `DmInboxPolicyV1` generation and publishing it to
+/// the user's personal `dm-inbox-contract`.
+pub async fn set_inbox_private_boards_only(enabled: bool) -> Result<(), String> {
+    let (board_owner, own_sk) =
+        current_own_inbox_identity().ok_or_else(|| "No active board identity found".to_string())?;
+    let recipient_vk = own_sk.verifying_key();
+    let contract_id = *inbox_key(recipient_vk).id();
+    let prev_gen = DM_INBOXES
+        .peek()
+        .get(&contract_id)
+        .and_then(|rec| rec.state.policy.as_ref())
+        .map(|p| p.generation)
+        .unwrap_or(0);
+    let next_gen = prev_gen.saturating_add(1).max(1);
+    let allowed_tags = if enabled {
+        collect_own_private_board_tags(&recipient_vk)
+    } else {
+        Vec::new()
+    };
+    let policy = DmInboxPolicyV1::new(&own_sk, next_gen, enabled, allowed_tags);
+    publish_own_inbox_policy(board_owner, own_sk, policy).await
+}
+
+async fn maybe_refresh_policy_tags_for_inbox(
+    contract_id: ContractInstanceId,
+    board_owner: Option<VerifyingKey>,
+    own_sk: SigningKey,
+) {
+    let recipient_vk = own_sk.verifying_key();
+    let current_policy = DM_INBOXES
+        .peek()
+        .get(&contract_id)
+        .and_then(|rec| rec.state.policy.clone());
+    let Some(policy) = current_policy else {
+        return;
+    };
+    if !policy.require_board_commitment {
+        return;
+    }
+    let expected_tags = collect_own_private_board_tags(&recipient_vk);
+    let has_missing = expected_tags
+        .iter()
+        .any(|tag| policy.allowed_tags.binary_search(tag).is_err());
+    if !has_missing {
+        return;
+    }
+    let mut merged_tags = expected_tags;
+    let mut seen: HashSet<[u8; 32]> = merged_tags.iter().copied().collect();
+    for tag in &policy.allowed_tags {
+        if merged_tags.len() >= MAX_DM_INBOX_COMMITMENTS {
+            break;
+        }
+        if seen.insert(*tag) {
+            merged_tags.push(*tag);
+        }
+    }
+    let next_gen = policy.generation.saturating_add(1).max(1);
+    let updated_policy = DmInboxPolicyV1::new(&own_sk, next_gen, true, merged_tags);
+    if let Err(err) = publish_own_inbox_policy(board_owner, own_sk, updated_policy).await {
+        warn!("Background DM inbox policy tag refresh failed: {err}");
     }
 }
 
@@ -1143,9 +1463,28 @@ pub async fn ensure_own_inbox_loaded() {
             let recipient_vk = self_sk.verifying_key();
             let key = inbox_key(recipient_vk);
             let contract_id = *key.id();
-            let should_skip = DM_INBOXES.read().get(&contract_id).is_some_and(|rec| {
-                rec.synced || now.saturating_sub(rec.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS
-            });
+            let (should_skip, is_synced) = DM_INBOXES
+                .read()
+                .get(&contract_id)
+                .map(|rec| {
+                    (
+                        rec.synced
+                            || now.saturating_sub(rec.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS,
+                        rec.synced,
+                    )
+                })
+                .unwrap_or((false, false));
+            if is_synced {
+                let sk_for_refresh = self_sk.clone();
+                crate::util::safe_spawn_local(async move {
+                    maybe_refresh_policy_tags_for_inbox(
+                        contract_id,
+                        Some(board_owner),
+                        sk_for_refresh,
+                    )
+                    .await;
+                });
+            }
             if should_skip {
                 continue;
             }
@@ -1170,16 +1509,22 @@ pub async fn ensure_own_inbox_loaded() {
             //   incoming DMs arrive via instant push UpdateNotification!
             // - If it already exists, merges additively (keeping all entries)
             //   and PutResponse triggers an immediate Get to pull pending entries.
-            let container = inbox_contract(recipient_vk);
-            let empty_bytes = to_cbor_vec(&DmInboxStateV1::default());
-            let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
-                contract: container,
-                state: WrappedState::new(empty_bytes),
-                related_contracts: Default::default(),
-                subscribe: true,
-                blocking_subscribe: false,
-            }))
-            .await;
+            match inbox_contract(recipient_vk).await {
+                Ok(container) => {
+                    let empty_bytes = to_cbor_vec(&DmInboxStateV1::default());
+                    let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+                        contract: container,
+                        state: WrappedState::new(empty_bytes),
+                        related_contracts: Default::default(),
+                        subscribe: true,
+                        blocking_subscribe: false,
+                    }))
+                    .await;
+                }
+                Err(err) => {
+                    warn!("Failed to load DM inbox contract WASM for personal inbox PUT: {err}");
+                }
+            }
             let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
                 key: contract_id,
                 return_contract_code: false,
@@ -1275,22 +1620,40 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 .verify(&record.params)
                 .map_err(|e| format!("dm inbox state does not verify: {e}"))?;
             let entries = network.entries.clone();
+            let mut merged_policy: Option<DmInboxPolicyV1> = None;
             DM_INBOXES.with_mut(|map| {
                 if let Some(rec) = map.get_mut(key.id()) {
                     let mut merged = rec.state.clone();
                     let delta = DmInboxDeltaV1 {
                         entries: network.entries.clone(),
                         dismissed: network.dismissed.clone(),
+                        policy: network.policy.clone(),
                     };
                     if merged.apply_delta(&rec.params, &delta).is_ok() {
                         rec.state = merged;
                     } else {
                         rec.state = network;
                     }
+                    merged_policy = rec.state.policy.clone();
                     rec.synced = true;
                 }
             });
             if let Some(own_sk) = record.own_sk {
+                if let Some(ref policy) = merged_policy {
+                    sync_local_private_only_flag(
+                        &record.params.recipient_vk,
+                        policy.require_board_commitment,
+                    );
+                    if policy.require_board_commitment {
+                        let cid = *key.id();
+                        let board_owner = record.board_owner;
+                        let sk_for_refresh = own_sk.clone();
+                        crate::util::safe_spawn_local(async move {
+                            maybe_refresh_policy_tags_for_inbox(cid, board_owner, sk_for_refresh)
+                                .await;
+                        });
+                    }
+                }
                 process_incoming_entries(*key.id(), own_sk, entries).await;
             }
         }
@@ -1346,6 +1709,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         let delta = DmInboxDeltaV1 {
                             entries: incoming.entries,
                             dismissed: incoming.dismissed,
+                            policy: incoming.policy,
                         };
                         if next_state.apply_delta(&record.params, &delta).is_ok() {
                             changed = true;
@@ -1369,6 +1733,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             let d = DmInboxDeltaV1 {
                                 entries: incoming.entries,
                                 dismissed: incoming.dismissed,
+                                policy: incoming.policy,
                             };
                             if next_state.apply_delta(&record.params, &d).is_ok() {
                                 changed = true;
@@ -1389,6 +1754,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             }
             if changed {
                 let entries = next_state.entries.clone();
+                let updated_policy = next_state.policy.clone();
                 DM_INBOXES.with_mut(|map| {
                     if let Some(rec) = map.get_mut(key.id()) {
                         rec.state = next_state;
@@ -1396,6 +1762,12 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     }
                 });
                 if let Some(own_sk) = record.own_sk {
+                    if let Some(ref policy) = updated_policy {
+                        sync_local_private_only_flag(
+                            &record.params.recipient_vk,
+                            policy.require_board_commitment,
+                        );
+                    }
                     process_incoming_entries(*key.id(), own_sk, entries).await;
                 }
             }
@@ -1456,6 +1828,7 @@ async fn process_incoming_entries(
                 let delta = DmInboxDeltaV1 {
                     entries: Vec::new(),
                     dismissed: vec![dismissal],
+                    policy: None,
                 };
                 let key_opt = DM_INBOXES
                     .read()
@@ -1549,6 +1922,7 @@ async fn process_incoming_entries(
                     let delta = DmInboxDeltaV1 {
                         entries: Vec::new(),
                         dismissed: vec![dismissal],
+                        policy: None,
                     };
                     let key_opt = DM_INBOXES
                         .read()
@@ -1625,6 +1999,7 @@ async fn publish_inbox_entry(
     let delta = DmInboxDeltaV1 {
         entries: vec![entry],
         dismissed: Vec::new(),
+        policy: None,
     };
 
     let (already_synced, merged_state) = {
@@ -1657,7 +2032,7 @@ async fn publish_inbox_entry(
         .map_err(|e| format!("update recipient DM inbox: {e}"))
     } else {
         // Additive PUT creates the personal inbox if absent or merges into it if present.
-        let container = inbox_contract(recipient_vk);
+        let container = inbox_contract(recipient_vk).await?;
         let state_bytes = to_cbor_vec(&merged_state);
         send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
             contract: container,
@@ -1761,7 +2136,18 @@ pub async fn ensure_dm_with_member(
 
     let mut entry_id = [0u8; 32];
     OsRng.fill_bytes(&mut entry_id);
-    let entry = DmInboxEntryV1::new(
+    let board_secret: Option<[u8; 32]> = if board_data.is_private() {
+        board_data.current_secret().copied().or_else(|| {
+            board_data
+                .secrets
+                .iter()
+                .max_by_key(|(version, _)| *version)
+                .map(|(_, secret)| *secret)
+        })
+    } else {
+        None
+    };
+    let entry = DmInboxEntryV1::new_with_board_proof(
         &target_vk,
         entry_id,
         &board_data.self_sk,
@@ -1769,6 +2155,7 @@ pub async fn ensure_dm_with_member(
         ephemeral_pk.to_bytes(),
         nonce,
         ciphertext,
+        board_secret.as_ref(),
     );
 
     publish_inbox_entry(target_vk, entry).await?;

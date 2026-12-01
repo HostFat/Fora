@@ -8,9 +8,12 @@ use super::board_synchronizer::BoardSynchronizer;
 use super::error::SynchronizerError;
 use crate::board_data::Boards;
 use crate::components::app::chat_delegate::{
-    complete_legacy_pending_response, complete_pending_response, is_legacy_delegate_key,
+    clear_pending_scrubbed_boards, complete_legacy_pending_response, complete_pending_response,
+    fire_load_signing_key_vault_request, has_pending_scrubbed_boards, is_legacy_delegate_key,
     mark_legacy_migration_done, note_legacy_migration_response_empty, save_boards_to_delegate,
-    set_skip_legacy_cached, spawn_mirror_signing_keys, BOARDS_STORAGE_KEY, SKIP_LEGACY_STORAGE_KEY,
+    set_skip_legacy_cached, spawn_mirror_signing_keys, spawn_upgrade_key_vault_from_boards,
+    stash_pending_scrubbed_boards, take_pending_scrubbed_boards, BOARDS_STORAGE_KEY,
+    SIGNING_KEYS_VAULT_STORAGE_KEY, SKIP_LEGACY_STORAGE_KEY,
 };
 use crate::components::app::dm_delegate::{complete_dm_pending, is_dm_delegate_key};
 use crate::components::app::document_title::update_document_title;
@@ -355,6 +358,38 @@ impl ResponseHandler {
                                             continue;
                                         }
 
+                                        if key.as_bytes() == SIGNING_KEYS_VAULT_STORAGE_KEY {
+                                            if is_legacy_delegate {
+                                                continue;
+                                            }
+                                            let had_keys = Boards::merge_loaded_key_vault_bytes(
+                                                value.as_deref(),
+                                            );
+                                            info!(
+                                                "Loaded signing key vault from delegate (has_keys={had_keys})"
+                                            );
+                                            if let Some((mut pending_boards, pending_is_legacy)) =
+                                                take_pending_scrubbed_boards()
+                                            {
+                                                let hydrated = pending_boards
+                                                    .hydrate_from_cached_key_vault();
+                                                info!(
+                                                    "Hydrated {hydrated} signing key(s) for pending startup boards load"
+                                                );
+                                                if pending_boards.has_any_scrubbed_keys() {
+                                                    error!("Pending boards still contain scrubbed keys after vault load; refusing to apply");
+                                                } else {
+                                                    self.apply_loaded_boards_from_delegate(
+                                                        pending_boards,
+                                                        pending_is_legacy,
+                                                        &mut flags,
+                                                    )
+                                                    .await;
+                                                }
+                                            }
+                                            continue;
+                                        }
+
                                         // Check if this is the startup boards load.
                                         // Save-merge reads must not re-run startup.
                                         if key.as_bytes() == BOARDS_STORAGE_KEY
@@ -366,247 +401,61 @@ impl ResponseHandler {
                                                 match Boards::decode(&boards_data)
                                                     .ok_or_else(|| "Boards::decode returned None".to_string())
                                                 {
-                                                    Ok(loaded_boards) => {
-                                                        let stored_pending: usize = loaded_boards
-                                                            .map
-                                                            .values()
-                                                            .map(|board| board.pending_uploads.len())
-                                                            .sum();
-                                                        info!(
-                                                            "Loaded boards from delegate: {} boards, {} pending uploads",
-                                                            loaded_boards.map.len(),
-                                                            stored_pending
-                                                        );
-
-                                                        if is_legacy_delegate {
-                                                            info!("Successfully loaded boards from LEGACY delegate - migrating to new delegate");
-                                                        } else {
-                                                            info!("Successfully loaded boards from delegate");
-                                                        }
-
-                                                        if !loaded_boards.map.is_empty() {
-                                                            *DELEGATE_HAD_BOARDS.write() = true;
-                                                        }
-                                                        // Older blobs kept the image index
-                                                        // and the composer queues inside the
-                                                        // board map. Note them after the merge
-                                                        // so a save cannot read them from an
-                                                        // empty map first.
-                                                        let had_legacy_images =
-                                                            !loaded_boards.owned_images.is_empty();
-                                                        let had_legacy_pending =
-                                                            loaded_boards.map.values().any(|board| {
-                                                                !board.pending_uploads.is_empty()
-                                                            });
-
-                                                        // Collect board keys and mirror all board + profile signing keys
-                                                        // before loaded_boards is moved into defer.
-                                                        let board_keys: Vec<_> = loaded_boards
-                                                            .map
-                                                            .keys()
-                                                            .copied()
-                                                            .collect();
-                                                        spawn_mirror_signing_keys(&loaded_boards);
-                                                        // Keep the states so each one can be put back on
-                                                        // the node after a contract re-key.
-                                                        let states_for_put: Vec<(
-                                                            ed25519_dalek::VerifyingKey,
-                                                            plaza_core::ChatBoardStateV1,
-                                                        )> = loaded_boards
-                                                            .map
-                                                            .iter()
-                                                            .map(|(key, board_data)| {
-                                                                (*key, board_data.board_state.clone())
-                                                            })
-                                                            .collect();
-
-                                                        // Merge the loaded boards with the current boards
-                                                        let loaded_is_empty = loaded_boards.map.is_empty();
-                                                        let current_is_empty = BOARDS.read().map.is_empty();
-                                                        crate::util::defer(move || {
-                                                            if loaded_is_empty && !current_is_empty {
-                                                                info!("Ignoring an empty delegate board load over a non-empty map");
-                                                                return;
-                                                            }
-                                                            BOARDS.with_mut(|current_boards| {
-                                                            if let Err(e) = current_boards.merge(loaded_boards) {
-                                                                error!("Failed to merge boards: {}", e);
-                                                                crate::components::app::toasts::show_error(format!(
-                                                                    "Load merge failed: {e}"
-                                                                ));
-                                                            } else {
-                                                                info!("Successfully merged boards from delegate");
-
-                                                                // Re-decrypt ALL secret versions for each board (secrets are #[serde(skip)]).
-                                                                // The active profile may have no recipient blob after a join or a
-                                                                // profile switch; the owner key and every stored profile are tried too,
-                                                                // so a reload does not leave the board on "key missing".
-                                                                let profiles = current_boards.profiles.clone();
-                                                                for board_data in current_boards.map.values_mut() {
-                                                                    if board_data.board_state.configuration.configuration.privacy_mode == PrivacyMode::Private {
-                                                                        let owner_vk = board_data.owner_vk;
-                                                                        let extra_keys: Vec<ed25519_dalek::SigningKey> = profiles
-                                                                            .iter()
-                                                                            .flat_map(|profile| {
-                                                                                [
-                                                                                    profile.signing_key.clone(),
-                                                                                    profile.derive_for_board(&owner_vk),
-                                                                                ]
-                                                                            })
-                                                                            .collect();
-                                                                        board_data.decrypt_board_secrets_with_extra_keys(&extra_keys);
-                                                                        if board_data.is_current_owner()
-                                                                            && board_data.distribute_missing_board_secrets()
-                                                                        {
-                                                                            crate::components::app::mark_needs_sync(board_data.owner_vk);
-                                                                        }
-                                                                    }
-                                                                }
-
-                                                                // Open category secrets for each loaded board.
-                                                                for board_data in current_boards.map.values_mut() {
-                                                                    board_data.decrypt_category_secrets();
-                                                                }
-                                                            }
-                                                        });
-                                                            crate::util::owned_images::note_legacy(
-                                                                had_legacy_images,
-                                                            );
-                                                            crate::util::pending_uploads::note_legacy(
-                                                                had_legacy_pending,
-                                                            );
-                                                            // Saves are refused until this is true, so set it only
-                                                            // after the merge has placed the stored boards in BOARDS.
-                                                            *BOARDS_LOADED.write() = true;
-                                                            // Send any upgrade pointer now,
-                                                            // before a reload can drop the
-                                                            // non-persisted migration record.
-                                                            wasm_bindgen_futures::spawn_local(async {
-                                                                futures_timer::Delay::new(
-                                                                    std::time::Duration::from_secs(2),
-                                                                )
-                                                                .await;
-                                                                let _ = crate::components::app::freenet_api::board_synchronizer::send_upgrade_pointers().await;
-                                                            });
-                                                        });
-
-                                                        // The board list is already usable; fetch the
-                                                        // larger image index separately so startup does not
-                                                        // wait for it.
-                                                        wasm_bindgen_futures::spawn_local(async {
-                                                            crate::components::app::chat_delegate::fire_load_owned_images_request().await;
-                                                            crate::components::app::chat_delegate::fire_load_pending_uploads_request().await;
-                                                        });
-
-                                                        // Update document title after merge so board data exists
-                                                        crate::util::defer(|| {
-                                                            update_document_title();
-                                                        });
-
-                                                        // Mark all loaded boards as having completed initial sync
-                                                        // and subscribe to receive updates
-                                                        for board_key in &board_keys {
-                                                            let board_key_copy = *board_key;
-                                                            crate::util::defer(move || {
-                                                                mark_initial_sync_complete(
-                                                                    &board_key_copy,
-                                                                );
-                                                            });
-                                                        }
-
-                                                        // Subscribe to each loaded board's contract
-                                                        info!(
-                                                            "Subscribing to {} boards loaded from delegate",
-                                                            board_keys.len()
-                                                        );
-                                                        for board_key in board_keys {
-                                                            // Register the board in SYNC_INFO
-                                                            crate::util::defer(move || {
-                                                                SYNC_INFO
-                                                                    .write()
-                                                                    .register_new_board(board_key);
-                                                                SYNC_INFO
-                                                                    .write()
-                                                                    .update_sync_status(
-                                                                    &board_key,
-                                                                    BoardSyncStatus::Subscribing,
-                                                                );
-                                                            });
-
-                                                            // A board loaded from the delegate may have
-                                                            // been created with an older contract build.
-                                                            // Put the state back first: the node must
-                                                            // cache the WASM and parameters before a
-                                                            // subscribe can succeed.
-                                                            if let Some((_, state)) = states_for_put
-                                                                .iter()
-                                                                .find(|(key, _)| key == &board_key)
-                                                            {
-                                                                match republish_board(board_key, state).await {
-                                                                    Ok(()) => info!(
-                                                                        "Re-published board state for {:?}",
-                                                                        owner_vk_to_contract_key(&board_key).id()
-                                                                    ),
-                                                                    Err(e) => error!(
-                                                                        "Failed to re-publish board {:?}: {}",
-                                                                        owner_vk_to_contract_key(&board_key).id(),
-                                                                        e
-                                                                    ),
-                                                                }
-                                                            }
-
-                                                            // Get contract key and subscribe
-                                                            let contract_key =
-                                                                owner_vk_to_contract_key(
-                                                                    &board_key,
-                                                                );
-                                                            if let Err(e) = self
-                                                                .board_synchronizer
-                                                                .subscribe_to_contract(
-                                                                    &contract_key,
-                                                                )
-                                                                .await
-                                                            {
-                                                                error!(
-                                                                    "Failed to subscribe to loaded board {:?}: {}",
-                                                                    contract_key.id(),
-                                                                    e
-                                                                );
-                                                            } else {
+                                                    Ok(mut loaded_boards) => {
+                                                        if loaded_boards.has_any_scrubbed_keys() {
+                                                            if Boards::cached_key_vault_loaded() {
+                                                                let hydrated = loaded_boards
+                                                                    .hydrate_from_cached_key_vault();
                                                                 info!(
-                                                                    "Successfully sent subscribe request for loaded board {:?}",
-                                                                    contract_key.id()
+                                                                    "Hydrated {hydrated} signing key(s) from cached vault during startup load"
                                                                 );
-                                                                // Mark that subscriptions were initiated so timeout monitoring can be scheduled
-                                                                flags.subscriptions_initiated =
-                                                                    true;
-                                                            }
-                                                        }
-
-                                                        // If this was from a legacy delegate, save to the new delegate
-                                                        if is_legacy_delegate {
-                                                            if !loaded_is_empty {
-                                                                info!("Migrating board data from legacy delegate to new delegate");
+                                                                if loaded_boards.has_any_scrubbed_keys() {
+                                                                    error!("Startup boards still contain scrubbed keys after vault hydration; refusing to apply");
+                                                                } else {
+                                                                    clear_pending_scrubbed_boards();
+                                                                    self.apply_loaded_boards_from_delegate(
+                                                                        loaded_boards,
+                                                                        is_legacy_delegate,
+                                                                        &mut flags,
+                                                                    )
+                                                                    .await;
+                                                                }
+                                                            } else {
+                                                                info!("boards_data arrived with scrubbed keys before signing key vault; waiting for vault response");
+                                                                stash_pending_scrubbed_boards(
+                                                                    loaded_boards,
+                                                                    is_legacy_delegate,
+                                                                );
                                                                 wasm_bindgen_futures::spawn_local(
                                                                     async {
-                                                                        match save_boards_to_delegate()
-                                                                            .await
+                                                                        futures_timer::Delay::new(
+                                                                            std::time::Duration::from_millis(500),
+                                                                        )
+                                                                        .await;
+                                                                        if has_pending_scrubbed_boards()
+                                                                            && !Boards::cached_key_vault_loaded()
                                                                         {
-                                                                            Ok(_) => {
-                                                                                info!("Successfully migrated board data to new delegate");
-                                                                                mark_legacy_migration_done();
-                                                                                crate::components::app::chat_delegate::compact_older_legacy_delegates().await;
-                                                                            }
-                                                                            Err(e) => {
-                                                                                error!("Failed to migrate board data to new delegate: {}", e);
-                                                                                // Don't mark as done - will retry on next startup
-                                                                            }
+                                                                            info!("Retrying signing key vault load for pending scrubbed boards");
+                                                                            fire_load_signing_key_vault_request().await;
                                                                         }
                                                                     },
                                                                 );
-                                                            } else {
-                                                                note_legacy_migration_response_empty();
                                                             }
+                                                        } else {
+                                                            clear_pending_scrubbed_boards();
+                                                            if !is_legacy_delegate {
+                                                                // Old un-scrubbed `boards_data`: extract and store
+                                                                // the vault in the background so future saves scrub it.
+                                                                spawn_upgrade_key_vault_from_boards(
+                                                                    &loaded_boards,
+                                                                );
+                                                            }
+                                                            self.apply_loaded_boards_from_delegate(
+                                                                loaded_boards,
+                                                                is_legacy_delegate,
+                                                                &mut flags,
+                                                            )
+                                                            .await;
                                                         }
                                                     }
                                                     Err(e) => {
@@ -621,6 +470,7 @@ impl ResponseHandler {
                                                 note_legacy_migration_response_empty();
                                             } else {
                                                 info!("No boards data found in delegate");
+                                                clear_pending_scrubbed_boards();
                                                 // Nothing stored in current delegate yet: allow saving
                                                 // new boards, but do NOT mark legacy migration done here
                                                 // so legacy delegates can still be checked.
@@ -817,6 +667,217 @@ impl ResponseHandler {
     pub fn get_board_synchronizer(&self) -> &BoardSynchronizer {
         &self.board_synchronizer
     }
+
+    /// Merge a fully hydrated `Boards` snapshot loaded from delegate storage
+    /// into runtime `BOARDS`, decrypt private/category secrets, republish and
+    /// subscribe every board, and trigger legacy migration follow-up if needed.
+    async fn apply_loaded_boards_from_delegate(
+        &mut self,
+        loaded_boards: Boards,
+        is_legacy_delegate: bool,
+        flags: &mut ResponseFlags,
+    ) {
+        let stored_pending: usize = loaded_boards
+            .map
+            .values()
+            .map(|board| board.pending_uploads.len())
+            .sum();
+        info!(
+            "Loaded boards from delegate: {} boards, {} pending uploads",
+            loaded_boards.map.len(),
+            stored_pending
+        );
+
+        if is_legacy_delegate {
+            info!("Successfully loaded boards from LEGACY delegate - migrating to new delegate");
+        } else {
+            info!("Successfully loaded boards from delegate");
+        }
+
+        if !loaded_boards.map.is_empty() {
+            *DELEGATE_HAD_BOARDS.write() = true;
+        }
+        // Older blobs kept the image index and the composer queues inside the
+        // board map. Note them after the merge so a save cannot read them from
+        // an empty map first.
+        let had_legacy_images = !loaded_boards.owned_images.is_empty();
+        let had_legacy_pending = loaded_boards
+            .map
+            .values()
+            .any(|board| !board.pending_uploads.is_empty());
+
+        // Collect board keys and mirror all board + profile signing keys
+        // before loaded_boards is moved into defer.
+        let board_keys: Vec<_> = loaded_boards.map.keys().copied().collect();
+        spawn_mirror_signing_keys(&loaded_boards);
+        // Keep the states so each one can be put back on the node after a
+        // contract re-key.
+        let states_for_put: Vec<(ed25519_dalek::VerifyingKey, plaza_core::ChatBoardStateV1)> =
+            loaded_boards
+                .map
+                .iter()
+                .map(|(key, board_data)| (*key, board_data.board_state.clone()))
+                .collect();
+
+        // Merge the loaded boards with the current boards
+        let loaded_is_empty = loaded_boards.map.is_empty();
+        let current_is_empty = BOARDS.read().map.is_empty();
+        crate::util::defer(move || {
+            if loaded_is_empty && !current_is_empty {
+                info!("Ignoring an empty delegate board load over a non-empty map");
+                return;
+            }
+            BOARDS.with_mut(|current_boards| {
+                if let Err(e) = current_boards.merge(loaded_boards) {
+                    error!("Failed to merge boards: {}", e);
+                    crate::components::app::toasts::show_error(format!("Load merge failed: {e}"));
+                } else {
+                    info!("Successfully merged boards from delegate");
+
+                    // Re-decrypt ALL secret versions for each board (secrets are #[serde(skip)]).
+                    // The active profile may have no recipient blob after a join or a
+                    // profile switch; the owner key and every stored profile are tried too,
+                    // so a reload does not leave the board on "key missing".
+                    let profiles = current_boards.profiles.clone();
+                    for board_data in current_boards.map.values_mut() {
+                        if board_data.board_state.configuration.configuration.privacy_mode
+                            == PrivacyMode::Private
+                        {
+                            let owner_vk = board_data.owner_vk;
+                            let extra_keys: Vec<ed25519_dalek::SigningKey> = profiles
+                                .iter()
+                                .flat_map(|profile| {
+                                    [
+                                        profile.signing_key.clone(),
+                                        profile.derive_for_board(&owner_vk),
+                                    ]
+                                })
+                                .collect();
+                            board_data.decrypt_board_secrets_with_extra_keys(&extra_keys);
+                            if board_data.is_current_owner()
+                                && board_data.distribute_missing_board_secrets()
+                            {
+                                crate::components::app::mark_needs_sync(board_data.owner_vk);
+                            }
+                        }
+                    }
+
+                    // Open category secrets for each loaded board.
+                    for board_data in current_boards.map.values_mut() {
+                        board_data.decrypt_category_secrets();
+                    }
+                }
+            });
+            crate::util::owned_images::note_legacy(had_legacy_images);
+            crate::util::pending_uploads::note_legacy(had_legacy_pending);
+            // Saves are refused until this is true, so set it only after the
+            // merge has placed the stored boards in BOARDS.
+            *BOARDS_LOADED.write() = true;
+            // Send any upgrade pointer now, before a reload can drop the
+            // non-persisted migration record.
+            wasm_bindgen_futures::spawn_local(async {
+                futures_timer::Delay::new(std::time::Duration::from_secs(2)).await;
+                let _ = crate::components::app::freenet_api::board_synchronizer::send_upgrade_pointers().await;
+            });
+        });
+
+        // The board list is already usable; fetch the larger image index
+        // separately so startup does not wait for it.
+        wasm_bindgen_futures::spawn_local(async {
+            crate::components::app::chat_delegate::fire_load_owned_images_request().await;
+            crate::components::app::chat_delegate::fire_load_pending_uploads_request().await;
+        });
+
+        // Update document title after merge so board data exists
+        crate::util::defer(|| {
+            update_document_title();
+        });
+
+        // Mark all loaded boards as having completed initial sync and subscribe
+        // to receive updates
+        for board_key in &board_keys {
+            let board_key_copy = *board_key;
+            crate::util::defer(move || {
+                mark_initial_sync_complete(&board_key_copy);
+            });
+        }
+
+        // Subscribe to each loaded board's contract
+        info!(
+            "Subscribing to {} boards loaded from delegate",
+            board_keys.len()
+        );
+        for board_key in board_keys {
+            // Register the board in SYNC_INFO
+            crate::util::defer(move || {
+                SYNC_INFO.write().register_new_board(board_key);
+                SYNC_INFO
+                    .write()
+                    .update_sync_status(&board_key, BoardSyncStatus::Subscribing);
+            });
+
+            // A board loaded from the delegate may have been created with an
+            // older contract build. Put the state back first: the node must
+            // cache the WASM and parameters before a subscribe can succeed.
+            if let Some((_, state)) = states_for_put.iter().find(|(key, _)| key == &board_key) {
+                match republish_board(board_key, state).await {
+                    Ok(()) => info!(
+                        "Re-published board state for {:?}",
+                        owner_vk_to_contract_key(&board_key).id()
+                    ),
+                    Err(e) => error!(
+                        "Failed to re-publish board {:?}: {}",
+                        owner_vk_to_contract_key(&board_key).id(),
+                        e
+                    ),
+                }
+            }
+
+            // Get contract key and subscribe
+            let contract_key = owner_vk_to_contract_key(&board_key);
+            if let Err(e) = self
+                .board_synchronizer
+                .subscribe_to_contract(&contract_key)
+                .await
+            {
+                error!(
+                    "Failed to subscribe to loaded board {:?}: {}",
+                    contract_key.id(),
+                    e
+                );
+            } else {
+                info!(
+                    "Successfully sent subscribe request for loaded board {:?}",
+                    contract_key.id()
+                );
+                // Mark that subscriptions were initiated so timeout monitoring can be scheduled
+                flags.subscriptions_initiated = true;
+            }
+        }
+
+        // If this was from a legacy delegate, save to the new delegate
+        if is_legacy_delegate {
+            if !loaded_is_empty {
+                info!("Migrating board data from legacy delegate to new delegate");
+                wasm_bindgen_futures::spawn_local(async {
+                    match save_boards_to_delegate().await {
+                        Ok(_) => {
+                            info!("Successfully migrated board data to new delegate");
+                            mark_legacy_migration_done();
+                            crate::components::app::chat_delegate::compact_older_legacy_delegates()
+                                .await;
+                        }
+                        Err(e) => {
+                            error!("Failed to migrate board data to new delegate: {}", e);
+                            // Don't mark as done - will retry on next startup
+                        }
+                    }
+                });
+            } else {
+                note_legacy_migration_response_empty();
+            }
+        }
+    }
 }
 
 /// Put a board state to the node with the bundled contract. Used after a
@@ -828,12 +889,13 @@ pub(crate) async fn republish_board(
 ) -> Result<(), String> {
     use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
     use freenet_stdlib::prelude::{
-        ContractCode, ContractContainer, ContractWasmAPIVersion, Parameters, WrappedContract,
-        WrappedState,
+        ContractContainer, ContractWasmAPIVersion, Parameters, WrappedContract, WrappedState,
     };
     let parameters = ChatBoardParametersV1 { owner };
+    let code =
+        crate::constants::load_contract_code(crate::constants::WasmAsset::BoardContract).await?;
     let contract = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        std::sync::Arc::new(ContractCode::from(crate::constants::BOARD_CONTRACT_WASM)),
+        code,
         Parameters::from(crate::util::to_cbor_vec(&parameters)),
     )));
     let request = ContractRequest::Put {

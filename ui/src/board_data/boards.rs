@@ -1,6 +1,143 @@
 //! Multi-board collection, identity profiles, and board lifecycle helpers.
 
 use super::*;
+use std::collections::BTreeMap;
+use std::sync::{LazyLock, Mutex};
+
+/// Placeholder written into `BoardData.self_sk`, `BoardData.owner_sk`, and
+/// `IdentityProfile.signing_key` when `Boards` is persisted to `boards_data`
+/// after the real private keys have been safely stored in the dedicated
+/// `SigningKeyVault`.
+pub const SCRUBBED_KEY_SENTINEL: [u8; 32] = [0u8; 32];
+
+/// Current serialization format version for `SigningKeyVault`.
+pub const SIGNING_KEY_VAULT_VERSION: u8 = 1;
+
+fn default_vault_version() -> u8 {
+    SIGNING_KEY_VAULT_VERSION
+}
+
+fn is_scrubbed_signing_key(sk: &SigningKey) -> bool {
+    sk.to_bytes() == SCRUBBED_KEY_SENTINEL
+}
+
+/// Dedicated private signing key vault persisted under its own delegate key
+/// (`signing_keys_vault_v1`) so raw Ed25519 private keys are kept out of the
+/// main `boards_data` blob.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SigningKeyVault {
+    #[serde(default = "default_vault_version")]
+    pub version: u8,
+    /// Maps `board_owner_vk.to_bytes()` -> `self_sk.to_bytes()`.
+    #[serde(default)]
+    pub board_self_keys: BTreeMap<[u8; 32], [u8; 32]>,
+    /// Maps `board_owner_vk.to_bytes()` -> `owner_sk.to_bytes()`.
+    #[serde(default)]
+    pub board_owner_keys: BTreeMap<[u8; 32], [u8; 32]>,
+    /// Maps `profile.id` -> `profile.signing_key.to_bytes()`.
+    #[serde(default)]
+    pub profile_keys: BTreeMap<String, [u8; 32]>,
+}
+
+impl Default for SigningKeyVault {
+    fn default() -> Self {
+        Self {
+            version: SIGNING_KEY_VAULT_VERSION,
+            board_self_keys: BTreeMap::new(),
+            board_owner_keys: BTreeMap::new(),
+            profile_keys: BTreeMap::new(),
+        }
+    }
+}
+
+impl SigningKeyVault {
+    pub fn is_empty(&self) -> bool {
+        self.board_self_keys.is_empty()
+            && self.board_owner_keys.is_empty()
+            && self.profile_keys.is_empty()
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        let mut buffer = Vec::new();
+        ciborium::ser::into_writer(self, &mut buffer)
+            .map_err(|e| format!("Failed to serialize signing key vault: {e}"))?;
+        Ok(buffer)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut vault = ciborium::de::from_reader::<Self, _>(bytes).ok()?;
+        if vault.version == 0 {
+            vault.version = SIGNING_KEY_VAULT_VERSION;
+        }
+        // Sanitize any accidental sentinel bytes so they can never pollute lookups.
+        vault
+            .board_self_keys
+            .retain(|_, key| *key != SCRUBBED_KEY_SENTINEL);
+        vault
+            .board_owner_keys
+            .retain(|_, key| *key != SCRUBBED_KEY_SENTINEL);
+        vault
+            .profile_keys
+            .retain(|_, key| *key != SCRUBBED_KEY_SENTINEL);
+        Some(vault)
+    }
+
+    /// Never-clobber additive merge: inserts missing keys from `other` without
+    /// overwriting existing non-sentinel entries, and ignores `[0u8; 32]`.
+    pub fn merge_from(&mut self, other: &SigningKeyVault) {
+        if self.version == 0 {
+            self.version = other.version.max(SIGNING_KEY_VAULT_VERSION);
+        }
+        for (&board_vk, &sk_bytes) in &other.board_self_keys {
+            if sk_bytes == SCRUBBED_KEY_SENTINEL {
+                continue;
+            }
+            match self.board_self_keys.get_mut(&board_vk) {
+                Some(existing) if *existing == SCRUBBED_KEY_SENTINEL => {
+                    *existing = sk_bytes;
+                }
+                Some(_) => {}
+                None => {
+                    self.board_self_keys.insert(board_vk, sk_bytes);
+                }
+            }
+        }
+        for (&board_vk, &sk_bytes) in &other.board_owner_keys {
+            if sk_bytes == SCRUBBED_KEY_SENTINEL {
+                continue;
+            }
+            match self.board_owner_keys.get_mut(&board_vk) {
+                Some(existing) if *existing == SCRUBBED_KEY_SENTINEL => {
+                    *existing = sk_bytes;
+                }
+                Some(_) => {}
+                None => {
+                    self.board_owner_keys.insert(board_vk, sk_bytes);
+                }
+            }
+        }
+        for (profile_id, &sk_bytes) in &other.profile_keys {
+            if sk_bytes == SCRUBBED_KEY_SENTINEL {
+                continue;
+            }
+            match self.profile_keys.get_mut(profile_id) {
+                Some(existing) if *existing == SCRUBBED_KEY_SENTINEL => {
+                    *existing = sk_bytes;
+                }
+                Some(_) => {}
+                None => {
+                    self.profile_keys.insert(profile_id.clone(), sk_bytes);
+                }
+            }
+        }
+    }
+}
+
+/// In-memory cache of the latest `SigningKeyVault` loaded from or saved to the
+/// active delegate. `None` means the vault has not been fetched yet in this
+/// session; `Some(vault)` means the delegate answered (even if empty).
+static CACHED_KEY_VAULT: LazyLock<Mutex<Option<SigningKeyVault>>> =
+    LazyLock::new(|| Mutex::new(None));
 
 pub struct CurrentBoard {
     pub owner_key: Option<VerifyingKey>,
@@ -248,6 +385,13 @@ impl Boards {
             .collect();
         for (owner, expected) in expected {
             if let Some(board) = self.map.get_mut(&owner) {
+                // Defer contract-key refresh and owner-profile backfill for scrubbed
+                // boards until their real signing keys are hydrated from the vault.
+                if is_scrubbed_signing_key(&board.self_sk)
+                    || board.owner_sk.as_ref().is_some_and(is_scrubbed_signing_key)
+                {
+                    continue;
+                }
                 board.backfill_owner_profile();
                 if board.contract_key != expected {
                     changed += 1;
@@ -380,14 +524,35 @@ impl Boards {
 
     /// Store a profile once, keyed by its verifying key. When two tabs know
     /// the same key, the newer rename wins; a tie is broken by the name so
-    /// both tabs converge.
+    /// both tabs converge. Scrubbed sentinel keys never overwrite real keys.
     pub fn remember_profile(&mut self, profile: IdentityProfile) {
+        if is_scrubbed_signing_key(&profile.signing_key) {
+            if let Some(existing) = self
+                .profiles
+                .iter_mut()
+                .find(|existing| existing.id == profile.id)
+            {
+                let newer = profile.updated_at > existing.updated_at
+                    || (profile.updated_at == existing.updated_at && profile.name > existing.name);
+                if newer {
+                    existing.name = profile.name;
+                    existing.updated_at = profile.updated_at;
+                }
+                if profile.mail_address.is_some() {
+                    existing.mail_address = profile.mail_address;
+                }
+            }
+            return;
+        }
         let vk = profile.signing_key.verifying_key();
-        if let Some(existing) = self
-            .profiles
-            .iter_mut()
-            .find(|existing| existing.signing_key.verifying_key() == vk)
-        {
+        if let Some(existing) = self.profiles.iter_mut().find(|existing| {
+            (!is_scrubbed_signing_key(&existing.signing_key)
+                && existing.signing_key.verifying_key() == vk)
+                || existing.id == profile.id
+        }) {
+            if is_scrubbed_signing_key(&existing.signing_key) {
+                existing.signing_key = profile.signing_key;
+            }
             let newer = profile.updated_at > existing.updated_at
                 || (profile.updated_at == existing.updated_at && profile.name > existing.name);
             if newer {
@@ -701,10 +866,9 @@ impl Boards {
         info!("🟢 Generating contract key...");
         let parameters = ChatBoardParametersV1 { owner: owner_vk };
         let params_bytes = to_cbor_vec(&parameters);
-        let contract_code = ContractCode::from(BOARD_CONTRACT_WASM);
         // Use the full ContractKey constructor that includes the code hash
         let contract_key =
-            ContractKey::from_params_and_code(Parameters::from(params_bytes), &contract_code);
+            contract_key_for(WasmAsset::BoardContract, Parameters::from(params_bytes));
         info!("🟢 Contract key generated: {:?}", contract_key);
 
         info!("🟢 Creating BoardData struct...");
@@ -876,7 +1040,13 @@ impl Boards {
             } else {
                 // If the board is already in the map, merge in the new data
                 let self_board_data = self.map.get_mut(&vk).unwrap();
-                if self_board_data.self_sk != board_data.self_sk {
+                let incoming_self_scrubbed = is_scrubbed_signing_key(&board_data.self_sk);
+                let incoming_owner_scrubbed = board_data
+                    .owner_sk
+                    .as_ref()
+                    .is_some_and(is_scrubbed_signing_key);
+
+                if !incoming_self_scrubbed && self_board_data.self_sk != board_data.self_sk {
                     // The visible identity is a local choice and can be
                     // switched; keep the incoming profile and its membership
                     // data, and keep an owner key from either side.
@@ -889,8 +1059,10 @@ impl Boards {
                     self_board_data.self_authorized_member =
                         board_data.self_authorized_member.clone();
                     self_board_data.self_member_info = board_data.self_member_info.clone();
-                    if board_data.owner_sk.is_some() {
-                        self_board_data.owner_sk = board_data.owner_sk.clone();
+                }
+                if !incoming_owner_scrubbed {
+                    if let Some(ref incoming_owner_sk) = board_data.owner_sk {
+                        self_board_data.owner_sk = Some(incoming_owner_sk.clone());
                     }
                 }
                 self_board_data.board_state.merge(
@@ -939,6 +1111,272 @@ impl Boards {
             st.authority_root = Default::default();
             st.members = Default::default();
             st.member_info = Default::default();
+        }
+    }
+
+    /// Returns true if `sk` holds the scrubbed storage sentinel `[0u8; 32]`.
+    pub fn is_scrubbed_key(sk: &SigningKey) -> bool {
+        is_scrubbed_signing_key(sk)
+    }
+
+    /// Extract all non-sentinel `self_sk`, `owner_sk`, and `IdentityProfile`
+    /// private signing keys into a `SigningKeyVault`.
+    pub fn extract_key_vault(&self) -> SigningKeyVault {
+        let mut vault = SigningKeyVault::default();
+        for (owner_vk, board) in &self.map {
+            let board_key = owner_vk.to_bytes();
+            let self_bytes = board.self_sk.to_bytes();
+            if self_bytes != SCRUBBED_KEY_SENTINEL {
+                vault.board_self_keys.insert(board_key, self_bytes);
+            }
+            if let Some(ref owner_sk) = board.owner_sk {
+                let owner_bytes = owner_sk.to_bytes();
+                if owner_bytes != SCRUBBED_KEY_SENTINEL {
+                    vault.board_owner_keys.insert(board_key, owner_bytes);
+                }
+            }
+        }
+        for profile in &self.profiles {
+            let key_bytes = profile.signing_key.to_bytes();
+            if key_bytes != SCRUBBED_KEY_SENTINEL {
+                vault.profile_keys.insert(profile.id.clone(), key_bytes);
+            }
+        }
+        vault
+    }
+
+    /// Replace all raw private signing keys in `self` with `SCRUBBED_KEY_SENTINEL`
+    /// before encoding `boards_data` for delegate storage. `owner_sk: None` stays `None`.
+    pub fn scrub_private_keys_for_storage(&mut self) {
+        let sentinel = SigningKey::from_bytes(&SCRUBBED_KEY_SENTINEL);
+        for board in self.map.values_mut() {
+            board.self_sk = sentinel.clone();
+            if board.owner_sk.is_some() {
+                board.owner_sk = Some(sentinel.clone());
+            }
+        }
+        for profile in &mut self.profiles {
+            profile.signing_key = sentinel.clone();
+        }
+    }
+
+    /// Restore scrubbed private signing keys from `vault`. Returns the total
+    /// number of keys hydrated across profiles and boards.
+    pub fn hydrate_private_keys_from_vault(&mut self, vault: &SigningKeyVault) -> usize {
+        let mut hydrated = 0usize;
+
+        for profile in &mut self.profiles {
+            if is_scrubbed_signing_key(&profile.signing_key) {
+                if let Some(&key_bytes) = vault.profile_keys.get(&profile.id) {
+                    if key_bytes != SCRUBBED_KEY_SENTINEL {
+                        profile.signing_key = SigningKey::from_bytes(&key_bytes);
+                        hydrated += 1;
+                    }
+                }
+            }
+        }
+
+        for (owner_vk, board) in &mut self.map {
+            let board_key = owner_vk.to_bytes();
+
+            if is_scrubbed_signing_key(&board.self_sk) {
+                if let Some(&self_bytes) = vault.board_self_keys.get(&board_key) {
+                    if self_bytes != SCRUBBED_KEY_SENTINEL {
+                        board.self_sk = SigningKey::from_bytes(&self_bytes);
+                        hydrated += 1;
+                    }
+                } else if let Some(pid) = board.profile_id.as_deref() {
+                    if let Some(&profile_bytes) = vault.profile_keys.get(pid) {
+                        if profile_bytes != SCRUBBED_KEY_SENTINEL {
+                            let root_sk = SigningKey::from_bytes(&profile_bytes);
+                            let chosen = if board.is_private() {
+                                let derived_sk = IdentityProfile::new(String::new(), root_sk.clone())
+                                    .derive_for_board(owner_vk);
+                                let derived_vk = derived_sk.verifying_key();
+                                let derived_id = MemberId::from(&derived_vk);
+                                let matches_derived = board
+                                    .self_authorized_member
+                                    .as_ref()
+                                    .is_some_and(|m| m.member.member_vk == derived_vk)
+                                    || board
+                                        .self_member_info
+                                        .as_ref()
+                                        .is_some_and(|i| i.member_info.member_id == derived_id);
+                                if matches_derived {
+                                    derived_sk
+                                } else {
+                                    root_sk
+                                }
+                            } else {
+                                root_sk
+                            };
+                            board.self_sk = chosen;
+                            hydrated += 1;
+                        }
+                    }
+                }
+            }
+
+            if board
+                .owner_sk
+                .as_ref()
+                .is_some_and(is_scrubbed_signing_key)
+            {
+                let restored_owner_bytes = vault
+                    .board_owner_keys
+                    .get(&board_key)
+                    .copied()
+                    .filter(|b| *b != SCRUBBED_KEY_SENTINEL)
+                    .or_else(|| {
+                        board
+                            .owner_profile_id
+                            .as_deref()
+                            .and_then(|id| vault.profile_keys.get(id).copied())
+                            .filter(|b| *b != SCRUBBED_KEY_SENTINEL)
+                    })
+                    .or_else(|| {
+                        board
+                            .profile_id
+                            .as_deref()
+                            .and_then(|id| vault.profile_keys.get(id).copied())
+                            .filter(|b| *b != SCRUBBED_KEY_SENTINEL)
+                    });
+                if let Some(owner_bytes) = restored_owner_bytes {
+                    board.owner_sk = Some(SigningKey::from_bytes(&owner_bytes));
+                    hydrated += 1;
+                }
+            }
+        }
+
+        if hydrated > 0 {
+            self.refresh_contract_keys();
+        }
+        hydrated
+    }
+
+    /// Returns true if any board (`self_sk` or `Some(owner_sk)`) or profile
+    /// (`signing_key`) still holds `SCRUBBED_KEY_SENTINEL`.
+    pub fn has_any_scrubbed_keys(&self) -> bool {
+        self.map.values().any(|board| {
+            is_scrubbed_signing_key(&board.self_sk)
+                || board
+                    .owner_sk
+                    .as_ref()
+                    .is_some_and(is_scrubbed_signing_key)
+        }) || self
+            .profiles
+            .iter()
+            .any(|profile| is_scrubbed_signing_key(&profile.signing_key))
+    }
+
+    pub fn decode_key_vault(bytes: &[u8]) -> Option<SigningKeyVault> {
+        SigningKeyVault::decode(bytes)
+    }
+
+    pub fn cached_key_vault_loaded() -> bool {
+        CACHED_KEY_VAULT
+            .lock()
+            .ok()
+            .is_some_and(|guard| guard.is_some())
+    }
+
+    pub fn clear_cached_key_vault() {
+        if let Ok(mut guard) = CACHED_KEY_VAULT.lock() {
+            *guard = None;
+        }
+    }
+
+    /// Record a vault payload fetched from the active delegate into the
+    /// in-memory cache. Returns true if the payload decoded to a non-empty vault.
+    pub fn merge_loaded_key_vault_bytes(bytes: Option<&[u8]>) -> bool {
+        let decoded = bytes.and_then(SigningKeyVault::decode);
+        let non_empty = decoded.as_ref().is_some_and(|v| !v.is_empty());
+        if let Ok(mut guard) = CACHED_KEY_VAULT.lock() {
+            match (guard.as_mut(), decoded) {
+                (Some(existing), Some(mut incoming)) => {
+                    // Delegate's latest copy takes precedence for shared keys,
+                    // while retaining any keys only present in the local cache.
+                    incoming.merge_from(existing);
+                    *existing = incoming;
+                }
+                (None, Some(incoming)) => {
+                    *guard = Some(incoming);
+                }
+                (None, None) => {
+                    *guard = Some(SigningKeyVault::default());
+                }
+                (Some(_), None) => {}
+            }
+        }
+        non_empty
+    }
+
+    /// Hydrate scrubbed keys in `self` from the in-memory cached `SigningKeyVault`.
+    pub fn hydrate_from_cached_key_vault(&mut self) -> usize {
+        let snapshot = CACHED_KEY_VAULT
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        match snapshot {
+            Some(vault) => self.hydrate_private_keys_from_vault(&vault),
+            None => 0,
+        }
+    }
+
+    /// Build the encoded `SigningKeyVault` to store before saving `boards_data`.
+    /// Live keys from `self` take precedence (so profile switches are persisted),
+    /// while any keys present in the cached vault for other boards/profiles are
+    /// merged additively so no key is ever dropped.
+    pub fn prepare_key_vault_for_save(&self) -> Result<(Vec<u8>, SigningKeyVault), String> {
+        let mut vault = self.extract_key_vault();
+        if let Ok(guard) = CACHED_KEY_VAULT.lock() {
+            if let Some(cached) = guard.as_ref() {
+                vault.merge_from(cached);
+            }
+        }
+        let encoded = vault.encode()?;
+        Ok((encoded, vault))
+    }
+
+    /// Commit a successfully stored `SigningKeyVault` into the in-memory cache.
+    pub fn commit_saved_key_vault(vault: SigningKeyVault) {
+        if let Ok(mut guard) = CACHED_KEY_VAULT.lock() {
+            *guard = Some(vault);
+        }
+    }
+
+    /// Merge a legacy delegate's `SigningKeyVault` bytes into the current
+    /// delegate's bytes using strict never-clobber semantics. Also populates the
+    /// in-memory cache so any scrubbed legacy `boards_data` can hydrate immediately.
+    /// Returns `Ok(Some(merged_bytes))` if the current delegate should be updated,
+    /// or `Ok(None)` if the legacy vault added nothing new.
+    pub fn merge_legacy_key_vault_bytes(
+        current_bytes: Option<&[u8]>,
+        legacy_bytes: &[u8],
+    ) -> Result<Option<Vec<u8>>, String> {
+        let legacy_vault = SigningKeyVault::decode(legacy_bytes)
+            .ok_or_else(|| "Failed to decode legacy signing_keys_vault_v1".to_string())?;
+        if legacy_vault.is_empty() {
+            return Ok(None);
+        }
+        let had_current = current_bytes.is_some();
+        let mut current_vault = current_bytes
+            .and_then(SigningKeyVault::decode)
+            .unwrap_or_default();
+        let before = current_vault.clone();
+        current_vault.merge_from(&legacy_vault);
+
+        if let Ok(mut guard) = CACHED_KEY_VAULT.lock() {
+            match guard.as_mut() {
+                Some(cached) => cached.merge_from(&current_vault),
+                None => *guard = Some(current_vault.clone()),
+            }
+        }
+
+        if !had_current || current_vault != before {
+            Ok(Some(current_vault.encode()?))
+        } else {
+            Ok(None)
         }
     }
 }
@@ -1094,6 +1532,342 @@ mod compaction_tests {
                 .name
                 .as_public_bytes(),
             Some(b"Legacy Board".as_slice())
+        );
+    }
+}
+
+#[cfg(test)]
+mod key_vault_tests {
+    use super::*;
+
+    fn make_signing_key(seed: u8) -> SigningKey {
+        let mut bytes = [0u8; 32];
+        for (i, slot) in bytes.iter_mut().enumerate() {
+            *slot = seed.wrapping_mul(31).wrapping_add(i as u8 + 1);
+        }
+        SigningKey::from_bytes(&bytes)
+    }
+
+    fn empty_boards() -> Boards {
+        Boards {
+            map: HashMap::new(),
+            current_board_key: None,
+            profiles: Vec::new(),
+            removed: Vec::new(),
+            board_order: Vec::new(),
+            archived: Vec::new(),
+            client_features: ClientFeatures::default(),
+            migrated_boards: Vec::new(),
+            blocked_image_hashes: Vec::new(),
+            auto_renew_images: false,
+            last_auto_renew_at: 0,
+            owned_images: Vec::new(),
+        }
+    }
+
+    fn contains_slice(haystack: &[u8], needle: &[u8; 32]) -> bool {
+        haystack.windows(32).any(|window| window == needle.as_slice())
+    }
+
+    #[test]
+    fn scrubbed_cbor_excludes_raw_private_keys_and_hydrates_identically() {
+        let mut boards = empty_boards();
+
+        // Board 1: public board with separate owner_sk and reusable root profile.
+        let owner1_sk = make_signing_key(10);
+        let profile1_sk = make_signing_key(11);
+        let profile1 = IdentityProfile::new("Alice".to_string(), profile1_sk.clone());
+        let board1_vk = boards.create_new_board_with_identity(
+            owner1_sk.clone(),
+            profile1.clone(),
+            BoardIdentityMode::Same,
+            "Public Board".to_string(),
+            "Alice".to_string(),
+            false,
+        );
+
+        // Board 2: private board with derived self_sk + separate owner_sk.
+        let owner2_sk = make_signing_key(20);
+        let profile2_sk = make_signing_key(21);
+        let profile2 = IdentityProfile::new("Bob".to_string(), profile2_sk.clone());
+        let board2_vk = boards.create_new_board_with_identity(
+            owner2_sk.clone(),
+            profile2.clone(),
+            BoardIdentityMode::Derived,
+            "Private Board".to_string(),
+            "Bob".to_string(),
+            true,
+        );
+        let board2_derived_sk = boards.map.get(&board2_vk).unwrap().self_sk.clone();
+        assert_ne!(board2_derived_sk.to_bytes(), profile2_sk.to_bytes());
+
+        // Board 3: joined member board where `owner_sk` is None.
+        let member_board_owner_sk = make_signing_key(30);
+        let board3_vk = boards.create_new_board_with_name(
+            member_board_owner_sk.clone(),
+            "Member Board".to_string(),
+            "Carol".to_string(),
+            false,
+        );
+        boards.map.get_mut(&board3_vk).unwrap().owner_sk = None;
+        let board3_self_sk = boards.map.get(&board3_vk).unwrap().self_sk.clone();
+
+        // Extract vault & verify CBOR round-trip.
+        let vault = boards.extract_key_vault();
+        assert_eq!(vault.version, SIGNING_KEY_VAULT_VERSION);
+        assert_eq!(vault.board_self_keys.len(), 3);
+        assert_eq!(vault.board_owner_keys.len(), 2);
+        assert!(vault.board_self_keys.contains_key(&board1_vk.to_bytes()));
+        assert!(vault.board_owner_keys.contains_key(&board1_vk.to_bytes()));
+        assert_eq!(vault.profile_keys.len(), boards.profiles.len());
+        let vault_bytes = vault.encode().expect("vault encodes to CBOR");
+        let decoded_vault = SigningKeyVault::decode(&vault_bytes).expect("vault decodes");
+        assert_eq!(decoded_vault, vault);
+
+        // Scrub a clone for storage and serialize to CBOR.
+        let mut scrubbed = boards.clone();
+        scrubbed.scrub_private_keys_for_storage();
+        assert!(scrubbed.has_any_scrubbed_keys());
+        assert!(
+            scrubbed.map.get(&board3_vk).unwrap().owner_sk.is_none(),
+            "owner_sk: None must remain None when scrubbed"
+        );
+
+        let mut cbor_bytes = Vec::new();
+        ciborium::ser::into_writer(&scrubbed, &mut cbor_bytes).expect("scrubbed boards serialize");
+
+        // Verify NO 32-byte private key appears anywhere in serialized CBOR bytes.
+        let all_private_keys: Vec<[u8; 32]> = vec![
+            owner1_sk.to_bytes(),
+            profile1_sk.to_bytes(),
+            owner2_sk.to_bytes(),
+            profile2_sk.to_bytes(),
+            board2_derived_sk.to_bytes(),
+            board3_self_sk.to_bytes(),
+        ];
+        for key_bytes in &all_private_keys {
+            assert!(
+                !contains_slice(&cbor_bytes, key_bytes),
+                "scrubbed boards CBOR must not contain raw private key bytes"
+            );
+        }
+        for profile in &boards.profiles {
+            assert!(
+                !contains_slice(&cbor_bytes, &profile.signing_key.to_bytes()),
+                "scrubbed boards CBOR must not contain profile signing_key bytes"
+            );
+        }
+
+        // Decode and hydrate from vault; verify 100% identical key restoration.
+        let mut restored = Boards::decode(&cbor_bytes).expect("scrubbed boards decode");
+        assert!(restored.has_any_scrubbed_keys());
+        let hydrated = restored.hydrate_private_keys_from_vault(&decoded_vault);
+        assert_eq!(
+            hydrated,
+            3 + 2 + boards.profiles.len(),
+            "expected every self_sk, Some(owner_sk), and profile signing_key to hydrate"
+        );
+        assert!(!restored.has_any_scrubbed_keys());
+
+        for (vk, orig_board) in &boards.map {
+            let restored_board = restored.map.get(vk).expect("board present after decode");
+            assert_eq!(
+                restored_board.self_sk.to_bytes(),
+                orig_board.self_sk.to_bytes(),
+                "self_sk mismatch"
+            );
+            assert_eq!(
+                restored_board.owner_sk.as_ref().map(|k| k.to_bytes()),
+                orig_board.owner_sk.as_ref().map(|k| k.to_bytes()),
+                "owner_sk mismatch"
+            );
+        }
+        assert_eq!(restored.profiles.len(), boards.profiles.len());
+        for orig_profile in &boards.profiles {
+            let restored_profile = restored
+                .profiles
+                .iter()
+                .find(|p| p.id == orig_profile.id)
+                .expect("profile present after decode");
+            assert_eq!(
+                restored_profile.signing_key.to_bytes(),
+                orig_profile.signing_key.to_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_unscrubbed_boards_decode_cleanly_without_vault() {
+        let mut boards = empty_boards();
+        let sk = make_signing_key(42);
+        let vk = boards.create_new_board_with_name(
+            sk.clone(),
+            "Old Format Board".to_string(),
+            "Dana".to_string(),
+            true,
+        );
+
+        let mut cbor_bytes = Vec::new();
+        ciborium::ser::into_writer(&boards, &mut cbor_bytes).expect("unscrubbed boards serialize");
+
+        let decoded = Boards::decode(&cbor_bytes).expect("unscrubbed blob decodes");
+        assert!(!decoded.has_any_scrubbed_keys());
+        let board = decoded.map.get(&vk).unwrap();
+        assert_eq!(board.self_sk.to_bytes(), sk.to_bytes());
+        assert_eq!(
+            board.owner_sk.as_ref().map(|k| k.to_bytes()),
+            Some(sk.to_bytes())
+        );
+        assert_eq!(decoded.profiles.len(), 1);
+        assert_eq!(decoded.profiles[0].signing_key.to_bytes(), sk.to_bytes());
+    }
+
+    #[test]
+    fn hydrate_owner_sk_falls_back_to_profile_keys() {
+        let mut boards = empty_boards();
+        let sk = make_signing_key(55);
+        let vk = boards.create_new_board_with_name(
+            sk.clone(),
+            "Fallback Board".to_string(),
+            "Eve".to_string(),
+            false,
+        );
+
+        let mut vault = boards.extract_key_vault();
+        // Remove board_owner_keys entry to exercise profile_keys fallback.
+        vault.board_owner_keys.remove(&vk.to_bytes());
+
+        boards.scrub_private_keys_for_storage();
+        assert!(boards.has_any_scrubbed_keys());
+
+        let hydrated = boards.hydrate_private_keys_from_vault(&vault);
+        assert_eq!(hydrated, 3);
+        assert!(!boards.has_any_scrubbed_keys());
+        let board = boards.map.get(&vk).unwrap();
+        assert_eq!(
+            board.owner_sk.as_ref().map(|k| k.to_bytes()),
+            Some(sk.to_bytes())
+        );
+    }
+
+    #[test]
+    fn vault_merge_from_never_clobbers_or_writes_sentinels() {
+        let mut target = SigningKeyVault::default();
+        let board_a = [1u8; 32];
+        let board_b = [2u8; 32];
+        let board_c = [3u8; 32];
+        let key_a_existing = [0xAA; 32];
+        let key_a_incoming = [0xBB; 32];
+        let key_b_incoming = [0xCC; 32];
+        let key_c_incoming = [0xDD; 32];
+
+        target.board_self_keys.insert(board_a, key_a_existing);
+        target
+            .board_owner_keys
+            .insert(board_c, SCRUBBED_KEY_SENTINEL);
+        target
+            .profile_keys
+            .insert("p1".to_string(), key_a_existing);
+
+        let mut other = SigningKeyVault::default();
+        other.board_self_keys.insert(board_a, key_a_incoming);
+        other.board_self_keys.insert(board_b, key_b_incoming);
+        other.board_self_keys.insert(board_c, SCRUBBED_KEY_SENTINEL);
+        other.board_owner_keys.insert(board_c, key_c_incoming);
+        other
+            .profile_keys
+            .insert("p1".to_string(), key_a_incoming);
+        other
+            .profile_keys
+            .insert("p2".to_string(), key_b_incoming);
+        other
+            .profile_keys
+            .insert("p3".to_string(), SCRUBBED_KEY_SENTINEL);
+
+        target.merge_from(&other);
+
+        // Existing non-zero keys must NEVER be overwritten.
+        assert_eq!(target.board_self_keys.get(&board_a), Some(&key_a_existing));
+        assert_eq!(target.profile_keys.get("p1"), Some(&key_a_existing));
+        // Missing non-zero keys ARE added.
+        assert_eq!(target.board_self_keys.get(&board_b), Some(&key_b_incoming));
+        assert_eq!(target.profile_keys.get("p2"), Some(&key_b_incoming));
+        // Sentinel entries in `other` are ignored.
+        assert!(!target.board_self_keys.contains_key(&board_c));
+        assert!(!target.profile_keys.contains_key("p3"));
+        // Existing sentinel entry in `target` IS repaired by a real key.
+        assert_eq!(target.board_owner_keys.get(&board_c), Some(&key_c_incoming));
+    }
+
+    #[test]
+    fn boards_merge_never_overwrites_real_keys_with_scrubbed_sentinels() {
+        let mut live = empty_boards();
+        let owner_sk = make_signing_key(71);
+        let profile_sk = make_signing_key(72);
+        let profile = IdentityProfile::new("Frank".to_string(), profile_sk.clone());
+        let vk = live.create_new_board_with_identity(
+            owner_sk.clone(),
+            profile,
+            BoardIdentityMode::Same,
+            "Protected Board".to_string(),
+            "Frank".to_string(),
+            false,
+        );
+
+        let mut scrubbed = live.clone();
+        scrubbed.scrub_private_keys_for_storage();
+        assert!(scrubbed.has_any_scrubbed_keys());
+
+        live.merge(scrubbed).expect("merge succeeds");
+        assert!(!live.has_any_scrubbed_keys());
+
+        let board = live.map.get(&vk).unwrap();
+        assert_eq!(board.self_sk.to_bytes(), profile_sk.to_bytes());
+        assert_eq!(
+            board.owner_sk.as_ref().map(|k| k.to_bytes()),
+            Some(owner_sk.to_bytes())
+        );
+        assert_eq!(live.profiles.len(), 1);
+        assert_eq!(live.profiles[0].signing_key.to_bytes(), profile_sk.to_bytes());
+    }
+
+    #[test]
+    fn fresh_vault_merge_preserves_profile_switch_and_other_boards() {
+        let mut boards = empty_boards();
+        let owner_a = make_signing_key(80);
+        let profile_1 = IdentityProfile::new("One".to_string(), make_signing_key(81));
+        let profile_2_sk = make_signing_key(82);
+        let vk_a = boards.create_new_board_with_identity(
+            owner_a,
+            profile_1,
+            BoardIdentityMode::Same,
+            "Board A".to_string(),
+            "One".to_string(),
+            false,
+        );
+
+        // Simulate older cached vault containing Board A (old self_sk) + Board B.
+        let mut cached = boards.extract_key_vault();
+        let board_b_vk = [0x99; 32];
+        let board_b_sk = [0x88; 32];
+        cached.board_self_keys.insert(board_b_vk, board_b_sk);
+
+        // User switches Board A to profile_2_sk.
+        boards.map.get_mut(&vk_a).unwrap().self_sk = profile_2_sk.clone();
+
+        // Save extracts fresh keys first, then merges older cached keys additively.
+        let mut merged = boards.extract_key_vault();
+        merged.merge_from(&cached);
+
+        assert_eq!(
+            merged.board_self_keys.get(&vk_a.to_bytes()),
+            Some(&profile_2_sk.to_bytes()),
+            "newly switched self_sk must win over stale cached entry"
+        );
+        assert_eq!(
+            merged.board_self_keys.get(&board_b_vk),
+            Some(&board_b_sk),
+            "other boards' cached keys must not be dropped"
         );
     }
 }

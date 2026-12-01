@@ -1,3 +1,6 @@
+[workspace]
+resolver = "2"
+
 [package]
 name = "plaza-moderation-contract"
 version = "0.1.0"
@@ -5,12 +8,12 @@ edition = "2021"
 license = "LGPL-3.0"
 
 [dependencies]
-ciborium.workspace = true
-freenet-stdlib.workspace = true
-plaza-core.workspace = true
+ciborium = "0.2.2"
+freenet-stdlib = { version = "0.12.1", features = ["contract"] }
+plaza-core = { path = "../common" }
 
 [dev-dependencies]
-ed25519-dalek.workspace = true
+ed25519-dalek = { version = "2.1.1", default-features = false, features = ["alloc", "serde"] }
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -20,3 +23,13 @@ default = ["freenet-main-contract"]
 contract = ["freenet-stdlib/contract"]
 freenet-main-contract = []
 trace = ["freenet-stdlib/trace"]
+
+[profile.release]
+opt-level = 'z'
+lto = true
+codegen-units = 1
+panic = 'abort'
+strip = true
+
+[profile.release.package."*"]
+opt-level = 'z'

@@ -4,7 +4,7 @@ use crate::components::app::freenet_api::error::SynchronizerError;
 use crate::components::app::notifications::mark_initial_sync_complete;
 use crate::components::app::sync_info::{BoardSyncStatus, SYNC_INFO};
 use crate::components::app::{BOARDS, CURRENT_BOARD, PENDING_INVITES, WEB_API};
-use crate::constants::BOARD_CONTRACT_WASM;
+use crate::constants::{load_contract_code, WasmAsset};
 use crate::invites::PendingBoardStatus;
 use crate::util::ecies::decrypt_secret_from_member_blob;
 use crate::util::{owner_vk_to_contract_key, to_cbor_vec, try_from_cbor_slice};
@@ -13,14 +13,13 @@ use dioxus::prelude::ReadableExt;
 use freenet_scaffold::ComposableState;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
 use freenet_stdlib::prelude::{
-    ContractCode, ContractContainer, ContractKey, ContractWasmAPIVersion, Parameters,
-    WrappedContract, WrappedState,
+    ContractContainer, ContractKey, ContractWasmAPIVersion, Parameters, WrappedContract,
+    WrappedState,
 };
 use plaza_core::board_state::member::MemberId;
 use plaza_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
 use plaza_core::board_state::privacy::{PrivacyMode, SealedBytes};
 use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
-use std::sync::Arc;
 use x25519_dalek::PublicKey as X25519PublicKey;
 
 pub async fn handle_get_response(
@@ -358,50 +357,65 @@ pub async fn handle_get_response(
                 });
             });
 
-            // PUT the contract with bundled WASM + subscribe in one request.
+            // PUT the contract with lazily loaded WASM + subscribe in one request.
             // This registers the contract code and parameters with the local node,
             // which is required for subsequent UPDATEs (sending messages) to succeed.
             // Without this PUT, the node has the state but not the contract code,
             // causing all UPDATEs to fail with "missing contract parameters".
-            let contract_code = ContractCode::from(BOARD_CONTRACT_WASM);
-            let parameters = ChatBoardParametersV1 { owner: owner_vk };
-            let params_bytes = to_cbor_vec(&parameters);
-            let parameters = Parameters::from(params_bytes);
-
-            let contract_container = ContractContainer::from(ContractWasmAPIVersion::V1(
-                WrappedContract::new(Arc::new(contract_code), parameters),
-            ));
-
-            let wrapped_state = WrappedState::new(to_cbor_vec(&retrieved_state_for_put));
-
-            let put_request = ContractRequest::Put {
-                contract: contract_container,
-                state: wrapped_state,
-                related_contracts: Default::default(),
-                subscribe: true,
-                blocking_subscribe: false,
-            };
-
             let put_result = if WEB_API.read().is_some() {
-                match crate::components::app::send_client_request(ClientRequest::ContractOp(
-                    put_request,
-                ))
-                .await
-                {
-                    Ok(_) => {
-                        info!(
-                            "Sent PUT+subscribe for invited board {:?}",
-                            MemberId::from(owner_vk)
+                match load_contract_code(WasmAsset::BoardContract).await {
+                    Ok(contract_code) => {
+                        let parameters = ChatBoardParametersV1 { owner: owner_vk };
+                        let params_bytes = to_cbor_vec(&parameters);
+                        let parameters = Parameters::from(params_bytes);
+
+                        let contract_container = ContractContainer::from(
+                            ContractWasmAPIVersion::V1(WrappedContract::new(
+                                contract_code,
+                                parameters,
+                            )),
                         );
-                        Ok(())
+
+                        let wrapped_state =
+                            WrappedState::new(to_cbor_vec(&retrieved_state_for_put));
+
+                        let put_request = ContractRequest::Put {
+                            contract: contract_container,
+                            state: wrapped_state,
+                            related_contracts: Default::default(),
+                            subscribe: true,
+                            blocking_subscribe: false,
+                        };
+
+                        match crate::components::app::send_client_request(
+                            ClientRequest::ContractOp(put_request),
+                        )
+                        .await
+                        {
+                            Ok(_) => {
+                                info!(
+                                    "Sent PUT+subscribe for invited board {:?}",
+                                    MemberId::from(owner_vk)
+                                );
+                                Ok(())
+                            }
+                            Err(e) => {
+                                error!(
+                                    "Failed to PUT contract for invited board {:?}: {}",
+                                    MemberId::from(owner_vk),
+                                    e
+                                );
+                                Err(e.to_string())
+                            }
+                        }
                     }
                     Err(e) => {
                         error!(
-                            "Failed to PUT contract for invited board {:?}: {}",
+                            "Failed to load board contract WASM for invited board {:?}: {}",
                             MemberId::from(owner_vk),
                             e
                         );
-                        Err(e.to_string())
+                        Err(e)
                     }
                 }
             } else {

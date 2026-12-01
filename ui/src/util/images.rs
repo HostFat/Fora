@@ -5,7 +5,7 @@
 //! are on demand and verified against the hash in the message.
 
 use crate::components::app::{BOARDS, CURRENT_BOARD};
-use crate::constants::BLOB_CONTRACT_WASM;
+use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
 use crate::util::ecies::{decrypt_with_symmetric_key, encrypt_with_symmetric_key};
 use crate::util::to_cbor_vec;
 use dioxus::logger::tracing::{info, warn};
@@ -13,8 +13,8 @@ use dioxus::prelude::*;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
 use freenet_stdlib::prelude::{
-    CodeHash, ContractCode, ContractContainer, ContractInstanceId, ContractKey,
-    ContractWasmAPIVersion, Parameters, UpdateData, WrappedContract, WrappedState,
+    ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
+    UpdateData, WrappedContract, WrappedState,
 };
 use futures::channel::oneshot;
 use futures::future::{select, Either};
@@ -23,7 +23,7 @@ use plaza_blob_core::{
     MAX_CHUNKS,
 };
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 /// State of one on-demand image download.
@@ -143,7 +143,7 @@ pub fn blob_parameters(
 
 pub fn blob_contract_key(parameters: &BlobParametersV1) -> ContractKey {
     let params = Parameters::from(to_cbor_vec(parameters));
-    ContractKey::from_params_and_code(params, &ContractCode::from(BLOB_CONTRACT_WASM))
+    contract_key_for(WasmAsset::BlobContract, params)
 }
 
 /// One uploaded blob's bytes, kept by the caller for renewal.
@@ -430,15 +430,15 @@ async fn send_blob_with_retry(
 /// PUT a stored blob exactly as it was uploaded, used by the renewal task.
 pub async fn put_raw_blob(parameters: &[u8], state: &[u8]) -> Result<(), String> {
     let params = Parameters::from(parameters.to_vec());
-    let code = ContractCode::from(BLOB_CONTRACT_WASM);
-    let key = ContractKey::from_params_and_code(params.clone(), &code);
+    let key = contract_key_for(WasmAsset::BlobContract, params.clone());
     let instance: [u8; 32] = key
         .id()
         .as_bytes()
         .try_into()
         .map_err(|_| "Unexpected contract id length".to_string())?;
+    let code = load_contract_code(WasmAsset::BlobContract).await?;
     let contract = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        Arc::new(code),
+        code,
         params,
     )));
     let request = ContractRequest::Put {
@@ -485,8 +485,9 @@ async fn send_blob(
         .try_into()
         .map_err(|_| "Unexpected contract id length".to_string())?;
 
+    let code = load_contract_code(WasmAsset::BlobContract).await?;
     let contract = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        Arc::new(ContractCode::from(BLOB_CONTRACT_WASM)),
+        code,
         Parameters::from(to_cbor_vec(parameters)),
     )));
     let request = ContractRequest::Put {
@@ -966,7 +967,7 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
 async fn send_retirement(instance: [u8; 32], retired: &BlobStateV1) -> Result<(), String> {
     let key = ContractKey::from_id_and_code(
         ContractInstanceId::new(instance),
-        CodeHash::from_code(BLOB_CONTRACT_WASM),
+        WasmAsset::BlobContract.code_hash(),
     );
     let request = ContractRequest::Update {
         key,

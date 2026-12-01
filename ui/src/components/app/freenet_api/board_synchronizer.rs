@@ -7,7 +7,7 @@ use crate::components::app::freenet_api::constants::INVITATION_TIMEOUT_MS;
 use crate::components::app::notifications::mark_initial_sync_complete;
 use crate::components::app::sync_info::{now_ms, BoardSyncStatus, SYNC_INFO};
 use crate::components::app::{mark_needs_sync, BOARDS, PENDING_INVITES, WEB_API};
-use crate::constants::BOARD_CONTRACT_WASM;
+use crate::constants::{load_contract_code, WasmAsset};
 use crate::invites::PendingBoardStatus;
 use crate::util::{owner_vk_to_contract_key, to_cbor_vec};
 use dioxus::logger::tracing::{error, info, warn};
@@ -17,8 +17,8 @@ use freenet_scaffold::ComposableState;
 use freenet_stdlib::{
     client_api::{ClientRequest, ContractRequest},
     prelude::{
-        ContractCode, ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion,
-        Parameters, UpdateData, WrappedContract, WrappedState,
+        ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
+        UpdateData, WrappedContract, WrappedState,
     },
 };
 use plaza_core::board_state::member::MemberId;
@@ -332,16 +332,30 @@ impl BoardSynchronizer {
         };
 
         if !boards_to_subscribe.is_empty() {
+            let contract_code = match load_contract_code(WasmAsset::BoardContract).await {
+                Ok(code) => code,
+                Err(e) => {
+                    error!("Failed to load board contract WASM for subscription: {e}");
+                    SYNC_INFO.with_mut(|sync_info| {
+                        for owner_vk in boards_to_subscribe.keys() {
+                            sync_info.update_sync_status(
+                                owner_vk,
+                                BoardSyncStatus::Error(e.clone()),
+                            );
+                        }
+                    });
+                    return Ok(());
+                }
+            };
             for (owner_vk, state) in &boards_to_subscribe {
                 info!("Subscribing to board: {:?}", MemberId::from(*owner_vk));
 
-                let contract_code = ContractCode::from(BOARD_CONTRACT_WASM);
                 let parameters = ChatBoardParametersV1 { owner: *owner_vk };
                 let params_bytes = to_cbor_vec(&parameters);
                 let parameters = Parameters::from(params_bytes);
 
                 let contract_container = ContractContainer::from(ContractWasmAPIVersion::V1(
-                    WrappedContract::new(Arc::new(contract_code), parameters),
+                    WrappedContract::new(Arc::clone(&contract_code), parameters),
                 ));
 
                 let wrapped_state = WrappedState::new(to_cbor_vec(state));

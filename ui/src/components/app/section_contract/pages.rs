@@ -212,8 +212,9 @@ pub async fn create_section_page(owner: VerifyingKey, section: SectionId) -> Res
         .verify(&params)
         .map_err(|error| format!("section page does not verify: {error}"))?;
 
+    let code = load_contract_code(WasmAsset::SectionContract).await?;
     let contract = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        Arc::new(ContractCode::from(SECTION_CONTRACT_WASM)),
+        code,
         Parameters::from(to_cbor_vec(&params)),
     )));
     let encoded_state = WrappedState::new(to_cbor_vec(&compact_page));

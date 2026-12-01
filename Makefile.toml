@@ -4,7 +4,7 @@ default_to_workspace = false
 
 [env]
 CARGO_MAKE_EXTEND_WORKSPACE_MAKEFILE = true
-CARGO_MAKE_WORKSPACE_INCLUDE_MEMBERS = ["common", "plaza-contract", "plaza-delegate", "ui"]
+CARGO_MAKE_WORKSPACE_INCLUDE_MEMBERS = ["common", "ui"]
 BUILD_PROFILE = "release"
 # Comma-separated list of features to enable
 UI_FEATURES = ""
@@ -68,9 +68,9 @@ args = ["build", "--${BUILD_PROFILE}", "--features", "${UI_FEATURES}"]
 cwd = "./ui"
 
 [tasks.test-plaza-contract]
-description = "Run tests for plaza-contract"
+description = "Run unit tests for plaza-contract"
 command = "cargo"
-args = ["test", "--package", "plaza-contract"]
+args = ["test", "--locked", "--manifest-path", "plaza-contract/Cargo.toml", "--lib"]
 
 [tasks.test-common]
 description = "Run tests for plaza-core"
@@ -80,7 +80,74 @@ args = ["test", "--package", "plaza-core"]
 [tasks.test-chat-delegate]
 description = "Run tests for plaza-delegate"
 command = "cargo"
-args = ["test", "--package", "plaza-delegate"]
+args = ["test", "--locked", "--manifest-path", "plaza-delegate/Cargo.toml"]
+
+[tasks.test-plaza-blob]
+description = "Run tests for plaza-blob"
+command = "cargo"
+args = ["test", "--locked", "--manifest-path", "plaza-blob/Cargo.toml"]
+
+[tasks.test-dm-contract]
+description = "Run tests for plaza-dm-contract"
+command = "cargo"
+args = ["test", "--locked", "--manifest-path", "dm-contract/Cargo.toml"]
+
+[tasks.test-dm-inbox-contract]
+description = "Run tests for plaza-dm-inbox-contract"
+command = "cargo"
+args = ["test", "--locked", "--manifest-path", "dm-inbox-contract/Cargo.toml"]
+
+[tasks.test-dm-delegate]
+description = "Run tests for plaza-dm-delegate"
+command = "cargo"
+args = ["test", "--locked", "--manifest-path", "dm-delegate/Cargo.toml"]
+
+[tasks.test-topic-contract]
+description = "Run tests for plaza-topic-contract"
+command = "cargo"
+args = ["test", "--locked", "--manifest-path", "topic-contract/Cargo.toml"]
+
+[tasks.test-section-contract]
+description = "Run tests for plaza-section-contract"
+command = "cargo"
+args = ["test", "--locked", "--manifest-path", "section-contract/Cargo.toml"]
+
+[tasks.test-activity-contract]
+description = "Run tests for plaza-activity-contract"
+command = "cargo"
+args = ["test", "--locked", "--manifest-path", "activity-contract/Cargo.toml"]
+
+[tasks.test-moderation-contract]
+description = "Run tests for plaza-moderation-contract"
+command = "cargo"
+args = ["test", "--locked", "--manifest-path", "moderation-contract/Cargo.toml"]
+
+[tasks.test-profile-contract]
+description = "Run tests for plaza-profile-contract"
+command = "cargo"
+args = ["test", "--locked", "--manifest-path", "profile-contract/Cargo.toml"]
+
+[tasks.test-member-contract]
+description = "Run tests for plaza-member-contract"
+command = "cargo"
+args = ["test", "--locked", "--manifest-path", "member-contract/Cargo.toml"]
+
+[tasks.test-contracts]
+description = "Run unit tests across all 12 isolated contract and delegate crates"
+dependencies = [
+    "test-plaza-contract",
+    "test-chat-delegate",
+    "test-plaza-blob",
+    "test-dm-contract",
+    "test-dm-inbox-contract",
+    "test-dm-delegate",
+    "test-topic-contract",
+    "test-section-contract",
+    "test-activity-contract",
+    "test-moderation-contract",
+    "test-profile-contract",
+    "test-member-contract",
+]
 
 [tasks.test-ui]
 description = "Run unit tests for plaza-ui"

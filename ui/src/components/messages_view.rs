@@ -11,7 +11,8 @@ use crate::util::{format_dm_list_time, format_short_member_id, format_utc_as_loc
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdArchive, LdArchiveRestore, LdArrowLeft, LdBan, LdBell, LdCopy, LdEllipsisVertical,
-    LdMegaphoneOff, LdMessageSquare, LdReply, LdSmile, LdSmilePlus, LdTrash2, LdX,
+    LdMegaphoneOff, LdMessageSquare, LdReply, LdShield, LdShieldCheck, LdSmile, LdSmilePlus,
+    LdTrash2, LdX,
 };
 use freenet_stdlib::prelude::ContractInstanceId;
 use plaza_core::board_state::member::MemberId;
@@ -381,6 +382,7 @@ pub fn MessagesView() -> Element {
     let mut show_archived = use_signal(|| false);
     let mut blocked_modal_open = use_signal(|| false);
     let mut open_conv_menu = use_signal(|| None::<ContractInstanceId>);
+    let mut updating_policy = use_signal(|| false);
 
     // Ensure our personal DM inbox is checked, member/profile shards are loaded,
     // and clear selection if switching to a board where the selected DM does not belong.
@@ -551,6 +553,8 @@ pub fn MessagesView() -> Element {
 
     let blocked_members = dm_inbox_contract::list_blocked_members();
     let blocked_count = blocked_members.len();
+    let private_boards_only = dm_inbox_contract::is_inbox_private_boards_only();
+    let policy_updating = *updating_policy.read();
 
     let query_raw = search_query.read().clone();
     let query = query_raw.trim().to_lowercase();
@@ -712,6 +716,64 @@ pub fn MessagesView() -> Element {
                                 if blocked_count > 0 {
                                     span { class: "absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-red-500 text-white text-[10px] leading-4 text-center font-semibold",
                                         "{blocked_count}"
+                                    }
+                                }
+                            }
+                            // Private-boards-only DM inbox policy toggle button
+                            button {
+                                r#type: "button",
+                                disabled: policy_updating,
+                                class: if private_boards_only {
+                                    "relative w-9 h-9 rounded-lg bg-accent-soft border border-accent/60 flex items-center justify-center flex-shrink-0 transition-colors disabled:opacity-60"
+                                } else {
+                                    "relative w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors disabled:opacity-60"
+                                },
+                                title: if private_boards_only {
+                                    "Private boards only: ON (click to allow anyone)"
+                                } else {
+                                    "Private boards only: OFF (click to restrict DMs to shared private boards)"
+                                },
+                                aria_label: "Toggle private boards only DM inbox policy",
+                                onclick: move |_| {
+                                    open_conv_menu.set(None);
+                                    if *updating_policy.peek() {
+                                        return;
+                                    }
+                                    let next = !private_boards_only;
+                                    updating_policy.set(true);
+                                    spawn(async move {
+                                        match dm_inbox_contract::set_inbox_private_boards_only(next).await {
+                                            Ok(()) => {
+                                                if next {
+                                                    crate::components::app::toasts::show(
+                                                        "DM inbox locked to private boards only",
+                                                    );
+                                                } else {
+                                                    crate::components::app::toasts::show(
+                                                        "DM inbox open to anyone",
+                                                    );
+                                                }
+                                            }
+                                            Err(err) => {
+                                                crate::components::app::toasts::show_error(format!(
+                                                    "Could not update DM inbox privacy: {err}"
+                                                ));
+                                            }
+                                        }
+                                        updating_policy.set(false);
+                                    });
+                                },
+                                if private_boards_only {
+                                    Ld {
+                                        icon: LdShieldCheck,
+                                        size: 16,
+                                        class: "text-accent",
+                                    }
+                                } else {
+                                    Ld {
+                                        icon: LdShield,
+                                        size: 16,
+                                        class: "text-text-muted",
                                     }
                                 }
                             }

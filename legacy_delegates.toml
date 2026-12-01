@@ -35,3 +35,10 @@ description = "Origin-scoped ExportAllRequest and SigningKeyIndex for full secre
 date = "2026-12-01"
 delegate_key = "db7bd42c0ad652f59f1fb22e3683c4ab111db3e704d0b72f47fc38985715e0c3"
 code_hash = "c8709a71df4190cee7907aaa68d00337a512424b01af8e6a8fee43844d9af9e3"
+
+[[entry]]
+version = "V5"
+description = "Isolated per-delegate Cargo.lock reproducible build"
+date = "2026-12-01"
+delegate_key = "030ef08e5da210ed16d27abb4a6f8d2fc70889d107d6216cccd1b54b93f067d4"
+code_hash = "f59ec0a95f465f2c056e6f13933a71956961afabfc04f11249fb3adfe8832ef2"

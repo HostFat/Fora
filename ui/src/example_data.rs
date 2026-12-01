@@ -1,12 +1,12 @@
 use crate::util::random_full_name;
 use crate::{
     board_data::{BoardData, Boards, IdentityProfile},
-    constants::BOARD_CONTRACT_WASM,
+    constants::{contract_key_for, WasmAsset},
     util::to_cbor_vec,
 };
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
-use freenet_stdlib::prelude::{ContractCode, ContractKey, Parameters};
+use freenet_stdlib::prelude::Parameters;
 use plaza_core::board_state::configuration::*;
 use plaza_core::board_state::member::*;
 use plaza_core::board_state::member_info::*;
@@ -756,9 +756,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
 
     let parameters = ChatBoardParametersV1 { owner: owner_vk };
     let params_bytes = to_cbor_vec(&parameters);
-    let contract_code = ContractCode::from(BOARD_CONTRACT_WASM);
-    let contract_key =
-        ContractKey::from_params_and_code(Parameters::from(params_bytes), &contract_code);
+    let contract_key = contract_key_for(WasmAsset::BoardContract, Parameters::from(params_bytes));
 
     let mut board_data = BoardData {
         owner_vk,

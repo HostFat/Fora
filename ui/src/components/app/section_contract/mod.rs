@@ -26,8 +26,8 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
-    ContractCode, ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion,
-    Parameters, UpdateData, WrappedContract, WrappedState,
+    ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
+    UpdateData, WrappedContract, WrappedState,
 };
 use plaza_core::board_state::admin::AdminsV1;
 use plaza_core::board_state::ban::{AuthorizedBanRevocation, AuthorizedUserBan};
@@ -53,11 +53,11 @@ use plaza_core::board_state::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use crate::components::app::chat_delegate::{send_delegate_request, SECTION_BOARDS_STORAGE_KEY};
 use crate::components::app::send_client_request;
-use crate::constants::SECTION_CONTRACT_WASM;
+use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
 use crate::util::to_cbor_vec;
 use plaza_core::chat_delegate::{ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg};
 
@@ -572,8 +572,7 @@ pub fn section_page_key(owner: VerifyingKey, section: SectionId, page: u32) -> C
         page,
     };
     let parameters = Parameters::from(to_cbor_vec(&params));
-    let code = ContractCode::from(SECTION_CONTRACT_WASM);
-    ContractKey::from_params_and_code(parameters, &code)
+    contract_key_for(WasmAsset::SectionContract, parameters)
 }
 
 pub fn is_known_section_board(key: &ContractInstanceId) -> bool {
@@ -967,10 +966,14 @@ pub async fn create_section_board(
         section: section_id,
         page: 0,
     };
-    let contract = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        Arc::new(ContractCode::from(SECTION_CONTRACT_WASM)),
-        Parameters::from(to_cbor_vec(&params)),
-    )));
+    #[cfg(not(feature = "no-sync"))]
+    let contract = {
+        let code = load_contract_code(WasmAsset::SectionContract).await?;
+        ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
+            code,
+            Parameters::from(to_cbor_vec(&params)),
+        )))
+    };
     let state = WrappedState::new(to_cbor_vec(&child));
     SECTION_BOARDS.with_mut(|boards| {
         #[allow(unused_mut)]
@@ -985,7 +988,7 @@ pub async fn create_section_board(
     });
     #[cfg(feature = "no-sync")]
     {
-        let _ = (contract, state);
+        let _ = state;
         return Ok(key);
     }
     #[cfg(not(feature = "no-sync"))]

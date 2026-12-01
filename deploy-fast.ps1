@@ -346,15 +346,10 @@ if ($currentJs) {
     }
 }
 
-# Every contract and delegate WASM is already embedded inside plaza-ui_bg.wasm
-# via include_bytes! (ui/src/constants.rs). Strip the duplicate public/contracts/
-# copy dx places in the bundle so we do not double-ship ~6.9 MiB on every publish.
-$dupContractsDir = Join-Path $publicDir.FullName 'contracts'
-if (Test-Path $dupContractsDir) {
-    $dupBytes = (Get-ChildItem $dupContractsDir -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
-    Remove-Item $dupContractsDir -Recurse -Force
-    Write-Host ("Stripped duplicate public/contracts/ from bundle ({0:n1} MB saved)." -f ($dupBytes / 1MB))
-}
+# Keep public/contracts/*.wasm in the deployed web-container bundle: contract
+# and delegate WASMs are lazily fetched on demand by ui/src/constants.rs and
+# verified against build-time BLAKE3 hashes instead of being embedded inside
+# plaza-ui_bg.wasm.
 
 # Publish a tiny version marker so connected clients can detect updates even
 # after sleep/reconnect without downloading the full web-container state.

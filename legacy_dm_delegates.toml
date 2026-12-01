@@ -27,3 +27,10 @@ description = "Origin-checked ExportAll and lossless active_identity backup"
 date = "2026-12-01"
 delegate_key = "26c6cccbced9538a07bb1c66dbe7cbbf66bf97932e849d356d66f07f509fa04a"
 code_hash = "e13ad1d693417930034fe34bdaad30b94f8395db7707318f7d9afd7bd219e935"
+
+[[entry]]
+version = "V5"
+description = "Isolated per-delegate Cargo.lock reproducible build"
+date = "2026-12-01"
+delegate_key = "75410c0af78cc1d41ab9dcf3bfb850c368e4dbe5df00432b4a92bd6c825192fe"
+code_hash = "c9e2d00e5a8e1f19f6057aace0501c8bc18e98b5657b7d1950e852f125d22fd8"

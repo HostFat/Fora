@@ -23,7 +23,7 @@ pub use moderation::{
 };
 use crate::board_data::BoardData;
 use crate::components::app::{mark_needs_sync, mark_needs_sync_later, BOARDS};
-use crate::constants::TOPIC_CONTRACT_WASM;
+use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
 use crate::util::ecies::{decrypt_with_symmetric_key, encrypt_with_symmetric_key};
 use crate::util::{get_current_system_time, to_cbor_vec};
 use dioxus::prelude::*;
@@ -33,8 +33,8 @@ use std::sync::Mutex;
 use freenet_scaffold::ComposableState;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
-    ContractCode, ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion,
-    Parameters, UpdateData, WrappedContract, WrappedState,
+    ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
+    UpdateData, WrappedContract, WrappedState,
 };
 use plaza_core::board_state::content::{
     PollContentV1, PollResultsVisibility, PollVoteV1,
@@ -71,7 +71,6 @@ use plaza_topic_core::{
 use rand::rngs::OsRng;
 use rand::RngCore;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
 
 /// Cached state of one topic contract (`part == 0` head or `part > 0` compact
 /// append-only post page).
@@ -293,12 +292,12 @@ fn evict_topics(protect: ContractInstanceId) {
     });
 }
 
-/// Multi-version topic contract code registry. Keeping this dispatch table
+/// Multi-version topic contract asset registry. Keeping this dispatch table
 /// allows future topic protocol versions (v2+) to coexist alongside existing v1
 /// topic contracts without re-keying historical discussions.
-pub fn topic_code_for_version(protocol_version: u16) -> Option<&'static [u8]> {
+pub fn topic_asset_for_version(protocol_version: u16) -> Option<WasmAsset> {
     match protocol_version {
-        1 => Some(TOPIC_CONTRACT_WASM),
+        1 => Some(WasmAsset::TopicContract),
         _ => None,
     }
 }
@@ -309,16 +308,15 @@ pub fn topic_key_for_version(
     topic_id: MessageId,
     part: u32,
 ) -> Option<ContractKey> {
-    let wasm = topic_code_for_version(protocol_version)?;
+    let asset = topic_asset_for_version(protocol_version)?;
     let mut params = TopicParamsV1::new(owner, *topic_id.as_bytes(), part);
     params.protocol_version = protocol_version;
     let parameters = Parameters::from(to_cbor_vec(&params));
-    let code = ContractCode::from(wasm);
-    Some(ContractKey::from_params_and_code(parameters, &code))
+    Some(contract_key_for(asset, parameters))
 }
 
 pub fn topic_key_for(owner: VerifyingKey, topic_id: MessageId, part: u32) -> ContractKey {
-    topic_key_for_version(1, owner, topic_id, part).expect("topic protocol v1 code is bundled")
+    topic_key_for_version(1, owner, topic_id, part).expect("topic protocol v1 code hash is known")
 }
 
 pub fn is_known_topic(key: &ContractInstanceId) -> bool {
@@ -660,6 +658,7 @@ pub async fn continue_topic(
         .map_err(|error| format!("the new topic page does not verify: {error}"))?;
     let key = topic_key_for(owner, topic_id, next_part);
     let contract_id = *key.id();
+    let code = load_contract_code(WasmAsset::TopicContract).await?;
     TOPIC_CACHE.with_mut(|topics| {
         topics.insert(
             contract_id,
@@ -674,7 +673,7 @@ pub async fn continue_topic(
     });
     evict_topics(contract_id);
     let contract = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        Arc::new(ContractCode::from(TOPIC_CONTRACT_WASM)),
+        code,
         Parameters::from(to_cbor_vec(&next_params)),
     )));
     send_contract_request(ContractRequest::Put {
@@ -881,6 +880,7 @@ pub async fn create_topic_with_options(
     let prepared = prepare_topic(owner, &title, &body, Some(section_id), auto_moderated, images).await?;
     let contract_id = *prepared.key.id();
 
+    let code = load_contract_code(WasmAsset::TopicContract).await?;
     TOPIC_CACHE.with_mut(|topics| {
         topics.insert(
             contract_id,
@@ -895,7 +895,7 @@ pub async fn create_topic_with_options(
     });
     evict_topics(contract_id);
     let contract = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        Arc::new(ContractCode::from(TOPIC_CONTRACT_WASM)),
+        code,
         Parameters::from(to_cbor_vec(&prepared.params)),
     )));
     let request = ContractRequest::Put {

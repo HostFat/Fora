@@ -9,8 +9,8 @@ use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
-    ContractCode, ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion,
-    Parameters, UpdateData, WrappedContract, WrappedState,
+    ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
+    UpdateData, WrappedContract, WrappedState,
 };
 use plaza_core::board_state::admin::AuthorizedAdmin;
 use plaza_core::board_state::member::{AuthorizedMember, MemberId, MembersV1};
@@ -21,10 +21,9 @@ use plaza_core::board_state::member_shards::{
 use plaza_core::board_state::ownership::AuthorizedOwnerTransfer;
 use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use crate::components::app::send_client_request;
-use crate::constants::MEMBER_CONTRACT_WASM;
+use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
 use crate::util::to_cbor_vec;
 
 /// Cooldown before retrying a GET for an unsynced (previously missing) shard.
@@ -75,15 +74,17 @@ pub static MEMBER_SHARDS: GlobalSignal<HashMap<ContractInstanceId, MemberShardBo
 pub fn member_shard_key(owner: VerifyingKey, bucket: u16) -> ContractKey {
     let params = MemberShardParametersV1 { owner, bucket };
     let parameters = Parameters::from(to_cbor_vec(&params));
-    let code = ContractCode::from(MEMBER_CONTRACT_WASM);
-    ContractKey::from_params_and_code(parameters, &code)
+    contract_key_for(WasmAsset::MemberContract, parameters)
 }
 
-fn member_shard_contract(owner: VerifyingKey, bucket: u16) -> ContractContainer {
+async fn member_shard_contract(
+    owner: VerifyingKey,
+    bucket: u16,
+) -> Result<ContractContainer, String> {
     let params = MemberShardParametersV1 { owner, bucket };
-    ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
-        Arc::new(ContractCode::from(MEMBER_CONTRACT_WASM)),
-        Parameters::from(to_cbor_vec(&params)),
+    let code = load_contract_code(WasmAsset::MemberContract).await?;
+    Ok(ContractContainer::from(ContractWasmAPIVersion::V1(
+        WrappedContract::new(code, Parameters::from(to_cbor_vec(&params))),
     )))
 }
 
@@ -539,8 +540,9 @@ pub async fn record_member(owner: VerifyingKey, entry: MemberShardEntryV1) -> Re
             .get(&contract_id)
             .map(|board| board.state.clone())
             .unwrap_or_default();
+        let contract = member_shard_contract(owner, bucket).await?;
         send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
-            contract: member_shard_contract(owner, bucket),
+            contract,
             state: WrappedState::new(to_cbor_vec(&state)),
             related_contracts: Default::default(),
             subscribe: true,

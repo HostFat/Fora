@@ -335,9 +335,8 @@ impl BoardData {
             owner: self.owner_vk,
         };
         let params_bytes = to_cbor_vec(&params);
-        let contract_code = ContractCode::from(BOARD_CONTRACT_WASM);
         self.contract_key =
-            ContractKey::from_params_and_code(Parameters::from(params_bytes), &contract_code);
+            contract_key_for(WasmAsset::BoardContract, Parameters::from(params_bytes));
     }
 
     /// Get the board key for delegate operations (owner's verifying key bytes)

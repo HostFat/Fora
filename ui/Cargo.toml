@@ -106,4 +106,5 @@ futures-timer = { version = "3.0.3", features = ["wasm-bindgen"] }
 
 # Add this section for the build script
 [build-dependencies]
+blake3.workspace = true
 chrono = "0.4"

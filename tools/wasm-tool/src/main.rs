@@ -156,6 +156,7 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
 
 struct WasmTarget {
     package: &'static str,
+    manifest_dir: &'static str,
     wasm_file: &'static str,
     destinations: &'static [&'static str],
     watch_paths: &'static [&'static str],
@@ -164,72 +165,84 @@ struct WasmTarget {
 const WASM_TARGETS: &[WasmTarget] = &[
     WasmTarget {
         package: "plaza-contract",
+        manifest_dir: "plaza-contract",
         wasm_file: "plaza_contract.wasm",
         destinations: &["ui/public/contracts/plaza_contract.wasm"],
         watch_paths: &["plaza-contract", "common"],
     },
     WasmTarget {
         package: "plaza-delegate",
+        manifest_dir: "plaza-delegate",
         wasm_file: "plaza_delegate.wasm",
         destinations: &["ui/public/contracts/plaza_delegate.wasm"],
         watch_paths: &["plaza-delegate", "common/src/chat_delegate.rs"],
     },
     WasmTarget {
         package: "plaza-dm-delegate",
+        manifest_dir: "dm-delegate",
         wasm_file: "plaza_dm_delegate.wasm",
         destinations: &["ui/public/contracts/plaza_dm_delegate.wasm"],
         watch_paths: &["dm-delegate", "dm-core"],
     },
     WasmTarget {
         package: "plaza-dm-contract",
+        manifest_dir: "dm-contract",
         wasm_file: "plaza_dm_contract.wasm",
         destinations: &["ui/public/contracts/plaza_dm_contract.wasm"],
         watch_paths: &["dm-contract", "dm-core"],
     },
     WasmTarget {
         package: "plaza-dm-inbox-contract",
+        manifest_dir: "dm-inbox-contract",
         wasm_file: "plaza_dm_inbox_contract.wasm",
         destinations: &["ui/public/contracts/plaza_dm_inbox_contract.wasm"],
         watch_paths: &["dm-inbox-contract", "common/src/dm_inbox.rs"],
     },
     WasmTarget {
         package: "plaza-topic-contract",
+        manifest_dir: "topic-contract",
         wasm_file: "plaza_topic_contract.wasm",
         destinations: &["ui/public/contracts/plaza_topic_contract.wasm"],
         watch_paths: &["topic-contract", "topic-core", "common"],
     },
     WasmTarget {
         package: "plaza-section-contract",
+        manifest_dir: "section-contract",
         wasm_file: "plaza_section_contract.wasm",
         destinations: &["ui/public/contracts/plaza_section_contract.wasm"],
         watch_paths: &["section-contract", "common"],
     },
     WasmTarget {
         package: "plaza-activity-contract",
+        manifest_dir: "activity-contract",
         wasm_file: "plaza_activity_contract.wasm",
         destinations: &["ui/public/contracts/plaza_activity_contract.wasm"],
         watch_paths: &["activity-contract", "common"],
     },
     WasmTarget {
         package: "plaza-moderation-contract",
+        manifest_dir: "moderation-contract",
         wasm_file: "plaza_moderation_contract.wasm",
         destinations: &["ui/public/contracts/plaza_moderation_contract.wasm"],
         watch_paths: &["moderation-contract", "common"],
     },
     WasmTarget {
         package: "plaza-profile-contract",
+        manifest_dir: "profile-contract",
         wasm_file: "plaza_profile_contract.wasm",
         destinations: &["ui/public/contracts/plaza_profile_contract.wasm"],
         watch_paths: &["profile-contract", "common"],
     },
     WasmTarget {
         package: "plaza-member-contract",
+        manifest_dir: "member-contract",
         wasm_file: "plaza_member_contract.wasm",
         destinations: &["ui/public/contracts/plaza_member_contract.wasm"],
         watch_paths: &["member-contract", "common"],
     },
     WasmTarget {
         package: "plaza-blob",
+        manifest_dir: "plaza-blob",
         wasm_file: "plaza_blob.wasm",
         destinations: &["ui/public/contracts/blob_contract.wasm"],
         watch_paths: &["plaza-blob", "plaza-blob-core"],
@@ -282,8 +295,13 @@ fn target_needs_rebuild(root: &Path, target: &WasmTarget) -> bool {
     let Some(oldest_dst) = oldest_dst else {
         return true;
     };
-    for extra in ["Cargo.toml", "Cargo.lock"] {
-        if let Some(t) = newest_mtime(&root.join(extra)) {
+    let manifest_dir = root.join(target.manifest_dir);
+    for extra in [
+        root.join("Cargo.toml"),
+        manifest_dir.join("Cargo.toml"),
+        manifest_dir.join("Cargo.lock"),
+    ] {
+        if let Some(t) = newest_mtime(&extra) {
             if t > oldest_dst {
                 return true;
             }
@@ -303,7 +321,9 @@ fn matches_only_filter(target: &WasmTarget, filter: &str) -> bool {
     let normalized = filter.trim().to_ascii_lowercase();
     let pkg = target.package.to_ascii_lowercase();
     let short = pkg.strip_prefix("plaza-").unwrap_or(&pkg);
-    normalized == pkg || normalized == short
+    normalized == pkg
+        || normalized == short
+        || normalized == target.manifest_dir.to_ascii_lowercase()
 }
 
 fn cmd_sync(args: &[String]) -> Result<(), String> {
@@ -369,43 +389,46 @@ fn cmd_sync(args: &[String]) -> Result<(), String> {
 
     verify_wasm_opt_version()?;
 
-    let mut cargo_args: Vec<&str> = vec![
-        "build",
-        "--locked",
-        "--profile",
-        "release",
-        "--target",
-        "wasm32-unknown-unknown",
-    ];
-    for target in &selected {
-        cargo_args.push("-p");
-        cargo_args.push(target.package);
-    }
-
-    // One lockfile is shared with the UI on purpose for now. Builds stay
-    // `--locked`. Path remapping via CARGO_ENCODED_RUSTFLAGS (which handles
-    // paths with spaces cleanly) keeps two machines on the same bytes.
+    // Each contract and delegate has its own isolated Cargo.toml + Cargo.lock
+    // and builds into its own target dir under `target/wasm-isolated/<dir>`
+    // with `--locked`. Path remapping via CARGO_ENCODED_RUSTFLAGS (which
+    // handles paths with spaces cleanly) keeps two machines on the same bytes.
     let encoded_rustflags = encoded_remap_rustflags(&root);
     println!(
         "CARGO_ENCODED_RUSTFLAGS: {}",
         encoded_rustflags.replace('\x1f', " ")
     );
 
-    let status = Command::new("cargo")
-        .args(&cargo_args)
-        .current_dir(&root)
-        .env_remove("RUSTFLAGS")
-        .env("CARGO_ENCODED_RUSTFLAGS", &encoded_rustflags)
-        .status()
-        .map_err(|e| format!("cannot run cargo: {e}"))?;
-    if !status.success() {
-        return Err("cargo build failed".into());
-    }
-
-    let out = root.join("target/wasm32-unknown-unknown/release");
     let probes = path_probes(&root);
     for target in &selected {
-        let src = out.join(target.wasm_file);
+        let manifest_path = root.join(target.manifest_dir).join("Cargo.toml");
+        let target_dir = root.join("target/wasm-isolated").join(target.manifest_dir);
+        println!("building {} ({})...", target.package, target.manifest_dir);
+        let status = Command::new("cargo")
+            .arg("build")
+            .arg("--manifest-path")
+            .arg(&manifest_path)
+            .args([
+                "--locked",
+                "--profile",
+                "release",
+                "--target",
+                "wasm32-unknown-unknown",
+            ])
+            .arg("--target-dir")
+            .arg(&target_dir)
+            .current_dir(&root)
+            .env_remove("RUSTFLAGS")
+            .env("CARGO_ENCODED_RUSTFLAGS", &encoded_rustflags)
+            .status()
+            .map_err(|e| format!("cannot run cargo for {}: {e}", target.package))?;
+        if !status.success() {
+            return Err(format!("cargo build failed for {}", target.package));
+        }
+
+        let src = target_dir
+            .join("wasm32-unknown-unknown/release")
+            .join(target.wasm_file);
         optimize_wasm(&src)?;
         refuse_machine_paths(&src, &probes)?;
         for dst in target.destinations {

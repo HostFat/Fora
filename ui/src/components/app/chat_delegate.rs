@@ -4,8 +4,7 @@ use dioxus::prelude::*;
 use freenet_stdlib::client_api::ClientRequest::DelegateOp;
 use freenet_stdlib::client_api::DelegateRequest;
 use freenet_stdlib::prelude::{
-    CodeHash, Delegate, DelegateCode, DelegateContainer, DelegateKey, DelegateWasmAPIVersion,
-    Parameters,
+    CodeHash, Delegate, DelegateContainer, DelegateKey, DelegateWasmAPIVersion, Parameters,
 };
 use futures::channel::oneshot;
 use futures::future::{select, Either};
@@ -19,6 +18,10 @@ use std::sync::Mutex;
 
 // Constant for the boards storage key
 pub const BOARDS_STORAGE_KEY: &[u8] = b"boards_data";
+
+/// Dedicated signing key vault persisted separately from `boards_data` so raw
+/// private signing keys are never written into the main board-state blob.
+pub const SIGNING_KEYS_VAULT_STORAGE_KEY: &[u8] = b"signing_keys_vault_v1";
 
 /// Images this device uploaded, kept apart from the board map: the raw blob
 /// state can reach 24 MiB and must not delay the board list at startup.
@@ -123,13 +126,11 @@ const SIGNING_KEY_PREFIX: &[u8] = b"__signing_key:";
 const PUBLIC_KEY_PREFIX: &[u8] = b"__public_key:";
 const SIGN_PREFIX: &[u8] = b"__sign:";
 
-const CHAT_DELEGATE_WASM: &[u8] = crate::constants::CHAT_DELEGATE_WASM;
-
 static CHAT_DELEGATE_KEY: std::sync::LazyLock<DelegateKey> = std::sync::LazyLock::new(|| {
-    let delegate_code = DelegateCode::from(CHAT_DELEGATE_WASM.to_vec());
-    let params = Parameters::from(Vec::<u8>::new());
-    let delegate = Delegate::from((&delegate_code, &params));
-    delegate.key().clone()
+    crate::constants::delegate_key_for(
+        crate::constants::WasmAsset::ChatDelegate,
+        Parameters::from(Vec::<u8>::new()),
+    )
 });
 
 pub(crate) fn chat_delegate_key() -> DelegateKey {
@@ -176,6 +177,42 @@ static PENDING_LEGACY_REQUESTS: std::sync::LazyLock<
 /// while profile switches or new boards/profiles are immediately mirrored.
 static MIRRORED_SIGNING_KEYS: std::sync::LazyLock<Mutex<HashMap<[u8; 32], [u8; 32]>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Holds a decoded, scrubbed `Boards` snapshot when `BOARDS_STORAGE_KEY` arrives
+/// before `SIGNING_KEYS_VAULT_STORAGE_KEY` on startup. Never applied to active
+/// `BOARDS` until the vault arrives and hydrates every key.
+static PENDING_SCRUBBED_BOARDS: std::sync::LazyLock<
+    Mutex<Option<(crate::board_data::Boards, bool)>>,
+> = std::sync::LazyLock::new(|| Mutex::new(None));
+
+pub(crate) fn stash_pending_scrubbed_boards(
+    boards: crate::board_data::Boards,
+    is_legacy_delegate: bool,
+) {
+    if let Ok(mut guard) = PENDING_SCRUBBED_BOARDS.lock() {
+        *guard = Some((boards, is_legacy_delegate));
+    }
+}
+
+pub(crate) fn take_pending_scrubbed_boards() -> Option<(crate::board_data::Boards, bool)> {
+    PENDING_SCRUBBED_BOARDS
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
+}
+
+pub(crate) fn has_pending_scrubbed_boards() -> bool {
+    PENDING_SCRUBBED_BOARDS
+        .lock()
+        .ok()
+        .is_some_and(|guard| guard.is_some())
+}
+
+pub(crate) fn clear_pending_scrubbed_boards() {
+    if let Ok(mut guard) = PENDING_SCRUBBED_BOARDS.lock() {
+        *guard = None;
+    }
+}
 
 fn prefixed_key(prefix: &[u8], suffix: &[u8]) -> Vec<u8> {
     let mut key = Vec::with_capacity(prefix.len() + suffix.len());
@@ -306,6 +343,9 @@ pub(crate) fn spawn_mirror_signing_keys(boards: &crate::board_data::Boards) {
     let mut claimed_keys: HashSet<[u8; 32]> = HashSet::with_capacity(boards.map.len());
 
     for (owner_vk, board_data) in &boards.map {
+        if crate::board_data::Boards::is_scrubbed_key(&board_data.self_sk) {
+            continue;
+        }
         let delegate_board_key = board_data.board_key();
         claimed_keys.insert(delegate_board_key);
         board_entries.push((
@@ -318,6 +358,9 @@ pub(crate) fn spawn_mirror_signing_keys(boards: &crate::board_data::Boards) {
 
     let mut profile_entries: Vec<([u8; 32], ed25519_dalek::SigningKey)> = Vec::new();
     for profile in &boards.profiles {
+        if crate::board_data::Boards::is_scrubbed_key(&profile.signing_key) {
+            continue;
+        }
         let profile_key = profile.signing_key.verifying_key().to_bytes();
         if !claimed_keys.contains(&profile_key) {
             claimed_keys.insert(profile_key);
@@ -422,7 +465,7 @@ fn complete_pending_request_bytes(
 }
 
 pub async fn set_up_chat_delegate() -> Result<(), String> {
-    let delegate = create_chat_delegate_container();
+    let delegate = create_chat_delegate_container().await?;
 
     info!("Registering chat delegate");
     let api_result = crate::components::app::send_client_request(DelegateOp(
@@ -443,6 +486,9 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
             // response be handled by the response_handler through the message loop.
             //
             // The response handler will process GetResponse and populate boards.
+            // Request the signing key vault first so it arrives before (or alongside)
+            // `boards_data` and can hydrate scrubbed keys immediately.
+            fire_load_signing_key_vault_request().await;
             fire_load_boards_request().await;
             fire_load_dm_ui_state_request().await;
             fire_load_member_favorites_request().await;
@@ -535,6 +581,16 @@ async fn fire_delegate_request(request: ChatDelegateRequestMsg) -> bool {
     }
 }
 
+/// Fire a request to load the dedicated signing key vault from delegate storage
+/// without waiting for response.
+pub(crate) async fn fire_load_signing_key_vault_request() {
+    info!("Firing request to load signing key vault from delegate storage");
+    let _ = fire_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(SIGNING_KEYS_VAULT_STORAGE_KEY.to_vec()),
+    })
+    .await;
+}
+
 /// Fire a request to load boards from delegate storage without waiting for response.
 async fn fire_load_boards_request() {
     info!("Firing request to load boards from delegate storage");
@@ -542,6 +598,90 @@ async fn fire_load_boards_request() {
         key: ChatDelegateKey::new(BOARDS_STORAGE_KEY.to_vec()),
     })
     .await;
+}
+
+/// Fetch `SIGNING_KEYS_VAULT_STORAGE_KEY` from the active delegate and merge it
+/// into the in-memory vault cache. Returns `Ok(true)` if the delegate held a
+/// non-empty vault, `Ok(false)` if missing/empty, or `Err` on transport failure.
+pub(crate) async fn fetch_and_cache_key_vault() -> Result<bool, String> {
+    match send_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(SIGNING_KEYS_VAULT_STORAGE_KEY.to_vec()),
+    })
+    .await?
+    {
+        ChatDelegateResponseMsg::GetResponse { value, .. } => Ok(
+            crate::board_data::Boards::merge_loaded_key_vault_bytes(value.as_deref()),
+        ),
+        other => Err(format!(
+            "Unexpected response reading signing key vault: {other:?}"
+        )),
+    }
+}
+
+/// Persist `boards`' real signing keys into `SIGNING_KEYS_VAULT_STORAGE_KEY`
+/// (merged additively with any cached/stored vault so no key is ever dropped).
+/// Returns `true` ONLY when the vault was stored cleanly AND `boards` holds no
+/// scrubbed sentinel keys — signaling it is safe to scrub `boards_data`.
+async fn store_signing_key_vault(boards: &crate::board_data::Boards) -> bool {
+    if boards.has_any_scrubbed_keys() {
+        warn!("Refusing to scrub boards_data: boards still contain scrubbed sentinel keys");
+        return false;
+    }
+    if !crate::board_data::Boards::cached_key_vault_loaded() {
+        if let Err(error) = fetch_and_cache_key_vault().await {
+            warn!("Could not pre-load signing key vault before save: {error}");
+        }
+    }
+    let (vault_bytes, merged_vault) = match boards.prepare_key_vault_for_save() {
+        Ok(pair) => pair,
+        Err(error) => {
+            warn!("Failed to encode signing key vault (leaving boards_data un-scrubbed): {error}");
+            return false;
+        }
+    };
+    match send_delegate_request(ChatDelegateRequestMsg::StoreRequest {
+        key: ChatDelegateKey::new(SIGNING_KEYS_VAULT_STORAGE_KEY.to_vec()),
+        value: vault_bytes,
+    })
+    .await
+    {
+        Ok(ChatDelegateResponseMsg::StoreResponse { result: Ok(()), .. }) => {
+            crate::board_data::Boards::commit_saved_key_vault(merged_vault);
+            true
+        }
+        Ok(ChatDelegateResponseMsg::StoreResponse {
+            result: Err(error), ..
+        }) => {
+            warn!("Failed to store signing key vault (leaving boards_data un-scrubbed): {error}");
+            false
+        }
+        Ok(other) => {
+            warn!("Unexpected StoreResponse for signing key vault (leaving boards_data un-scrubbed): {other:?}");
+            false
+        }
+        Err(error) => {
+            warn!("Failed to store signing key vault (leaving boards_data un-scrubbed): {error}");
+            false
+        }
+    }
+}
+
+/// Background upgrade helper for old un-scrubbed `boards_data` blobs: extracts
+/// and persists `SIGNING_KEYS_VAULT_STORAGE_KEY` so subsequent saves can scrub
+/// `boards_data` safely.
+pub(crate) fn spawn_upgrade_key_vault_from_boards(boards: &crate::board_data::Boards) {
+    if boards.has_any_scrubbed_keys() || (boards.map.is_empty() && boards.profiles.is_empty()) {
+        return;
+    }
+    let boards_clone = boards.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        if LOCAL_RESET.load(Ordering::SeqCst) {
+            return;
+        }
+        if store_signing_key_vault(&boards_clone).await {
+            info!("Upgraded signing key vault in delegate from legacy un-scrubbed boards_data");
+        }
+    });
 }
 
 async fn fire_skip_legacy_request() {
@@ -611,8 +751,11 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
     if let Ok(mut guard) = MIRRORED_SIGNING_KEYS.lock() {
         guard.clear();
     }
+    crate::board_data::Boards::clear_cached_key_vault();
+    clear_pending_scrubbed_boards();
     for key in [
         BOARDS_STORAGE_KEY,
+        SIGNING_KEYS_VAULT_STORAGE_KEY,
         OWNED_IMAGES_STORAGE_KEY,
         PENDING_UPLOADS_STORAGE_KEY,
         SECTION_BOARDS_STORAGE_KEY,
@@ -727,19 +870,62 @@ pub static IMPORT_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 /// Read the stored board map directly and merge it. This bypasses the
 /// fire-and-forget startup response, which can be consumed by a save read.
 pub async fn load_boards_direct() -> Result<usize, String> {
-    let response = send_delegate_request(ChatDelegateRequestMsg::GetRequest {
-        key: ChatDelegateKey::new(BOARDS_STORAGE_KEY.to_vec()),
-    })
-    .await?;
+    // Fetch the signing key vault alongside `boards_data` so scrubbed keys are
+    // always hydrated before `BOARDS` is exposed to the UI.
+    let (vault_result, boards_result) = futures::future::join(
+        send_delegate_request(ChatDelegateRequestMsg::GetRequest {
+            key: ChatDelegateKey::new(SIGNING_KEYS_VAULT_STORAGE_KEY.to_vec()),
+        }),
+        send_delegate_request(ChatDelegateRequestMsg::GetRequest {
+            key: ChatDelegateKey::new(BOARDS_STORAGE_KEY.to_vec()),
+        }),
+    )
+    .await;
+
+    let vault_had_keys = match vault_result {
+        Ok(ChatDelegateResponseMsg::GetResponse { value, .. }) => {
+            crate::board_data::Boards::merge_loaded_key_vault_bytes(value.as_deref())
+        }
+        Ok(other) => {
+            warn!("Unexpected response reading signing key vault during direct load: {other:?}");
+            false
+        }
+        Err(error) => {
+            warn!("Failed reading signing key vault during direct load: {error}");
+            false
+        }
+    };
+
+    let response = boards_result?;
     let bytes = match response {
         ChatDelegateResponseMsg::GetResponse { value: Some(bytes), .. } => bytes,
         _ => {
+            clear_pending_scrubbed_boards();
             *crate::components::app::BOARDS_LOADED.write() = true;
             return Ok(0);
         }
     };
-    let boards = crate::board_data::Boards::decode(bytes.as_slice())
+    let mut boards = crate::board_data::Boards::decode(bytes.as_slice())
         .ok_or("The stored board map does not decode")?;
+
+    let was_scrubbed = boards.has_any_scrubbed_keys();
+    if was_scrubbed {
+        if !crate::board_data::Boards::cached_key_vault_loaded() {
+            let _ = fetch_and_cache_key_vault().await;
+        }
+        let hydrated = boards.hydrate_from_cached_key_vault();
+        info!("Hydrated {hydrated} signing key(s) from vault during direct load");
+        if boards.has_any_scrubbed_keys() {
+            error!("Direct board load still has scrubbed keys after vault hydration; refusing to apply");
+            return Err("Signing key vault missing keys required for stored boards".to_string());
+        }
+    } else if !vault_had_keys && (!boards.map.is_empty() || !boards.profiles.is_empty()) {
+        // Legacy un-scrubbed `boards_data`: extract and persist the vault in
+        // the background so future saves can scrub `boards_data` seamlessly.
+        spawn_upgrade_key_vault_from_boards(&boards);
+    }
+
+    clear_pending_scrubbed_boards();
     let count = boards.map.len();
     if count == 0 && !crate::components::app::BOARDS.read().map.is_empty() {
         info!("Ignoring an empty direct board load over a non-empty map");
@@ -879,12 +1065,21 @@ pub async fn stored_boards_contain(
 }
 
 pub async fn save_boards_direct() -> Result<(), String> {
+    let mut boards_clone = {
+        let mut clone = BOARDS.read().clone();
+        clone.current_board_key = CURRENT_BOARD.read().owner_key;
+        clone
+    };
+    spawn_mirror_signing_keys(&boards_clone);
+    // Persist the dedicated signing key vault FIRST; only scrub `boards_data`
+    // if the vault write succeeded and `boards_clone` has real keys.
+    let vault_saved = store_signing_key_vault(&boards_clone).await;
     let boards_data = {
-        let mut boards_clone = BOARDS.read().clone();
-        spawn_mirror_signing_keys(&boards_clone);
-        boards_clone.current_board_key = CURRENT_BOARD.read().owner_key;
         let unsynced = crate::components::app::NEEDS_SYNC.read().clone();
         boards_clone.compact_for_delegate_storage(&unsynced);
+        if vault_saved && !boards_clone.has_any_scrubbed_keys() {
+            boards_clone.scrub_private_keys_for_storage();
+        }
         let mut buffer = Vec::new();
         ciborium::ser::into_writer(&boards_clone, &mut buffer)
             .map_err(|e| format!("Failed to serialize boards: {}", e))?;
@@ -980,15 +1175,25 @@ async fn save_boards_once() -> Result<(), String> {
 
     info!("Saving boards to delegate storage");
 
-    // Get the current boards data - clone the data to avoid holding the read lock
-    let boards_data = {
-        let mut boards_clone = BOARDS.read().clone();
-        // Ensure every board and profile signing key stays mirrored in plaza-delegate.
-        spawn_mirror_signing_keys(&boards_clone);
+    // Clone the current boards data to avoid holding the read lock across awaits.
+    let mut boards_clone = {
+        let mut clone = BOARDS.read().clone();
         // Include the current board selection
-        boards_clone.current_board_key = CURRENT_BOARD.read().owner_key;
+        clone.current_board_key = CURRENT_BOARD.read().owner_key;
+        clone
+    };
+    // Ensure every board and profile signing key stays mirrored in plaza-delegate.
+    spawn_mirror_signing_keys(&boards_clone);
+    // Persist the dedicated signing key vault FIRST; only scrub `boards_data`
+    // when the vault write succeeded and `boards_clone` holds real keys.
+    let vault_saved = store_signing_key_vault(&boards_clone).await;
+
+    let boards_data = {
         let unsynced = crate::components::app::NEEDS_SYNC.read().clone();
         boards_clone.compact_for_delegate_storage(&unsynced);
+        if vault_saved && !boards_clone.has_any_scrubbed_keys() {
+            boards_clone.scrub_private_keys_for_storage();
+        }
         let mut buffer = Vec::new();
         ciborium::ser::into_writer(&boards_clone, &mut buffer)
             .map_err(|e| format!("Failed to serialize boards: {}", e))?;
@@ -1025,9 +1230,18 @@ async fn merge_stored_boards() {
     };
     BOARDS_READ_FOR_MERGE.store(false, Ordering::SeqCst);
 
-    let Some(stored) = stored else {
+    let Some(mut stored) = stored else {
         return;
     };
+    // Hydrate any scrubbed boards written by another tab before merging them
+    // into our live map, and refresh the cached vault so this tab's subsequent
+    // vault save never drops another tab's keys.
+    if stored.has_any_scrubbed_keys() || !crate::board_data::Boards::cached_key_vault_loaded() {
+        let _ = fetch_and_cache_key_vault().await;
+        if stored.has_any_scrubbed_keys() {
+            stored.hydrate_from_cached_key_vault();
+        }
+    }
     let mut added = 0usize;
     BOARDS.with_mut(|boards| {
         for key in stored.removed {
@@ -1044,6 +1258,16 @@ async fn merge_stored_boards() {
             if boards.removed.contains(&key) {
                 continue;
             }
+            // Never insert an unhydrated sentinel board into the live map.
+            if crate::board_data::Boards::is_scrubbed_key(&board.self_sk)
+                || board
+                    .owner_sk
+                    .as_ref()
+                    .is_some_and(crate::board_data::Boards::is_scrubbed_key)
+            {
+                warn!("Skipping unhydrated scrubbed board from another tab during save-merge");
+                continue;
+            }
             if let std::collections::hash_map::Entry::Vacant(entry) = boards.map.entry(key) {
                 entry.insert(board);
                 added += 1;
@@ -1055,11 +1279,12 @@ async fn merge_stored_boards() {
     }
 }
 
-fn create_chat_delegate_container() -> DelegateContainer {
-    let delegate_code = DelegateCode::from(CHAT_DELEGATE_WASM.to_vec());
+async fn create_chat_delegate_container() -> Result<DelegateContainer, String> {
+    let delegate_code =
+        crate::constants::load_delegate_code(crate::constants::WasmAsset::ChatDelegate).await?;
     let params = Parameters::from(Vec::<u8>::new());
     let delegate = Delegate::from((&delegate_code, &params));
-    DelegateContainer::Wasm(DelegateWasmAPIVersion::V1(delegate))
+    Ok(DelegateContainer::Wasm(DelegateWasmAPIVersion::V1(delegate)))
 }
 
 /// Extract the tracking key from a request message (disjoint per operation).
@@ -1328,6 +1553,7 @@ fn legacy_migration_storage_key() -> String {
 /// Known application KV keys to probe when falling back to V2/V3 legacy
 /// delegates (in addition to everything returned by `ListRequest`).
 const KNOWN_LEGACY_APP_KEYS: &[&[u8]] = &[
+    SIGNING_KEYS_VAULT_STORAGE_KEY,
     BOARDS_STORAGE_KEY,
     OWNED_IMAGES_STORAGE_KEY,
     PENDING_UPLOADS_STORAGE_KEY,
@@ -1554,8 +1780,10 @@ async fn fetch_legacy_delegate_entries(
     let mut entries = Vec::new();
     for key in keys_to_fetch {
         // Never-clobber fast path: skip fetching keys the current delegate already
-        // holds, except `OWNED_IMAGES_STORAGE_KEY` which performs an additive merge.
+        // holds, except `OWNED_IMAGES_STORAGE_KEY` and `SIGNING_KEYS_VAULT_STORAGE_KEY`
+        // which perform an additive never-clobber merge.
         if key.as_bytes() != OWNED_IMAGES_STORAGE_KEY
+            && key.as_bytes() != SIGNING_KEYS_VAULT_STORAGE_KEY
             && current_keys
                 .as_ref()
                 .is_some_and(|existing| existing.contains(key.as_bytes()))
@@ -1614,11 +1842,24 @@ async fn current_delegate_has_key(
 /// Apply migrated `boards_data` bytes into runtime state, mirror all signing keys,
 /// republish & subscribe boards, and persist to the current delegate.
 async fn migrate_legacy_boards_bytes(boards_bytes: Vec<u8>) -> Result<bool, String> {
-    let Some(loaded_boards) = crate::board_data::Boards::decode(&boards_bytes) else {
+    let Some(mut loaded_boards) = crate::board_data::Boards::decode(&boards_bytes) else {
         return Err("Failed to decode legacy boards_data".to_string());
     };
     if loaded_boards.map.is_empty() {
         return Ok(false);
+    }
+    if loaded_boards.has_any_scrubbed_keys() {
+        if !crate::board_data::Boards::cached_key_vault_loaded() {
+            let _ = fetch_and_cache_key_vault().await;
+        }
+        let hydrated = loaded_boards.hydrate_from_cached_key_vault();
+        info!("Hydrated {hydrated} signing key(s) for legacy boards_data migration");
+        if loaded_boards.has_any_scrubbed_keys() {
+            return Err(
+                "Legacy boards_data contains scrubbed keys missing from signing key vault"
+                    .to_string(),
+            );
+        }
     }
     if !BOARDS.read().map.is_empty() {
         info!("Skipping legacy boards_data migration: current session already has boards");
@@ -1783,6 +2024,51 @@ async fn merge_legacy_owned_images(legacy_bytes: Vec<u8>) -> Result<(), String> 
     }
 }
 
+/// Merge legacy `signing_keys_vault_v1` entries into the current delegate
+/// using strict never-clobber additive semantics (inserts missing keys without
+/// overwriting existing entries). Returns `Ok(true)` if the current delegate
+/// was updated.
+async fn merge_legacy_key_vault(legacy_bytes: Vec<u8>) -> Result<bool, String> {
+    let current_bytes = match send_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(SIGNING_KEYS_VAULT_STORAGE_KEY.to_vec()),
+    })
+    .await?
+    {
+        ChatDelegateResponseMsg::GetResponse { value, .. } => value,
+        other => {
+            return Err(format!(
+                "unexpected GetResponse for signing_keys_vault_v1: {other:?}"
+            ))
+        }
+    };
+
+    let Some(merged_bytes) = crate::board_data::Boards::merge_legacy_key_vault_bytes(
+        current_bytes.as_deref(),
+        legacy_bytes.as_slice(),
+    )?
+    else {
+        return Ok(false);
+    };
+
+    match send_delegate_request(ChatDelegateRequestMsg::StoreRequest {
+        key: ChatDelegateKey::new(SIGNING_KEYS_VAULT_STORAGE_KEY.to_vec()),
+        value: merged_bytes,
+    })
+    .await?
+    {
+        ChatDelegateResponseMsg::StoreResponse { result: Ok(()), .. } => {
+            info!("Merged legacy signing_keys_vault_v1 into current delegate");
+            Ok(true)
+        }
+        ChatDelegateResponseMsg::StoreResponse {
+            result: Err(err), ..
+        } => Err(err),
+        other => Err(format!(
+            "unexpected StoreResponse for signing_keys_vault_v1: {other:?}"
+        )),
+    }
+}
+
 /// Migrate ALL origin-scoped secrets (boards, owned images, pending uploads,
 /// DM UI state, member favorites, section boards, search index, signing keys,
 /// and any future app keys) from previous `plaza-delegate` generations into the
@@ -1888,9 +2174,41 @@ async fn fire_legacy_migration_request() {
             entries.len()
         );
 
+        // Always process `signing_keys_vault_v1` before `boards_data` so a
+        // scrubbed legacy board map can hydrate immediately from the vault.
+        let mut entries = entries;
+        entries.sort_by_key(|(key, _)| {
+            if key.as_bytes() == SIGNING_KEYS_VAULT_STORAGE_KEY {
+                0u8
+            } else if key.as_bytes() == BOARDS_STORAGE_KEY {
+                2u8
+            } else {
+                1u8
+            }
+        });
+
         for (key, value) in entries {
             let key_bytes = key.as_bytes();
             if key_bytes == SKIP_LEGACY_STORAGE_KEY {
+                continue;
+            }
+
+            // 0. Dedicated signing key vault (`signing_keys_vault_v1`): additive
+            //    never-clobber merge so missing legacy keys are preserved.
+            if key_bytes == SIGNING_KEYS_VAULT_STORAGE_KEY {
+                match merge_legacy_key_vault(value).await {
+                    Ok(updated) => {
+                        if updated {
+                            if let Some(ref mut set) = current_keys {
+                                set.insert(SIGNING_KEYS_VAULT_STORAGE_KEY.to_vec());
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        warn!("Legacy signing_keys_vault_v1 merge failed: {err}");
+                        any_incomplete = true;
+                    }
+                }
                 continue;
             }
 

@@ -1,132 +1,141 @@
 # FreeTalk Plaza
 
-Forums on Freenet: boards, categories, posts, private boards, and portable
-identities, all stored in Freenet contracts instead of a server.
+Decentralized forums and end-to-end encrypted direct messages on **Freenet** — boards, categories, sectioned topics, private boards, portable identities, and 1:1 private chats stored in Freenet contracts with no central server.
 
-FreeTalk Plaza is a fork of [River](https://github.com/freenet/river) that
-replaces chat rooms with a forum, on top of the current Freenet stack
-(freenet-stdlib 0.12, Dioxus 0.7).
+FreeTalk Plaza is a fork of [River](https://github.com/freenet/river) that replaces chat rooms with a full forum and private messaging stack on top of `freenet-stdlib 0.12`, Dioxus `0.7`, and Tailwind CSS `v4`.
 
-> Development snapshot: contract or delegate changes re-key the app and boards
-> created by earlier versions become unreadable. Older JSON states are not
-> migrated. Use disposable boards until the first stable release.
+- **Live Freenet Web Container:** `BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW`
+  (`https://freenet.org/open/#BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/`)
+- **Source & Issues:** [github.com/HostFat/FreeTalk-Plaza](https://github.com/HostFat/FreeTalk-Plaza)
 
-# Building
+> **Work in progress:** FreeTalk Plaza is under active development. Contract schema updates can re-key contracts; keep an encrypted backup of your identities and boards before major upgrades.
 
-The toolchain is pinned in `rust-toolchain.toml` and the dependency graph in
-`Cargo.lock`. Both matter: the contract's code hash and the delegate's key are
-derived from the WASM bytes, so a different rustc or a drifted lockfile re-keys
-the app and users' boards become invisible.
+---
+
+## Key Features
+
+- **Public & Private Boards:** Invite-only or public boards, custom roles, restricted categories, ownership handover, and post-quantum hybrid encryption (**X25519 + ML-KEM-768**).
+- **Scalable Forum Architecture:** Topics, sections, activity feeds, member lists, profiles, moderation queues, and image blobs live in dedicated sharded/paginated Freenet contracts with incremental delta sync, retention horizons, and deterministic CRDT merges.
+- **Moderation & Content Removal:** Warnings, suspensions, bans, reports, physical image retirement (`plaza-blob`), and physical text erasure (tombstones) on moderator/admin `Purge` (`plaza-topic-contract`).
+- **End-to-End Encrypted Direct Messages:**
+  - Dedicated 1:1 `plaza-dm-contract` conversations (zero bytes added to the board contract, incremental deltas, newest-500 retention window, hybrid X25519 + ML-KEM-768 key sealing, reply quotes, reactions, and 5-second undo on delete).
+  - Personal `plaza-dm-inbox-contract` protected by lightweight 15-bit `blake3` Proof-of-Work and an optional **Private boards only** mode using unlinkable zero-knowledge blind Ed25519 board commitments.
+- **Local Key Custody & Portable Backups:**
+  - Private signing keys are isolated in a dedicated `signing_keys_vault_v1` secret inside `plaza-delegate` (scrubbed from the compacted `boards` state) and DM keys live inside `plaza-dm-delegate`.
+  - Passphrase-encrypted local backup export/import and multi-generation automatic delegate migration (`ExportAll` + legacy fallback).
+- **Slim Lazy-Loading UI:** All 12 contract and delegate WASMs are fetched lazily on demand from `contracts/*.wasm` and verified against build-time `BLAKE3` hashes instead of being embedded in `plaza-ui_bg.wasm`.
+
+---
+
+## Architecture
+
+| Component | Crate(s) | Purpose |
+| --- | --- | --- |
+| Board contract | `plaza-contract` | Board config, ownership, roles, bans, invites, categories, PQ/ECIES key sets |
+| Section contract | `section-contract` | Sectioned & paginated topic indices |
+| Topic contract | `topic-contract`, `topic-core` | Topic headers, replies, polls, reactions, edits, physical `Purge` tombstones |
+| Activity feed | `activity-contract` | Recent topic activity & reply counters |
+| Moderation feed | `moderation-contract` | Member reports & resolutions |
+| Members & profiles | `member-contract`, `profile-contract` | Sharded member rosters and profiles |
+| Image blobs | `plaza-blob`, `plaza-blob-core` | Encrypted/public raster images with signed permanent retirement |
+| Direct messages | `dm-contract`, `dm-core` | 1:1 E2EE conversations with incremental deltas |
+| Personal DM inbox | `dm-inbox-contract` | Per-identity ECIES invite inbox with 15-bit PoW & blind board commitments |
+| Board delegate | `plaza-delegate` | Origin-attested local secret store, signing vault, and `ExportAll` migration |
+| DM delegate | `dm-delegate` | Origin-attested DM identity, device keys, hybrid key sealing, and `ExportAll` |
+| Web UI | `ui` (`plaza-ui`) | Dioxus 0.7 + Tailwind CSS v4 frontend |
+
+---
+
+## Building & Reproducibility
+
+Every contract and delegate key on Freenet is derived directly from its WASM bytes (`BLAKE3(BLAKE3(wasm) || params)`). To keep builds byte-reproducible across machines and prevent UI updates from ever rotating contract keys:
+
+- The Rust toolchain is pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (`1.94.0`) and Binaryen `wasm-opt` is pinned to major version **125** (matching [`flake.nix`](flake.nix)).
+- **Per-contract lockfile isolation:** All 12 contract and delegate crates are excluded from the root workspace and carry their own committed `Cargo.lock` files. Updating UI dependencies in the root `Cargo.lock` cannot affect contract or delegate WASMs.
+- **Canonical WASM builder (`tools/wasm-tool`):** Builds every contract/delegate `--locked` into an isolated target directory with `CARGO_ENCODED_RUSTFLAGS` path remapping (`CARGO_HOME`, `RUSTUP_HOME`, sysroot, repo root), runs `wasm-opt -Oz --strip-debug --strip-producers`, and refuses any artifact containing local machine paths.
 
 ```sh
-# Once: build the WASMs into the committed locations
-cargo make sync-wasm        # or: cargo run --manifest-path tools/wasm-tool/Cargo.toml -- sync
+# Optional: enable git hooks protecting committed WASMs
+cargo make setup
 
-# Always: CSS + dev server
+# Build all 12 contract/delegate WASMs reproducibly into ui/public/contracts/
+cargo make sync-wasm
+# Equivalent without cargo-make:
+cargo run --locked --manifest-path tools/wasm-tool/Cargo.toml -- sync
+
+# Build CSS & run the UI dev server
 npm --prefix ui install
 npm --prefix ui run watch:css
 dx serve --package plaza-ui
+
+# Run workspace + all 12 isolated contract/delegate test suites
+cargo make test
 ```
 
-(`cargo make` tasks need `cargo install cargo-make`; every task has an
-equivalent `cargo run --manifest-path tools/wasm-tool/Cargo.toml -- …` command.)
+---
 
-# Delegate generations
+## Delegate Generations & Migration
 
-`legacy_delegates.toml` is the single source of truth for previous delegate
-generations. `ui/build.rs` turns it into the `LEGACY_DELEGATES` table the UI
-uses to find boards written by an older build.
+Both delegates track every previous generation in TOML registries compiled into the UI by [`ui/build.rs`](ui/build.rs) and enforced in CI:
 
-When the delegate WASM changes:
+- Board delegate (`ui/public/contracts/plaza_delegate.wasm`) → [`legacy_delegates.toml`](legacy_delegates.toml)
+- DM delegate (`ui/public/contracts/plaza_dm_delegate.wasm`) → [`legacy_dm_delegates.toml`](legacy_dm_delegates.toml)
+
+Whenever a delegate WASM is intentionally rebuilt:
 
 ```sh
-cargo make add-migration V3 "what changed"   # records the committed WASM
-cargo make sync-wasm                          # rebuild + copy
-cargo make check-migration                    # fails if the entry is missing
+# 1. Record the outgoing committed hash BEFORE rebuilding
+cargo make add-migration V5 "what changed"       # board delegate
+cargo make add-dm-migration V5 "what changed"    # DM delegate
+
+# 2. Rebuild reproducibly
+cargo make sync-wasm
+
+# 3. Verify every changed delegate hash is registered (also checked in CI)
+cargo make check-migration
 ```
 
-CI runs `check-migration` on every push, so a WASM change without a registry
-entry fails the build instead of silently orphaning data.
+See [`.claude/rules/wasm-safety.md`](.claude/rules/wasm-safety.md) for staging and WASM safety rules.
 
-# Deploy
+---
 
-Install deploy-tool from [ ◆ Freenet Shared ](https://github.com/free-network/freenet-shared)
+## Deploying
 
-Run `deploy-tool deploy`
+### Fast deploy (recommended for day-to-day releases)
 
-The deployment id in `deploy.toml` (`freetalk`) is the live app identity and is
-intentionally unchanged by the rename.
-
-## Fast deploy
-
-`deploy-tool deploy` builds into a temporary Cargo target dir, so it recompiles
-the UI from scratch on every run. For day-to-day work use:
+`deploy-fast.ps1` keeps a persistent Cargo target dir (`target/dx-fast`), builds Tailwind CSS, builds `plaza-ui`, signs the web container, and publishes via `fdev`:
 
 ```powershell
-pwsh ./deploy-fast.ps1
+# UI-only release (keeps committed contract/delegate WASMs untouched)
+pwsh ./deploy-fast.ps1 -SkipContractBuild
+
+# Full release profile + publish to a second node through an SSH tunnel
+pwsh ./deploy-fast.ps1 -SkipContractBuild -Production -ExtraApiPorts 7511
 ```
 
-It keeps the Cargo target in `target/dx-fast`, rebuilds CSS, builds the UI,
-signs the web container, merges the state and publishes. The first run is a
-full build; later runs reuse compiled dependencies (about 20 seconds for the
-UI build instead of two minutes).
+Options: `-Version N`, `-SkipCss`, `-SkipContractBuild`, `-Production`, `-DevBuild`, `-RebuildDelegates`, `-AcceptBlobRekey`, `-ExtraApiPorts <ports>`.
 
-Options: `-Version N` to force the version, `-SkipCss` when the CSS is already
-built, `-StateDir` and `-TargetDir` to override the defaults. Use
-`-ExtraApiPorts 7511` to publish the same signed bundle to a second node through
-a WebSocket tunnel (for example the Oracle node):
+### Publish only
 
-```powershell
-pwsh ./deploy-fast.ps1 -ExtraApiPorts 7511
-```
-
-## Publish only
-
-`deploy-tool deploy` rebuilds the UI (`dx build --release`), signs the bundle
-and then publishes it. When the build is already signed and only the state
-needs to be sent again, skip the rebuild:
+Re-publish an already signed bundle from `%APPDATA%\freetalk` without rebuilding:
 
 ```powershell
 pwsh ./publish-only.ps1
-```
-
-The script reads the signed artifacts from `%APPDATA%\freetalk`, finds `fdev`,
-prints the build time, warns if sources changed after that build, and runs
-`fdev publish`. Use it for a retry after a stuck publish or for a deliberate
-re-publish. For code changes, run `deploy-tool deploy`.
-
-Pass `-ApiPort 7511` to publish to a node reached through a tunnel; the port is
-passed to `fdev` before the `publish` subcommand.
-
-```powershell
 pwsh ./publish-only.ps1 -ApiPort 7511
 ```
 
-# Contract v2 prototype (post-quantum KEM)
+---
 
-`ChatBoardStateV1` now carries a `pq_secrets` field (serde default): member
-ML-KEM-768 keys and sealed board/category secrets. The contract verifies the
-member-signed key records, the owner/admin-signed sets, recipient membership
-and the fixed lengths (1184-byte encapsulation key, 1088-byte ciphertext,
-24-byte nonce, 48-4096-byte sealed payload). The contract does not need an
-ML-KEM implementation: the client encapsulates and decapsulates, and the
-contract stores opaque bytes.
+## Post-Quantum Hybrid Encryption
 
-Private boards and restricted categories use it: the client derives an ML-KEM
-seed from the board identity, publishes a member key, and seals the board and
-category secrets to every member that has one. The payload is hybrid: X25519
-and ML-KEM secrets are combined before the AEAD step, and the record records
-both halves. The X25519 ECIES blobs remain as a fallback, so existing members
-and invites keep working. Rotating a board or category secret adds a new PQ set
-next to the X25519 blobs. The owner and members of a key-distribution role can
-publish category sets.
+Private boards, restricted categories, and DM conversations use hybrid **X25519 + ML-KEM-768** key sealing:
 
-The contract re-keys when this schema changes; the local state migrates through
-the delegate as usual.
+- Clients derive deterministic ML-KEM-768 keys from their local identity, publish the 1184-byte encapsulation key, and combine X25519 + ML-KEM shared secrets before AEAD sealing.
+- Contracts store and validate the opaque fixed-length PQ records and signatures without needing an ML-KEM implementation inside the contract WASM.
+- X25519 ECIES blobs remain as fallback for backward compatibility.
 
-# License
+---
 
-FreeTalk Plaza is a fork of [River](https://github.com/freenet/river) and is
-distributed under the GNU Lesser General Public License v3.0 (LGPL-3.0).
-See [LICENSE](LICENSE). The original River copyright and license notices are
-retained.
+## License
+
+FreeTalk Plaza is a fork of [River](https://github.com/freenet/river) and is distributed under the **GNU Lesser General Public License v3.0 (LGPL-3.0)**. See [LICENSE](LICENSE). The original River copyright and license notices are retained.

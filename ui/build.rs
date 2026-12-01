@@ -61,6 +61,7 @@ fn main() {
     println!("cargo:rustc-env=WEB_CONTAINER_VERSION={}", deploy_version);
 
     generate_legacy_delegates();
+    generate_wasm_hashes();
 
     // Note: We intentionally do NOT use cargo:rerun-if-changed here.
     // Without it, Cargo will re-run this build script on every compilation,
@@ -210,4 +211,74 @@ fn format_bytes(bytes: &[u8; 32]) -> String {
     }
     s.push(']');
     s
+}
+
+/// Precompute BLAKE3 code hashes of all 12 contract and delegate WASM files in
+/// `ui/public/contracts/` at build time so the UI can derive `ContractKey`,
+/// `CodeHash`, and `DelegateKey` synchronously without embedding ~7.7 MiB of
+/// WASM bytecode inside `plaza-ui_bg.wasm`.
+fn generate_wasm_hashes() {
+    let manifest_dir =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let contracts_dir = manifest_dir.join("public").join("contracts");
+
+    let assets: &[(&str, &str)] = &[
+        ("BOARD_CONTRACT_CODE_HASH", "plaza_contract.wasm"),
+        ("BLOB_CONTRACT_CODE_HASH", "blob_contract.wasm"),
+        ("DM_CONTRACT_CODE_HASH", "plaza_dm_contract.wasm"),
+        ("DM_INBOX_CONTRACT_CODE_HASH", "plaza_dm_inbox_contract.wasm"),
+        ("TOPIC_CONTRACT_CODE_HASH", "plaza_topic_contract.wasm"),
+        ("SECTION_CONTRACT_CODE_HASH", "plaza_section_contract.wasm"),
+        ("ACTIVITY_CONTRACT_CODE_HASH", "plaza_activity_contract.wasm"),
+        ("MODERATION_CONTRACT_CODE_HASH", "plaza_moderation_contract.wasm"),
+        ("PROFILE_CONTRACT_CODE_HASH", "plaza_profile_contract.wasm"),
+        ("MEMBER_CONTRACT_CODE_HASH", "plaza_member_contract.wasm"),
+        ("CHAT_DELEGATE_CODE_HASH", "plaza_delegate.wasm"),
+        ("DM_DELEGATE_CODE_HASH", "plaza_dm_delegate.wasm"),
+    ];
+
+    let mut out = String::from(
+        "// Generated from ui/public/contracts/*.wasm by ui/build.rs. Do not edit.\n",
+    );
+
+    let mut chat_delegate_hash: Option<[u8; 32]> = None;
+    let mut dm_delegate_hash: Option<[u8; 32]> = None;
+
+    for (const_name, filename) in assets {
+        let path = contracts_dir.join(filename);
+        let bytes = fs::read(&path).unwrap_or_else(|e| {
+            panic!(
+                "cannot read contract/delegate wasm {}: {e}",
+                path.display()
+            )
+        });
+        let hash: [u8; 32] = *blake3::hash(&bytes).as_bytes();
+        if *const_name == "CHAT_DELEGATE_CODE_HASH" {
+            chat_delegate_hash = Some(hash);
+        } else if *const_name == "DM_DELEGATE_CODE_HASH" {
+            dm_delegate_hash = Some(hash);
+        }
+        out.push_str(&format!(
+            "pub const {const_name}: [u8; 32] = {};\n",
+            format_bytes(&hash)
+        ));
+    }
+
+    // For empty parameters (`Parameters::from(vec![])`), `DelegateKey::key` is
+    // `blake3(code_hash || b"") == blake3(code_hash)`.
+    let chat_delegate_key: [u8; 32] = *blake3::hash(&chat_delegate_hash.unwrap()).as_bytes();
+    let dm_delegate_key: [u8; 32] = *blake3::hash(&dm_delegate_hash.unwrap()).as_bytes();
+
+    out.push_str(&format!(
+        "pub const CHAT_DELEGATE_KEY_BYTES: [u8; 32] = {};\n",
+        format_bytes(&chat_delegate_key)
+    ));
+    out.push_str(&format!(
+        "pub const DM_DELEGATE_KEY_BYTES: [u8; 32] = {};\n",
+        format_bytes(&dm_delegate_key)
+    ));
+
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    fs::write(out_dir.join("wasm_hashes.rs"), out)
+        .unwrap_or_else(|e| panic!("write wasm_hashes.rs: {e}"));
 }

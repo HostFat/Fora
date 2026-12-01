@@ -91,11 +91,6 @@ jobs:
       with:
         name: contracts
         path: ui/public/contracts
-    - name: Upload target WASMs
-      uses: actions/upload-artifact@v7
-      with:
-        name: wasm-target
-        path: target/wasm32-unknown-unknown/release/*.wasm
     - name: Upload stylesheet
       uses: actions/upload-artifact@v7
       with:
@@ -130,11 +125,6 @@ jobs:
       with:
         name: contracts
         path: ui/public/contracts
-    - name: Download target WASMs
-      uses: actions/download-artifact@v8
-      with:
-        name: wasm-target
-        path: target/wasm32-unknown-unknown/release
     - name: Download stylesheet
       uses: actions/download-artifact@v8
       with:
@@ -143,6 +133,14 @@ jobs:
 
     - name: Run tests
       run: nix develop --command cargo nextest run --workspace --no-fail-fast
+    - name: Run isolated contract and delegate tests
+      run: |
+        nix develop --command bash -euo pipefail -c '
+          cargo test --locked --manifest-path plaza-contract/Cargo.toml --lib
+          for dir in plaza-delegate plaza-blob dm-contract dm-inbox-contract dm-delegate topic-contract section-contract activity-contract moderation-contract profile-contract member-contract; do
+            cargo test --locked --manifest-path "$dir/Cargo.toml"
+          done
+        '
     - name: Run scale SLO regression checks
       run: nix develop --command cargo test -p plaza-core --test scale_slo --release -- --nocapture
     - name: Run clippy (advisory)
@@ -178,11 +176,6 @@ jobs:
       with:
         name: contracts
         path: ui/public/contracts
-    - name: Download target WASMs
-      uses: actions/download-artifact@v8
-      with:
-        name: wasm-target
-        path: target/wasm32-unknown-unknown/release
     - name: Download stylesheet
       uses: actions/download-artifact@v8
       with:
@@ -283,11 +276,6 @@ jobs:
       with:
         name: contracts
         path: ui/public/contracts
-    - name: Download target WASMs
-      uses: actions/download-artifact@v8
-      with:
-        name: wasm-target
-        path: target/wasm32-unknown-unknown/release
     - name: Download stylesheet
       uses: actions/download-artifact@v8
       with:

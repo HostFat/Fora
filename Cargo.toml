@@ -1,22 +1,26 @@
 [workspace]
 members = [
     "common",
+    "plaza-blob-core",
+    "dm-core",
+    "topic-core",
+    "ui",
+]
+exclude = [
     "plaza-contract",
     "plaza-delegate",
-    "plaza-blob-core",
     "plaza-blob",
-    "dm-core",
     "dm-contract",
     "dm-inbox-contract",
     "dm-delegate",
-    "topic-core",
     "topic-contract",
     "section-contract",
     "activity-contract",
     "moderation-contract",
     "profile-contract",
     "member-contract",
-    "ui",
+    "tools/wasm-tool",
+    "tools/pq-spike",
 ]
 resolver = "2"
 
