@@ -175,6 +175,14 @@ impl ReadingWidth {
             Self::Compact => "compact",
         }
     }
+
+    pub fn from_storage_value(val: &str) -> Self {
+        match val {
+            "wide" => Self::Wide,
+            "compact" => Self::Compact,
+            _ => Self::Full,
+        }
+    }
 }
 
 fn load_reading_width() -> ReadingWidth {
@@ -184,24 +192,29 @@ fn load_reading_width() -> ReadingWidth {
             .and_then(|w| w.local_storage().ok().flatten())
             .and_then(|s| s.get_item("plaza-reading-width").ok().flatten())
         {
-            return match val.as_str() {
-                "wide" => ReadingWidth::Wide,
-                "compact" => ReadingWidth::Compact,
-                _ => ReadingWidth::Full,
-            };
+            return ReadingWidth::from_storage_value(&val);
         }
     }
     ReadingWidth::Full
 }
 
-pub fn set_reading_width(width: ReadingWidth) {
-    *READING_WIDTH.write() = width;
+fn save_reading_width_to_local_storage(width: ReadingWidth) {
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
             let _ = storage.set_item("plaza-reading-width", width.storage_value());
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = width;
+    }
+}
+
+pub fn set_reading_width(width: ReadingWidth) {
+    *READING_WIDTH.write() = width;
+    save_reading_width_to_local_storage(width);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_WIDTH);
 }
 
 /// Selectable UI theme (Dark Hacker D1–D3 and Light L1–L3). Default: D1.
@@ -308,15 +321,28 @@ fn load_app_theme() -> AppTheme {
     AppTheme::D1
 }
 
-pub fn set_app_theme(theme: AppTheme) {
-    *APP_THEME.write() = theme;
-    apply_theme_to_dom(theme);
+fn save_app_theme_to_local_storage(theme: AppTheme) {
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
             let _ = storage.set_item("plaza-theme", theme.code());
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = theme;
+    }
+}
+
+pub fn set_app_theme(theme: AppTheme) {
+    *APP_THEME.write() = theme;
+    apply_theme_to_dom(theme);
+    save_app_theme_to_local_storage(theme);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_THEME);
+}
+
+fn normalize_page_size(val: usize) -> Option<usize> {
+    matches!(val, 10 | 20 | 30 | 50).then_some(val)
 }
 
 fn load_page_size(key: &str, default: usize) -> usize {
@@ -326,39 +352,189 @@ fn load_page_size(key: &str, default: usize) -> usize {
             .and_then(|w| w.local_storage().ok().flatten())
             .and_then(|s| s.get_item(key).ok().flatten())
             .and_then(|v| v.parse::<usize>().ok())
+            .and_then(normalize_page_size)
         {
-            if matches!(val, 10 | 20 | 30 | 50) {
-                return val;
-            }
+            return val;
         }
     }
     let _ = key;
     default
 }
 
-pub fn set_topics_per_page(value: usize) {
-    let clamped = if matches!(value, 10 | 20 | 30 | 50) {
-        value
-    } else {
-        20
-    };
-    *TOPICS_PER_PAGE.write() = clamped;
+fn save_page_size_to_local_storage(key: &str, value: usize) {
     #[cfg(target_arch = "wasm32")]
-    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        let _ = storage.set_item("plaza-topics-per-page", &clamped.to_string());
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(key, &value.to_string());
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (key, value);
     }
 }
 
+pub fn set_topics_per_page(value: usize) {
+    let clamped = normalize_page_size(value).unwrap_or(20);
+    *TOPICS_PER_PAGE.write() = clamped;
+    save_page_size_to_local_storage("plaza-topics-per-page", clamped);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_TOPICS_PER_PAGE);
+}
+
 pub fn set_replies_per_page(value: usize) {
-    let clamped = if matches!(value, 10 | 20 | 30 | 50) {
-        value
-    } else {
-        20
-    };
+    let clamped = normalize_page_size(value).unwrap_or(20);
     *REPLIES_PER_PAGE.write() = clamped;
-    #[cfg(target_arch = "wasm32")]
-    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        let _ = storage.set_item("plaza-replies-per-page", &clamped.to_string());
+    save_page_size_to_local_storage("plaza-replies-per-page", clamped);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_REPLIES_PER_PAGE);
+}
+
+const UI_PREF_DIRTY_THEME: u8 = 1 << 0;
+const UI_PREF_DIRTY_WIDTH: u8 = 1 << 1;
+const UI_PREF_DIRTY_TOPICS_PER_PAGE: u8 = 1 << 2;
+const UI_PREF_DIRTY_REPLIES_PER_PAGE: u8 = 1 << 3;
+
+static UI_PREFS_LOADED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(cfg!(feature = "no-sync"));
+static UI_PREFS_DIRTY_MASK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct PersistedUiPrefs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    theme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reading_width: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    topics_per_page: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replies_per_page: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UiPrefsSnapshot {
+    theme: AppTheme,
+    reading_width: ReadingWidth,
+    topics_per_page: usize,
+    replies_per_page: usize,
+}
+
+impl UiPrefsSnapshot {
+    fn is_all_default(self) -> bool {
+        self.theme == AppTheme::D1
+            && self.reading_width == ReadingWidth::Full
+            && self.topics_per_page == 20
+            && self.replies_per_page == 20
+    }
+
+    fn to_persisted(self) -> PersistedUiPrefs {
+        PersistedUiPrefs {
+            theme: Some(self.theme.code().to_string()),
+            reading_width: Some(self.reading_width.storage_value().to_string()),
+            topics_per_page: Some(self.topics_per_page),
+            replies_per_page: Some(self.replies_per_page),
+        }
+    }
+}
+
+fn merge_ui_prefs(
+    current: UiPrefsSnapshot,
+    loaded: Option<PersistedUiPrefs>,
+    dirty_mask: u8,
+) -> (UiPrefsSnapshot, bool) {
+    let mut merged = current;
+    let has_loaded = loaded.is_some();
+    if let Some(prefs) = loaded {
+        if dirty_mask & UI_PREF_DIRTY_THEME == 0 {
+            if let Some(code) = prefs.theme.as_deref() {
+                merged.theme = AppTheme::from_code(code);
+            }
+        }
+        if dirty_mask & UI_PREF_DIRTY_WIDTH == 0 {
+            if let Some(width) = prefs.reading_width.as_deref() {
+                merged.reading_width = ReadingWidth::from_storage_value(width);
+            }
+        }
+        if dirty_mask & UI_PREF_DIRTY_TOPICS_PER_PAGE == 0 {
+            if let Some(val) = prefs.topics_per_page.and_then(normalize_page_size) {
+                merged.topics_per_page = val;
+            }
+        }
+        if dirty_mask & UI_PREF_DIRTY_REPLIES_PER_PAGE == 0 {
+            if let Some(val) = prefs.replies_per_page.and_then(normalize_page_size) {
+                merged.replies_per_page = val;
+            }
+        }
+    }
+    let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
+    (merged, should_persist)
+}
+
+pub fn is_ui_prefs_loaded() -> bool {
+    UI_PREFS_LOADED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
+    UiPrefsSnapshot {
+        theme: *APP_THEME.peek(),
+        reading_width: *READING_WIDTH.peek(),
+        topics_per_page: *TOPICS_PER_PAGE.peek(),
+        replies_per_page: *REPLIES_PER_PAGE.peek(),
+    }
+}
+
+fn persist_ui_prefs_snapshot(snapshot: UiPrefsSnapshot) {
+    if let Ok(bytes) = freenet_stdlib::prelude::serde_json::to_vec(&snapshot.to_persisted()) {
+        crate::util::safe_spawn_local(async move {
+            crate::components::app::chat_delegate::store_auxiliary_key(
+                crate::components::app::chat_delegate::UI_PREFS_STORAGE_KEY,
+                bytes,
+            )
+            .await;
+        });
+    }
+}
+
+fn mark_ui_pref_dirty_and_persist(bit: u8) {
+    UI_PREFS_DIRTY_MASK.fetch_or(bit, std::sync::atomic::Ordering::SeqCst);
+    if !is_ui_prefs_loaded() {
+        return;
+    }
+    persist_ui_prefs_snapshot(current_ui_prefs_snapshot());
+}
+
+/// Apply persisted UI preferences restored from the chat delegate (survives
+/// reloads inside Freenet's sandboxed iframe where localStorage is unavailable).
+pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
+    let was_loaded = UI_PREFS_LOADED.swap(true, std::sync::atomic::Ordering::SeqCst);
+    if was_loaded && raw.is_none() {
+        return;
+    }
+    let loaded = raw.and_then(|bytes| {
+        freenet_stdlib::prelude::serde_json::from_slice::<PersistedUiPrefs>(&bytes).ok()
+    });
+    let dirty_mask = UI_PREFS_DIRTY_MASK.load(std::sync::atomic::Ordering::SeqCst);
+    let current = current_ui_prefs_snapshot();
+    let (merged, should_persist) = merge_ui_prefs(current, loaded, dirty_mask);
+
+    if merged.theme != current.theme {
+        *APP_THEME.write() = merged.theme;
+        apply_theme_to_dom(merged.theme);
+        save_app_theme_to_local_storage(merged.theme);
+    }
+    if merged.reading_width != current.reading_width {
+        *READING_WIDTH.write() = merged.reading_width;
+        save_reading_width_to_local_storage(merged.reading_width);
+    }
+    if merged.topics_per_page != current.topics_per_page {
+        *TOPICS_PER_PAGE.write() = merged.topics_per_page;
+        save_page_size_to_local_storage("plaza-topics-per-page", merged.topics_per_page);
+    }
+    if merged.replies_per_page != current.replies_per_page {
+        *REPLIES_PER_PAGE.write() = merged.replies_per_page;
+        save_page_size_to_local_storage("plaza-replies-per-page", merged.replies_per_page);
+    }
+
+    if should_persist {
+        persist_ui_prefs_snapshot(merged);
     }
 }
 
@@ -1876,5 +2052,92 @@ fn get_auth_token_from_window() {
         }
     }
 }
+
+#[cfg(test)]
+mod ui_prefs_tests {
+    use super::*;
+
+    fn defaults() -> UiPrefsSnapshot {
+        UiPrefsSnapshot {
+            theme: AppTheme::D1,
+            reading_width: ReadingWidth::Full,
+            topics_per_page: 20,
+            replies_per_page: 20,
+        }
+    }
+
+    #[test]
+    fn persisted_ui_prefs_json_roundtrips() {
+        let snap = UiPrefsSnapshot {
+            theme: AppTheme::L2,
+            reading_width: ReadingWidth::Compact,
+            topics_per_page: 30,
+            replies_per_page: 50,
+        };
+        let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
+        let decoded: PersistedUiPrefs =
+            freenet_stdlib::prelude::serde_json::from_slice(&bytes).unwrap();
+        let (restored, should_persist) = merge_ui_prefs(defaults(), Some(decoded), 0);
+        assert_eq!(restored, snap);
+        assert!(!should_persist);
+    }
+
+    #[test]
+    fn merge_ui_prefs_preserves_pre_load_user_changes_and_requests_persist() {
+        let current = UiPrefsSnapshot {
+            theme: AppTheme::L1,
+            reading_width: ReadingWidth::Full,
+            topics_per_page: 20,
+            replies_per_page: 20,
+        };
+        let loaded = PersistedUiPrefs {
+            theme: Some("d2".to_string()),
+            reading_width: Some("wide".to_string()),
+            topics_per_page: Some(50),
+            replies_per_page: Some(10),
+        };
+        let (merged, should_persist) =
+            merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
+        assert_eq!(merged.theme, AppTheme::L1);
+        assert_eq!(merged.reading_width, ReadingWidth::Wide);
+        assert_eq!(merged.topics_per_page, 50);
+        assert_eq!(merged.replies_per_page, 10);
+        assert!(should_persist);
+    }
+
+    #[test]
+    fn merge_ui_prefs_ignores_invalid_page_sizes_and_migrates_non_default_local_state() {
+        let loaded = PersistedUiPrefs {
+            theme: Some("d3".to_string()),
+            reading_width: Some("compact".to_string()),
+            topics_per_page: Some(999),
+            replies_per_page: Some(0),
+        };
+        let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
+        assert_eq!(merged.theme, AppTheme::D3);
+        assert_eq!(merged.reading_width, ReadingWidth::Compact);
+        assert_eq!(merged.topics_per_page, 20);
+        assert_eq!(merged.replies_per_page, 20);
+        assert!(!should_persist);
+
+        // When the delegate has no stored blob yet but local state has non-default
+        // settings (e.g. loaded from localStorage), persist them to the delegate.
+        let local = UiPrefsSnapshot {
+            theme: AppTheme::L3,
+            reading_width: ReadingWidth::Wide,
+            topics_per_page: 20,
+            replies_per_page: 20,
+        };
+        let (migrated, should_persist) = merge_ui_prefs(local, None, 0);
+        assert_eq!(migrated, local);
+        assert!(should_persist);
+
+        // Pure defaults with no delegate value should not trigger an unnecessary write.
+        let (unchanged, should_persist) = merge_ui_prefs(defaults(), None, 0);
+        assert_eq!(unchanged, defaults());
+        assert!(!should_persist);
+    }
+}
+
 
 

@@ -41,6 +41,10 @@ pub const DM_UI_STATE_STORAGE_KEY: &[u8] = b"dm_ui_state_v1";
 /// reloads inside Freenet's sandboxed iframe.
 pub const MEMBER_FAVORITES_STORAGE_KEY: &[u8] = b"member_favorites_v1";
 
+/// UI preferences (theme, reading width, page sizes) persisted in the delegate
+/// so display settings survive reloads inside Freenet's sandboxed iframe.
+pub const UI_PREFS_STORAGE_KEY: &[u8] = b"ui_prefs_v1";
+
 /// Set by the test reset page. The deployed shell runs the app in a sandboxed
 /// frame with no same-origin storage, so a delegate key is the only place the
 /// test can persist this choice across the reload.
@@ -492,6 +496,7 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
             fire_load_boards_request().await;
             fire_load_dm_ui_state_request().await;
             fire_load_member_favorites_request().await;
+            fire_load_ui_prefs_request().await;
 
             // Read the test opt-out before any legacy request. The response
             // handler stores it in `SKIP_LEGACY`; the migration below runs
@@ -533,12 +538,18 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
                 if !crate::components::members::is_favorites_loaded() {
                     fire_load_member_favorites_request().await;
                 }
+                if !crate::components::app::is_ui_prefs_loaded() {
+                    fire_load_ui_prefs_request().await;
+                }
                 futures_timer::Delay::new(std::time::Duration::from_millis(3000)).await;
                 if !crate::components::app::dm_inbox_contract::is_ui_state_loaded() {
                     crate::components::app::dm_inbox_contract::apply_persisted_ui_state(None);
                 }
                 if !crate::components::members::is_favorites_loaded() {
                     crate::components::members::apply_persisted_favorites(None);
+                }
+                if !crate::components::app::is_ui_prefs_loaded() {
+                    crate::components::app::apply_persisted_ui_prefs(None);
                 }
             });
 
@@ -725,6 +736,14 @@ pub(crate) async fn fire_load_member_favorites_request() {
     .await;
 }
 
+/// Load persisted UI preferences (theme, reading width, page sizes) from delegate.
+pub(crate) async fn fire_load_ui_prefs_request() {
+    let _ = fire_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(UI_PREFS_STORAGE_KEY.to_vec()),
+    })
+    .await;
+}
+
 /// Store an arbitrary auxiliary key-value blob in the chat delegate.
 pub(crate) async fn store_auxiliary_key(key: &'static [u8], value: Vec<u8>) {
     if LOCAL_RESET.load(Ordering::SeqCst) {
@@ -762,6 +781,7 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
         SEARCH_INDEX_STORAGE_KEY,
         DM_UI_STATE_STORAGE_KEY,
         MEMBER_FAVORITES_STORAGE_KEY,
+        UI_PREFS_STORAGE_KEY,
     ] {
         let sent = fire_delegate_request(ChatDelegateRequestMsg::DeleteRequest {
             key: ChatDelegateKey::new(key.to_vec()),
@@ -1561,6 +1581,7 @@ const KNOWN_LEGACY_APP_KEYS: &[&[u8]] = &[
     SEARCH_INDEX_STORAGE_KEY,
     DM_UI_STATE_STORAGE_KEY,
     MEMBER_FAVORITES_STORAGE_KEY,
+    UI_PREFS_STORAGE_KEY,
 ];
 
 /// Check if legacy migration has already been done for this delegate generation.
@@ -2377,6 +2398,12 @@ async fn fire_legacy_migration_request() {
                             } else if key_bytes == MEMBER_FAVORITES_STORAGE_KEY {
                                 crate::util::defer(move || {
                                     crate::components::members::apply_persisted_favorites(Some(
+                                        value_for_ui,
+                                    ));
+                                });
+                            } else if key_bytes == UI_PREFS_STORAGE_KEY {
+                                crate::util::defer(move || {
+                                    crate::components::app::apply_persisted_ui_prefs(Some(
                                         value_for_ui,
                                     ));
                                 });
