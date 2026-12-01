@@ -474,6 +474,18 @@ pub fn anchored_popover_style(
     popover_height: f64,
     prefer_above: bool,
 ) -> String {
+    anchored_popover_style_ex(anchor_id, popover_width, popover_height, prefer_above, false, 60)
+}
+
+/// Variant of [`anchored_popover_style`] with right-edge alignment and custom `z-index`.
+pub fn anchored_popover_style_ex(
+    anchor_id: &str,
+    popover_width: f64,
+    popover_height: f64,
+    prefer_above: bool,
+    align_right: bool,
+    z_index: u32,
+) -> String {
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(window) = web_sys::window() {
@@ -492,8 +504,13 @@ pub fn anchored_popover_style(
                     .ok()
                     .and_then(|v| v.as_f64())
                     .unwrap_or(640.0);
+                let anchor_left = if align_right {
+                    rect.right() - popover_width
+                } else {
+                    rect.left()
+                };
                 let (left, top) = compute_anchored_popover_coords(
-                    rect.left(),
+                    anchor_left,
                     rect.top(),
                     rect.bottom(),
                     vw,
@@ -502,16 +519,25 @@ pub fn anchored_popover_style(
                     popover_height,
                     prefer_above,
                 );
-                return format!("position: fixed; left: {left:.0}px; top: {top:.0}px; z-index: 60;");
+                return format!(
+                    "position: fixed; left: {left:.0}px; top: {top:.0}px; z-index: {z_index};"
+                );
             }
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = (anchor_id, popover_width, popover_height, prefer_above);
+        let _ = (
+            anchor_id,
+            popover_width,
+            popover_height,
+            prefer_above,
+            align_right,
+        );
     }
-    "position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 60;"
-        .to_string()
+    format!(
+        "position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: {z_index};"
+    )
 }
 
 pub fn navigate_in_shell(href: &str) -> bool {

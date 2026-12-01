@@ -984,6 +984,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
     let mut sending = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut active_msg_menu = use_signal(|| None::<DmMessageId>);
+    let mut msg_menu_style = use_signal(String::new);
     let mut reply_target = use_signal(|| None::<(DmMessageId, String, String)>);
     let mut highlighted_msg = use_signal(|| None::<DmMessageId>);
     let mut open_reaction_picker = use_signal(|| None::<DmMessageId>);
@@ -1207,7 +1208,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                     });
 
                     let base_cls = if is_mine {
-                        "rounded-xl border border-accent/30 bg-accent/10 p-3 ml-8"
+                        "rounded-xl border border-accent/50 bg-accent/20 p-3 ml-8"
                     } else {
                         "rounded-xl border border-border bg-surface/50 p-3 mr-8"
                     };
@@ -1219,6 +1220,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                         format!("{base_cls} hover:border-accent/40 transition-all cursor-pointer")
                     };
 
+                    let bubble_dom_id = format!("dm-bubble-{msg_key}");
+                    let bubble_dom_id_click = bubble_dom_id.clone();
                     let copy_text = decrypted.clone();
                     let reply_author = author_label.clone();
                     let reply_snippet = decrypted
@@ -1232,6 +1235,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                             id: "{dom_id}",
                             class: "relative",
                             div {
+                                id: "{bubble_dom_id}",
                                 class: "{bubble_cls}",
                                 onclick: move |evt| {
                                     evt.stop_propagation();
@@ -1239,6 +1243,15 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                     let next = if *active_msg_menu.peek() == Some(msg_id) {
                                         None
                                     } else {
+                                        let menu_w = if !is_mine && !is_blocked { 212.0 } else { 104.0 };
+                                        msg_menu_style.set(crate::util::anchored_popover_style_ex(
+                                            &bubble_dom_id_click,
+                                            menu_w,
+                                            40.0,
+                                            false,
+                                            is_mine,
+                                            50,
+                                        ));
                                         Some(msg_id)
                                     };
                                     active_msg_menu.set(next);
@@ -1381,21 +1394,25 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                     }
                                 }
                             }
-                            // Compact contextual action menu (quick reactions on peer messages + Reply / Copy / Delete)
+                            // Floating unified icon-only action bar (overlaps messages below without shifting layout)
                             if menu_open {
                                 div {
-                                    class: if is_mine {
-                                        "mt-1 ml-8 flex items-center justify-end gap-1.5 flex-wrap"
-                                    } else {
-                                        "mt-1 mr-8 flex items-center justify-start gap-1.5 flex-wrap"
+                                    class: "fixed inset-0 z-40",
+                                    onclick: move |evt| {
+                                        evt.stop_propagation();
+                                        open_reaction_picker.set(None);
+                                        active_msg_menu.set(None);
                                     },
+                                }
+                                div {
+                                    style: "{msg_menu_style}",
                                     onclick: move |evt| evt.stop_propagation(),
-                                    if !is_mine && !is_blocked {
-                                        {
-                                            let rx_btn_id = format!("dm-rx-btn-{msg_key}");
-                                            let rx_btn_id_click = rx_btn_id.clone();
-                                            rsx! {
-                                                div { class: "inline-flex items-center gap-1 rounded-lg border border-border bg-panel px-1.5 py-1 shadow-lg",
+                                    div { class: "inline-flex items-center gap-0.5 rounded-lg border border-border bg-panel px-1 py-1 shadow-xl",
+                                        if !is_mine && !is_blocked {
+                                            {
+                                                let rx_btn_id = format!("dm-rx-btn-{msg_key}");
+                                                let rx_btn_id_click = rx_btn_id.clone();
+                                                rsx! {
                                                     for emoji in DM_DEFAULT_REACTIONS {
                                                         {
                                                             let mine = my_dm_id.is_some_and(|me| {
@@ -1409,9 +1426,9 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                                     key: "quick-rx-{msg_key}-{emoji}",
                                                                     r#type: "button",
                                                                     class: if mine {
-                                                                        "inline-flex items-center justify-center w-6 h-6 rounded-full bg-accent/15 border border-accent/60 text-xs transition-colors cursor-pointer"
+                                                                        "inline-flex items-center justify-center w-7 h-7 rounded-md bg-accent/15 border border-accent/60 text-sm transition-colors cursor-pointer"
                                                                     } else {
-                                                                        "inline-flex items-center justify-center w-6 h-6 rounded-full hover:bg-surface text-xs transition-colors cursor-pointer"
+                                                                        "inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-surface text-sm transition-colors cursor-pointer"
                                                                     },
                                                                     title: if mine { format!("Remove {emoji}") } else { format!("React with {emoji}") },
                                                                     onclick: move |evt| {
@@ -1439,83 +1456,42 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                             }
                                                         }
                                                     }
-                                                    div { class: "relative inline-flex items-center",
-                                                        button {
-                                                            id: "{rx_btn_id}",
-                                                            r#type: "button",
-                                                            class: "inline-flex items-center justify-center w-6 h-6 rounded-full text-text-muted hover:text-text hover:bg-surface transition-colors cursor-pointer",
-                                                            title: "More reactions",
-                                                            aria_label: "More reactions",
-                                                            onclick: move |evt| {
-                                                                evt.stop_propagation();
-                                                                let next = if *open_reaction_picker.peek() == Some(msg_id) {
-                                                                    None
-                                                                } else {
-                                                                    reaction_picker_style.set(
-                                                                        crate::util::anchored_popover_style(
-                                                                            &rx_btn_id_click,
-                                                                            164.0,
-                                                                            168.0,
-                                                                            true,
-                                                                        ),
-                                                                    );
-                                                                    Some(msg_id)
-                                                                };
-                                                                open_reaction_picker.set(next);
-                                                            },
-                                                            Ld { icon: LdSmilePlus, size: 14 }
-                                                        }
-                                                        if picker_open {
-                                                            div {
-                                                                class: "fixed inset-0 z-50",
-                                                                onclick: move |evt| {
-                                                                    evt.stop_propagation();
-                                                                    open_reaction_picker.set(None);
-                                                                },
-                                                            }
-                                                            div {
-                                                                style: "{reaction_picker_style}",
-                                                                EmojiPicker {
-                                                                    on_select: {
-                                                                        let msg_reactions_for_picker = msg_reactions.clone();
-                                                                        move |emoji: String| {
-                                                                            open_reaction_picker.set(None);
-                                                                            active_msg_menu.set(None);
-                                                                            let mine = my_dm_id.is_some_and(|me| {
-                                                                                msg_reactions_for_picker
-                                                                                    .get(&emoji)
-                                                                                    .is_some_and(|reactors| reactors.contains(&me))
-                                                                            });
-                                                                            spawn(async move {
-                                                                                if let Err(err) = dm_contract::send_reaction(
-                                                                                    contract_id,
-                                                                                    msg_id,
-                                                                                    emoji,
-                                                                                    !mine,
-                                                                                )
-                                                                                .await
-                                                                                {
-                                                                                    crate::components::app::toasts::show_error(format!(
-                                                                                        "Could not send reaction: {err}"
-                                                                                    ));
-                                                                                }
-                                                                            });
-                                                                        }
-                                                                    },
-                                                                    on_close: move |_| open_reaction_picker.set(None),
-                                                                }
-                                                            }
-                                                        }
+                                                    button {
+                                                        id: "{rx_btn_id}",
+                                                        r#type: "button",
+                                                        class: "inline-flex items-center justify-center w-7 h-7 rounded-md text-text-muted hover:text-text hover:bg-surface transition-colors cursor-pointer",
+                                                        title: "More reactions",
+                                                        aria_label: "More reactions",
+                                                        onclick: move |evt| {
+                                                            evt.stop_propagation();
+                                                            let next = if *open_reaction_picker.peek() == Some(msg_id) {
+                                                                None
+                                                            } else {
+                                                                reaction_picker_style.set(
+                                                                    crate::util::anchored_popover_style(
+                                                                        &rx_btn_id_click,
+                                                                        164.0,
+                                                                        168.0,
+                                                                        true,
+                                                                    ),
+                                                                );
+                                                                Some(msg_id)
+                                                            };
+                                                            open_reaction_picker.set(next);
+                                                        },
+                                                        Ld { icon: LdSmilePlus, size: 15 }
                                                     }
+                                                    div { class: "w-px h-4 bg-border/70 mx-0.5" }
                                                 }
                                             }
                                         }
-                                    }
-                                    div { class: "inline-flex items-center rounded-lg border border-border bg-panel shadow-lg overflow-hidden divide-x divide-border/60",
                                         button {
                                             r#type: "button",
-                                            class: "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-text hover:bg-surface transition-colors",
+                                            class: "inline-flex items-center justify-center w-7 h-7 rounded-md text-accent hover:bg-surface transition-colors cursor-pointer",
+                                            title: "Reply",
+                                            aria_label: "Reply",
                                             onclick: move |_| {
+                                                open_reaction_picker.set(None);
                                                 active_msg_menu.set(None);
                                                 reply_target.set(Some((
                                                     msg_id,
@@ -1523,26 +1499,30 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                     reply_snippet.clone(),
                                                 )));
                                             },
-                                            Ld { icon: LdReply, size: 13, class: "text-accent" }
-                                            span { "Reply" }
+                                            Ld { icon: LdReply, size: 15 }
                                         }
                                         button {
                                             r#type: "button",
-                                            class: "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-text hover:bg-surface transition-colors",
+                                            class: "inline-flex items-center justify-center w-7 h-7 rounded-md text-text-muted hover:text-text hover:bg-surface transition-colors cursor-pointer",
+                                            title: "Copy",
+                                            aria_label: "Copy",
                                             onclick: move |_| {
+                                                open_reaction_picker.set(None);
                                                 active_msg_menu.set(None);
                                                 if let Some(ref text) = copy_text {
                                                     crate::util::copy_to_clipboard(text);
                                                     crate::components::app::toasts::show("Message copied.");
                                                 }
                                             },
-                                            Ld { icon: LdCopy, size: 13, class: "text-text-muted" }
-                                            span { "Copy" }
+                                            Ld { icon: LdCopy, size: 15 }
                                         }
                                         button {
                                             r#type: "button",
-                                            class: "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-icon-danger hover:bg-red-500/10 transition-colors",
+                                            class: "inline-flex items-center justify-center w-7 h-7 rounded-md text-icon-danger hover:bg-red-500/10 transition-colors cursor-pointer",
+                                            title: "Delete",
+                                            aria_label: "Delete",
                                             onclick: move |_| {
+                                                open_reaction_picker.set(None);
                                                 active_msg_menu.set(None);
                                                 dm_inbox_contract::delete_message_for_me(msg_id);
                                                 if reply_target.peek().as_ref().is_some_and(|(id, _, _)| *id == msg_id) {
@@ -1550,8 +1530,48 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                 }
                                                 crate::components::app::toasts::show("Message deleted for you.");
                                             },
-                                            Ld { icon: LdTrash2, size: 13, class: "text-icon-danger" }
-                                            span { "Delete" }
+                                            Ld { icon: LdTrash2, size: 15 }
+                                        }
+                                    }
+                                }
+                                if picker_open {
+                                    div {
+                                        class: "fixed inset-0 z-[55]",
+                                        onclick: move |evt| {
+                                            evt.stop_propagation();
+                                            open_reaction_picker.set(None);
+                                        },
+                                    }
+                                    div {
+                                        style: "{reaction_picker_style}",
+                                        EmojiPicker {
+                                            on_select: {
+                                                let msg_reactions_for_picker = msg_reactions.clone();
+                                                move |emoji: String| {
+                                                    open_reaction_picker.set(None);
+                                                    active_msg_menu.set(None);
+                                                    let mine = my_dm_id.is_some_and(|me| {
+                                                        msg_reactions_for_picker
+                                                            .get(&emoji)
+                                                            .is_some_and(|reactors| reactors.contains(&me))
+                                                    });
+                                                    spawn(async move {
+                                                        if let Err(err) = dm_contract::send_reaction(
+                                                            contract_id,
+                                                            msg_id,
+                                                            emoji,
+                                                            !mine,
+                                                        )
+                                                        .await
+                                                        {
+                                                            crate::components::app::toasts::show_error(format!(
+                                                                "Could not send reaction: {err}"
+                                                            ));
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            on_close: move |_| open_reaction_picker.set(None),
                                         }
                                     }
                                 }
