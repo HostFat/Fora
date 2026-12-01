@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openBoard } from "./helpers";
+import { openBoard, openMobileMenu } from "./helpers";
 
 test.describe("notification modes", () => {
   test("a board can be muted and restored from the notifications page", async ({
@@ -8,7 +8,7 @@ test.describe("notification modes", () => {
   }) => {
     await openBoard(page, "Team Chat Board");
     if (isMobile) {
-      await page.getByRole("button", { name: "Menu" }).click();
+      await openMobileMenu(page);
     }
     await page.getByRole("button", { name: /Notifications/ }).click();
 

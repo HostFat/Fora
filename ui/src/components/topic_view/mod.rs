@@ -1121,6 +1121,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     "{format_time(header.header.created_at)}"
                                 }
                             }
+                            if topic_edited {
+                                span { class: "italic", "· edited" }
+                            }
                             span { class: "font-mono", "#1" }
                         }
                     }

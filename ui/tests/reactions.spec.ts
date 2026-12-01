@@ -10,9 +10,14 @@ test.describe("reactions", () => {
 
     await openBoard(page, "Your Private Board");
     await page.getByText("Reaction topic", { exact: true }).first().click();
-    await expect(page.getByText("Reaction topic", { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: /Reaction topic/ }),
+    ).toBeVisible({ timeout: 10_000 });
 
-    const chip = page.locator(".reaction-chip").first();
+    const chip = page
+      .locator(".reaction-chip")
+      .filter({ hasText: "👍" })
+      .first();
     await expect(chip).toBeVisible({ timeout: 10_000 });
     await chip.scrollIntoViewIfNeeded();
     await chip.hover();

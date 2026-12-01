@@ -12,85 +12,6 @@ const dx = process.env.DX_BIN || "dx";
 const port = Number(process.env.PORT ?? 8082);
 const host = process.env.HOST ?? "127.0.0.1";
 
-// A clean checkout has no generated styles.css. The stylesheet is enough for
-// the static server and the dx build; node_modules is only needed to generate
-// it. CI downloads the stylesheet from the Rust job and skips npm entirely.
-const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-if (!existsSync(path.resolve("assets", "styles.css"))) {
-  console.log("Installing UI dependencies and building Tailwind CSS...");
-  let step = spawnSync(npm, ["install", "--no-audit", "--no-fund"], {
-    stdio: "inherit",
-  });
-  if (step.status !== 0) {
-    process.exit(step.status ?? 1);
-  }
-  step = spawnSync(npm, ["run", "build:css"], { stdio: "inherit" });
-  if (step.status !== 0) {
-    process.exit(step.status ?? 1);
-  }
-}
-
-// chat_delegate.rs include_bytes!s the release delegate WASM from target/.
-const delegateWasm = path.resolve(
-  "..",
-  "target",
-  "wasm32-unknown-unknown",
-  "release",
-  "plaza_delegate.wasm",
-);
-const dmDelegateWasm = path.resolve(
-  "..",
-  "target",
-  "wasm32-unknown-unknown",
-  "release",
-  "plaza_dm_delegate.wasm",
-);
-const dmContractWasm = path.resolve(
-  "..",
-  "target",
-  "wasm32-unknown-unknown",
-  "release",
-  "plaza_dm_contract.wasm",
-);
-const topicContractWasm = path.resolve(
-  "..",
-  "target",
-  "wasm32-unknown-unknown",
-  "release",
-  "plaza_topic_contract.wasm",
-);
-const sectionContractWasm = path.resolve(
-  "..",
-  "target",
-  "wasm32-unknown-unknown",
-  "release",
-  "plaza_section_contract.wasm",
-);
-if (
-  !existsSync(delegateWasm) ||
-  !existsSync(dmDelegateWasm) ||
-  !existsSync(dmContractWasm) ||
-  !existsSync(topicContractWasm) ||
-  !existsSync(sectionContractWasm)
-) {
-  console.log("Building the delegate WASM...");
-  const step = spawnSync(
-    "cargo",
-    [
-      "run",
-      "--quiet",
-      "--manifest-path",
-      "tools/wasm-tool/Cargo.toml",
-      "--",
-      "sync",
-    ],
-    { cwd: path.resolve(".."), stdio: "inherit" },
-  );
-  if (step.status !== 0) {
-    process.exit(step.status ?? 1);
-  }
-}
-
 const candidates = [
   path.resolve("..", "target", "dx", "plaza-ui", "debug", "web", "public"),
   path.resolve("..", "target", "dx", "plaza-ui", "release", "web", "public"),
@@ -101,6 +22,53 @@ const existingBundle = candidates.find((candidate) =>
 if (process.env.SKIP_DX_BUILD === "1" && existingBundle) {
   console.log(`SKIP_DX_BUILD=1: reusing existing bundle at ${existingBundle}`);
 } else {
+  // A clean checkout has no generated styles.css. The stylesheet is enough for
+  // the static server and the dx build; node_modules is only needed to generate
+  // it. CI downloads the stylesheet from the Rust job and skips npm entirely.
+  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+  if (!existsSync(path.resolve("assets", "styles.css"))) {
+    console.log("Installing UI dependencies and building Tailwind CSS...");
+    let step = spawnSync(npm, ["install", "--no-audit", "--no-fund"], {
+      stdio: "inherit",
+    });
+    if (step.status !== 0) {
+      process.exit(step.status ?? 1);
+    }
+    step = spawnSync(npm, ["run", "build:css"], { stdio: "inherit" });
+    if (step.status !== 0) {
+      process.exit(step.status ?? 1);
+    }
+  }
+
+  // The UI fetches contract and delegate WASMs from ui/public/contracts/.
+  // CI downloads the contract bundle there from the `wasms` job; locally, build
+  // them on demand if any are missing.
+  const requiredWasms = [
+    "plaza_delegate.wasm",
+    "plaza_dm_delegate.wasm",
+    "plaza_dm_contract.wasm",
+    "plaza_topic_contract.wasm",
+    "plaza_section_contract.wasm",
+  ].map((name) => path.resolve("public", "contracts", name));
+  if (requiredWasms.some((file) => !existsSync(file))) {
+    console.log("Building contract and delegate WASMs...");
+    const step = spawnSync(
+      "cargo",
+      [
+        "run",
+        "--quiet",
+        "--manifest-path",
+        "tools/wasm-tool/Cargo.toml",
+        "--",
+        "sync",
+      ],
+      { cwd: path.resolve(".."), stdio: "inherit" },
+    );
+    if (step.status !== 0) {
+      process.exit(step.status ?? 1);
+    }
+  }
+
   const build = spawnSync(
     dx,
     ["build", "--package", "plaza-ui", "--features", "example-data,no-sync"],
