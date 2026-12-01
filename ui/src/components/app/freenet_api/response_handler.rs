@@ -563,6 +563,14 @@ impl ResponseHandler {
                                                     .await;
                                                 crate::components::members::apply_persisted_favorites(value);
                                             });
+                                        } else if key.as_bytes()
+                                            == crate::components::app::chat_delegate::UI_PREFS_STORAGE_KEY
+                                        {
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                crate::util::sleep(std::time::Duration::from_millis(10))
+                                                    .await;
+                                                crate::components::app::apply_persisted_ui_prefs(value);
+                                            });
                                         } else {
                                             warn!(
                                                 "Unexpected key in GetResponse: {:?}",
