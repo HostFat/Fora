@@ -517,7 +517,7 @@ button, a, input, textarea, select, [role="button"] {
 [data-theme="l2"] .tok-punct,
 [data-theme="l3"] .tok-punct { color: #0369a1; }
 
-/* Reaction names tooltip (custom, so it works in screenshots and a11y). */
+/* Reaction names tooltip (desktop pointer hover only — hidden on touch/mobile). */
 .reaction-chip { position: relative; }
 .reaction-tooltip {
   display: none;
@@ -535,7 +535,29 @@ button, a, input, textarea, select, [role="button"] {
   pointer-events: none;
   z-index: 60;
 }
-.reaction-chip:hover .reaction-tooltip { display: block; }
+@media (hover: hover) and (pointer: fine) {
+  .reaction-chip:hover .reaction-tooltip { display: block; }
+}
+
+/* Telegram-style DM speech bubbles with seamless theme-matched fill & border. */
+.dm-bubble-mine {
+  background-color: var(--theme-accent-soft);
+  background-color: color-mix(in srgb, var(--theme-accent) 22%, var(--theme-bg));
+  border-color: color-mix(in srgb, var(--theme-accent) 52%, var(--theme-border));
+}
+.dm-bubble-peer {
+  background-color: var(--theme-surface);
+  background-color: color-mix(in srgb, var(--theme-surface) 65%, var(--theme-bg));
+  border-color: var(--theme-border);
+}
+.dm-tail-mine {
+  fill: color-mix(in srgb, var(--theme-accent) 22%, var(--theme-bg));
+  stroke: color-mix(in srgb, var(--theme-accent) 52%, var(--theme-border));
+}
+.dm-tail-peer {
+  fill: color-mix(in srgb, var(--theme-surface) 65%, var(--theme-bg));
+  stroke: var(--theme-border);
+}
 
 /* @mention chips inside rendered message HTML. */
 .plaza-mention {
