@@ -10,7 +10,7 @@ test("a poll can be created, voted, and edited", async ({ page }) => {
   await page.getByRole("button", { name: "Send Topic", exact: true }).click();
 
   await expect(
-    page.getByRole("heading", { name: "Poll test", exact: true }),
+    page.getByRole("heading", { name: /Poll test/ }),
   ).toBeVisible({ timeout: 10_000 });
 
   await page

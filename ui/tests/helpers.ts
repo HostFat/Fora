@@ -28,7 +28,7 @@ export async function openSectionComposer(
 ) {
   await openBoard(page, board);
   const sectionCard = page
-    .getByRole("button", { name: new RegExp(`^${section}\\b`) })
+    .getByRole("heading", { name: section, exact: true })
     .first();
   await expect(sectionCard).toBeVisible({ timeout: 10_000 });
   await sectionCard.click();

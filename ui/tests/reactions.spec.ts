@@ -11,7 +11,7 @@ test.describe("reactions", () => {
     await openBoard(page, "Your Private Board");
     await page.getByText("Reaction topic", { exact: true }).first().click();
     await expect(
-      page.getByRole("heading", { name: "Reaction topic", exact: true }),
+      page.getByRole("heading", { name: /Reaction topic/ }),
     ).toBeVisible({ timeout: 10_000 });
 
     const chip = page

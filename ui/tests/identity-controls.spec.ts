@@ -10,7 +10,9 @@ test.describe("owner controls follow the visible profile", () => {
 
     if (isMobile) {
       await openMobileMenu(page);
-      await expect(page.getByTitle("Board Owner")).toBeVisible();
+      await expect(
+        page.getByTitle("Board Owner").and(page.locator(":visible")).first(),
+      ).toBeVisible();
       await expect(page.getByRole("button", { name: /Manage/ })).toBeVisible();
       return;
     }

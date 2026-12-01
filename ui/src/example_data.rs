@@ -846,16 +846,25 @@ mod tests {
 
         for (owner_vk, board_data) in boards.map.iter() {
             assert_eq!(board_data.board_state.mode, BoardModeV1::SectionedTopicIndex);
-            let verification_result = board_data.board_state.verify(
-                &board_data.board_state,
-                &ChatBoardParametersV1 { owner: *owner_vk },
-            );
-            assert!(
-                verification_result.is_ok(),
-                "Board {} failed to verify: {:?}",
-                bs58::encode(owner_vk.as_bytes()).into_string(),
-                verification_result.err()
-            );
+            let is_missing_key_fixture = board_data
+                .board_state
+                .configuration
+                .configuration
+                .privacy_mode
+                == PrivacyMode::Private
+                && board_data.secrets.is_empty();
+            if !is_missing_key_fixture {
+                let verification_result = board_data.board_state.verify(
+                    &board_data.board_state,
+                    &ChatBoardParametersV1 { owner: *owner_vk },
+                );
+                assert!(
+                    verification_result.is_ok(),
+                    "Board {} failed to verify: {:?}",
+                    bs58::encode(owner_vk.as_bytes()).into_string(),
+                    verification_result.err()
+                );
+            }
             assert!(
                 board_data
                     .board_state

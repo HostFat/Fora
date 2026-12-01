@@ -38,9 +38,14 @@ test("identities and backup live in the device drawer", async ({
   // About links back to the same device drawer.
   if (isMobile) {
     await openMobileMenu(page);
-    await page.getByRole("button", { name: "About", exact: true }).click();
+    await page
+      .getByRole("button", { name: "About", exact: true })
+      .first()
+      .click();
   } else {
-    await page.getByRole("button", { name: "About, build and backup" }).click();
+    await page
+      .getByRole("button", { name: "About FreeTalk Plaza" })
+      .click();
   }
   await expect(page.locator(".about-modal")).toBeVisible();
   await page.getByRole("button", { name: /Identities and backup/ }).click();
