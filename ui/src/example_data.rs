@@ -392,7 +392,7 @@ fn build_seeded_topic(
     }
 
     let reply_count = posts.len() as u32;
-    let state = TopicStateV1 {
+    let mut state = TopicStateV1 {
         header: Some(authorized_header),
         section: Some(authorized_snapshot),
         authority,
@@ -404,6 +404,7 @@ fn build_seeded_topic(
         generation: TopicGenerationV1::new(0),
         ..Default::default()
     };
+    state.normalize();
 
     let params = TopicParamsV1::new(owner_vk, topic_id_bytes, 0);
     if let Err(err) = state.verify(&params) {
@@ -733,9 +734,12 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
     }
 
     let mut seeded_sections = Vec::new();
-    let general_manifest =
-        section_manifest(&board_state, &general, general_entries, general_activity);
     let board_params = ChatBoardParametersV1 { owner: owner_vk };
+    let mut general_manifest =
+        section_manifest(&board_state, &general, general_entries, general_activity);
+    if let Err(err) = general_manifest.normalize(&board_params) {
+        panic!("General section manifest for '{board_name}' failed to normalize: {err}");
+    }
     if let Err(err) = general_manifest.verify_with_section(&board_params, Some(general.section.id))
     {
         panic!("General section manifest for '{board_name}' failed to verify: {err}");
@@ -743,13 +747,19 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
     seeded_sections.push((owner_vk, general.section.id, general_manifest));
 
     if let Some(ref sec) = no_auto {
-        let manifest = section_manifest(&board_state, sec, Vec::new(), Vec::new());
+        let mut manifest = section_manifest(&board_state, sec, Vec::new(), Vec::new());
+        if let Err(err) = manifest.normalize(&board_params) {
+            panic!("NoAuto section manifest failed to normalize: {err}");
+        }
         if let Err(err) = manifest.verify_with_section(&board_params, Some(sec.section.id)) {
             panic!("NoAuto section manifest failed to verify: {err}");
         }
         seeded_sections.push((owner_vk, sec.section.id, manifest));
     }
 
+    if let Err(err) = board_state.normalize(&board_params) {
+        panic!("Failed to normalize board state '{board_name}': {err}");
+    }
     if let Err(err) = board_state.verify(&board_state, &board_params) {
         panic!("Failed to verify board state '{board_name}': {err}");
     }
@@ -826,7 +836,12 @@ mod tests {
 
     #[test]
     fn test_create_example_boards() {
-        let boards = create_example_boards();
+        // Run multiple times so random Ed25519 key orderings always exercise
+        // canonical normalization of participants, actions, and manifests.
+        let mut boards = create_example_boards();
+        for _ in 0..3 {
+            boards = create_example_boards();
+        }
         assert_eq!(boards.map.len(), 5);
 
         for (owner_vk, board_data) in boards.map.iter() {

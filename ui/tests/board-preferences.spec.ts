@@ -9,16 +9,33 @@ async function boardNames(page: Page): Promise<[string, boolean][]> {
 }
 
 test.describe("board list preferences", () => {
-  test("the arrow buttons reorder the visible boards", async ({ page }) => {
+  test("dragging the handle reorders the visible boards", async ({ page }) => {
     await openApp(page);
     const before = (await boardNames(page)).filter(([, archived]) => !archived);
     expect(before.length).toBeGreaterThan(1);
 
     await page.getByText("Select or Create Board", { exact: true }).click();
-    const row = page
-      .locator("div.w-full.flex.items-center.gap-2")
-      .filter({ hasText: before[1][0] });
-    await row.getByTitle("Move board up").click();
+    const row0 = page.locator('[data-board-drag-idx="0"]');
+    const row1 = page.locator('[data-board-drag-idx="1"]');
+    const handle = row1.getByTitle("Drag to reorder");
+    await expect(handle).toBeVisible();
+
+    const handleBox = await handle.boundingBox();
+    const row0Box = await row0.boundingBox();
+    expect(handleBox).not.toBeNull();
+    expect(row0Box).not.toBeNull();
+
+    await page.mouse.move(
+      handleBox!.x + handleBox!.width / 2,
+      handleBox!.y + handleBox!.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      row0Box!.x + row0Box!.width / 2,
+      row0Box!.y + 4,
+      { steps: 6 },
+    );
+    await page.mouse.up();
 
     const after = (await boardNames(page)).filter(([, archived]) => !archived);
     expect(after[0][0]).toBe(before[1][0]);
@@ -31,17 +48,23 @@ test.describe("board list preferences", () => {
     await page.getByText("Select or Create Board", { exact: true }).click();
 
     let row = page
-      .locator("div.w-full.flex.items-center.gap-2")
-      .filter({ hasText: target });
+      .locator("[data-board-drag-idx]")
+      .filter({ hasText: target })
+      .first();
+    await row.getByTitle("Board options").click();
     await row.getByTitle("Archive board").click();
-    await expect(page.getByText("Archived", { exact: true })).toBeVisible();
+    const archiveToggle = page.getByRole("button", { name: /Archive \(1\)/ });
+    await expect(archiveToggle).toBeVisible();
 
     let state = await boardNames(page);
     expect(state.find(([name]) => name === target)?.[1]).toBe(true);
 
+    await archiveToggle.click();
     row = page
-      .locator("div.w-full.flex.items-center.gap-2")
-      .filter({ hasText: target });
+      .locator("div.w-full.flex.items-center")
+      .filter({ hasText: target })
+      .first();
+    await row.getByTitle("Board options").click();
     await row.getByTitle("Restore board").click();
     state = await boardNames(page);
     expect(state.find(([name]) => name === target)?.[1]).toBe(false);

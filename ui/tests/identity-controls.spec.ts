@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openBoard } from "./helpers";
+import { openBoard, openMobileMenu } from "./helpers";
 
 test.describe("owner controls follow the visible profile", () => {
   test("the owner profile shows the crown and Manage", async ({
@@ -8,15 +8,16 @@ test.describe("owner controls follow the visible profile", () => {
   }) => {
     await openBoard(page, "Your Private Board");
 
-    await expect(page.getByTitle("Board Owner")).toBeVisible();
     if (isMobile) {
-      // The narrow top bar keeps Manage behind its own menu; the crown is the
-      // identity signal these tests care about.
+      await openMobileMenu(page);
+      await expect(page.getByTitle("Board Owner")).toBeVisible();
+      await expect(page.getByRole("button", { name: /Manage/ })).toBeVisible();
       return;
     }
+    await expect(page.getByTitle("Board Owner")).toBeVisible();
     await expect(page.getByRole("button", { name: /Manage/ })).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Create section", exact: true }),
+      page.getByRole("button", { name: "+ Section", exact: true }),
     ).toBeVisible();
   });
 
@@ -26,7 +27,7 @@ test.describe("owner controls follow the visible profile", () => {
     await expect(page.getByTitle("Board Owner")).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Manage/ })).toHaveCount(0);
     await expect(
-      page.getByRole("button", { name: "Create section", exact: true }),
+      page.getByRole("button", { name: "+ Section", exact: true }),
     ).toHaveCount(0);
   });
 
@@ -38,7 +39,7 @@ test.describe("owner controls follow the visible profile", () => {
     await expect(page.getByTitle("Board Owner")).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Manage/ })).toHaveCount(0);
     await expect(
-      page.getByRole("button", { name: "Create section", exact: true }),
+      page.getByRole("button", { name: "+ Section", exact: true }),
     ).toHaveCount(0);
   });
 });

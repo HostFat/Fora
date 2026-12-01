@@ -1,18 +1,26 @@
 import { expect, test } from "@playwright/test";
-import { openBoard } from "./helpers";
+import {
+  closeDeviceDrawer,
+  openBoard,
+  openDeviceDrawer,
+  openMobileMenu,
+} from "./helpers";
 
-test("identities and backup live in the device drawer", async ({ page }) => {
+test("identities and backup live in the device drawer", async ({
+  page,
+  isMobile,
+}) => {
   await openBoard(page, "Your Private Board");
 
-  await page.getByRole("button", { name: "Open identities" }).click();
-  const drawer = page.locator(".device-drawer");
-  await expect(drawer).toBeVisible();
+  const drawer = await openDeviceDrawer(page, isMobile);
   await expect(drawer.getByRole("tab", { name: "Identities" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
-  await expect(drawer.getByRole("tab", { name: "Mail" })).toBeVisible();
   await expect(drawer.getByText("Your identities")).toBeVisible();
+  await expect(
+    drawer.getByText("Freenet Mail (active profile)", { exact: true }),
+  ).toBeVisible();
 
   await drawer.getByRole("tab", { name: "Backup" }).click();
   await expect(drawer.getByLabel("Backup passphrase")).toBeVisible();
@@ -24,11 +32,16 @@ test("identities and backup live in the device drawer", async ({ page }) => {
   await expect(
     drawer.getByRole("button", { name: "Restore now" }),
   ).toBeDisabled();
-  await drawer.getByRole("button", { name: "Close" }).click();
+  await closeDeviceDrawer(drawer, isMobile);
   await expect(drawer).toHaveCount(0);
 
-  // The footer opens About; About links to the same device drawer.
-  await page.getByRole("button", { name: "About, build and backup" }).click();
+  // About links back to the same device drawer.
+  if (isMobile) {
+    await openMobileMenu(page);
+    await page.getByRole("button", { name: "About", exact: true }).click();
+  } else {
+    await page.getByRole("button", { name: "About, build and backup" }).click();
+  }
   await expect(page.locator(".about-modal")).toBeVisible();
   await page.getByRole("button", { name: /Identities and backup/ }).click();
   await expect(drawer).toBeVisible();

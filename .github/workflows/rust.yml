@@ -39,9 +39,62 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Stage 1: build the contract/delegate WASMs and Tailwind CSS once, then fan
-  # out unit tests, UI bundle build and Playwright E2E in parallel.
+  # Stage 0 (~5s, no Nix): detect which areas changed so UI-only PRs skip
+  # rebuilding all 12 contract/delegate WASMs and running isolated contract tests.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      contracts: ${{ steps.filter.outputs.contracts }}
+      core: ${{ steps.filter.outputs.core }}
+      browsers: ${{ steps.filter.outputs.browsers }}
+
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        fetch-depth: 0
+
+    - name: Detect changed paths and browser matrix
+      id: filter
+      run: |
+        if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ inputs.full_browsers }}" = "true" ]; then
+          echo 'browsers=["chromium","firefox","webkit","mobile-chrome"]' >> "$GITHUB_OUTPUT"
+        else
+          echo 'browsers=["chromium"]' >> "$GITHUB_OUTPUT"
+        fi
+
+        if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [[ "${{ github.ref }}" == refs/tags/* ]]; then
+          echo "contracts=true" >> "$GITHUB_OUTPUT"
+          echo "core=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+        if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+          echo "contracts=true" >> "$GITHUB_OUTPUT"
+          echo "core=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        CHANGED="$(git diff --name-only "$BASE" HEAD)"
+        echo "Changed files:"
+        echo "$CHANGED"
+
+        if echo "$CHANGED" | grep -Eq '^(plaza-contract|plaza-delegate|plaza-blob|plaza-blob-core|dm-contract|dm-inbox-contract|dm-delegate|dm-core|topic-contract|topic-core|section-contract|activity-contract|moderation-contract|profile-contract|member-contract|common|tools/wasm-tool|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.lock|legacy_delegates\.toml|legacy_dm_delegates\.toml|ui/public/contracts)(/|$)'; then
+          echo "contracts=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "contracts=false" >> "$GITHUB_OUTPUT"
+        fi
+
+        if echo "$CHANGED" | grep -Eq '^(common|topic-core|dm-core|plaza-blob-core|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.lock)(/|$)'; then
+          echo "core=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "core=false" >> "$GITHUB_OUTPUT"
+        fi
+
+  # Stage 1: build Tailwind CSS (and rebuild contract/delegate WASMs only when
+  # contract/core sources changed), then fan out tests, UI build and E2E.
   wasms:
+    needs: changes
     runs-on: ubuntu-latest
 
     steps:
@@ -57,13 +110,16 @@ jobs:
         restore-prefixes-first-match: nix-${{ runner.os }}-
         gc-max-store-size-linux: 2G
     - uses: Swatinem/rust-cache@v2
+      if: needs.changes.outputs.contracts == 'true'
       with:
         key: wasms
         cache-on-failure: true
 
     - name: Build contract and delegate WASMs into their committed locations
+      if: needs.changes.outputs.contracts == 'true'
       run: nix develop --command cargo run --quiet --manifest-path tools/wasm-tool/Cargo.toml -- sync
     - name: Check the delegate registry
+      if: needs.changes.outputs.contracts == 'true'
       run: |
         BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
         if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ]; then
@@ -97,9 +153,12 @@ jobs:
         name: styles
         path: ui/assets/styles.css
 
-  # Stage 2a (parallel): workspace unit tests with cargo-nextest.
+  # Stage 2a (parallel): unit tests with cargo-nextest.
+  # UI-only PRs run `plaza-ui` tests (including `--features example-data`);
+  # contract/core changes run the full workspace, cached isolated contract tests,
+  # and scale SLO regression checks.
   test:
-    needs: wasms
+    needs: [changes, wasms]
     runs-on: ubuntu-latest
 
     steps:
@@ -131,27 +190,40 @@ jobs:
         name: styles
         path: ui/assets
 
-    - name: Run tests
+    - name: Run workspace unit tests
+      if: needs.changes.outputs.contracts == 'true' || needs.changes.outputs.core == 'true'
       run: nix develop --command cargo nextest run --workspace --no-fail-fast
+    - name: Run UI unit tests
+      if: needs.changes.outputs.contracts != 'true' && needs.changes.outputs.core != 'true'
+      run: nix develop --command cargo nextest run -p plaza-ui --no-fail-fast
+    - name: Run UI example-data unit tests
+      run: nix develop --command cargo nextest run -p plaza-ui --features example-data --no-fail-fast
     - name: Run isolated contract and delegate tests
+      if: needs.changes.outputs.contracts == 'true' || needs.changes.outputs.core == 'true'
       run: |
         nix develop --command bash -euo pipefail -c '
-          cargo test --locked --manifest-path plaza-contract/Cargo.toml --lib
+          CARGO_TARGET_DIR="$PWD/target/isolated-tests/plaza-contract" cargo test --locked --manifest-path plaza-contract/Cargo.toml --lib
           for dir in plaza-delegate plaza-blob dm-contract dm-inbox-contract dm-delegate topic-contract section-contract activity-contract moderation-contract profile-contract member-contract; do
-            cargo test --locked --manifest-path "$dir/Cargo.toml"
+            CARGO_TARGET_DIR="$PWD/target/isolated-tests/$dir" cargo test --locked --manifest-path "$dir/Cargo.toml"
           done
         '
     - name: Run scale SLO regression checks
+      if: needs.changes.outputs.core == 'true'
       run: nix develop --command cargo test -p plaza-core --test scale_slo --release -- --nocapture
     - name: Run clippy (advisory)
       continue-on-error: true
-      run: nix develop --command cargo clippy --workspace --all-targets
+      run: |
+        if [ "${{ needs.changes.outputs.contracts }}" = "true" ] || [ "${{ needs.changes.outputs.core }}" = "true" ]; then
+          nix develop --command cargo clippy --workspace --all-targets
+        else
+          nix develop --command cargo clippy -p plaza-ui --all-targets
+        fi
 
   # Stage 2b (parallel): UI WASM bundle.
   # Regular pushes and PRs build with `release-fast` (no LTO, 16 codegen units)
   # to save ~4-5 minutes; tags (`v*`) and release dispatches build full `--release`.
   ui:
-    needs: wasms
+    needs: [changes, wasms]
     runs-on: ubuntu-latest
 
     steps:
@@ -205,14 +277,12 @@ jobs:
         name: plaza-ui
         path: ${{ steps.build-ui.outputs.public_dir }}
 
-  # Stage 2c (parallel): Playwright static E2E suite.
-  # Runs as soon as `wasms` finishes instead of waiting for `test` and `ui`.
-  # Push runs install and execute Chromium only; PRs and full-matrix dispatches
-  # run Chromium, Firefox, WebKit and Mobile Chrome.
-  e2e:
-    needs: wasms
+  # Stage 2c (parallel): build the static example-data UI bundle once for all
+  # Playwright browser jobs so the browser matrix needs neither Nix nor Rust.
+  e2e-build:
+    needs: [changes, wasms]
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
 
     steps:
     - uses: actions/checkout@v6
@@ -226,50 +296,10 @@ jobs:
         primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
         restore-prefixes-first-match: nix-${{ runner.os }}-
         gc-max-store-size-linux: 2G
-
-    - uses: actions/setup-node@v6
+    - uses: Swatinem/rust-cache@v2
       with:
-        node-version: 22
-        cache: npm
-        cache-dependency-path: ui/tests/package-lock.json
-
-    - name: Decide browser matrix
-      id: matrix
-      run: |
-        if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ inputs.full_browsers }}" = "true" ]; then
-          echo "full=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "full=false" >> "$GITHUB_OUTPUT"
-        fi
-
-    - name: Cache Playwright browsers
-      uses: actions/cache@v5
-      with:
-        path: ~/.cache/ms-playwright
-        key: playwright-${{ runner.os }}-${{ steps.matrix.outputs.full }}-${{ hashFiles('ui/tests/package-lock.json') }}
-        restore-keys: |
-          playwright-${{ runner.os }}-${{ steps.matrix.outputs.full }}-
-          playwright-${{ runner.os }}-
-
-    - name: Install test dependencies and browsers
-      working-directory: ui/tests
-      run: |
-        npm ci
-        if [ "${{ steps.matrix.outputs.full }}" = "true" ]; then
-          npx playwright install --with-deps chromium firefox webkit
-        else
-          npx playwright install --with-deps chromium
-        fi
-
-    - name: Cache the Dioxus build
-      uses: actions/cache@v5
-      with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          target
-        key: e2e-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml', 'flake.lock') }}
-        restore-keys: e2e-${{ runner.os }}-
+        key: e2e-build
+        cache-on-failure: true
 
     - name: Download contract bundle
       uses: actions/download-artifact@v8
@@ -282,33 +312,87 @@ jobs:
         name: styles
         path: ui/assets
 
-    # Run the Node process outside Nix: WebKit crashes when it inherits the
-    # Nix dev shell's library paths. Only dx needs the shell.
-    - name: Create the dx wrapper
+    - name: Build example-data UI bundle
+      id: build-e2e
       run: |
-        cat > "$RUNNER_TEMP/dx-nix" <<'EOF'
-        #!/usr/bin/env bash
-        exec nix develop "$GITHUB_WORKSPACE" --command dx "$@"
-        EOF
-        chmod +x "$RUNNER_TEMP/dx-nix"
+        nix develop --command dx build --package plaza-ui --features example-data,no-sync
+        PUBLIC_DIR="$(find target/dx/plaza-ui -type d -name public -exec test -f '{}/index.html' ';' -print | head -n 1)"
+        if [ -z "$PUBLIC_DIR" ]; then
+          echo "Could not locate built public directory under target/dx/plaza-ui" >&2
+          exit 1
+        fi
+        echo "public_dir=$PUBLIC_DIR" >> "$GITHUB_OUTPUT"
 
-    - name: Run Playwright
+    - name: Upload example-data UI dist
+      uses: actions/upload-artifact@v7
+      with:
+        name: e2e-dist
+        path: ${{ steps.build-e2e.outputs.public_dir }}
+
+  # Stage 3: Playwright static E2E suite, parallelized per browser.
+  # Push runs Chromium only; PRs and full-matrix dispatches run Chromium,
+  # Firefox, WebKit and Mobile Chrome concurrently without Nix or Rust.
+  e2e:
+    needs: [changes, e2e-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: ${{ fromJSON(needs.changes.outputs.browsers) }}
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - uses: actions/setup-node@v6
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: ui/tests/package-lock.json
+
+    - name: Cache Playwright browser
+      uses: actions/cache@v5
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ runner.os }}-${{ matrix.browser }}-${{ hashFiles('ui/tests/package-lock.json') }}
+        restore-keys: |
+          playwright-${{ runner.os }}-${{ matrix.browser }}-
+          playwright-${{ runner.os }}-
+
+    - name: Install test dependencies and browser
+      working-directory: ui/tests
+      run: |
+        npm ci
+        case "${{ matrix.browser }}" in
+          chromium|mobile-chrome)
+            npx playwright install --with-deps chromium
+            ;;
+          firefox)
+            npx playwright install --with-deps firefox
+            ;;
+          webkit)
+            npx playwright install --with-deps webkit
+            ;;
+        esac
+
+    - name: Download example-data UI dist
+      uses: actions/download-artifact@v8
+      with:
+        name: e2e-dist
+        path: target/dx/plaza-ui/debug/web/public
+
+    - name: Run Playwright (${{ matrix.browser }})
       working-directory: ui/tests
       env:
         CI: "true"
-        DX_BIN: ${{ runner.temp }}/dx-nix
-      run: |
-        if [ "${{ steps.matrix.outputs.full }}" = "true" ]; then
-          npx playwright test
-        else
-          npx playwright test --project=chromium
-        fi
+        SKIP_DX_BUILD: "1"
+      run: npx playwright test --project="${{ matrix.browser }}"
 
     - name: Upload Playwright report
       if: failure()
       uses: actions/upload-artifact@v7
       with:
-        name: playwright-report
+        name: playwright-report-${{ matrix.browser }}
         path: |
           ui/tests/playwright-report
           ui/tests/test-results

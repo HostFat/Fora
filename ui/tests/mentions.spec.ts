@@ -7,7 +7,7 @@ test.describe("mentions", () => {
   }) => {
     await openSectionComposer(page, "Team Chat Board", "General");
 
-    const textarea = page.locator("#topic-body-input");
+    const textarea = page.locator("#compose-topic-body");
     await textarea.fill("@");
     await expect(
       page.locator(".mention-autocomplete .mention-option").first(),
@@ -16,7 +16,9 @@ test.describe("mentions", () => {
     await textarea.press("Enter");
 
     await expect(textarea).toHaveValue(/\]\(mention:/);
-    await expect(page.getByPlaceholder("Title", { exact: true })).toBeVisible();
+    await expect(
+      page.getByPlaceholder("Add a title...", { exact: true }),
+    ).toBeVisible();
   });
 
   test("autocomplete inserts a chip and clicking it opens the member", async ({
@@ -24,7 +26,7 @@ test.describe("mentions", () => {
   }) => {
     await openSectionComposer(page, "Team Chat Board", "General");
 
-    const textarea = page.locator("#topic-body-input");
+    const textarea = page.locator("#compose-topic-body");
     await textarea.fill("@");
 
     const options = page.locator(".mention-autocomplete .mention-option");
@@ -34,10 +36,12 @@ test.describe("mentions", () => {
     await options.first().click();
 
     await expect(textarea).toHaveValue(/\]\(mention:/);
-    await page.getByPlaceholder("Title", { exact: true }).fill("Mention test");
+    await page
+      .getByPlaceholder("Add a title...", { exact: true })
+      .fill("Mention test");
     await textarea.press("End");
     await textarea.type(" hello");
-    await page.getByRole("button", { name: "Create topic", exact: true }).click();
+    await page.getByRole("button", { name: "Send Topic", exact: true }).click();
 
     const chip = page.locator(".plaza-mention").first();
     await expect(chip).toBeVisible({ timeout: 10_000 });
