@@ -22,10 +22,14 @@ test("a member can edit and delete their own topic", async ({ page }) => {
   await expect(editor).toBeVisible();
   await editor.fill("Edited body");
   await page.getByRole("button", { name: "Save topic", exact: true }).click();
-  await expect(page.getByText("Edited body", { exact: true })).toBeVisible({
+  await expect(
+    page.getByText("Edited body", { exact: true }).first(),
+  ).toBeVisible({
     timeout: 10_000,
   });
-  await expect(page.getByText("· edited", { exact: false })).toBeVisible();
+  await expect(
+    page.getByText("· edited", { exact: false }).first(),
+  ).toBeVisible();
 
   await page
     .getByRole("button", { name: "Delete", exact: true })

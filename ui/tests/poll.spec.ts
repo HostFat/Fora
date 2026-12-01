@@ -14,6 +14,10 @@ test("a poll can be created, voted, and edited", async ({ page }) => {
   ).toBeVisible({ timeout: 10_000 });
 
   await page
+    .getByRole("button", { name: "Reply", exact: true })
+    .first()
+    .click();
+  await page
     .getByRole("button", { name: /\+ Additional Options/ })
     .click();
   await page
