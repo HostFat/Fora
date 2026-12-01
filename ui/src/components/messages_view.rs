@@ -7,7 +7,7 @@ use crate::components::app::{dm_contract, dm_delegate, dm_inbox_contract, BOARDS
 use crate::components::conversation::emoji_picker::EmojiPicker;
 use crate::components::icons::{BackHomeIcons, Ld};
 use crate::util::avatar::get_avatar;
-use crate::util::{format_short_member_id, format_utc_as_local_time};
+use crate::util::{format_dm_list_time, format_short_member_id, format_utc_as_local_time};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdArchive, LdArchiveRestore, LdArrowLeft, LdBan, LdBell, LdCopy, LdEllipsisVertical,
@@ -17,9 +17,10 @@ use freenet_stdlib::prelude::ContractInstanceId;
 use plaza_core::board_state::member::MemberId;
 use plaza_core::board_state::ChatBoardParametersV1;
 use plaza_dm_core::{DmIdentityId, DmMessageId};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 const DM_DEFAULT_REACTIONS: [&str; 2] = ["👍", "❤️"];
+const MAX_DM_REACTIONS_PER_MESSAGE: usize = 3;
 
 pub static DM_SELECTED: GlobalSignal<Option<ContractInstanceId>> = Global::new(|| None);
 pub static DM_FOCUS_MESSAGE: GlobalSignal<Option<DmMessageId>> = Global::new(|| None);
@@ -193,11 +194,14 @@ fn peer_avatar_for_conversation(
 
 /// Aggregate active DM reactions per target message id by replaying decrypted
 /// `CONTENT_TYPE_SYSTEM` reaction events in chronological `(created_at, id)` order.
+///
+/// Returns reactions ordered from oldest to newest and capped to the latest
+/// `MAX_DM_REACTIONS_PER_MESSAGE` (3) active emojis per message.
 fn aggregate_dm_reactions(
     contract_id: ContractInstanceId,
     all_messages: &[plaza_dm_core::AuthorizedDmMessage],
     my_dm_id: Option<DmIdentityId>,
-) -> HashMap<DmMessageId, BTreeMap<String, Vec<DmIdentityId>>> {
+) -> HashMap<DmMessageId, Vec<(String, Vec<DmIdentityId>)>> {
     let blocked_at = dm_inbox_contract::blocked_at_for_conversation(contract_id);
     let mut events: Vec<&plaza_dm_core::AuthorizedDmMessage> = all_messages
         .iter()
@@ -223,7 +227,8 @@ fn aggregate_dm_reactions(
     });
 
     let cache = dm_contract::DM_PLAINTEXT_CACHE.read();
-    let mut latest_state: HashMap<(DmMessageId, DmIdentityId, String), bool> = HashMap::new();
+    let mut latest_state: HashMap<(DmMessageId, DmIdentityId, String), (bool, (i64, DmMessageId))> =
+        HashMap::new();
     for msg in events {
         let Some(target_id) = msg.message.reply_to else {
             continue;
@@ -234,27 +239,79 @@ fn aggregate_dm_reactions(
         let Some(payload) = dm_contract::parse_reaction_plaintext(text) else {
             continue;
         };
-        latest_state.insert((target_id, msg.message.author, payload.emoji), payload.active);
+        latest_state.insert(
+            (target_id, msg.message.author, payload.emoji),
+            (payload.active, (msg.message.created_at, msg.message.id)),
+        );
     }
 
-    let mut aggregated: HashMap<DmMessageId, BTreeMap<String, Vec<DmIdentityId>>> = HashMap::new();
-    for ((target_id, author, emoji), active) in latest_state {
+    let mut by_msg: HashMap<DmMessageId, HashMap<String, ((i64, DmMessageId), Vec<DmIdentityId>)>> =
+        HashMap::new();
+    for ((target_id, author, emoji), (active, stamp)) in latest_state {
         if active {
-            aggregated
+            let entry = by_msg
                 .entry(target_id)
                 .or_default()
                 .entry(emoji)
-                .or_default()
-                .push(author);
+                .or_insert_with(|| (stamp, Vec::new()));
+            if stamp > entry.0 {
+                entry.0 = stamp;
+            }
+            entry.1.push(author);
         }
     }
-    for per_msg in aggregated.values_mut() {
-        for reactors in per_msg.values_mut() {
-            reactors.sort();
-            reactors.dedup();
+
+    let mut aggregated: HashMap<DmMessageId, Vec<(String, Vec<DmIdentityId>)>> = HashMap::new();
+    for (target_id, emoji_map) in by_msg {
+        let mut ordered: Vec<((i64, DmMessageId), String, Vec<DmIdentityId>)> = emoji_map
+            .into_iter()
+            .map(|(emoji, (stamp, mut reactors))| {
+                reactors.sort();
+                reactors.dedup();
+                (stamp, emoji, reactors)
+            })
+            .collect();
+        ordered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        if ordered.len() > MAX_DM_REACTIONS_PER_MESSAGE {
+            let excess = ordered.len() - MAX_DM_REACTIONS_PER_MESSAGE;
+            ordered.drain(..excess);
         }
+        aggregated.insert(
+            target_id,
+            ordered
+                .into_iter()
+                .map(|(_, emoji, reactors)| (emoji, reactors))
+                .collect(),
+        );
     }
     aggregated
+}
+
+/// Toggle a DM reaction while enforcing at most `MAX_DM_REACTIONS_PER_MESSAGE` (3)
+/// active reactions on the message: when adding a 4th distinct emoji, the oldest
+/// active emoji is deactivated first so it is permanently replaced.
+async fn send_dm_reaction_with_limit(
+    contract_id: ContractInstanceId,
+    msg_id: DmMessageId,
+    emoji: String,
+    mine: bool,
+    my_active_ordered: Vec<String>,
+) {
+    if !mine && my_active_ordered.len() >= MAX_DM_REACTIONS_PER_MESSAGE {
+        let to_remove = my_active_ordered.len() + 1 - MAX_DM_REACTIONS_PER_MESSAGE;
+        for old_emoji in my_active_ordered.into_iter().take(to_remove) {
+            if let Err(err) = dm_contract::send_reaction(contract_id, msg_id, old_emoji, false).await
+            {
+                crate::components::app::toasts::show_error(format!(
+                    "Could not update reaction: {err}"
+                ));
+                return;
+            }
+        }
+    }
+    if let Err(err) = dm_contract::send_reaction(contract_id, msg_id, emoji, !mine).await {
+        crate::components::app::toasts::show_error(format!("Could not send reaction: {err}"));
+    }
 }
 
 fn truncate_preview(text: &str, max_chars: usize) -> String {
@@ -813,14 +870,57 @@ pub fn MessagesView() -> Element {
                                     let is_blocked = dm_inbox_contract::is_conversation_peer_blocked(id);
                                     let menu_open = *open_conv_menu.read() == Some(id);
                                     let unread = dm_inbox_contract::unread_count_for_conversation(id, &conversation);
-                                    let visible_msg_count = conversation
+                                    let pending_deleted_msg = match *PENDING_DM_DELETE.read() {
+                                        Some(PendingDmDelete::Message { msg_id, .. }) => Some(msg_id),
+                                        _ => None,
+                                    };
+                                    let last_visible_msg = conversation
                                         .state
                                         .messages
                                         .messages
                                         .iter()
-                                        .filter(|m| dm_inbox_contract::is_message_visible(id, m, my_dm_id))
-                                        .count();
-                                    let last_ts = dm_inbox_contract::latest_visible_activity_for_conversation(id, &conversation);
+                                        .filter(|m| {
+                                            pending_deleted_msg != Some(m.message.id)
+                                                && dm_inbox_contract::is_message_visible(
+                                                    id, m, my_dm_id,
+                                                )
+                                        })
+                                        .max_by(|a, b| {
+                                            a.message
+                                                .created_at
+                                                .cmp(&b.message.created_at)
+                                                .then_with(|| a.message.id.cmp(&b.message.id))
+                                        });
+                                    let last_preview = match last_visible_msg {
+                                        Some(msg) => {
+                                            let mid = msg.message.id;
+                                            let cache = dm_contract::DM_PLAINTEXT_CACHE.read();
+                                            if let Some(txt) = cache.get(&mid) {
+                                                let single_line: String = txt
+                                                    .split_whitespace()
+                                                    .collect::<Vec<_>>()
+                                                    .join(" ");
+                                                if single_line.is_empty() {
+                                                    "No messages yet".to_string()
+                                                } else {
+                                                    single_line
+                                                }
+                                            } else if dm_contract::is_decrypt_failed(&mid) {
+                                                "Unable to decrypt".to_string()
+                                            } else {
+                                                "Decrypting…".to_string()
+                                            }
+                                        }
+                                        None => "No messages yet".to_string(),
+                                    };
+                                    let last_ts = last_visible_msg
+                                        .map(|m| m.message.created_at)
+                                        .unwrap_or_else(|| {
+                                            dm_inbox_contract::latest_visible_activity_for_conversation(
+                                                id,
+                                                &conversation,
+                                            )
+                                        });
                                     let row_cls = if is_active || menu_open {
                                         "dm-conversation-row relative flex items-center gap-1 rounded-xl border border-accent/50 bg-accent/10 transition-colors"
                                     } else {
@@ -830,7 +930,7 @@ pub fn MessagesView() -> Element {
                                         div { key: "{id}", class: "{row_cls}",
                                             button {
                                                 r#type: "button",
-                                                class: "flex-1 min-w-0 text-left p-3 pr-1",
+                                                class: "flex-1 min-w-0 text-left px-3 py-2.5 pr-1 flex items-center gap-3",
                                                 onclick: move |_| {
                                                     open_conv_menu.set(None);
                                                     *DM_SELECTED.write() = Some(id);
@@ -839,58 +939,62 @@ pub fn MessagesView() -> Element {
                                                         let _ = dm_contract::fetch_conversation(id).await;
                                                     });
                                                 },
-                                                div { class: "flex items-center justify-between gap-2",
-                                                    div { class: "flex items-center gap-2 min-w-0",
-                                                        img {
-                                                            src: "{peer_avatar}",
-                                                            alt: "",
-                                                            class: "w-7 h-7 rounded-full flex-shrink-0",
-                                                        }
-                                                        span {
-                                                            class: if peer_label.is_some() {
-                                                                "text-sm font-semibold text-text truncate"
-                                                            } else {
-                                                                "text-sm font-semibold text-text font-mono truncate"
-                                                            },
-                                                            "{peer_display}"
-                                                        }
-                                                        if is_muted {
+                                                img {
+                                                    src: "{peer_avatar}",
+                                                    alt: "",
+                                                    class: "w-10 h-10 rounded-full flex-shrink-0 object-cover",
+                                                }
+                                                div { class: "flex-1 min-w-0",
+                                                    div { class: "flex items-center justify-between gap-2",
+                                                        div { class: "flex items-center gap-1.5 min-w-0",
                                                             span {
-                                                                class: "inline-flex items-center flex-shrink-0",
-                                                                title: "Notifications muted",
-                                                                Ld { icon: LdMegaphoneOff, size: 13, class: "text-text-muted" }
+                                                                class: if peer_label.is_some() {
+                                                                    "text-sm font-semibold text-text truncate"
+                                                                } else {
+                                                                    "text-sm font-semibold text-text font-mono truncate"
+                                                                },
+                                                                "{peer_display}"
+                                                            }
+                                                            if is_muted {
+                                                                span {
+                                                                    class: "inline-flex items-center flex-shrink-0",
+                                                                    title: "Notifications muted",
+                                                                    Ld { icon: LdMegaphoneOff, size: 13, class: "text-text-muted" }
+                                                                }
+                                                            }
+                                                            if is_blocked {
+                                                                span {
+                                                                    class: "inline-flex items-center flex-shrink-0",
+                                                                    title: "Blocked user",
+                                                                    Ld { icon: LdBan, size: 13, class: "text-icon-danger" }
+                                                                }
                                                             }
                                                         }
-                                                        if is_blocked {
-                                                            span {
-                                                                class: "inline-flex items-center flex-shrink-0",
-                                                                title: "Blocked user",
-                                                                Ld { icon: LdBan, size: 13, class: "text-icon-danger" }
+                                                        div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                                            if !conversation.synced {
+                                                                span { class: "text-[11px] text-amber-300", "Syncing…" }
+                                                            } else if last_ts > 0 {
+                                                                span { class: "text-[11px] text-text-muted whitespace-nowrap",
+                                                                    "{format_dm_list_time(last_ts)}"
+                                                                }
                                                             }
                                                         }
                                                     }
-                                                    div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                                    div { class: "flex items-center justify-between gap-2 mt-0.5",
+                                                        p {
+                                                            class: if last_visible_msg.is_none() {
+                                                                "text-xs text-text-muted italic truncate flex-1 min-w-0"
+                                                            } else {
+                                                                "text-xs text-text-muted truncate flex-1 min-w-0"
+                                                            },
+                                                            "{last_preview}"
+                                                        }
                                                         if unread > 0 {
                                                             span {
-                                                                class: "min-w-5 h-5 px-1.5 rounded-full bg-red-500 text-white text-[11px] leading-5 text-center font-semibold",
+                                                                class: "min-w-5 h-5 px-1.5 rounded-full bg-red-500 text-white text-[11px] leading-5 text-center font-semibold flex-shrink-0",
                                                                 "{unread}"
                                                             }
                                                         }
-                                                        if !conversation.synced {
-                                                            span { class: "text-[11px] text-amber-300", "Syncing…" }
-                                                        }
-                                                    }
-                                                }
-                                                div { class: "flex items-center justify-between gap-2 text-[11px] text-text-muted mt-1",
-                                                    span {
-                                                        if visible_msg_count == 1 {
-                                                            "1 message"
-                                                        } else {
-                                                            "{visible_msg_count} messages"
-                                                        }
-                                                    }
-                                                    if last_ts > 0 {
-                                                        span { "{format_utc_as_local_time(last_ts)}" }
                                                     }
                                                 }
                                             }
@@ -1363,23 +1467,18 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                         .get(&msg_id)
                         .cloned()
                         .unwrap_or_default();
-                    let active_emojis: Vec<String> = {
-                        let mut active: Vec<String> = DM_DEFAULT_REACTIONS
-                            .iter()
-                            .filter(|e| {
-                                msg_reactions
-                                    .get(**e)
-                                    .is_some_and(|reactors| !reactors.is_empty())
-                            })
-                            .map(|e| (*e).to_string())
-                            .collect();
-                        for (emoji, reactors) in msg_reactions.iter() {
-                            if !reactors.is_empty() && !active.contains(emoji) {
-                                active.push(emoji.clone());
-                            }
-                        }
-                        active
-                    };
+                    let active_emojis: Vec<String> = msg_reactions
+                        .iter()
+                        .filter(|(_, reactors)| !reactors.is_empty())
+                        .map(|(emoji, _)| emoji.clone())
+                        .collect();
+                    let my_active_ordered: Vec<String> = msg_reactions
+                        .iter()
+                        .filter(|(_, reactors)| {
+                            my_dm_id.is_some_and(|me| reactors.contains(&me))
+                        })
+                        .map(|(emoji, _)| emoji.clone())
+                        .collect();
 
                     // Resolve quoted reply preview if `reply_to` is present, honoring
                     // local deletion, `cleared_before`, and `blocked_at`.
@@ -1563,8 +1662,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                         onclick: move |evt| evt.stop_propagation(),
                                         for emoji in active_emojis {
                                             {
-                                                let reactors = msg_reactions.get(&emoji).cloned().unwrap_or_default();
-                                                let mine = my_dm_id.is_some_and(|me| reactors.contains(&me));
+                                                let mine = my_active_ordered.iter().any(|e| e == &emoji);
                                                 if is_mine {
                                                     rsx! {
                                                         span {
@@ -1586,6 +1684,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                         "inline-flex items-center px-1.5 py-0.5 rounded-full border border-border bg-surface text-xs leading-none hover:border-accent/50 cursor-pointer"
                                                     };
                                                     let emoji_for_send = emoji.clone();
+                                                    let active_for_send = my_active_ordered.clone();
                                                     rsx! {
                                                         button {
                                                             key: "rx-{msg_key}-{emoji}",
@@ -1599,19 +1698,16 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                                 }
                                                                 open_reaction_picker.set(None);
                                                                 let value = emoji_for_send.clone();
+                                                                let active_list = active_for_send.clone();
                                                                 spawn(async move {
-                                                                    if let Err(err) = dm_contract::send_reaction(
+                                                                    send_dm_reaction_with_limit(
                                                                         contract_id,
                                                                         msg_id,
                                                                         value,
-                                                                        !mine,
+                                                                        mine,
+                                                                        active_list,
                                                                     )
-                                                                    .await
-                                                                    {
-                                                                        crate::components::app::toasts::show_error(format!(
-                                                                            "Could not send reaction: {err}"
-                                                                        ));
-                                                                    }
+                                                                    .await;
                                                                 });
                                                             },
                                                             "{emoji}"
@@ -1644,12 +1740,9 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                 rsx! {
                                                     for emoji in DM_DEFAULT_REACTIONS {
                                                         {
-                                                            let mine = my_dm_id.is_some_and(|me| {
-                                                                msg_reactions
-                                                                    .get(emoji)
-                                                                    .is_some_and(|reactors| reactors.contains(&me))
-                                                            });
+                                                            let mine = my_active_ordered.iter().any(|e| e == emoji);
                                                             let value = emoji.to_string();
+                                                            let active_for_send = my_active_ordered.clone();
                                                             rsx! {
                                                                 button {
                                                                     key: "quick-rx-{msg_key}-{emoji}",
@@ -1665,19 +1758,16 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                                         open_reaction_picker.set(None);
                                                                         active_msg_menu.set(None);
                                                                         let value = value.clone();
+                                                                        let active_list = active_for_send.clone();
                                                                         spawn(async move {
-                                                                            if let Err(err) = dm_contract::send_reaction(
+                                                                            send_dm_reaction_with_limit(
                                                                                 contract_id,
                                                                                 msg_id,
                                                                                 value,
-                                                                                !mine,
+                                                                                mine,
+                                                                                active_list,
                                                                             )
-                                                                            .await
-                                                                            {
-                                                                                crate::components::app::toasts::show_error(format!(
-                                                                                    "Could not send reaction: {err}"
-                                                                                ));
-                                                                            }
+                                                                            .await;
                                                                         });
                                                                     },
                                                                     "{emoji}"
@@ -1774,28 +1864,21 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                         style: "{reaction_picker_style}",
                                         EmojiPicker {
                                             on_select: {
-                                                let msg_reactions_for_picker = msg_reactions.clone();
+                                                let active_for_picker = my_active_ordered.clone();
                                                 move |emoji: String| {
                                                     open_reaction_picker.set(None);
                                                     active_msg_menu.set(None);
-                                                    let mine = my_dm_id.is_some_and(|me| {
-                                                        msg_reactions_for_picker
-                                                            .get(&emoji)
-                                                            .is_some_and(|reactors| reactors.contains(&me))
-                                                    });
+                                                    let mine = active_for_picker.iter().any(|e| e == &emoji);
+                                                    let active_list = active_for_picker.clone();
                                                     spawn(async move {
-                                                        if let Err(err) = dm_contract::send_reaction(
+                                                        send_dm_reaction_with_limit(
                                                             contract_id,
                                                             msg_id,
                                                             emoji,
-                                                            !mine,
+                                                            mine,
+                                                            active_list,
                                                         )
-                                                        .await
-                                                        {
-                                                            crate::components::app::toasts::show_error(format!(
-                                                                "Could not send reaction: {err}"
-                                                            ));
-                                                        }
+                                                        .await;
                                                     });
                                                 }
                                             },

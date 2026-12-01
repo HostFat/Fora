@@ -45,6 +45,23 @@ export function format_time_local(timestamp_ms) {
     const date = new Date(timestamp_ms);
     return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
 }
+export function format_dm_list_time_local(timestamp_ms) {
+    const date = new Date(timestamp_ms);
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfMsgDay = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const diffDays = Math.round((startOfToday - startOfMsgDay) / 86400000);
+    if (diffDays <= 0) {
+        return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+    }
+    if (diffDays < 7) {
+        return date.toLocaleDateString('en-US', { weekday: 'short' });
+    }
+    const dd = String(date.getDate()).padStart(2, '0');
+    const mm = String(date.getMonth() + 1).padStart(2, '0');
+    const yyyy = date.getFullYear();
+    return `${dd}/${mm}/${yyyy}`;
+}
 export function format_full_datetime_local(timestamp_ms) {
     const date = new Date(timestamp_ms);
     return date.toLocaleString(undefined, {
@@ -296,6 +313,7 @@ export function js_parent_shell_origin() {
 extern "C" {
     fn get_current_time() -> f64;
     fn format_time_local(timestamp_ms: f64) -> String;
+    fn format_dm_list_time_local(timestamp_ms: f64) -> String;
     fn format_full_datetime_local(timestamp_ms: f64) -> String;
     fn js_copy_to_clipboard(text: &str);
     fn wrap_textarea_selection(id: &str, before: &str, after: &str) -> String;
@@ -823,6 +841,35 @@ pub fn format_utc_as_local_time(timestamp_ms: i64) -> String {
         use chrono::{Local, TimeZone, Utc};
         let utc_time = Utc.timestamp_millis_opt(timestamp_ms).unwrap();
         utc_time.with_timezone(&Local).format("%H:%M").to_string()
+    }
+}
+
+/// Format a UTC timestamp for the DM conversation list (Telegram style):
+/// - Today: `HH:MM`
+/// - Within the last 6 days: short weekday (`Sun`, `Sat`, `Wed`, …)
+/// - Older: `DD/MM/YYYY`
+pub fn format_dm_list_time(timestamp_ms: i64) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        format_dm_list_time_local(timestamp_ms as f64)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use chrono::{Local, TimeZone, Utc};
+        let Some(utc_time) = Utc.timestamp_millis_opt(timestamp_ms).single() else {
+            return String::new();
+        };
+        let local_dt = utc_time.with_timezone(&Local);
+        let today = Local::now().date_naive();
+        let diff_days = (today - local_dt.date_naive()).num_days();
+        if diff_days <= 0 {
+            local_dt.format("%H:%M").to_string()
+        } else if diff_days < 7 {
+            local_dt.format("%a").to_string()
+        } else {
+            local_dt.format("%d/%m/%Y").to_string()
+        }
     }
 }
 
