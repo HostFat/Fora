@@ -225,6 +225,7 @@ pub fn ReplyComposerView(
                                 }
                                 div { class: "absolute left-0 top-0 z-50",
                                     EmojiPicker {
+                                        close_on_select: false,
                                         on_select: move |emoji: String| {
                                             reply.with_mut(|text| text.push_str(&emoji));
                                             let val = reply.peek().clone();
@@ -233,7 +234,6 @@ pub fn ReplyComposerView(
                                                     board.set_topic_draft(topic_id, &val);
                                                 }
                                             });
-                                            reply_emoji.set(false);
                                         },
                                         on_close: move |_| reply_emoji.set(false),
                                     }

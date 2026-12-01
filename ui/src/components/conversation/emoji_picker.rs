@@ -254,6 +254,10 @@ pub struct EmojiPickerProps {
     pub on_select: EventHandler<String>,
     /// Called when the picker should close
     pub on_close: EventHandler<()>,
+    /// Whether selecting an emoji immediately closes the picker (true by default for reactions;
+    /// set to false in text composers so users can insert multiple emojis in a row).
+    #[props(default = true)]
+    pub close_on_select: bool,
 }
 
 /// Simple emoji picker with a 4x4 grid of popular emojis
@@ -272,7 +276,7 @@ pub fn EmojiPicker(props: EmojiPickerProps) -> Element {
                 class: "grid",
                 style: "grid-template-columns: repeat(4, 1fr); gap: 2px;",
                 for emoji in FREQUENT_EMOJIS.iter() {
-                    {render_emoji_button(emoji, &props.on_select, &props.on_close)}
+                    {render_emoji_button(emoji, &props.on_select, &props.on_close, props.close_on_select)}
                 }
             }
         }
@@ -283,6 +287,7 @@ fn render_emoji_button(
     emoji: &str,
     on_select: &EventHandler<String>,
     on_close: &EventHandler<()>,
+    close_on_select: bool,
 ) -> Element {
     let emoji_str = emoji.to_string();
     let on_select = *on_select;
@@ -298,7 +303,9 @@ fn render_emoji_button(
             onpointerdown: move |e| e.prevent_default(),
             onclick: move |_| {
                 on_select.call(emoji_str.clone());
-                on_close.call(());
+                if close_on_select {
+                    on_close.call(());
+                }
             },
             "{emoji}"
         }

@@ -553,10 +553,37 @@ button, a, input, textarea, select, [role="button"] {
 .dm-tail-mine {
   fill: color-mix(in srgb, var(--theme-accent) 22%, var(--theme-bg));
   stroke: color-mix(in srgb, var(--theme-accent) 52%, var(--theme-border));
+  transition: stroke 150ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 .dm-tail-peer {
   fill: color-mix(in srgb, var(--theme-surface) 65%, var(--theme-bg));
   stroke: var(--theme-border);
+  transition: stroke 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+@media (hover: hover) and (pointer: fine) {
+  .dm-bubble-mine:hover,
+  .dm-bubble-peer:hover {
+    border-color: color-mix(in srgb, var(--theme-accent) 55%, var(--theme-border));
+  }
+  .dm-bubble-mine:hover > .dm-tail-mine,
+  .dm-bubble-peer:hover > .dm-tail-peer {
+    stroke: color-mix(in srgb, var(--theme-accent) 55%, var(--theme-border));
+  }
+}
+.dm-bubble-selected {
+  border-color: var(--theme-accent);
+}
+.dm-bubble-selected > .dm-tail-mine,
+.dm-bubble-selected > .dm-tail-peer {
+  stroke: var(--theme-accent);
+}
+.dm-bubble-highlighted {
+  border-color: var(--theme-accent);
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--theme-accent) 60%, transparent));
+}
+.dm-bubble-highlighted > .dm-tail-mine,
+.dm-bubble-highlighted > .dm-tail-peer {
+  stroke: var(--theme-accent);
 }
 
 /* @mention chips inside rendered message HTML. */

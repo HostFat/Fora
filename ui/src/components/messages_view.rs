@@ -1434,11 +1434,11 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                         format!("relative w-fit max-w-[85%] min-w-[76px] border px-3 py-2 dm-bubble-peer {corners_cls}")
                     };
                     let bubble_cls = if is_highlighted {
-                        format!("{base_cls} ring-2 ring-accent transition-all cursor-pointer")
+                        format!("{base_cls} dm-bubble-highlighted transition-colors cursor-pointer")
                     } else if menu_open {
-                        format!("{base_cls} ring-1 ring-accent/70 transition-all cursor-pointer")
+                        format!("{base_cls} dm-bubble-selected transition-colors cursor-pointer")
                     } else {
-                        format!("{base_cls} hover:border-accent/50 transition-all cursor-pointer")
+                        format!("{base_cls} transition-colors cursor-pointer")
                     };
                     let row_align_cls = if is_mine {
                         format!("relative flex justify-end pr-2 {row_spacing}")
@@ -1912,11 +1912,11 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                             div {
                                 class: "absolute left-0 bottom-full mb-2 z-[60] w-max",
                                 EmojiPicker {
+                                    close_on_select: false,
                                     on_select: move |emoji: String| {
                                         let mut next = draft.peek().clone();
                                         next.push_str(&emoji);
                                         draft.set(next);
-                                        composer_emoji_open.set(false);
                                         focus_dm_composer_input();
                                     },
                                     on_close: move |_| composer_emoji_open.set(false),

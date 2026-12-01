@@ -145,14 +145,34 @@ pub fn AboutModal() -> Element {
                             }
                         }
                     }
-                    p { class: "text-xs",
-                        "Source code: "
-                        a {
-                            href: "https://github.com/HostFat/FreeTalk-Plaza",
-                            target: "_blank",
-                            rel: "noopener noreferrer",
-                            class: "text-accent hover:underline break-all",
-                            "github.com/HostFat/FreeTalk-Plaza"
+                    div { class: "text-xs space-y-1",
+                        p {
+                            "Source code: "
+                            a {
+                                href: "https://github.com/HostFat/FreeTalk-Plaza",
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                class: "text-accent hover:underline break-all",
+                                "github.com/HostFat/FreeTalk-Plaza"
+                            }
+                        }
+                        p {
+                            "Maintainer & contact: "
+                            a {
+                                href: "https://github.com/HostFat",
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                class: "text-accent hover:underline",
+                                "@HostFat"
+                            }
+                            " · "
+                            a {
+                                href: "https://github.com/HostFat/FreeTalk-Plaza/issues",
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                class: "text-accent hover:underline",
+                                "Report an issue"
+                            }
                         }
                     }
                 }

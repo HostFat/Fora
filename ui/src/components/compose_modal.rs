@@ -606,9 +606,9 @@ pub fn ComposeTopicModal(
                             }
                             div { class: "absolute left-0 top-0 z-50",
                                 EmojiPicker {
+                                    close_on_select: false,
                                     on_select: move |emoji: String| {
                                         body.with_mut(|text| text.push_str(&emoji));
-                                        show_emoji.set(false);
                                     },
                                     on_close: move |_| show_emoji.set(false),
                                 }
