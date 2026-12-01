@@ -11,7 +11,7 @@ use crate::util::{format_short_member_id, format_utc_as_local_time};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdArchive, LdArchiveRestore, LdArrowLeft, LdBan, LdBell, LdCopy, LdEllipsisVertical,
-    LdMegaphoneOff, LdMessageSquare, LdReply, LdSmilePlus, LdTrash2, LdX,
+    LdMegaphoneOff, LdMessageSquare, LdReply, LdSmile, LdSmilePlus, LdTrash2, LdX,
 };
 use freenet_stdlib::prelude::ContractInstanceId;
 use plaza_core::board_state::member::MemberId;
@@ -989,6 +989,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
     let mut open_reaction_picker = use_signal(|| None::<DmMessageId>);
     let mut reaction_picker_style = use_signal(String::new);
     let mut open_reaction_owners = use_signal(|| None::<(DmMessageId, String)>);
+    let mut composer_emoji_open = use_signal(|| false);
+    let mut composer_emoji_style = use_signal(String::new);
 
     // Decrypt messages into the shared RAM cache and mark the open conversation read.
     use_effect(move || {
@@ -1150,8 +1152,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                         .get(&msg_id)
                         .cloned()
                         .unwrap_or_default();
-                    let ordered_emojis: Vec<String> = if is_mine {
-                        // Own messages: read-only display of reactions received from others.
+                    let active_emojis: Vec<String> = {
                         let mut active: Vec<String> = DM_DEFAULT_REACTIONS
                             .iter()
                             .filter(|e| {
@@ -1167,19 +1168,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                             }
                         }
                         active
-                    } else {
-                        let mut all: Vec<String> = DM_DEFAULT_REACTIONS
-                            .iter()
-                            .map(|e| (*e).to_string())
-                            .collect();
-                        for emoji in msg_reactions.keys() {
-                            if !all.contains(emoji) {
-                                all.push(emoji.clone());
-                            }
-                        }
-                        all
                     };
-                    let show_reaction_bar = !is_mine || !ordered_emojis.is_empty();
 
                     // Resolve quoted reply preview if `reply_to` is present, honoring
                     // local deletion, `cleared_before`, and `blocked_at`.
@@ -1254,28 +1243,11 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                     };
                                     active_msg_menu.set(next);
                                 },
-                                if !is_mine {
-                                    div { class: "flex items-center justify-between gap-2 text-[11px] text-text-muted",
-                                        div { class: "flex items-center gap-1.5 min-w-0",
-                                            img {
-                                                src: "{peer_avatar}",
-                                                alt: "",
-                                                class: "w-5 h-5 rounded-full flex-shrink-0",
-                                            }
-                                            span { class: "font-medium text-text truncate", "{author_label}" }
-                                        }
-                                        span { class: "flex-shrink-0", "{time_label}" }
-                                    }
-                                }
                                 if let Some((target_id, q_author, q_text, clickable)) = reply_quote {
                                     if clickable {
                                         button {
                                             r#type: "button",
-                                            class: if is_mine {
-                                                "mb-1.5 w-full text-left border-l-2 border-accent bg-panel/70 hover:bg-panel rounded-r-md px-2.5 py-1 transition-colors"
-                                            } else {
-                                                "mt-1.5 mb-1 w-full text-left border-l-2 border-accent bg-panel/70 hover:bg-panel rounded-r-md px-2.5 py-1 transition-colors"
-                                            },
+                                            class: "mb-1.5 w-full text-left border-l-2 border-accent bg-panel/70 hover:bg-panel rounded-r-md px-2.5 py-1 transition-colors",
                                             title: "Jump to quoted message",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
@@ -1287,32 +1259,15 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                         }
                                     } else {
                                         div {
-                                            class: if is_mine {
-                                                "mb-1.5 w-full text-left border-l-2 border-border bg-panel/50 rounded-r-md px-2.5 py-1"
-                                            } else {
-                                                "mt-1.5 mb-1 w-full text-left border-l-2 border-border bg-panel/50 rounded-r-md px-2.5 py-1"
-                                            },
+                                            class: "mb-1.5 w-full text-left border-l-2 border-border bg-panel/50 rounded-r-md px-2.5 py-1",
                                             onclick: move |evt| evt.stop_propagation(),
                                             p { class: "text-[10px] font-semibold text-text-muted truncate", "{q_author}" }
                                             p { class: "text-xs italic text-text-muted truncate", "{q_text}" }
                                         }
                                     }
                                 }
-                                if is_mine {
-                                    div { class: "flex items-start justify-between gap-2",
-                                        p { class: "text-sm leading-5 text-text whitespace-pre-wrap break-words min-w-0 flex-1",
-                                            if let Some(ref text) = decrypted {
-                                                "{text}"
-                                            } else if decrypt_failed {
-                                                span { class: "italic text-text-muted", "Unable to decrypt message" }
-                                            } else {
-                                                span { class: "italic text-text-muted", "Decrypting…" }
-                                            }
-                                        }
-                                        span { class: "text-[11px] leading-5 text-text-muted flex-shrink-0", "{time_label}" }
-                                    }
-                                } else {
-                                    p { class: "text-sm text-text mt-1 whitespace-pre-wrap break-words",
+                                div { class: "flex items-start justify-between gap-2",
+                                    p { class: "text-sm leading-5 text-text whitespace-pre-wrap break-words min-w-0 flex-1",
                                         if let Some(ref text) = decrypted {
                                             "{text}"
                                         } else if decrypt_failed {
@@ -1321,13 +1276,14 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                             span { class: "italic text-text-muted", "Decrypting…" }
                                         }
                                     }
+                                    span { class: "text-[11px] leading-5 text-text-muted flex-shrink-0", "{time_label}" }
                                 }
-                                // DM Reaction bar (interactive on peer messages; read-only on own messages when reactions exist)
-                                if show_reaction_bar {
+                                // Show only reactions that have already been placed (count > 0).
+                                if !active_emojis.is_empty() {
                                     div {
                                         class: "relative mt-2 flex items-center gap-1.5 flex-wrap",
                                         onclick: move |evt| evt.stop_propagation(),
-                                        for emoji in ordered_emojis {
+                                        for emoji in active_emojis {
                                             {
                                                 let reactors = msg_reactions.get(&emoji).cloned().unwrap_or_default();
                                                 let count = reactors.len();
@@ -1342,16 +1298,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                         }
                                                     })
                                                     .collect();
-                                                let tooltip = if is_mine {
+                                                let tooltip = if is_mine || is_blocked {
                                                     names.join(", ")
-                                                } else if is_blocked {
-                                                    if count > 0 {
-                                                        names.join(", ")
-                                                    } else {
-                                                        "Unblock user to react".to_string()
-                                                    }
-                                                } else if count == 0 {
-                                                    format!("React with {emoji}")
                                                 } else if mine {
                                                     format!("{} (click to remove)", names.join(", "))
                                                 } else {
@@ -1430,28 +1378,76 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                 }
                                             }
                                         }
-                                        if !is_mine {
-                                            {
-                                                let rx_btn_id = format!("dm-rx-btn-{msg_key}");
-                                                let rx_btn_id_click = rx_btn_id.clone();
-                                                rsx! {
-                                                    div { class: "relative",
+                                    }
+                                }
+                            }
+                            // Compact contextual action menu (quick reactions on peer messages + Reply / Copy / Delete)
+                            if menu_open {
+                                div {
+                                    class: if is_mine {
+                                        "mt-1 ml-8 flex items-center justify-end gap-1.5 flex-wrap"
+                                    } else {
+                                        "mt-1 mr-8 flex items-center justify-start gap-1.5 flex-wrap"
+                                    },
+                                    onclick: move |evt| evt.stop_propagation(),
+                                    if !is_mine && !is_blocked {
+                                        {
+                                            let rx_btn_id = format!("dm-rx-btn-{msg_key}");
+                                            let rx_btn_id_click = rx_btn_id.clone();
+                                            rsx! {
+                                                div { class: "inline-flex items-center gap-1 rounded-lg border border-border bg-panel px-1.5 py-1 shadow-lg",
+                                                    for emoji in DM_DEFAULT_REACTIONS {
+                                                        {
+                                                            let mine = my_dm_id.is_some_and(|me| {
+                                                                msg_reactions
+                                                                    .get(emoji)
+                                                                    .is_some_and(|reactors| reactors.contains(&me))
+                                                            });
+                                                            let value = emoji.to_string();
+                                                            rsx! {
+                                                                button {
+                                                                    key: "quick-rx-{msg_key}-{emoji}",
+                                                                    r#type: "button",
+                                                                    class: if mine {
+                                                                        "inline-flex items-center justify-center w-6 h-6 rounded-full bg-accent/15 border border-accent/60 text-xs transition-colors cursor-pointer"
+                                                                    } else {
+                                                                        "inline-flex items-center justify-center w-6 h-6 rounded-full hover:bg-surface text-xs transition-colors cursor-pointer"
+                                                                    },
+                                                                    title: if mine { format!("Remove {emoji}") } else { format!("React with {emoji}") },
+                                                                    onclick: move |evt| {
+                                                                        evt.stop_propagation();
+                                                                        open_reaction_picker.set(None);
+                                                                        active_msg_menu.set(None);
+                                                                        let value = value.clone();
+                                                                        spawn(async move {
+                                                                            if let Err(err) = dm_contract::send_reaction(
+                                                                                contract_id,
+                                                                                msg_id,
+                                                                                value,
+                                                                                !mine,
+                                                                            )
+                                                                            .await
+                                                                            {
+                                                                                crate::components::app::toasts::show_error(format!(
+                                                                                    "Could not send reaction: {err}"
+                                                                                ));
+                                                                            }
+                                                                        });
+                                                                    },
+                                                                    "{emoji}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    div { class: "relative inline-flex items-center",
                                                         button {
                                                             id: "{rx_btn_id}",
                                                             r#type: "button",
-                                                            disabled: is_blocked,
-                                                            class: if is_blocked {
-                                                                "inline-flex items-center justify-center p-1 rounded-full border border-border bg-surface text-text-muted opacity-50 cursor-not-allowed"
-                                                            } else {
-                                                                "inline-flex items-center justify-center p-1 rounded-full border border-border bg-surface text-text-muted hover:text-text hover:border-accent/50 transition-colors cursor-pointer"
-                                                            },
-                                                            title: if is_blocked { "Unblock user to react" } else { "Add reaction" },
-                                                            aria_label: "Add reaction",
+                                                            class: "inline-flex items-center justify-center w-6 h-6 rounded-full text-text-muted hover:text-text hover:bg-surface transition-colors cursor-pointer",
+                                                            title: "More reactions",
+                                                            aria_label: "More reactions",
                                                             onclick: move |evt| {
                                                                 evt.stop_propagation();
-                                                                if is_blocked {
-                                                                    return;
-                                                                }
                                                                 let next = if *open_reaction_picker.peek() == Some(msg_id) {
                                                                     None
                                                                 } else {
@@ -1467,7 +1463,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                                 };
                                                                 open_reaction_picker.set(next);
                                                             },
-                                                            Ld { icon: LdSmilePlus, size: 13 }
+                                                            Ld { icon: LdSmilePlus, size: 14 }
                                                         }
                                                         if picker_open {
                                                             div {
@@ -1483,9 +1479,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                                     on_select: {
                                                                         let msg_reactions_for_picker = msg_reactions.clone();
                                                                         move |emoji: String| {
-                                                                            if is_blocked {
-                                                                                return;
-                                                                            }
+                                                                            open_reaction_picker.set(None);
+                                                                            active_msg_menu.set(None);
                                                                             let mine = my_dm_id.is_some_and(|me| {
                                                                                 msg_reactions_for_picker
                                                                                     .get(&emoji)
@@ -1516,17 +1511,6 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                             }
                                         }
                                     }
-                                }
-                            }
-                            // Compact contextual action menu (Reply / Copy / Delete)
-                            if menu_open {
-                                div {
-                                    class: if is_mine {
-                                        "mt-1 ml-8 flex items-center justify-end gap-1"
-                                    } else {
-                                        "mt-1 mr-8 flex items-center justify-start gap-1"
-                                    },
-                                    onclick: move |evt| evt.stop_propagation(),
                                     div { class: "inline-flex items-center rounded-lg border border-border bg-panel shadow-lg overflow-hidden divide-x divide-border/60",
                                         button {
                                             r#type: "button",
@@ -1674,23 +1658,75 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                     }
                 }
                 div { class: "px-4 py-3 flex items-center gap-2",
-                    input {
-                        class: "flex-1 px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50",
-                        placeholder: "Write a message…",
-                        value: "{draft}",
-                        oninput: move |event| draft.set(event.value()),
-                        onkeydown: move |event: KeyboardEvent| {
-                            if event.key() == Key::Enter && !event.modifiers().shift() {
-                                event.prevent_default();
-                                send_on_enter();
+                    div { class: "relative flex-1 min-w-0",
+                        input {
+                            class: "w-full pl-3 pr-9 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50",
+                            placeholder: "Write a message…",
+                            value: "{draft}",
+                            oninput: move |event| draft.set(event.value()),
+                            onkeydown: move |event: KeyboardEvent| {
+                                if event.key() == Key::Enter && !event.modifiers().shift() {
+                                    event.prevent_default();
+                                    composer_emoji_open.set(false);
+                                    send_on_enter();
+                                }
+                            },
+                        }
+                        button {
+                            id: "dm-composer-emoji-btn",
+                            r#type: "button",
+                            class: if *composer_emoji_open.read() {
+                                "absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-7 h-7 rounded-md text-accent bg-accent/15 transition-colors cursor-pointer"
+                            } else {
+                                "absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-7 h-7 rounded-md text-text-muted hover:text-text hover:bg-surface-hover transition-colors cursor-pointer"
+                            },
+                            title: "Insert emoji",
+                            aria_label: "Insert emoji",
+                            onclick: move |evt| {
+                                evt.stop_propagation();
+                                let next = !*composer_emoji_open.peek();
+                                if next {
+                                    composer_emoji_style.set(crate::util::anchored_popover_style(
+                                        "dm-composer-emoji-btn",
+                                        164.0,
+                                        168.0,
+                                        true,
+                                    ));
+                                }
+                                composer_emoji_open.set(next);
+                            },
+                            Ld { icon: LdSmile, size: 16 }
+                        }
+                        if *composer_emoji_open.read() {
+                            div {
+                                class: "fixed inset-0 z-50",
+                                onclick: move |evt| {
+                                    evt.stop_propagation();
+                                    composer_emoji_open.set(false);
+                                },
                             }
-                        },
+                            div {
+                                style: "{composer_emoji_style}",
+                                EmojiPicker {
+                                    on_select: move |emoji: String| {
+                                        let mut next = draft.peek().clone();
+                                        next.push_str(&emoji);
+                                        draft.set(next);
+                                        composer_emoji_open.set(false);
+                                    },
+                                    on_close: move |_| composer_emoji_open.set(false),
+                                }
+                            }
+                        }
                     }
                     button {
                         r#type: "button",
-                        class: "px-4 py-2 bg-accent hover:bg-accent-hover disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors",
+                        class: "px-4 py-2 bg-accent hover:bg-accent-hover disabled:opacity-60 text-white text-sm font-medium rounded-lg transition-colors flex-shrink-0",
                         disabled: *sending.read() || draft.read().trim().is_empty(),
-                        onclick: move |_| send_on_click(),
+                        onclick: move |_| {
+                            composer_emoji_open.set(false);
+                            send_on_click();
+                        },
                         if *sending.read() { "Sending…" } else { "Send" }
                     }
                 }
