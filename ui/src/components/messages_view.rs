@@ -363,13 +363,21 @@ pub fn MessagesView() -> Element {
         });
     });
 
-    // Lightweight periodic refresh while the Messages page is open so new DMs
-    // stay snappy even if a node ever drops a WebSocket push notification.
+    // Lightweight fallback refresh while the Messages page is open. Subscriptions
+    // deliver live DM updates; this only catches rare dropped pushes (faster when
+    // the active conversation is still syncing, otherwise a low-cost 45s safety net).
     // Dioxus `spawn` cancels cleanly when MessagesView unmounts.
     use_effect(move || {
         spawn(async move {
             loop {
-                crate::util::sleep(std::time::Duration::from_secs(8)).await;
+                let active_unsynced = DM_SELECTED.peek().is_some_and(|active_id| {
+                    dm_contract::DM_CONVERSATIONS
+                        .peek()
+                        .get(&active_id)
+                        .is_some_and(|c| !c.synced)
+                });
+                let delay_secs = if active_unsynced { 10 } else { 45 };
+                crate::util::sleep(std::time::Duration::from_secs(delay_secs)).await;
                 dm_inbox_contract::refresh_own_inbox().await;
                 if let Some(active_id) = *DM_SELECTED.peek() {
                     let _ = dm_contract::fetch_conversation(active_id).await;
@@ -1146,7 +1154,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
     let mut open_reaction_picker = use_signal(|| None::<DmMessageId>);
     let mut reaction_picker_style = use_signal(String::new);
     let mut composer_emoji_open = use_signal(|| false);
-    let mut composer_emoji_style = use_signal(String::new);
+    let mut did_initial_scroll = use_signal(|| false);
 
     // Decrypt messages into the shared RAM cache and mark the open conversation read.
     use_effect(move || {
@@ -1161,11 +1169,37 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
         });
     });
 
+    // Keep the DM thread focused on the latest message when opened, as messages
+    // decrypt/arrive while pinned to bottom, and when the mobile keyboard resizes
+    // the viewport.
+    use_effect(move || {
+        let _msg_count = dm_contract::DM_CONVERSATIONS
+            .read()
+            .get(&contract_id)
+            .map(|c| c.state.messages.messages.len())
+            .unwrap_or(0);
+        let _decrypted_count = dm_contract::DM_PLAINTEXT_CACHE.read().len();
+
+        crate::util::install_conversation_sticky_bottom("dm-message-scroll");
+
+        if DM_FOCUS_MESSAGE.peek().is_some() {
+            return;
+        }
+        if !*did_initial_scroll.peek() {
+            did_initial_scroll.set(true);
+            crate::util::scroll_conversation_to_bottom_after_paint("dm-message-scroll");
+        } else if crate::util::is_conversation_sticky_bottom("dm-message-scroll") {
+            crate::util::scroll_conversation_to_bottom_after_paint("dm-message-scroll");
+        }
+    });
+
     // Honor focus requests coming from search hits.
     use_effect(move || {
         let focus = *DM_FOCUS_MESSAGE.read();
         if let Some(target_id) = focus {
             *DM_FOCUS_MESSAGE.write() = None;
+            did_initial_scroll.set(true);
+            crate::util::set_conversation_sticky_bottom("dm-message-scroll", false);
             highlighted_msg.set(Some(target_id));
             spawn(async move {
                 crate::util::sleep(std::time::Duration::from_millis(80)).await;
@@ -1215,6 +1249,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
     let peer_mid_for_unblock = dm_inbox_contract::peer_member_id_for_conversation(contract_id);
 
     let mut focus_and_highlight = move |target_id: DmMessageId| {
+        crate::util::set_conversation_sticky_bottom("dm-message-scroll", false);
         highlighted_msg.set(Some(target_id));
         scroll_dm_message_into_view(target_id);
         spawn(async move {
@@ -1241,6 +1276,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                     draft.set(String::new());
                     reply_target.set(None);
                     sending.set(false);
+                    crate::util::scroll_conversation_to_bottom_after_paint("dm-message-scroll");
                 }
                 Err(message) => {
                     error.set(Some(message));
@@ -1836,15 +1872,10 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                             onclick: move |evt| {
                                 evt.stop_propagation();
                                 let next = !*composer_emoji_open.peek();
-                                if next {
-                                    composer_emoji_style.set(crate::util::anchored_popover_style(
-                                        "dm-composer-emoji-btn",
-                                        164.0,
-                                        168.0,
-                                        true,
-                                    ));
-                                }
                                 composer_emoji_open.set(next);
+                                crate::util::keep_conversation_pinned_on_keyboard(
+                                    "dm-message-scroll",
+                                );
                                 focus_dm_composer_input();
                             },
                             Ld { icon: LdSmile, size: 16 }
@@ -1854,6 +1885,11 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                             class: "w-full pl-9 pr-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50",
                             placeholder: "Write a message…",
                             value: "{draft}",
+                            onfocus: move |_| {
+                                crate::util::keep_conversation_pinned_on_keyboard(
+                                    "dm-message-scroll",
+                                );
+                            },
                             oninput: move |event| draft.set(event.value()),
                             onkeydown: move |event: KeyboardEvent| {
                                 if event.key() == Key::Enter && !event.modifiers().shift() {
@@ -1874,7 +1910,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                 },
                             }
                             div {
-                                style: "{composer_emoji_style}",
+                                class: "absolute left-0 bottom-full mb-2 z-[60] w-max",
                                 EmojiPicker {
                                     on_select: move |emoji: String| {
                                         let mut next = draft.peek().clone();

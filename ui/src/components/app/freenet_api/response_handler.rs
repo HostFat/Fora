@@ -624,6 +624,7 @@ impl ResponseHandler {
                                                                             Ok(_) => {
                                                                                 info!("Successfully migrated board data to new delegate");
                                                                                 mark_legacy_migration_done();
+                                                                                crate::components::app::chat_delegate::compact_older_legacy_delegates().await;
                                                                             }
                                                                             Err(e) => {
                                                                                 error!("Failed to migrate board data to new delegate: {}", e);

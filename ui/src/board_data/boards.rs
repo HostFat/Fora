@@ -902,4 +902,198 @@ impl Boards {
         }
         Ok(())
     }
+
+    /// Strip bulky, re-fetchable topic caches from already-synced boards before
+    /// persisting `b"boards"` to the active delegate so the delegate secret
+    /// stays small on hosted-mode nodes with per-user secret quotas.
+    ///
+    /// Unsynced boards (present in `unsynced_owners`) are left untouched so no
+    /// local edits can be dropped before they reach the network.
+    pub fn compact_for_delegate_storage(
+        &mut self,
+        unsynced_owners: &std::collections::HashSet<VerifyingKey>,
+    ) {
+        for (vk, board_data) in self.map.iter_mut() {
+            if unsynced_owners.contains(vk) {
+                continue;
+            }
+            board_data.board_state.topics = Default::default();
+        }
+    }
+
+    /// Strip bulky re-fetchable network state from an older legacy delegate
+    /// generation while preserving every unrecoverable secret, key, profile,
+    /// configuration, ownership chain, encryption secret, and local preference.
+    pub fn compact_for_legacy_archive(&mut self) {
+        for board_data in self.map.values_mut() {
+            let st = &mut board_data.board_state;
+            st.topics = Default::default();
+            st.bans = Default::default();
+            st.ban_revocations = Default::default();
+            st.warnings = Default::default();
+            st.suspensions = Default::default();
+            st.image_retirements = Default::default();
+            st.mail_addresses = Default::default();
+            st.topic_pages = Default::default();
+            st.invites = Default::default();
+            st.authority_root = Default::default();
+            st.members = Default::default();
+            st.member_info = Default::default();
+        }
+    }
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+    use plaza_core::board_state::message::MessageId;
+    use plaza_core::board_state::privacy::SealedBytes;
+    use plaza_core::board_state::topics::{
+        AuthorizedTopicEntryV1, TopicEntryV1, TOPIC_PROTOCOL_VERSION,
+    };
+    use std::collections::HashSet;
+
+    fn make_signing_key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    fn empty_boards() -> Boards {
+        Boards {
+            map: HashMap::new(),
+            current_board_key: None,
+            profiles: Vec::new(),
+            removed: Vec::new(),
+            board_order: Vec::new(),
+            archived: Vec::new(),
+            client_features: ClientFeatures::default(),
+            migrated_boards: Vec::new(),
+            blocked_image_hashes: Vec::new(),
+            auto_renew_images: false,
+            last_auto_renew_at: 0,
+            owned_images: Vec::new(),
+        }
+    }
+
+    fn make_sample_topic(sk: &SigningKey, seed: u8, title: &str) -> AuthorizedTopicEntryV1 {
+        let entry = TopicEntryV1 {
+            topic_id: MessageId::from_bytes([seed; 32]),
+            part: 0,
+            protocol_version: TOPIC_PROTOCOL_VERSION,
+            author: MemberId::from(&sk.verifying_key()),
+            section: None,
+            section_chain: Vec::new(),
+            title: SealedBytes::public(title.as_bytes().to_vec()),
+            preview: SealedBytes::public(b"Sample preview".to_vec()),
+            header_hash: [seed; 32],
+            created_at: 1_700_000_000_000,
+            generation: 1,
+        };
+        AuthorizedTopicEntryV1::new(entry, sk)
+    }
+
+    #[test]
+    fn compact_for_delegate_storage_strips_synced_topics_and_keeps_unsynced_and_keys() {
+        let mut boards = empty_boards();
+        let synced_sk = make_signing_key(1);
+        let unsynced_sk = make_signing_key(2);
+
+        let synced_vk = boards.create_new_board_with_name(
+            synced_sk.clone(),
+            "Synced Board".to_string(),
+            "Alice".to_string(),
+            false,
+        );
+        let unsynced_vk = boards.create_new_board_with_name(
+            unsynced_sk.clone(),
+            "Unsynced Board".to_string(),
+            "Bob".to_string(),
+            true,
+        );
+
+        boards
+            .map
+            .get_mut(&synced_vk)
+            .unwrap()
+            .board_state
+            .topics
+            .entries
+            .push(make_sample_topic(&synced_sk, 11, "Synced topic"));
+        boards
+            .map
+            .get_mut(&unsynced_vk)
+            .unwrap()
+            .board_state
+            .topics
+            .entries
+            .push(make_sample_topic(&unsynced_sk, 22, "Unsynced topic"));
+
+        let mut unsynced = HashSet::new();
+        unsynced.insert(unsynced_vk);
+        boards.compact_for_delegate_storage(&unsynced);
+
+        let synced_board = boards.map.get(&synced_vk).unwrap();
+        assert!(
+            synced_board.board_state.topics.entries.is_empty(),
+            "synced board topic cache should be stripped"
+        );
+        assert_eq!(synced_board.self_sk.to_bytes(), synced_sk.to_bytes());
+        assert_eq!(
+            synced_board
+                .board_state
+                .configuration
+                .configuration
+                .display
+                .name
+                .as_public_bytes(),
+            Some(b"Synced Board".as_slice())
+        );
+
+        let unsynced_board = boards.map.get(&unsynced_vk).unwrap();
+        assert_eq!(
+            unsynced_board.board_state.topics.entries.len(),
+            1,
+            "unsynced board topics must be preserved until synced"
+        );
+        assert_eq!(unsynced_board.self_sk.to_bytes(), unsynced_sk.to_bytes());
+        assert!(unsynced_board.is_private());
+    }
+
+    #[test]
+    fn compact_for_legacy_archive_preserves_keys_profiles_and_config() {
+        let mut boards = empty_boards();
+        let sk = make_signing_key(7);
+        let vk = boards.create_new_board_with_name(
+            sk.clone(),
+            "Legacy Board".to_string(),
+            "Carol".to_string(),
+            false,
+        );
+        boards
+            .map
+            .get_mut(&vk)
+            .unwrap()
+            .board_state
+            .topics
+            .entries
+            .push(make_sample_topic(&sk, 33, "Old topic"));
+
+        let profile_count_before = boards.profiles.len();
+        boards.compact_for_legacy_archive();
+
+        assert_eq!(boards.profiles.len(), profile_count_before);
+        let board = boards.map.get(&vk).unwrap();
+        assert!(board.board_state.topics.entries.is_empty());
+        assert!(board.board_state.members.members.is_empty());
+        assert_eq!(board.self_sk.to_bytes(), sk.to_bytes());
+        assert_eq!(
+            board
+                .board_state
+                .configuration
+                .configuration
+                .display
+                .name
+                .as_public_bytes(),
+            Some(b"Legacy Board".as_slice())
+        );
+    }
 }

@@ -130,6 +130,128 @@ export function scroll_container_to_bottom(id) {
     if (!el) return;
     el.scrollTop = el.scrollHeight;
 }
+export function scroll_container_to_bottom_raf(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.__stickyBottom = true;
+    el.scrollTop = el.scrollHeight;
+    el.__lastClientHeight = el.clientHeight;
+    requestAnimationFrame(() => {
+        if (!el.isConnected || el.__stickyBottom === false) return;
+        el.scrollTop = el.scrollHeight;
+        el.__lastClientHeight = el.clientHeight;
+        requestAnimationFrame(() => {
+            if (!el.isConnected || el.__stickyBottom === false) return;
+            el.scrollTop = el.scrollHeight;
+            el.__lastClientHeight = el.clientHeight;
+        });
+    });
+}
+export function set_container_sticky_bottom(id, pinned) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.__stickyBottom = !!pinned;
+    el.__lastClientHeight = el.clientHeight;
+}
+export function is_container_sticky_bottom(id, threshold) {
+    const el = document.getElementById(id);
+    if (!el) return true;
+    if (typeof el.__stickyBottom === 'boolean') {
+        return el.__stickyBottom;
+    }
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= threshold;
+}
+export function keep_container_sticky_bottom_during_keyboard(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const pinned = typeof el.__stickyBottom === 'boolean'
+        ? el.__stickyBottom
+        : (el.scrollHeight - el.scrollTop - el.clientHeight <= 96);
+    if (!pinned) return;
+    const snap = () => {
+        if (!el.isConnected || el.__stickyBottom === false) return;
+        el.scrollTop = el.scrollHeight;
+        el.__lastClientHeight = el.clientHeight;
+    };
+    snap();
+    requestAnimationFrame(snap);
+    setTimeout(snap, 120);
+    setTimeout(snap, 320);
+}
+export function install_sticky_bottom_scroll(id) {
+    const el = document.getElementById(id);
+    if (!el || el.__stickyBottomInstalled) return;
+    el.__stickyBottomInstalled = true;
+    if (typeof el.__stickyBottom !== 'boolean') {
+        el.__stickyBottom = true;
+    }
+    el.__lastClientHeight = el.clientHeight;
+
+    const snapIfPinned = () => {
+        if (!el.isConnected) {
+            cleanup();
+            return;
+        }
+        if (el.__stickyBottom) {
+            el.scrollTop = el.scrollHeight;
+            requestAnimationFrame(() => {
+                if (el.isConnected && el.__stickyBottom) {
+                    el.scrollTop = el.scrollHeight;
+                    el.__lastClientHeight = el.clientHeight;
+                }
+            });
+        }
+        el.__lastClientHeight = el.clientHeight;
+    };
+
+    const onScroll = () => {
+        if (!el.isConnected) {
+            cleanup();
+            return;
+        }
+        const curH = el.clientHeight;
+        const prevH = el.__lastClientHeight || curH;
+        // If the scroll container just shrank (e.g. mobile soft keyboard opening),
+        // do not treat the resulting scroll-height delta as the user scrolling up.
+        if (curH < prevH) {
+            el.__lastClientHeight = curH;
+            if (el.__stickyBottom) {
+                el.scrollTop = el.scrollHeight;
+            }
+            return;
+        }
+        el.__lastClientHeight = curH;
+        el.__stickyBottom = (el.scrollHeight - el.scrollTop - curH) <= 80;
+    };
+
+    el.addEventListener('scroll', onScroll, { passive: true });
+
+    let ro = null;
+    if (typeof ResizeObserver !== 'undefined') {
+        ro = new ResizeObserver(() => {
+            snapIfPinned();
+        });
+        ro.observe(el);
+    }
+
+    const vv = window.visualViewport;
+    if (vv) {
+        vv.addEventListener('resize', snapIfPinned);
+    }
+    window.addEventListener('resize', snapIfPinned);
+
+    const cleanup = () => {
+        el.removeEventListener('scroll', onScroll);
+        if (ro) {
+            try { ro.disconnect(); } catch (e) {}
+            ro = null;
+        }
+        if (vv) {
+            vv.removeEventListener('resize', snapIfPinned);
+        }
+        window.removeEventListener('resize', snapIfPinned);
+    };
+}
 export function install_shell_hash_bridge() {
     if (window.__freetalk_hash_bridge) return;
     window.__freetalk_hash_bridge = true;
@@ -183,6 +305,11 @@ extern "C" {
     fn textarea_replace_range(id: &str, start: u32, end: u32, text: &str) -> String;
     fn scroll_container_near_bottom(id: &str, threshold: i32) -> bool;
     fn scroll_container_to_bottom(id: &str);
+    fn scroll_container_to_bottom_raf(id: &str);
+    fn set_container_sticky_bottom(id: &str, pinned: bool);
+    fn is_container_sticky_bottom(id: &str, threshold: i32) -> bool;
+    fn keep_container_sticky_bottom_during_keyboard(id: &str);
+    fn install_sticky_bottom_scroll(id: &str);
     fn install_shell_hash_bridge();
     fn js_parent_shell_origin() -> String;
 }
@@ -342,6 +469,70 @@ pub fn scroll_conversation_to_bottom(id: &str) {
     #[cfg(target_arch = "wasm32")]
     {
         scroll_container_to_bottom(id);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = id;
+    }
+}
+
+/// Force-scroll a conversation container to the bottom now and after paint,
+/// marking it pinned to bottom for subsequent resizes (such as mobile keyboard open).
+pub fn scroll_conversation_to_bottom_after_paint(id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        scroll_container_to_bottom_raf(id);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = id;
+    }
+}
+
+/// Explicitly set whether a scroll container should stay pinned to the bottom on resize.
+pub fn set_conversation_sticky_bottom(id: &str, pinned: bool) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        set_container_sticky_bottom(id, pinned);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (id, pinned);
+    }
+}
+
+/// Whether the scroll container is currently pinned to the bottom.
+pub fn is_conversation_sticky_bottom(id: &str) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        is_container_sticky_bottom(id, 96)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = id;
+        true
+    }
+}
+
+/// Install a sticky-bottom ResizeObserver + visualViewport listener on a scroll container
+/// so shrinking the viewport (e.g. opening the mobile virtual keyboard) keeps the latest
+/// messages visible above the composer when the user was at the bottom.
+pub fn install_conversation_sticky_bottom(id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        install_sticky_bottom_scroll(id);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = id;
+    }
+}
+
+/// Keep a pinned scroll container snapped to the bottom across a mobile soft-keyboard animation.
+pub fn keep_conversation_pinned_on_keyboard(id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        keep_container_sticky_bottom_during_keyboard(id);
     }
     #[cfg(not(target_arch = "wasm32"))]
     {

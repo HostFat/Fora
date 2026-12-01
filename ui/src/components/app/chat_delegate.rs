@@ -720,6 +720,8 @@ pub async fn save_boards_direct() -> Result<(), String> {
     let boards_data = {
         let mut boards_clone = BOARDS.read().clone();
         boards_clone.current_board_key = CURRENT_BOARD.read().owner_key;
+        let unsynced = crate::components::app::NEEDS_SYNC.read().clone();
+        boards_clone.compact_for_delegate_storage(&unsynced);
         let mut buffer = Vec::new();
         ciborium::ser::into_writer(&boards_clone, &mut buffer)
             .map_err(|e| format!("Failed to serialize boards: {}", e))?;
@@ -820,6 +822,8 @@ async fn save_boards_once() -> Result<(), String> {
         let mut boards_clone = BOARDS.read().clone();
         // Include the current board selection
         boards_clone.current_board_key = CURRENT_BOARD.read().owner_key;
+        let unsynced = crate::components::app::NEEDS_SYNC.read().clone();
+        boards_clone.compact_for_delegate_storage(&unsynced);
         let mut buffer = Vec::new();
         ciborium::ser::into_writer(&boards_clone, &mut buffer)
             .map_err(|e| format!("Failed to serialize boards: {}", e))?;
@@ -1298,6 +1302,55 @@ async fn fire_legacy_migration_request() {
                 );
                 note_legacy_migration_response_empty();
             }
+        }
+    }
+}
+
+/// Compact `b"boards"` on legacy delegate generations older than the single
+/// newest rollback generation (`index >= 1`) after data has been verified in
+/// the current delegate. Keeps all keys and unrecoverable fields intact while
+/// stripping bulky re-fetchable contract caches so hosted-node secret quotas
+/// are never exhausted across upgrades.
+pub async fn compact_older_legacy_delegates() {
+    let legacy_targets: Vec<_> = LEGACY_DELEGATES
+        .iter()
+        .filter(|(key_bytes, _)| chat_delegate_key().bytes() != key_bytes.as_slice())
+        .collect();
+    // Keep the newest legacy generation intact as the rollback fallback.
+    if legacy_targets.len() <= 1 {
+        return;
+    }
+    let compact_bytes = {
+        let mut boards_clone = BOARDS.read().clone();
+        if boards_clone.map.is_empty() {
+            return;
+        }
+        boards_clone.compact_for_legacy_archive();
+        let mut buffer = Vec::new();
+        if ciborium::ser::into_writer(&boards_clone, &mut buffer).is_err() {
+            return;
+        }
+        buffer
+    };
+
+    for (idx, (key_bytes, code_hash_bytes)) in legacy_targets.into_iter().skip(1).enumerate() {
+        let legacy_delegate_key = DelegateKey::new(*key_bytes, CodeHash::new(*code_hash_bytes));
+        let request = ChatDelegateRequestMsg::StoreRequest {
+            key: ChatDelegateKey::new(BOARDS_STORAGE_KEY.to_vec()),
+            value: compact_bytes.clone(),
+        };
+        let mut payload = Vec::new();
+        if ciborium::ser::into_writer(&request, &mut payload).is_err() {
+            continue;
+        }
+        let app_msg = freenet_stdlib::prelude::ApplicationMessage::new(payload);
+        let delegate_request = DelegateOp(DelegateRequest::ApplicationMessages {
+            key: legacy_delegate_key,
+            params: Parameters::from(Vec::<u8>::new()),
+            inbound: vec![freenet_stdlib::prelude::InboundDelegateMsg::ApplicationMessage(app_msg)],
+        });
+        if let Err(e) = crate::components::app::send_client_request(delegate_request).await {
+            debug!("Skipping legacy delegate compaction #{idx}: {e}");
         }
     }
 }

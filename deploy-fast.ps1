@@ -246,6 +246,7 @@ if (-not $SkipContractBuild) {
         @{ File = 'plaza_member_contract.wasm'; Dest = 'plaza_member_contract.wasm'; Package = 'plaza-member-contract'; Profile = 'release'; IsDelegate = $false },
         @{ File = 'plaza_blob.wasm'; Dest = 'blob_contract.wasm'; Package = 'plaza-blob'; Profile = 'release'; IsDelegate = $false }
     )
+    $stalePackages = @()
     foreach ($artifact in $wasmArtifacts) {
         $wasmPath = Join-Path $repoRoot "ui\public\contracts\$($artifact.Dest)"
         $sources = $artifactSources[$artifact.File] |
@@ -263,24 +264,20 @@ if (-not $SkipContractBuild) {
             Write-Warning "Skipping delegate rebuild for $($artifact.Dest) to preserve delegate key (use 'wasm-tool sync' or pass -RebuildDelegates to overwrite)."
             continue
         }
+        if ($artifact.File -eq 'plaza_blob.wasm' -and (Test-Path $wasmPath) -and -not $AcceptBlobRekey) {
+            Write-Warning "Skipping blob contract rebuild to avoid re-keying images (pass -AcceptBlobRekey to overwrite)."
+            continue
+        }
         if ($artifact.IsDelegate) {
-            Write-Warning "Rebuilding delegate $($artifact.Dest) directly without wasm-tool sync; ensure old delegate keys are registered in legacy_delegates.toml / legacy_dm_delegates.toml."
+            Write-Warning "Rebuilding delegate $($artifact.Dest) via wasm-tool sync; ensure old delegate keys are registered in legacy_delegates.toml / legacy_dm_delegates.toml."
         }
-        $artifactProfile = $artifact.Profile
-        Write-Host "Building $($artifact.File) with profile $artifactProfile..."
-        & cargo build --locked --profile $artifactProfile --target wasm32-unknown-unknown `
-            -p $artifact.Package --target-dir $TargetDir
-        if ($LASTEXITCODE -ne 0) { throw "cargo build failed for $($artifact.Package)." }
-        $builtPath = Join-Path $TargetDir "wasm32-unknown-unknown\$artifactProfile\$($artifact.File)"
-        if ($artifact.File -eq 'plaza_blob.wasm' -and (Test-Path $wasmPath)) {
-            $oldHash = (Get-FileHash $wasmPath -Algorithm SHA256).Hash
-            $newHash = (Get-FileHash $builtPath -Algorithm SHA256).Hash
-            if ($oldHash -ne $newHash -and -not $AcceptBlobRekey) {
-                Write-Warning "The blob contract changed; keeping the bundled one (it would re-key every image). Re-run with -AcceptBlobRekey to replace it."
-                continue
-            }
-        }
-        Copy-Item $builtPath $wasmPath -Force
+        $stalePackages += $artifact.Package
+    }
+    if ($stalePackages.Count -gt 0) {
+        Write-Host ("Rebuilding contracts reproducibly via wasm-tool sync: {0}" -f ($stalePackages -join ', '))
+        $syncArgs = @('run', '--locked', '--manifest-path', (Join-Path $repoRoot 'tools\wasm-tool\Cargo.toml'), '--', 'sync', '--only') + $stalePackages
+        & cargo @syncArgs
+        if ($LASTEXITCODE -ne 0) { throw "wasm-tool sync failed." }
     }
 }
 
@@ -326,25 +323,37 @@ if (-not $publicDir) {
 }
 Write-Host "Bundle: $($publicDir.FullName)"
 
-# dx leaves the hashed JS/wasm of every earlier build in assets/. Remove the
+# dx leaves the hashed JS/wasm/css of every earlier build in assets/. Remove the
 # ones index.html does not load: the archive would otherwise carry dozens of
 # multi-megabyte wasm files.
 $assetsDir = Join-Path $publicDir.FullName 'assets'
 $indexHtml = Get-Content (Join-Path $publicDir.FullName 'index.html') -Raw
 $currentJs = [regex]::Match($indexHtml, 'assets/(plaza-ui-[A-Za-z0-9]+\.js)').Groups[1].Value
+$currentCss = [regex]::Match($indexHtml, 'assets/(styles-[A-Za-z0-9]+\.css)').Groups[1].Value
 if ($currentJs) {
     $currentJsPath = Join-Path $assetsDir $currentJs
     $jsText = Get-Content $currentJsPath -Raw
     $currentWasm = [regex]::Match($jsText, 'plaza-ui_bg-[A-Za-z0-9]+\.wasm').Value
     $stale = Get-ChildItem $assetsDir -File | Where-Object {
         ($_.Name -like 'plaza-ui-*.js' -and $_.Name -ne $currentJs) -or
-        ($currentWasm -and $_.Name -like 'plaza-ui_bg-*.wasm' -and $_.Name -ne $currentWasm)
+        ($currentWasm -and $_.Name -like 'plaza-ui_bg-*.wasm' -and $_.Name -ne $currentWasm) -or
+        ($currentCss -and $_.Name -like 'styles-*.css' -and $_.Name -ne $currentCss)
     }
     if ($stale) {
         $freed = ($stale | Measure-Object Length -Sum).Sum
         $stale | Remove-Item -Force
         Write-Host ("Removed {0} stale bundle files ({1:n0} MB)." -f $stale.Count, ($freed / 1MB))
     }
+}
+
+# Every contract and delegate WASM is already embedded inside plaza-ui_bg.wasm
+# via include_bytes! (ui/src/constants.rs). Strip the duplicate public/contracts/
+# copy dx places in the bundle so we do not double-ship ~6.9 MiB on every publish.
+$dupContractsDir = Join-Path $publicDir.FullName 'contracts'
+if (Test-Path $dupContractsDir) {
+    $dupBytes = (Get-ChildItem $dupContractsDir -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+    Remove-Item $dupContractsDir -Recurse -Force
+    Write-Host ("Stripped duplicate public/contracts/ from bundle ({0:n1} MB saved)." -f ($dupBytes / 1MB))
 }
 
 # Publish a tiny version marker so connected clients can detect updates even
