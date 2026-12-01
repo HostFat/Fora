@@ -302,6 +302,21 @@ fn scroll_dm_message_into_view(msg_id: DmMessageId) {
 #[cfg(not(target_arch = "wasm32"))]
 fn scroll_dm_message_into_view(_msg_id: DmMessageId) {}
 
+#[cfg(target_arch = "wasm32")]
+fn focus_dm_composer_input() {
+    use wasm_bindgen::JsCast;
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("dm-composer-input"))
+        .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        let _ = el.focus();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn focus_dm_composer_input() {}
+
 #[component]
 pub fn MessagesView() -> Element {
     let mut search_query = use_signal(String::new);
@@ -1431,36 +1446,41 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                     };
                                     active_msg_menu.set(next);
                                 },
-                                // Telegram-style speech bubble tail on the last message of a consecutive group
+                                // Telegram-style speech bubble tail aligned to the 1px border centerlines
+                                // (`border-right`/`border-left` at x=1.5 / x=8.5, `border-bottom` at y=13.5).
                                 if is_last_in_group {
                                     if is_mine {
                                         svg {
-                                            class: "dm-tail-mine absolute -right-[8px] -bottom-[1px] w-[9px] h-[14px] pointer-events-none",
-                                            view_box: "0 0 9 14",
+                                            class: "dm-tail-mine absolute -right-[9px] -bottom-[1px] w-[10px] h-[14px] overflow-visible pointer-events-none",
+                                            view_box: "0 0 10 14",
                                             xmlns: "http://www.w3.org/2000/svg",
                                             path {
-                                                d: "M 0 0 C 0 6 4 11 8 13 L 0 13 Z",
+                                                d: "M 0 0 L 1.5 0 C 1.5 6.5 5 11.5 9 13.5 L 0 13.5 Z",
                                                 stroke: "none",
                                             }
                                             path {
-                                                d: "M 0 0 C 0 6 4 11 8 13 L 0 13",
+                                                d: "M 1.5 0 C 1.5 6.5 5 11.5 9 13.5 L 0 13.5",
                                                 fill: "none",
                                                 stroke_width: "1",
+                                                stroke_linecap: "butt",
+                                                stroke_linejoin: "round",
                                             }
                                         }
                                     } else {
                                         svg {
-                                            class: "dm-tail-peer absolute -left-[8px] -bottom-[1px] w-[9px] h-[14px] pointer-events-none",
-                                            view_box: "0 0 9 14",
+                                            class: "dm-tail-peer absolute -left-[9px] -bottom-[1px] w-[10px] h-[14px] overflow-visible pointer-events-none",
+                                            view_box: "0 0 10 14",
                                             xmlns: "http://www.w3.org/2000/svg",
                                             path {
-                                                d: "M 9 0 C 9 6 5 11 1 13 L 9 13 Z",
+                                                d: "M 10 0 L 8.5 0 C 8.5 6.5 5 11.5 1 13.5 L 10 13.5 Z",
                                                 stroke: "none",
                                             }
                                             path {
-                                                d: "M 9 0 C 9 6 5 11 1 13 L 9 13",
+                                                d: "M 8.5 0 C 8.5 6.5 5 11.5 1 13.5 L 10 13.5",
                                                 fill: "none",
                                                 stroke_width: "1",
+                                                stroke_linecap: "butt",
+                                                stroke_linejoin: "round",
                                             }
                                         }
                                     }
@@ -1803,6 +1823,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                         button {
                             id: "dm-composer-emoji-btn",
                             r#type: "button",
+                            tabindex: "-1",
                             class: if *composer_emoji_open.read() {
                                 "absolute left-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-7 h-7 rounded-md text-accent bg-accent/15 transition-colors cursor-pointer"
                             } else {
@@ -1810,6 +1831,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                             },
                             title: "Insert emoji",
                             aria_label: "Insert emoji",
+                            onmousedown: move |evt| evt.prevent_default(),
+                            onpointerdown: move |evt| evt.prevent_default(),
                             onclick: move |evt| {
                                 evt.stop_propagation();
                                 let next = !*composer_emoji_open.peek();
@@ -1822,10 +1845,12 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                     ));
                                 }
                                 composer_emoji_open.set(next);
+                                focus_dm_composer_input();
                             },
                             Ld { icon: LdSmile, size: 16 }
                         }
                         input {
+                            id: "dm-composer-input",
                             class: "w-full pl-9 pr-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50",
                             placeholder: "Write a message…",
                             value: "{draft}",
@@ -1841,6 +1866,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                         if *composer_emoji_open.read() {
                             div {
                                 class: "fixed inset-0 z-50",
+                                onmousedown: move |evt| evt.prevent_default(),
+                                onpointerdown: move |evt| evt.prevent_default(),
                                 onclick: move |evt| {
                                     evt.stop_propagation();
                                     composer_emoji_open.set(false);
@@ -1854,6 +1881,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                         next.push_str(&emoji);
                                         draft.set(next);
                                         composer_emoji_open.set(false);
+                                        focus_dm_composer_input();
                                     },
                                     on_close: move |_| composer_emoji_open.set(false),
                                 }

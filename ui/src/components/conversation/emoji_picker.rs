@@ -262,7 +262,9 @@ pub fn EmojiPicker(props: EmojiPickerProps) -> Element {
     rsx! {
         div {
             class: "bg-panel rounded-lg shadow-lg border border-border p-1.5",
-            // Prevent clicks inside from bubbling
+            // Prevent clicks inside from bubbling or stealing input focus (keeps mobile keyboard open)
+            onmousedown: move |e| e.prevent_default(),
+            onpointerdown: move |e| e.prevent_default(),
             onclick: move |e| e.stop_propagation(),
 
             // 4x4 emoji grid with tight spacing
@@ -289,7 +291,11 @@ fn render_emoji_button(
     rsx! {
         button {
             key: "{emoji}",
+            r#type: "button",
+            tabindex: "-1",
             class: "p-1 rounded hover:bg-surface transition-colors text-xl leading-none",
+            onmousedown: move |e| e.prevent_default(),
+            onpointerdown: move |e| e.prevent_default(),
             onclick: move |_| {
                 on_select.call(emoji_str.clone());
                 on_close.call(());
