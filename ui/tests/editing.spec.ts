@@ -28,7 +28,10 @@ test("a member can edit and delete their own topic", async ({ page }) => {
     timeout: 10_000,
   });
   await expect(
-    page.getByText("· edited", { exact: false }).first(),
+    page
+      .getByText("· edited", { exact: false })
+      .and(page.locator(":visible"))
+      .first(),
   ).toBeVisible();
 
   await page
