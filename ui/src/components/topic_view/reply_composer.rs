@@ -6,7 +6,7 @@
 use super::helpers::refresh_topic_reply_mentions;
 use super::{TOPIC_IMAGE_INPUT_ID, TOPIC_REPLY_INPUT_ID};
 use crate::components::app::topic_contract;
-use crate::components::app::{BOARDS, READING_WIDTH};
+use crate::components::app::{Route, BOARDS, READING_WIDTH};
 use crate::components::conversation::emoji_picker::EmojiPicker;
 use crate::components::conversation::image_composer::{
     open_file_input, ComposerAttachment, ComposerAttachmentState, ImageComposerPanel,
@@ -23,6 +23,7 @@ use plaza_core::board_state::message::MessageId;
 
 #[component]
 pub fn ReplyComposerView(
+    board_id: String,
     title: String,
     section_name: Option<String>,
     owner: VerifyingKey,
@@ -84,15 +85,55 @@ pub fn ReplyComposerView(
         String::new()
     };
 
+    let navigator = navigator();
+    let home_nav = navigator.clone();
+    let home_board_id = board_id.clone();
+    let sec_nav = navigator.clone();
+    let sec_board_id = board_id.clone();
+
     rsx! {
         div { class: "{width_class} py-3 sm:py-4 flex flex-col gap-3",
             // Breadcrumb bar (SMF style)
             div { class: "flex items-center justify-between gap-2 flex-wrap text-xs sm:text-sm",
                 div { class: "flex items-center gap-1.5 text-text-muted min-w-0 flex-wrap",
-                    if let Some(ref sec) = section_name {
-                        span { "{sec}" }
-                        span { "›" }
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1 text-text-muted hover:text-accent transition-colors",
+                        onclick: move |_| {
+                            auto_send.set(false);
+                            compose_open.set(false);
+                            home_nav.push(Route::Posts {
+                                board_id: home_board_id.clone(),
+                            });
+                        },
+                        crate::components::icons::Ld {
+                            icon: dioxus_free_icons::icons::ld_icons::LdHome,
+                            size: 14,
+                            class: "text-accent",
+                        }
+                        span { "Home" }
                     }
+                    if let Some(ref sec) = section_name {
+                        span { "›" }
+                        if let Some(sec_id) = effective_section_id {
+                            button {
+                                r#type: "button",
+                                class: "text-text-muted hover:text-accent transition-colors",
+                                onclick: move |_| {
+                                    auto_send.set(false);
+                                    compose_open.set(false);
+                                    sec_nav.push(Route::PostsInCategory {
+                                        board_id: sec_board_id.clone(),
+                                        category_id: bs58::encode(sec_id.as_bytes()).into_string(),
+                                    });
+                                },
+                                "{sec}"
+                            }
+                        } else {
+                            span { "{sec}" }
+                        }
+                    }
+                    span { "›" }
                     span { class: "text-text font-medium truncate",
                         "Post reply ({title})"
                     }

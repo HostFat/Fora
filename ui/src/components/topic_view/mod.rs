@@ -21,7 +21,9 @@ use crate::util::avatar::get_avatar;
 use crate::util::image_processing::ImageMode;
 use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
 use dioxus::prelude::*;
-use dioxus_free_icons::icons::ld_icons::{LdFlag, LdImage, LdImageOff, LdInfo, LdPencil};
+use dioxus_free_icons::icons::ld_icons::{
+    LdFlag, LdImage, LdImageOff, LdInfo, LdPencil, LdReply, LdTrash2,
+};
 use plaza_core::board_state::content::{PollContentV1, PollResultsVisibility};
 use plaza_core::board_state::images::ImageRef;
 use plaza_core::board_state::member::MemberId;
@@ -704,6 +706,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 id: "message-scroll",
                 class: "flex-1 min-h-0 w-full overflow-y-auto",
                 ReplyComposerView {
+                    board_id: board_id.clone(),
                     title: title.clone(),
                     section_name: back_section_name.clone(),
                     owner,
@@ -914,10 +917,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     if can_reply_here {
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center gap-1.5 px-3 py-1 bg-accent hover:bg-accent-hover text-white rounded text-xs font-medium transition-colors",
+                            class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1 bg-accent hover:bg-accent-hover text-white rounded text-xs font-medium transition-colors",
+                            title: "Reply",
+                            aria_label: "Reply",
                             onclick: move |_| compose_open.set(true),
-                            Ld { icon: LdPencil, size: 12 }
-                            "Reply"
+                            Ld { icon: LdReply, size: 13 }
+                            span { class: "hidden sm:inline", "Reply" }
                         }
                     }
                 }
@@ -1473,10 +1478,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 }
                             }
                             if can_edit_topic {
-                                div { class: "md:hidden flex items-center gap-2 text-xs ml-auto",
+                                div { class: "md:hidden flex items-center gap-1.5 text-xs ml-auto",
                                     button {
                                         r#type: "button",
-                                        class: "text-accent hover:underline",
+                                        class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-accent hover:border-accent/50 transition-colors",
+                                        title: "Edit",
+                                        aria_label: "Edit",
                                         onclick: {
                                             let t = title.clone();
                                             let b = body.clone();
@@ -1486,12 +1493,14 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 editing_topic.set(true);
                                             }
                                         },
-                                        "Edit"
+                                        Ld { icon: LdPencil, size: 12 }
                                     }
                                     if !deleted {
                                         button {
                                             r#type: "button",
-                                            class: "text-icon-danger hover:underline",
+                                            class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-icon-danger hover:border-red-500/40 transition-colors",
+                                            title: "Delete",
+                                            aria_label: "Delete",
                                             onclick: {
                                                 let header_id = header.header.id();
                                                 let delete_nav = split_navigator.clone();
@@ -1518,7 +1527,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     });
                                                 }
                                             },
-                                            "Delete"
+                                            Ld { icon: LdTrash2, size: 12 }
                                         }
                                     }
                                 }
@@ -2069,11 +2078,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 }
                                             }
                                             if show_inline_mobile_edit || show_inline_mobile_delete || has_extra_mod_actions {
-                                                div { class: "md:hidden flex items-center gap-2 text-xs ml-auto",
+                                                div { class: "md:hidden flex items-center gap-1.5 text-xs ml-auto",
                                                     if show_inline_mobile_edit {
                                                         button {
                                                             r#type: "button",
-                                                            class: "text-accent hover:underline",
+                                                            class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-accent hover:border-accent/50 transition-colors",
+                                                            title: "Edit",
+                                                            aria_label: "Edit",
                                                             onclick: {
                                                                 let content_inline = content_for_edit_m.clone();
                                                                 move |_| {
@@ -2081,13 +2092,15 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                     editing_post.set(Some(id));
                                                                 }
                                                             },
-                                                            "Edit"
+                                                            Ld { icon: LdPencil, size: 12 }
                                                         }
                                                     }
                                                     if show_inline_mobile_delete {
                                                         button {
                                                             r#type: "button",
-                                                            class: "text-icon-danger hover:underline",
+                                                            class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-icon-danger hover:border-red-500/40 transition-colors",
+                                                            title: "Delete",
+                                                            aria_label: "Delete",
                                                             onclick: move |_| {
                                                                 spawn(async move {
                                                                     if let Err(message) = topic_contract::delete_post(
@@ -2097,7 +2110,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                     }
                                                                 });
                                                             },
-                                                            "Delete"
+                                                            Ld { icon: LdTrash2, size: 12 }
                                                         }
                                                     }
                                                     if has_extra_mod_actions {
@@ -2291,11 +2304,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 if can_reply_here {
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1.5 px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg text-xs sm:text-sm font-medium transition-colors",
+                        class: "inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg text-xs sm:text-sm font-medium transition-colors",
                         title: "Open full reply editor",
+                        aria_label: "Reply",
                         onclick: move |_| compose_open.set(true),
-                        Ld { icon: LdPencil, size: 14 }
-                        "Reply"
+                        Ld { icon: LdReply, size: 15 }
+                        span { class: "hidden sm:inline", "Reply" }
                     }
                 }
             }

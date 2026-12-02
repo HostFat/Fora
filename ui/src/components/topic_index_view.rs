@@ -16,7 +16,7 @@ use crate::util::avatar::get_avatar;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdCheck, LdEllipsisVertical, LdFlag, LdFolderPlus, LdHome, LdLink, LdLock, LdMegaphone,
-    LdMessageSquarePlus, LdPencil, LdPin, LdPlus, LdQuote, LdShieldCheck,
+    LdMessageSquarePlus, LdPin, LdPlus, LdQuote, LdShieldCheck, LdSquarePen,
 };
 use plaza_core::board_state::message::MessageId;
 use plaza_core::board_state::reports::ReportReason;
@@ -395,6 +395,10 @@ pub fn TopicIndexView(
                 board_id: board_id.clone(),
                 sections: topic_sections.clone(),
                 initial_section,
+                on_navigate: move |target: Option<MessageId>| {
+                    active_section_filter.set(target);
+                    page.set(0);
+                },
             }
             div { class: if composing { "hidden" } else { "{width_class} py-3 sm:py-5 flex flex-col gap-4 flex-1" },
 
@@ -452,10 +456,12 @@ pub fn TopicIndexView(
                             if can_compose {
                                 button {
                                     r#type: "button",
-                                    class: "flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs font-medium rounded-lg transition-colors",
+                                    class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs font-medium rounded-lg transition-colors",
+                                    title: "New Topic",
+                                    aria_label: "New Topic",
                                     onclick: move |_| compose_open.set(true),
-                                    Ld { icon: LdPencil, size: 13 }
-                                    span { "New Topic" }
+                                    Ld { icon: LdSquarePen, size: 14 }
+                                    span { class: "hidden sm:inline", "New Topic" }
                                 }
                             }
                             if !board_data.spectator {
@@ -496,8 +502,9 @@ pub fn TopicIndexView(
                             if can_manage_sections {
                                 button {
                                     r#type: "button",
-                                    class: "px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text",
+                                    class: "inline-flex items-center justify-center px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
                                     title: "Create a subsection inside this section",
+                                    aria_label: "+ Subsection",
                                     onclick: move |_| {
                                         structure_open.set(Some(StructureRequest {
                                             is_group: false,
@@ -506,7 +513,10 @@ pub fn TopicIndexView(
                                             lock_parent: true,
                                         }));
                                     },
-                                    "+ Subsection"
+                                    span { class: "sm:hidden inline-flex items-center",
+                                        Ld { icon: LdMessageSquarePlus, size: 15 }
+                                    }
+                                    span { class: "hidden sm:inline", "+ Subsection" }
                                 }
                             }
                         }
@@ -596,10 +606,12 @@ pub fn TopicIndexView(
                                 if can_compose && !topic_sections.is_empty() {
                                     button {
                                         r#type: "button",
-                                        class: "flex items-center gap-1.5 px-3 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs font-medium rounded-lg transition-colors",
+                                        class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs font-medium rounded-lg transition-colors",
+                                        title: "New Topic",
+                                        aria_label: "New Topic",
                                         onclick: move |_| compose_open.set(true),
-                                        Ld { icon: LdPencil, size: 13 }
-                                        span { "New Topic" }
+                                        Ld { icon: LdSquarePen, size: 14 }
+                                        span { class: "hidden sm:inline", "New Topic" }
                                     }
                                 }
                                 if can_manage_sections {

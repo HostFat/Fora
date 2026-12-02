@@ -77,6 +77,7 @@ pub fn ComposeTopicModal(
     board_id: String,
     sections: Vec<(MessageId, String)>,
     initial_section: Option<MessageId>,
+    #[props(default)] on_navigate: Option<EventHandler<Option<MessageId>>>,
 ) -> Element {
     let mut title = use_signal(String::new);
     let mut body = use_signal(String::new);
@@ -392,12 +393,30 @@ pub fn ComposeTopicModal(
     };
 
     // A2 + B1: Dedicated full-width in-page "Start new topic" view.
+    let home_nav = navigator.clone();
+    let home_board_id = board_id.clone();
+    let home_cb = on_navigate.clone();
+    let sec_nav = navigator.clone();
+    let sec_board_id = board_id.clone();
+    let sec_cb = on_navigate.clone();
     rsx! {
         div { class: "{width_class} py-3 sm:py-4 flex flex-col gap-3",
             // Breadcrumb bar (SMF style)
             div { class: "flex items-center justify-between gap-2 flex-wrap text-xs sm:text-sm",
                 div { class: "flex items-center gap-1.5 text-text-muted min-w-0 flex-wrap",
-                    span { class: "inline-flex items-center gap-1",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1 text-text-muted hover:text-accent transition-colors",
+                        onclick: move |_| {
+                            auto_send.set(false);
+                            open.set(false);
+                            if let Some(cb) = home_cb.as_ref() {
+                                cb.call(None);
+                            }
+                            home_nav.push(Route::Posts {
+                                board_id: home_board_id.clone(),
+                            });
+                        },
                         crate::components::icons::Ld {
                             icon: dioxus_free_icons::icons::ld_icons::LdHome,
                             size: 14,
@@ -405,9 +424,24 @@ pub fn ComposeTopicModal(
                         }
                         span { "Home" }
                     }
-                    if let Some(ref sec_label) = selected_section_name {
+                    if let (Some(sec_id), Some(ref sec_label)) = (selected_section, selected_section_name) {
                         span { "›" }
-                        span { "{sec_label}" }
+                        button {
+                            r#type: "button",
+                            class: "text-text-muted hover:text-accent transition-colors",
+                            onclick: move |_| {
+                                auto_send.set(false);
+                                open.set(false);
+                                if let Some(cb) = sec_cb.as_ref() {
+                                    cb.call(Some(sec_id));
+                                }
+                                sec_nav.push(Route::PostsInCategory {
+                                    board_id: sec_board_id.clone(),
+                                    category_id: bs58::encode(sec_id.as_bytes()).into_string(),
+                                });
+                            },
+                            "{sec_label}"
+                        }
                     }
                     span { "›" }
                     span { class: "text-text font-medium", "Start new topic" }
