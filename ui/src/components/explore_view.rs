@@ -18,7 +18,8 @@ use crate::components::icons::{BackHomeIcons, Ld};
 use crate::util::format_dm_message_time;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdClock, LdEyeOff, LdFlame, LdGlobe, LdRefreshCw, LdSearch, LdSparkles, LdUsers, LdX,
+    LdClock, LdEyeOff, LdFlame, LdGlobe, LdNewspaper, LdRefreshCw, LdSearch, LdSparkles, LdUsers,
+    LdX,
 };
 use ed25519_dalek::VerifyingKey;
 use plaza_directory_core::{DirectoryBoardEntryV1, MS_PER_DAY};
@@ -92,33 +93,46 @@ fn DirectoryBoardCard(
     let last_act_label = format_dm_message_time(last_act);
     let listed_label = format_short_date(entry.listing.first_listed_at);
 
+    let has_badges = !entry.listing.tag.is_empty() || is_new || already_joined;
+
     rsx! {
         div { class: "rounded-xl border border-border bg-panel hover:border-accent/50 transition-colors p-4 flex flex-col gap-2.5",
-            div { class: "flex items-start justify-between gap-2",
-                div { class: "min-w-0 flex-1",
-                    div { class: "flex items-center gap-1.5 flex-wrap",
-                        h3 { class: "text-sm sm:text-base font-semibold text-text truncate",
+            div { class: "flex items-start justify-between gap-2.5",
+                div { class: "flex items-start gap-2.5 min-w-0 flex-1",
+                    div { class: "w-8 h-8 rounded-lg bg-accent/12 border border-accent/25 text-accent flex items-center justify-center flex-shrink-0 mt-0.5",
+                        Ld { icon: LdNewspaper, size: 16 }
+                    }
+                    div { class: "min-w-0 flex-1",
+                        button {
+                            r#type: "button",
+                            class: "block w-full text-left text-base sm:text-lg font-bold leading-snug text-text hover:text-accent hover:underline transition-colors break-words",
+                            title: "Open board",
+                            onclick: move |_| open_public_board(owner_bytes),
                             "{entry.listing.name}"
                         }
-                        if !entry.listing.tag.is_empty() {
-                            span { class: "px-2 py-0.5 rounded-full bg-surface border border-border text-[11px] text-text-muted font-medium",
-                                "#{entry.listing.tag}"
+                        if has_badges {
+                            div { class: "flex items-center gap-1.5 flex-wrap mt-1",
+                                if !entry.listing.tag.is_empty() {
+                                    span { class: "px-2 py-0.5 rounded-full bg-surface border border-border text-[11px] text-text-muted font-medium",
+                                        "#{entry.listing.tag}"
+                                    }
+                                }
+                                if is_new {
+                                    span { class: "px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold uppercase tracking-wide",
+                                        "New"
+                                    }
+                                }
+                                if already_joined {
+                                    span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-accent/40 text-accent text-[10px] font-medium",
+                                        "Joined"
+                                    }
+                                }
                             }
                         }
-                        if is_new {
-                            span { class: "px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold uppercase tracking-wide",
-                                "New"
+                        if !entry.listing.description.is_empty() {
+                            p { class: "text-xs sm:text-sm text-text-muted mt-1.5 line-clamp-2 break-words",
+                                "{entry.listing.description}"
                             }
-                        }
-                        if already_joined {
-                            span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-accent/40 text-accent text-[10px] font-medium",
-                                "Joined"
-                            }
-                        }
-                    }
-                    if !entry.listing.description.is_empty() {
-                        p { class: "text-xs sm:text-sm text-text-muted mt-1 line-clamp-2 break-words",
-                            "{entry.listing.description}"
                         }
                     }
                 }
