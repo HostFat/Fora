@@ -528,9 +528,49 @@ pub async fn load_next_pages(owner: VerifyingKey, limit: usize) -> Result<usize,
     Ok(started)
 }
 
+/// Verify that the section's recorded child contract id matches the current
+/// `SectionContract` WASM key before waiting on network sync.
+pub(super) fn check_section_contract_compatibility(
+    recorded: Option<ContractInstanceId>,
+    expected: ContractInstanceId,
+) -> Result<(), String> {
+    match recorded {
+        Some(id) if id == expected => Ok(()),
+        Some(_) => Err(
+            "this section belongs to an older incompatible board version (section contract mismatch)"
+                .to_string(),
+        ),
+        None => Err(
+            "this section does not have a compatible section contract (legacy board or group)"
+                .to_string(),
+        ),
+    }
+}
+
 pub async fn ensure_section_loaded(owner: VerifyingKey, section: SectionId) -> Result<(), String> {
     let key = section_key(owner, section);
     let contract_id = *key.id();
+
+    // Fail fast if the parent board's section record points to an older
+    // incompatible section-contract hash (or has no child contract at all),
+    // rather than spinning for ~24s on a GET that can never succeed.
+    let recorded_section_contract = {
+        let boards = crate::components::app::BOARDS.read();
+        boards.map.get(&owner).and_then(|board| {
+            board
+                .board_state
+                .sections
+                .sections
+                .iter()
+                .filter(|entry| entry.section.id == section && !entry.section.deleted)
+                .max_by_key(|entry| entry.section.generation)
+                .map(|entry| entry.section.contract)
+        })
+    };
+    if let Some(recorded) = recorded_section_contract {
+        check_section_contract_compatibility(recorded, contract_id)?;
+    }
+
     let mut last_error: Option<String> = None;
     let mut reput_tried = false;
     for attempt in 0..12 {
@@ -630,8 +670,47 @@ pub async fn ensure_section_loaded(owner: VerifyingKey, section: SectionId) -> R
             }
         }
     }
+    let synced = SECTION_BOARDS
+        .read()
+        .get(&contract_id)
+        .map(|board| board.synced)
+        .unwrap_or(false);
     Err(match last_error {
         Some(err) => format!("the section board is not ready yet ({err})"),
-        None => "the section board is not ready yet".to_string(),
+        None if !synced => {
+            "the section board is not ready yet (timed out waiting for Freenet node sync)"
+                .to_string()
+        }
+        None => {
+            "the section board is not ready yet (authority sync timed out)".to_string()
+        }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_section_contract_compatibility;
+    use freenet_stdlib::prelude::ContractInstanceId;
+
+    #[test]
+    fn section_contract_compatibility_checks_match_mismatch_and_missing() {
+        let expected = ContractInstanceId::new([1u8; 32]);
+        let older = ContractInstanceId::new([2u8; 32]);
+
+        assert!(check_section_contract_compatibility(Some(expected), expected).is_ok());
+
+        let mismatch_err = check_section_contract_compatibility(Some(older), expected)
+            .expect_err("mismatched contract id should fail fast");
+        assert!(
+            mismatch_err.contains("older incompatible board version"),
+            "unexpected error: {mismatch_err}"
+        );
+
+        let missing_err = check_section_contract_compatibility(None, expected)
+            .expect_err("missing contract id should fail fast");
+        assert!(
+            missing_err.contains("legacy board or group"),
+            "unexpected error: {missing_err}"
+        );
+    }
 }
