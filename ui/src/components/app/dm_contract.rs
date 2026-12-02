@@ -1327,3 +1327,34 @@ pub async fn load_conversations() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Remove a conversation from in-memory state and the DM delegate.
+/// Used to clean up failed half-created conversations and deleted unscoped orphans.
+pub async fn remove_conversation(contract_id: ContractInstanceId) -> Result<(), String> {
+    DM_CONVERSATIONS.with_mut(|conversations| {
+        conversations.remove(&contract_id);
+    });
+    #[cfg(feature = "no-sync")]
+    {
+        return Ok(());
+    }
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let Some(identity) = dm_delegate::active_identity_for_ops() else {
+            return Ok(());
+        };
+        let Ok(contract_key) = <[u8; 32]>::try_from(contract_id.as_bytes()) else {
+            return Ok(());
+        };
+        match dm_delegate::send_request(DmDelegateRequestMsg::RemoveConversation {
+            identity,
+            contract_key,
+        })
+        .await?
+        {
+            DmDelegateResponseMsg::Ok => Ok(()),
+            DmDelegateResponseMsg::Error { message } => Err(message),
+            other => Err(format!("unexpected RemoveConversation response: {other:?}")),
+        }
+    }
+}
