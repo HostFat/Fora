@@ -1238,23 +1238,33 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 move |_| {
                                                     let delete_nav = delete_nav.clone();
                                                     let delete_board = delete_board.clone();
-                                                    spawn(async move {
-                                                        match topic_contract::delete_post(
-                                                            owner,
-                                                            topic_id_value,
-                                                            0,
-                                                            header_id,
-                                                        )
-                                                        .await
-                                                        {
-                                                            Ok(()) => {
-                                                                delete_nav.push(Route::Posts {
-                                                                    board_id: delete_board,
-                                                                });
-                                                            }
-                                                            Err(message) => error.set(Some(message)),
-                                                        }
-                                                    });
+                                                    crate::components::confirm_modal::ask_confirm(
+                                                        "Delete topic?",
+                                                        "Delete this topic? It will be moved to the board trash and removed from the topic list.",
+                                                        "Delete topic",
+                                                        move || {
+                                                            spawn(async move {
+                                                                match topic_contract::delete_post(
+                                                                    owner,
+                                                                    topic_id_value,
+                                                                    0,
+                                                                    header_id,
+                                                                )
+                                                                .await
+                                                                {
+                                                                    Ok(()) => {
+                                                                        delete_nav.push(Route::Posts {
+                                                                            board_id: delete_board,
+                                                                        });
+                                                                    }
+                                                                    Err(message) => {
+                                                                        error.set(Some(message.clone()));
+                                                                        crate::components::app::toasts::show_error(message);
+                                                                    }
+                                                                }
+                                                            });
+                                                        },
+                                                    );
                                                 }
                                             },
                                             "Delete"
@@ -1510,23 +1520,33 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 move |_| {
                                                     let delete_nav = delete_nav.clone();
                                                     let delete_board = delete_board.clone();
-                                                    spawn(async move {
-                                                        match topic_contract::delete_post(
-                                                            owner,
-                                                            topic_id_value,
-                                                            0,
-                                                            header_id,
-                                                        )
-                                                        .await
-                                                        {
-                                                            Ok(()) => {
-                                                                delete_nav.push(Route::Posts {
-                                                                    board_id: delete_board,
-                                                                });
-                                                            }
-                                                            Err(message) => error.set(Some(message)),
-                                                        }
-                                                    });
+                                                    crate::components::confirm_modal::ask_confirm(
+                                                        "Delete topic?",
+                                                        "Delete this topic? It will be moved to the board trash and removed from the topic list.",
+                                                        "Delete topic",
+                                                        move || {
+                                                            spawn(async move {
+                                                                match topic_contract::delete_post(
+                                                                    owner,
+                                                                    topic_id_value,
+                                                                    0,
+                                                                    header_id,
+                                                                )
+                                                                .await
+                                                                {
+                                                                    Ok(()) => {
+                                                                        delete_nav.push(Route::Posts {
+                                                                            board_id: delete_board,
+                                                                        });
+                                                                    }
+                                                                    Err(message) => {
+                                                                        error.set(Some(message.clone()));
+                                                                        crate::components::app::toasts::show_error(message);
+                                                                    }
+                                                                }
+                                                            });
+                                                        },
+                                                    );
                                                 }
                                             },
                                             Ld { icon: LdTrash2, size: 12 }
@@ -1898,13 +1918,21 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         class: "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-red-500/15 text-red-400",
                                                         onclick: move |_| {
                                                             let owner = owner;
-                                                            spawn(async move {
-                                                                if let Err(message) = topic_contract::delete_post(
-                                                                    owner, topic_id_value, part, id,
-                                                                ).await {
-                                                                    error.set(Some(message));
-                                                                }
-                                                            });
+                                                            crate::components::confirm_modal::ask_confirm(
+                                                                "Delete reply?",
+                                                                "Delete this reply? It will be moved to the board trash.",
+                                                                "Delete reply",
+                                                                move || {
+                                                                    spawn(async move {
+                                                                        if let Err(message) = topic_contract::delete_post(
+                                                                            owner, topic_id_value, part, id,
+                                                                        ).await {
+                                                                            error.set(Some(message.clone()));
+                                                                            crate::components::app::toasts::show_error(message);
+                                                                        }
+                                                                    });
+                                                                },
+                                                            );
                                                         },
                                                         "Delete"
                                                     }
@@ -2106,13 +2134,21 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                             title: "Delete",
                                                             aria_label: "Delete",
                                                             onclick: move |_| {
-                                                                spawn(async move {
-                                                                    if let Err(message) = topic_contract::delete_post(
-                                                                        owner, topic_id_value, part, id,
-                                                                    ).await {
-                                                                        error.set(Some(message));
-                                                                    }
-                                                                });
+                                                                crate::components::confirm_modal::ask_confirm(
+                                                                    "Delete reply?",
+                                                                    "Delete this reply? It will be moved to the board trash.",
+                                                                    "Delete reply",
+                                                                    move || {
+                                                                        spawn(async move {
+                                                                            if let Err(message) = topic_contract::delete_post(
+                                                                                owner, topic_id_value, part, id,
+                                                                            ).await {
+                                                                                error.set(Some(message.clone()));
+                                                                                crate::components::app::toasts::show_error(message);
+                                                                            }
+                                                                        });
+                                                                    },
+                                                                );
                                                             },
                                                             Ld { icon: LdTrash2, size: 12 }
                                                         }
@@ -2226,13 +2262,21 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                             class: "text-left px-2 py-1 rounded hover:bg-surface text-icon-danger",
                                                                             onclick: move |_| {
                                                                                 mobile_post_menu.set(None);
-                                                                                spawn(async move {
-                                                                                    if let Err(message) = topic_contract::delete_post(
-                                                                                        owner, topic_id_value, part, id,
-                                                                                    ).await {
-                                                                                        error.set(Some(message));
-                                                                                    }
-                                                                                });
+                                                                                crate::components::confirm_modal::ask_confirm(
+                                                                                    "Delete reply?",
+                                                                                    "Delete this reply? It will be moved to the board trash.",
+                                                                                    "Delete reply",
+                                                                                    move || {
+                                                                                        spawn(async move {
+                                                                                            if let Err(message) = topic_contract::delete_post(
+                                                                                                owner, topic_id_value, part, id,
+                                                                                            ).await {
+                                                                                                error.set(Some(message.clone()));
+                                                                                                crate::components::app::toasts::show_error(message);
+                                                                                            }
+                                                                                        });
+                                                                                    },
+                                                                                );
                                                                             },
                                                                             "Delete"
                                                                         }

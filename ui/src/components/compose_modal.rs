@@ -872,6 +872,8 @@ pub fn ComposeTopicModal(
                                                 } else {
                                                     d_body.chars().take(60).collect()
                                                 };
+                                                let draft_label = label.clone();
+                                                let draft_saved_at = draft.saved_at;
                                                 rsx! {
                                                     div {
                                                         key: "draft-{idx}-{draft.saved_at}",
@@ -890,11 +892,25 @@ pub fn ComposeTopicModal(
                                                             class: "text-text-muted hover:text-red-400 px-1",
                                                             title: "Delete draft",
                                                             onclick: move |_| {
-                                                                let mut list = load_saved_drafts(owner);
-                                                                if idx < list.len() {
-                                                                    list.remove(idx);
-                                                                    persist_saved_drafts(owner, &list);
-                                                                }
+                                                                let name = draft_label.clone();
+                                                                crate::components::confirm_modal::ask_confirm(
+                                                                    "Delete saved draft?",
+                                                                    format!(
+                                                                        "Delete the saved draft \"{name}\"? This cannot be undone."
+                                                                    ),
+                                                                    "Delete draft",
+                                                                    move || {
+                                                                        let mut list = load_saved_drafts(owner);
+                                                                        if let Some(pos) = list
+                                                                            .iter()
+                                                                            .position(|d| d.saved_at == draft_saved_at)
+                                                                            .or_else(|| (idx < list.len()).then_some(idx))
+                                                                        {
+                                                                            list.remove(pos);
+                                                                            persist_saved_drafts(owner, &list);
+                                                                        }
+                                                                    },
+                                                                );
                                                             },
                                                             "×"
                                                         }

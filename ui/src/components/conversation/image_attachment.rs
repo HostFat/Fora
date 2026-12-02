@@ -92,34 +92,29 @@ pub fn ImageAttachment(
             .unwrap_or(false)
     });
     let retire_contract = move |_| {
-        let confirmed = web_sys::window()
-            .and_then(|window| {
-                window
-                    .confirm_with_message(
-                        "Retire this image contract? Nodes that apply the update drop the bytes. Copies already on other nodes can persist.",
-                    )
-                    .ok()
-            })
-            .unwrap_or(false);
-        if !confirmed {
-            return;
-        }
-        spawn_local(async move {
-            match crate::util::images::retire_in_contract(instance).await {
-                Ok(()) => {
-                    // Do not offer a retired blob again under "Your images".
-                    crate::util::owned_images::forget(instance);
-                    crate::components::app::toasts::show(
-                        "Contract retirement sent to the network.",
-                    );
-                }
-                Err(error) => {
-                    crate::components::app::toasts::show_error(format!(
-                        "Could not retire the contract: {error}"
-                    ));
-                }
-            }
-        });
+        crate::components::confirm_modal::ask_confirm(
+            "Retire image contract?",
+            "Retire this image contract? Nodes that apply the update drop the bytes. Copies already on other nodes can persist.",
+            "Retire contract",
+            move || {
+                spawn_local(async move {
+                    match crate::util::images::retire_in_contract(instance).await {
+                        Ok(()) => {
+                            // Do not offer a retired blob again under "Your images".
+                            crate::util::owned_images::forget(instance);
+                            crate::components::app::toasts::show(
+                                "Contract retirement sent to the network.",
+                            );
+                        }
+                        Err(error) => {
+                            crate::components::app::toasts::show_error(format!(
+                                "Could not retire the contract: {error}"
+                            ));
+                        }
+                    }
+                });
+            },
+        );
     };
     let block = move |_| {
         crate::util::images::block_image(instance, expected);
@@ -129,33 +124,34 @@ pub fn ImageAttachment(
         let Some(ctx) = crate::util::message_actions::ActionContext::from_current_board() else {
             return;
         };
-        let reason = web_sys::window()
-            .and_then(|window| {
-                window
-                    .prompt_with_message("Reason for retiring this image")
-                    .ok()
-                    .flatten()
-            })
-            .unwrap_or_default();
-        let reason = if reason.trim().is_empty() {
-            "Retired by a moderator".to_string()
-        } else {
-            reason
-        };
-        spawn_local(async move {
-            if let Err(error) =
-                crate::util::image_retire::retire_image(&ctx, instance, expected, reason)
-            {
-                dioxus::logger::tracing::warn!("Could not retire the image: {error}");
-                crate::components::app::toasts::show_error(format!(
-                    "Could not retire the image: {error}"
-                ));
-            } else {
-                crate::components::app::toasts::show(
-                    "Image retired. Syncing with the network…",
-                );
-            }
-        });
+        crate::components::confirm_modal::ask_confirm_with_input(
+            "Retire image for board?",
+            "This hides the image for everyone on this board and syncs the moderation decision to the network.",
+            "Retire image",
+            "Reason (optional)",
+            "Retired by a moderator",
+            move |reason| {
+                let reason = if reason.trim().is_empty() {
+                    "Retired by a moderator".to_string()
+                } else {
+                    reason
+                };
+                spawn_local(async move {
+                    if let Err(error) =
+                        crate::util::image_retire::retire_image(&ctx, instance, expected, reason)
+                    {
+                        dioxus::logger::tracing::warn!("Could not retire the image: {error}");
+                        crate::components::app::toasts::show_error(format!(
+                            "Could not retire the image: {error}"
+                        ));
+                    } else {
+                        crate::components::app::toasts::show(
+                            "Image retired. Syncing with the network…",
+                        );
+                    }
+                });
+            },
+        );
     };
 
     use_effect(move || {

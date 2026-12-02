@@ -8,7 +8,6 @@ use crate::util::message_actions::ActionContext;
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use plaza_core::board_state::member::MemberId;
-use web_sys::window;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DeviceTab {
@@ -577,26 +576,23 @@ fn DeviceDrawerBody(
                                             r#type: "button",
                                             class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg transition-colors",
                                             onclick: move |_| {
-                                                let Some(window) = window() else { return; };
-                                                let confirmed = window
-                                                    .confirm_with_message(
-                                                        "Reset the DM delegate identity, devices and conversation keys on this device?",
-                                                    )
-                                                    .ok()
-                                                    .unwrap_or(false);
-                                                if !confirmed {
-                                                    return;
-                                                }
-                                                wasm_bindgen_futures::spawn_local(async {
-                                                    match crate::components::app::dm_delegate::reset().await {
-                                                        Ok(()) => crate::components::app::toasts::show(
-                                                            "DM delegate reset. Select a board to initialize the active profile.",
-                                                        ),
-                                                        Err(error) => crate::components::app::toasts::show_error(
-                                                            format!("Could not reset the DM delegate: {error}"),
-                                                        ),
-                                                    }
-                                                });
+                                                crate::components::confirm_modal::ask_confirm(
+                                                    "Reset DM delegate?",
+                                                    "Reset the DM delegate identity, devices and conversation keys on this device?",
+                                                    "Reset DM delegate",
+                                                    || {
+                                                        wasm_bindgen_futures::spawn_local(async {
+                                                            match crate::components::app::dm_delegate::reset().await {
+                                                                Ok(()) => crate::components::app::toasts::show(
+                                                                    "DM delegate reset. Select a board to initialize the active profile.",
+                                                                ),
+                                                                Err(error) => crate::components::app::toasts::show_error(
+                                                                    format!("Could not reset the DM delegate: {error}"),
+                                                                ),
+                                                            }
+                                                        });
+                                                    },
+                                                );
                                             },
                                             "Reset DM delegate"
                                         }

@@ -233,43 +233,50 @@ pub fn BoardSettingsContent(
                                                     class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-text-muted hover:text-text text-xs transition-colors flex items-center gap-1.5",
                                                     title: "Rotate board secret - generates a new encryption key for future messages",
                                                     onclick: move |_| {
-                                                        info!("Rotating secret for board");
-                                                        BOARDS.with_mut(|boards| {
-                                                            if let Some(board_data) = boards.map.get_mut(&board_vk) {
-                                                                match board_data.rotate_secret() {
-                                                                    Ok(secrets_delta) => {
-                                                                        info!("Secret rotated successfully");
-                                                                        let current_state = board_data.board_state.clone();
-                                                                        let delta = ChatBoardStateV1Delta {
-                                                                            secrets: Some(secrets_delta),
-                                                                            ..Default::default()
-                                                                        };
-                                                                        if let Err(e) = board_data.board_state.apply_delta(
-                                                                            &current_state,
-                                                                            &ChatBoardParametersV1 { owner: board_vk },
-                                                                            &Some(delta),
-                                                                        ) {
-                                                                            error!("Failed to apply rotation delta: {}", e);
-                                                                            crate::components::app::toasts::show_error(format!(
-                                                                                "Could not rotate the secret: {e}"
-                                                                            ));
-                                                                        } else {
-                                                                            board_data.generate_missing_pq_secrets();
-                                                                            mark_needs_sync(board_vk);
-                                                                            crate::components::app::toasts::show(
-                                                                                "Secret rotated. Syncing with the network…",
-                                                                            );
+                                                        crate::components::confirm_modal::ask_confirm(
+                                                            "Rotate board encryption key?",
+                                                            "Generate a new encryption key for future messages in this board? Older messages remain readable with previous keys, and the new key will sync to board members.",
+                                                            "Rotate key",
+                                                            move || {
+                                                                info!("Rotating secret for board");
+                                                                BOARDS.with_mut(|boards| {
+                                                                    if let Some(board_data) = boards.map.get_mut(&board_vk) {
+                                                                        match board_data.rotate_secret() {
+                                                                            Ok(secrets_delta) => {
+                                                                                info!("Secret rotated successfully");
+                                                                                let current_state = board_data.board_state.clone();
+                                                                                let delta = ChatBoardStateV1Delta {
+                                                                                    secrets: Some(secrets_delta),
+                                                                                    ..Default::default()
+                                                                                };
+                                                                                if let Err(e) = board_data.board_state.apply_delta(
+                                                                                    &current_state,
+                                                                                    &ChatBoardParametersV1 { owner: board_vk },
+                                                                                    &Some(delta),
+                                                                                ) {
+                                                                                    error!("Failed to apply rotation delta: {}", e);
+                                                                                    crate::components::app::toasts::show_error(format!(
+                                                                                        "Could not rotate the secret: {e}"
+                                                                                    ));
+                                                                                } else {
+                                                                                    board_data.generate_missing_pq_secrets();
+                                                                                    mark_needs_sync(board_vk);
+                                                                                    crate::components::app::toasts::show(
+                                                                                        "Secret rotated. Syncing with the network…",
+                                                                                    );
+                                                                                }
+                                                                            }
+                                                                            Err(e) => {
+                                                                                error!("Failed to rotate secret: {}", e);
+                                                                                crate::components::app::toasts::show_error(format!(
+                                                                                    "Could not rotate the secret: {e}"
+                                                                                ));
+                                                                            }
                                                                         }
                                                                     }
-                                                                    Err(e) => {
-                                                                        error!("Failed to rotate secret: {}", e);
-                                                                        crate::components::app::toasts::show_error(format!(
-                                                                            "Could not rotate the secret: {e}"
-                                                                        ));
-                                                                    }
-                                                                }
-                                                            }
-                                                        });
+                                                                });
+                                                            },
+                                                        );
                                                     },
                                                     Ld { icon: LdRefreshCw, size: 13, class: "text-accent" }
                                                     span { "Rotate" }
