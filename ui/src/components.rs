@@ -8,6 +8,7 @@ pub mod board_sync_chip;
 pub mod category_card;
 pub mod lightbox;
 pub mod compose_modal;
+pub mod confirm_modal;
 pub mod conversation;
 pub mod device_drawer;
 pub mod icons;

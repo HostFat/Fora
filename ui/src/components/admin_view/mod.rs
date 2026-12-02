@@ -328,26 +328,41 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                                                 }
                                             }
                                             if *is_owner.read() && !is_owner_row {
-                                                button {
-                                                    r#type: "button",
-                                                    class: "px-3 py-1.5 text-xs text-red-400 hover:bg-red-500/10 rounded-lg transition-colors flex-shrink-0",
-                                                    onclick: move |_| {
-                                                        match crate::util::messaging::revoke_admin(member_id) {
-                                                            Ok(()) => {
-                                                                admin_error.set(None);
-                                                                crate::components::app::toasts::show(
-                                                                    "Admin removed. Syncing with the network…",
+                                                {
+                                                    let target_name = nickname.clone();
+                                                    rsx! {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "px-3 py-1.5 text-xs text-red-400 hover:bg-red-500/10 rounded-lg transition-colors flex-shrink-0",
+                                                            onclick: move |_| {
+                                                                let target_name = target_name.clone();
+                                                                crate::components::confirm_modal::ask_confirm(
+                                                                    "Remove administrator?",
+                                                                    format!(
+                                                                        "Remove {target_name} from board administrators? They will lose admin privileges across this board."
+                                                                    ),
+                                                                    "Remove admin",
+                                                                    move || {
+                                                                        match crate::util::messaging::revoke_admin(member_id) {
+                                                                            Ok(()) => {
+                                                                                admin_error.set(None);
+                                                                                crate::components::app::toasts::show(
+                                                                                    "Admin removed. Syncing with the network…",
+                                                                                );
+                                                                            }
+                                                                            Err(e) => {
+                                                                                crate::components::app::toasts::show_error(
+                                                                                    format!("Could not remove the admin: {e}"),
+                                                                                );
+                                                                                admin_error.set(Some(e));
+                                                                            }
+                                                                        }
+                                                                    },
                                                                 );
-                                                            }
-                                                            Err(e) => {
-                                                                crate::components::app::toasts::show_error(
-                                                                    format!("Could not remove the admin: {e}"),
-                                                                );
-                                                                admin_error.set(Some(e));
-                                                            }
+                                                            },
+                                                            "Remove"
                                                         }
-                                                    },
-                                                    "Remove"
+                                                    }
                                                 }
                                             }
                                         }

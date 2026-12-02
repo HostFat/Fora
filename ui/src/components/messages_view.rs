@@ -1143,9 +1143,20 @@ pub fn MessagesView() -> Element {
                                                                                     dm_inbox_contract::unblock_member(&peer_mid);
                                                                                     crate::components::app::toasts::show("User unblocked.");
                                                                                 } else {
-                                                                                    dm_inbox_contract::block_member(peer_mid.clone(), peer_nick.clone());
-                                                                                    dm_inbox_contract::mark_conversation_read(id);
-                                                                                    crate::components::app::toasts::show("User blocked.");
+                                                                                    let peer_mid = peer_mid.clone();
+                                                                                    let peer_nick = peer_nick.clone();
+                                                                                    crate::components::confirm_modal::ask_confirm(
+                                                                                        "Block user?",
+                                                                                        format!(
+                                                                                            "Block {peer_nick}? Their future direct messages and notifications will be hidden until you unblock them."
+                                                                                        ),
+                                                                                        "Block user",
+                                                                                        move || {
+                                                                                            dm_inbox_contract::block_member(peer_mid, peer_nick);
+                                                                                            dm_inbox_contract::mark_conversation_read(id);
+                                                                                            crate::components::app::toasts::show("User blocked.");
+                                                                                        },
+                                                                                    );
                                                                                 }
                                                                             },
                                                                             Ld { icon: LdBan, size: 15, class: "text-icon-danger" }
@@ -1158,15 +1169,30 @@ pub fn MessagesView() -> Element {
                                                             }
                                                         }
                                                         div { class: "border-t border-border/60 my-1" }
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-icon-danger hover:bg-red-500/10 transition-colors text-left",
-                                                            onclick: move |_| {
-                                                                open_conv_menu.set(None);
-                                                                schedule_delete_conversation(id);
-                                                            },
-                                                            Ld { icon: LdTrash2, size: 15, class: "text-icon-danger" }
-                                                            span { "Delete" }
+                                                        {
+                                                            let delete_peer_name = peer_display.clone();
+                                                            rsx! {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-icon-danger hover:bg-red-500/10 transition-colors text-left",
+                                                                    onclick: move |_| {
+                                                                        open_conv_menu.set(None);
+                                                                        let peer_name = delete_peer_name.clone();
+                                                                        crate::components::confirm_modal::ask_confirm(
+                                                                            "Delete conversation?",
+                                                                            format!(
+                                                                                "Delete your conversation with {peer_name} from this device? You will still have 5 seconds to undo."
+                                                                            ),
+                                                                            "Delete conversation",
+                                                                            move || {
+                                                                                schedule_delete_conversation(id);
+                                                                            },
+                                                                        );
+                                                                    },
+                                                                    Ld { icon: LdTrash2, size: 15, class: "text-icon-danger" }
+                                                                    span { "Delete" }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1568,9 +1594,20 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                         dm_inbox_contract::unblock_member(&peer_mid);
                                                         crate::components::app::toasts::show("User unblocked.");
                                                     } else {
-                                                        dm_inbox_contract::block_member(peer_mid.clone(), peer_nick.clone());
-                                                        dm_inbox_contract::mark_conversation_read(contract_id);
-                                                        crate::components::app::toasts::show("User blocked.");
+                                                        let peer_mid = peer_mid.clone();
+                                                        let peer_nick = peer_nick.clone();
+                                                        crate::components::confirm_modal::ask_confirm(
+                                                            "Block user?",
+                                                            format!(
+                                                                "Block {peer_nick}? Their future direct messages and notifications will be hidden until you unblock them."
+                                                            ),
+                                                            "Block user",
+                                                            move || {
+                                                                dm_inbox_contract::block_member(peer_mid, peer_nick);
+                                                                dm_inbox_contract::mark_conversation_read(contract_id);
+                                                                crate::components::app::toasts::show("User blocked.");
+                                                            },
+                                                        );
                                                     }
                                                 },
                                                 Ld { icon: LdBan, size: 15, class: "text-icon-danger" }
@@ -1583,15 +1620,30 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                 }
                             }
                             div { class: "border-t border-border/60 my-1" }
-                            button {
-                                r#type: "button",
-                                class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-icon-danger hover:bg-red-500/10 transition-colors text-left",
-                                onclick: move |_| {
-                                    header_menu_open.set(false);
-                                    schedule_delete_conversation(contract_id);
-                                },
-                                Ld { icon: LdTrash2, size: 15, class: "text-icon-danger" }
-                                span { "Delete" }
+                            {
+                                let delete_peer_name = peer_name_for_menu.clone();
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        class: "w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-icon-danger hover:bg-red-500/10 transition-colors text-left",
+                                        onclick: move |_| {
+                                            header_menu_open.set(false);
+                                            let peer_name = delete_peer_name.clone();
+                                            crate::components::confirm_modal::ask_confirm(
+                                                "Delete conversation?",
+                                                format!(
+                                                    "Delete your conversation with {peer_name} from this device? You will still have 5 seconds to undo."
+                                                ),
+                                                "Delete conversation",
+                                                move || {
+                                                    schedule_delete_conversation(contract_id);
+                                                },
+                                            );
+                                        },
+                                        Ld { icon: LdTrash2, size: 15, class: "text-icon-danger" }
+                                        span { "Delete" }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2022,10 +2074,17 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                             onclick: move |_| {
                                                 open_reaction_picker.set(None);
                                                 active_msg_menu.set(None);
-                                                if reply_target.peek().as_ref().is_some_and(|(id, _, _)| *id == msg_id) {
-                                                    reply_target.set(None);
-                                                }
-                                                schedule_delete_message(msg_id);
+                                                crate::components::confirm_modal::ask_confirm(
+                                                    "Delete message?",
+                                                    "Delete this private message from this device? You will still have 5 seconds to undo.",
+                                                    "Delete message",
+                                                    move || {
+                                                        if reply_target.peek().as_ref().is_some_and(|(id, _, _)| *id == msg_id) {
+                                                            reply_target.set(None);
+                                                        }
+                                                        schedule_delete_message(msg_id);
+                                                    },
+                                                );
                                             },
                                             Ld { icon: LdTrash2, size: 15 }
                                         }

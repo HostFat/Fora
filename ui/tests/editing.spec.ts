@@ -39,6 +39,21 @@ test("a member can edit and delete their own topic", async ({ page }) => {
     .and(page.locator(":visible"))
     .first()
     .click();
+  const confirmModal = page.locator(".confirm-modal");
+  await expect(confirmModal).toBeVisible();
+  await confirmModal.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(confirmModal).toHaveCount(0);
+  await expect(page.getByText("Edit delete test", { exact: true })).toBeVisible();
+
+  await page
+    .getByRole("button", { name: "Delete", exact: true })
+    .and(page.locator(":visible"))
+    .first()
+    .click();
+  await expect(confirmModal).toBeVisible();
+  await confirmModal
+    .getByRole("button", { name: "Delete topic", exact: true })
+    .click();
   await expect(page.getByText("Edit delete test", { exact: true })).toHaveCount(
     0,
     { timeout: 10_000 },

@@ -39,7 +39,6 @@ pub fn CategoryCard(
 ) -> Element {
     let mut menu_open = use_signal(|| false);
     let mut is_editing = use_signal(|| false);
-    let mut confirm_delete = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut error_msg = use_signal(|| None::<String>);
 
@@ -95,7 +94,6 @@ pub fn CategoryCard(
             edit_auto_mode.set(auto.to_string());
             edit_images_allowed.set(imgs);
             error_msg.set(None);
-            confirm_delete.set(false);
             is_editing.set(true);
         }
     };
@@ -110,7 +108,7 @@ pub fn CategoryCard(
                 "bg-panel border border-border/70 rounded-xl hover:border-accent/50 transition-all cursor-pointer group"
             },
             onclick: move |_| {
-                if !*is_editing.read() && !*confirm_delete.read() {
+                if !*is_editing.read() {
                     if is_group {
                         if let Some(ref handler) = on_toggle_collapsed {
                             handler.call(());
@@ -254,95 +252,97 @@ pub fn CategoryCard(
                                     div {
                                         class: "relative flex items-center gap-1 flex-shrink-0",
                                         onclick: move |evt| evt.stop_propagation(),
-                                        if *confirm_delete.read() {
-                                            div { class: "flex items-center gap-1 bg-panel border border-border rounded-lg px-1.5 py-0.5",
-                                                span { class: "text-[11px] text-red-400 px-1", "Delete?" }
-                                                button {
-                                                    r#type: "button",
-                                                    class: "px-2 py-0.5 text-[11px] rounded bg-red-600 text-white hover:bg-red-700 disabled:opacity-50",
-                                                    disabled: *busy.read(),
-                                                    onclick: move |_| {
-                                                        if *busy.read() {
-                                                            return;
-                                                        }
-                                                        busy.set(true);
-                                                        error_msg.set(None);
-                                                        spawn(async move {
-                                                            match topic_contract::delete_section(owner, section_id).await {
-                                                                Ok(()) => confirm_delete.set(false),
-                                                                Err(err) => error_msg.set(Some(err)),
-                                                            }
-                                                            busy.set(false);
-                                                        });
-                                                    },
-                                                    "Yes"
-                                                }
-                                                button {
-                                                    r#type: "button",
-                                                    class: "px-2 py-0.5 text-[11px] rounded bg-surface text-text hover:bg-surface-hover",
-                                                    onclick: move |_| confirm_delete.set(false),
-                                                    "No"
-                                                }
+                                        button {
+                                            r#type: "button",
+                                            class: if *menu_open.read() {
+                                                "px-2 py-1 text-sm leading-none rounded-md bg-accent/15 text-accent"
+                                            } else {
+                                                "px-2 py-1 text-sm leading-none rounded-md text-text-muted hover:text-text hover:bg-surface transition-colors"
+                                            },
+                                            title: if is_group { "Group options" } else { "Section options" },
+                                            aria_label: if is_group { "Group options" } else { "Section options" },
+                                            onclick: move |evt| {
+                                                evt.stop_propagation();
+                                                let next = !*menu_open.peek();
+                                                menu_open.set(next);
+                                            },
+                                            crate::components::icons::Ld {
+                                                icon: dioxus_free_icons::icons::ld_icons::LdEllipsisVertical,
+                                                size: 15,
                                             }
-                                        } else {
-                                            button {
-                                                r#type: "button",
-                                                class: if *menu_open.read() {
-                                                    "px-2 py-1 text-sm leading-none rounded-md bg-accent/15 text-accent"
-                                                } else {
-                                                    "px-2 py-1 text-sm leading-none rounded-md text-text-muted hover:text-text hover:bg-surface transition-colors"
-                                                },
-                                                title: if is_group { "Group options" } else { "Section options" },
-                                                aria_label: if is_group { "Group options" } else { "Section options" },
+                                        }
+                                        if *menu_open.read() {
+                                            div {
+                                                class: "fixed inset-0 z-30",
                                                 onclick: move |evt| {
                                                     evt.stop_propagation();
-                                                    let next = !*menu_open.peek();
-                                                    menu_open.set(next);
+                                                    menu_open.set(false);
                                                 },
-                                                crate::components::icons::Ld {
-                                                    icon: dioxus_free_icons::icons::ld_icons::LdEllipsisVertical,
-                                                    size: 15,
-                                                }
                                             }
-                                            if *menu_open.read() {
-                                                div {
-                                                    class: "fixed inset-0 z-30",
+                                            div {
+                                                class: "absolute right-0 top-full mt-1 z-40 w-36 rounded-lg border border-border bg-panel shadow-xl overflow-hidden text-xs text-left",
+                                                onclick: move |evt| evt.stop_propagation(),
+                                                button {
+                                                    r#type: "button",
+                                                    class: "w-full flex items-center gap-2 px-3 py-2 text-text hover:bg-surface transition-colors",
                                                     onclick: move |evt| {
-                                                        evt.stop_propagation();
                                                         menu_open.set(false);
+                                                        start_edit(evt);
                                                     },
-                                                }
-                                                div {
-                                                    class: "absolute right-0 top-full mt-1 z-40 w-36 rounded-lg border border-border bg-panel shadow-xl overflow-hidden text-xs text-left",
-                                                    onclick: move |evt| evt.stop_propagation(),
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "w-full flex items-center gap-2 px-3 py-2 text-text hover:bg-surface transition-colors",
-                                                        onclick: move |evt| {
-                                                            menu_open.set(false);
-                                                            start_edit(evt);
-                                                        },
-                                                        crate::components::icons::Ld {
-                                                            icon: dioxus_free_icons::icons::ld_icons::LdPencil,
-                                                            size: 13,
-                                                            class: "text-accent",
-                                                        }
-                                                        span { "Edit" }
+                                                    crate::components::icons::Ld {
+                                                        icon: dioxus_free_icons::icons::ld_icons::LdPencil,
+                                                        size: 13,
+                                                        class: "text-accent",
                                                     }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "w-full flex items-center gap-2 px-3 py-2 text-icon-danger hover:bg-surface transition-colors border-t border-border/50",
-                                                        onclick: move |evt| {
-                                                            evt.stop_propagation();
-                                                            menu_open.set(false);
-                                                            confirm_delete.set(true);
-                                                        },
-                                                        crate::components::icons::Ld {
-                                                            icon: dioxus_free_icons::icons::ld_icons::LdTrash2,
-                                                            size: 13,
-                                                            class: "text-icon-danger",
+                                                    span { "Edit" }
+                                                }
+                                                {
+                                                    let delete_name = display_name.clone();
+                                                    rsx! {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-full flex items-center gap-2 px-3 py-2 text-icon-danger hover:bg-surface transition-colors border-t border-border/50",
+                                                            onclick: move |evt| {
+                                                                evt.stop_propagation();
+                                                                menu_open.set(false);
+                                                                let item_name = delete_name.clone();
+                                                                let (title, message, confirm_label) = if is_group {
+                                                                    (
+                                                                        "Delete group?",
+                                                                        format!(
+                                                                            "Delete the group \"{item_name}\"? This change will sync to the network."
+                                                                        ),
+                                                                        "Delete group",
+                                                                    )
+                                                                } else {
+                                                                    (
+                                                                        "Delete section?",
+                                                                        format!(
+                                                                            "Delete the section \"{item_name}\"? This change will sync to the network."
+                                                                        ),
+                                                                        "Delete section",
+                                                                    )
+                                                                };
+                                                                crate::components::confirm_modal::ask_confirm(
+                                                                    title,
+                                                                    message,
+                                                                    confirm_label,
+                                                                    move || {
+                                                                        crate::util::safe_spawn_local(async move {
+                                                                            if let Err(err) = topic_contract::delete_section(owner, section_id).await {
+                                                                                crate::components::app::toasts::show_error(err);
+                                                                            }
+                                                                        });
+                                                                    },
+                                                                );
+                                                            },
+                                                            crate::components::icons::Ld {
+                                                                icon: dioxus_free_icons::icons::ld_icons::LdTrash2,
+                                                                size: 13,
+                                                                class: "text-icon-danger",
+                                                            }
+                                                            span { "Delete" }
                                                         }
-                                                        span { "Delete" }
                                                     }
                                                 }
                                             }

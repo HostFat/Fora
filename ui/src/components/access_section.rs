@@ -483,13 +483,28 @@ pub fn RolesSection() -> Element {
                                                 text: "Members with this role can retire an image for the whole board, including images uploaded by others.".to_string(),
                                             }
                                         }
-                                        button {
-                                            r#type: "button",
-                                            class: "text-xs text-red-400 hover:bg-red-500/10 rounded px-2 py-1",
-                                            onclick: move |_| {
-                                                crate::util::feedback::submit(access::remove_role(role_id), "Role removed");
-                                            },
-                                            "Delete role"
+                                        {
+                                            let role_name_for_delete = role_name.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "text-xs text-red-400 hover:bg-red-500/10 rounded px-2 py-1",
+                                                    onclick: move |_| {
+                                                        let name = role_name_for_delete.clone();
+                                                        crate::components::confirm_modal::ask_confirm(
+                                                            "Delete role?",
+                                                            format!(
+                                                                "Delete the role \"{name}\"? Members assigned to this role will lose its permissions and section access."
+                                                            ),
+                                                            "Delete role",
+                                                            move || {
+                                                                crate::util::feedback::submit(access::remove_role(role_id), "Role removed");
+                                                            },
+                                                        );
+                                                    },
+                                                    "Delete role"
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -962,13 +977,28 @@ pub fn InviteLinksSection() -> Element {
                                             },
                                             "Rename"
                                         }
-                                        button {
-                                            r#type: "button",
-                                            class: "text-xs text-red-400 hover:bg-red-500/10 rounded px-2 py-1",
-                                            onclick: move |_| {
-                                                crate::util::feedback::submit(access::revoke_invite_link(token_id), "Invite link revoked");
-                                            },
-                                            "Revoke"
+                                        {
+                                            let invite_label = label.clone();
+                                            rsx! {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "text-xs text-red-400 hover:bg-red-500/10 rounded px-2 py-1",
+                                                    onclick: move |_| {
+                                                        let name = invite_label.clone();
+                                                        crate::components::confirm_modal::ask_confirm(
+                                                            "Revoke invite link?",
+                                                            format!(
+                                                                "Revoke the invite link \"{name}\"? Anyone who tries to use this link afterward will no longer be able to join."
+                                                            ),
+                                                            "Revoke link",
+                                                            move || {
+                                                                crate::util::feedback::submit(access::revoke_invite_link(token_id), "Invite link revoked");
+                                                            },
+                                                        );
+                                                    },
+                                                    "Revoke"
+                                                }
+                                            }
                                         }
                                     }
                                 }

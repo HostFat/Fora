@@ -476,6 +476,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                 &category_id,
                             )
                             .unwrap_or_else(|| category.name.clone());
+                            let section_label_for_confirm = section_label.clone();
                             rsx! {
                                 div { class: "flex flex-wrap items-center gap-3 text-sm",
                                     span { class: "text-text flex-1 min-w-32", "{section_label}" }
@@ -486,27 +487,37 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                         r#type: "button",
                                         class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg",
                                         onclick: move |_| {
-                                            let mut changed = false;
-                                            let mut failure = None;
-                                            BOARDS.with_mut(|boards| {
-                                                if let Some(board) = boards.map.get_mut(&board_key) {
-                                                    match board.rotate_category_secret(&category_id) {
-                                                        Ok(_) => changed = true,
-                                                        Err(e) => failure = Some(e),
+                                            let section_name = section_label_for_confirm.clone();
+                                            crate::components::confirm_modal::ask_confirm(
+                                                "Rotate section encryption key?",
+                                                format!(
+                                                    "Generate a new encryption key for \"{section_name}\"? Future messages in this section will use the new key."
+                                                ),
+                                                "Rotate key",
+                                                move || {
+                                                    let mut changed = false;
+                                                    let mut failure = None;
+                                                    BOARDS.with_mut(|boards| {
+                                                        if let Some(board) = boards.map.get_mut(&board_key) {
+                                                            match board.rotate_category_secret(&category_id) {
+                                                                Ok(_) => changed = true,
+                                                                Err(e) => failure = Some(e),
+                                                            }
+                                                        }
+                                                    });
+                                                    if let Some(e) = failure {
+                                                        error.set(Some(e));
+                                                        return;
                                                     }
-                                                }
-                                            });
-                                            if let Some(e) = failure {
-                                                error.set(Some(e));
-                                                return;
-                                            }
-                                            if changed {
-                                                error.set(None);
-                                                crate::components::app::mark_needs_sync(board_key);
-                                                spawn_local(async move {
-                                                    let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
-                                                });
-                                            }
+                                                    if changed {
+                                                        error.set(None);
+                                                        crate::components::app::mark_needs_sync(board_key);
+                                                        spawn_local(async move {
+                                                            let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
+                                                        });
+                                                    }
+                                                },
+                                            );
                                         },
                                         "Rotate key"
                                     }

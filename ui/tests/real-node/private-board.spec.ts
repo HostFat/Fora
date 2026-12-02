@@ -487,9 +487,12 @@ test("the DM delegate registers and keeps a device", async ({ page }) => {
     .click();
   const drawer = app.locator(".device-drawer");
   await drawer.getByText("Developer", { exact: true }).click();
-  page.once("dialog", (dialog) => dialog.accept());
   await drawer
     .getByRole("button", { name: "Reset DM delegate" })
+    .click();
+  await app
+    .locator(".confirm-modal")
+    .getByRole("button", { name: "Reset DM delegate", exact: true })
     .click();
   await expect(app.getByText(/DM delegate reset/)).toBeVisible({
     timeout: 30_000,
@@ -705,8 +708,11 @@ test("a DM conversation survives backup and restore", async ({ page }) => {
   // Remove the DM delegate state, then restore it from the same file.
   await drawer.getByRole("tab", { name: "Identities" }).click();
   await drawer.getByText("Developer", { exact: true }).click();
-  page.once("dialog", (dialog) => dialog.accept());
   await drawer.getByRole("button", { name: "Reset DM delegate" }).click();
+  await app
+    .locator(".confirm-modal")
+    .getByRole("button", { name: "Reset DM delegate", exact: true })
+    .click();
   await expect(app.getByText(/DM delegate reset/)).toBeVisible({
     timeout: 30_000,
   });

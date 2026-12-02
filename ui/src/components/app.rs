@@ -1125,6 +1125,7 @@ pub fn App() -> Element {
             crate::components::members::GlobalExportIdentityModal {}
             crate::components::device_drawer::DeviceDrawer {}
             web_update::WebUpdateModal {}
+            crate::components::confirm_modal::ConfirmModal {}
             DocumentTitleUpdater {}
         }
     }
