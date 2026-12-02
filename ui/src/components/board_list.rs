@@ -23,8 +23,8 @@ use dioxus::logger::tracing::error;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdArchive, LdArchiveRestore, LdBell, LdChevronDown, LdCrown, LdDownload, LdEllipsisVertical,
-    LdGripVertical, LdHome, LdInfo, LdMessageSquare, LdNewspaper, LdPlus, LdSearch, LdSettings,
-    LdTrash2, LdUsers, LdX,
+    LdGripVertical, LdGlobe, LdHome, LdInfo, LdMessageSquare, LdNewspaper, LdPlus, LdSearch,
+    LdSettings, LdTrash2, LdUsers, LdX,
 };
 use plaza_core::board_state::member::MemberId;
 use web_sys::window;
@@ -967,6 +967,20 @@ pub fn BoardList() -> Element {
                                     }
                                 }
                             }
+                        }
+
+                        // Explore public boards button
+                        button {
+                            class: "w-full flex items-center gap-4 px-6 py-4 border-t border-border text-text-muted hover:text-accent hover:bg-surface transition-colors",
+                            onclick: move |_| {
+                                is_open.set(false);
+                                crate::components::device_drawer::close();
+                                if let Some(win) = window() {
+                                    let _ = win.location().set_hash("/explore");
+                                }
+                            },
+                            Ld { size: 24, icon: LdGlobe, class: "text-accent" }
+                            span { class: "text-lg sm:text-2xl", "Explore Public Boards" }
                         }
 
                         // Create board button

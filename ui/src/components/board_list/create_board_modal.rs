@@ -9,6 +9,9 @@ pub fn CreateBoardModal() -> Element {
     let mut nickname = use_signal(String::new);
     let mut error_msg = use_signal(|| None::<String>);
     let mut is_private = use_signal(|| false);
+    let mut list_in_directory = use_signal(|| false);
+    let mut directory_description = use_signal(String::new);
+    let mut directory_tag = use_signal(String::new);
     let mut selected_profile = use_signal(|| 0usize);
     // Only matters for a private board with an existing profile. The default
     // derives a board key; opting in reuses the root key and links the boards.
@@ -67,6 +70,25 @@ pub fn CreateBoardModal() -> Element {
             }
         };
         let private = *is_private.read();
+        let should_list = !private && *list_in_directory.read();
+        let dir_desc = directory_description.read().trim().to_string();
+        let dir_tag = directory_tag.read().trim().to_string();
+        if should_list && dir_desc.len() > plaza_directory_core::MAX_DESCRIPTION_BYTES {
+            error_msg.set(Some(format!(
+                "Directory description must be at most {} bytes.",
+                plaza_directory_core::MAX_DESCRIPTION_BYTES
+            )));
+            return;
+        }
+        if should_list && dir_tag.len() > plaza_directory_core::MAX_TAG_BYTES {
+            error_msg.set(Some(format!(
+                "Directory tag must be at most {} bytes.",
+                plaza_directory_core::MAX_TAG_BYTES
+            )));
+            return;
+        }
+        let owner_sk_for_dir = owner_sk.clone();
+        let board_name_for_dir = name.clone();
         // A fresh identity is already unlinkable; a public board cannot hide
         // the posting key either. Only a private board with an existing
         // profile can derive, and that is the default.
@@ -107,13 +129,43 @@ pub fn CreateBoardModal() -> Element {
         info!("🔵 Marking board for synchronization...");
         mark_needs_sync(new_board_key);
         info!("🔵 Board marked for sync");
-        crate::components::app::toasts::show("Board created. Publishing it now…");
+        if should_list {
+            crate::components::app::toasts::show(
+                "Board created. Publishing board & public directory listing…",
+            );
+            crate::util::safe_spawn_local(async move {
+                match crate::components::app::directory_contract::publish_board_listing(
+                    owner_sk_for_dir,
+                    board_name_for_dir,
+                    dir_desc,
+                    dir_tag,
+                )
+                .await
+                {
+                    Ok(()) => {
+                        crate::components::app::toasts::show(
+                            "Board listed in Public Directory (Explore).",
+                        );
+                    }
+                    Err(err) => {
+                        crate::components::app::toasts::show_error(format!(
+                            "Could not list board in Public Directory: {err}"
+                        ));
+                    }
+                }
+            });
+        } else {
+            crate::components::app::toasts::show("Board created. Publishing it now…");
+        }
 
         // Reset and close modal
         info!("🔵 Resetting form fields...");
         board_name.set(String::new());
         nickname.set(String::new());
         is_private.set(false);
+        list_in_directory.set(false);
+        directory_description.set(String::new());
+        directory_tag.set(String::new());
         selected_profile.set(0);
         same_identity.set(false);
         info!("🔵 Closing modal...");
@@ -141,16 +193,16 @@ pub fn CreateBoardModal() -> Element {
                 });
             },
             div {
-                class: "bg-panel border border-border rounded-xl shadow-xl max-w-md w-full",
+                class: "bg-panel border border-border rounded-xl shadow-xl max-w-md w-full max-h-[90vh] flex flex-col overflow-hidden",
                 onclick: move |e| e.stop_propagation(),
 
                 // Header
-                div { class: "px-6 py-4 border-b border-border",
+                div { class: "px-6 py-4 border-b border-border flex-shrink-0",
                     h2 { class: "text-lg font-semibold text-text", "Create New Board" }
                 }
 
                 // Body
-                div { class: "px-6 py-4 space-y-4",
+                div { class: "px-6 py-4 space-y-4 overflow-y-auto",
                     // Error message
                     if let Some(err) = error_msg.read().as_ref() {
                         div { class: "p-3 bg-error-bg border border-red-500/30 rounded-lg text-sm text-icon-danger",
@@ -255,12 +307,80 @@ pub fn CreateBoardModal() -> Element {
                             r#type: "checkbox",
                             class: "mt-0.5 w-4 h-4 rounded border-border text-accent focus:ring-accent/50",
                             checked: *is_private.read(),
-                            onchange: move |evt| is_private.set(evt.checked()),
+                            onchange: move |evt| {
+                                let priv_val = evt.checked();
+                                is_private.set(priv_val);
+                                if priv_val {
+                                    list_in_directory.set(false);
+                                }
+                            },
                         }
                         div { class: "flex flex-col",
                             span { class: "text-sm text-text", "Private board" }
                             span { class: "text-xs text-text-muted",
                                 "The board name and posts are encrypted: only invited members can read them."
+                            }
+                        }
+                    }
+
+                    if !*is_private.read() {
+                        div { class: "space-y-3 pt-1 border-t border-border/60",
+                            label { class: "flex items-start gap-3 cursor-pointer",
+                                input {
+                                    r#type: "checkbox",
+                                    class: "mt-0.5 w-4 h-4 rounded border-border text-accent focus:ring-accent/50",
+                                    checked: *list_in_directory.read(),
+                                    onchange: move |evt| list_in_directory.set(evt.checked()),
+                                }
+                                div { class: "flex flex-col",
+                                    span { class: "text-sm text-text", "List in Public Directory (Explore)" }
+                                    span { class: "text-xs text-text-muted",
+                                        "Optional. Publishes only the board name, description, and tag so others can discover it. You can remove it anytime in Board Settings."
+                                    }
+                                }
+                            }
+                            if *list_in_directory.read() {
+                                div { class: "space-y-2.5 pl-7",
+                                    div {
+                                        div { class: "flex items-center justify-between mb-1",
+                                            label { class: "block text-xs font-medium text-text-muted", "Short description (optional)" }
+                                            span {
+                                                class: if directory_description.read().len() > plaza_directory_core::MAX_DESCRIPTION_BYTES {
+                                                    "text-[11px] text-red-400"
+                                                } else {
+                                                    "text-[11px] text-text-muted"
+                                                },
+                                                "{directory_description.read().len()}/{plaza_directory_core::MAX_DESCRIPTION_BYTES}"
+                                            }
+                                        }
+                                        input {
+                                            class: "w-full px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder-text-muted focus:outline-none focus:border-accent",
+                                            dir: "auto",
+                                            value: "{directory_description}",
+                                            placeholder: "What is this forum about?",
+                                            oninput: move |evt| directory_description.set(evt.value()),
+                                        }
+                                    }
+                                    div {
+                                        div { class: "flex items-center justify-between mb-1",
+                                            label { class: "block text-xs font-medium text-text-muted", "Language or topic tag (optional)" }
+                                            span {
+                                                class: if directory_tag.read().len() > plaza_directory_core::MAX_TAG_BYTES {
+                                                    "text-[11px] text-red-400"
+                                                } else {
+                                                    "text-[11px] text-text-muted"
+                                                },
+                                                "{directory_tag.read().len()}/{plaza_directory_core::MAX_TAG_BYTES}"
+                                            }
+                                        }
+                                        input {
+                                            class: "w-full px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder-text-muted focus:outline-none focus:border-accent",
+                                            value: "{directory_tag}",
+                                            placeholder: "e.g. en, it, tech, privacy",
+                                            oninput: move |evt| directory_tag.set(evt.value()),
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

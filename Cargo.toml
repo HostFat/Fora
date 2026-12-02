@@ -4,6 +4,7 @@ members = [
     "plaza-blob-core",
     "dm-core",
     "topic-core",
+    "directory-core",
     "ui",
 ]
 exclude = [
@@ -19,6 +20,7 @@ exclude = [
     "moderation-contract",
     "profile-contract",
     "member-contract",
+    "directory-contract",
     "tools/wasm-tool",
     "tools/pq-spike",
 ]
@@ -61,6 +63,7 @@ plaza-core = { path = "common", package = "plaza-core", default-features = true 
 plaza-blob-core = { path = "plaza-blob-core", package = "plaza-blob-core" }
 plaza-dm-core = { path = "dm-core", package = "plaza-dm-core" }
 plaza-topic-core = { path = "topic-core", package = "plaza-topic-core" }
+plaza-directory-core = { path = "directory-core", package = "plaza-directory-core" }
 
 # Freenet dependencies
 freenet-scaffold = "0.2.2"

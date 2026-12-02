@@ -233,6 +233,7 @@ fn generate_wasm_hashes() {
         ("MODERATION_CONTRACT_CODE_HASH", "plaza_moderation_contract.wasm"),
         ("PROFILE_CONTRACT_CODE_HASH", "plaza_profile_contract.wasm"),
         ("MEMBER_CONTRACT_CODE_HASH", "plaza_member_contract.wasm"),
+        ("DIRECTORY_CONTRACT_CODE_HASH", "plaza_directory_contract.wasm"),
         ("CHAT_DELEGATE_CODE_HASH", "plaza_delegate.wasm"),
         ("DM_DELEGATE_CODE_HASH", "plaza_dm_delegate.wasm"),
     ];

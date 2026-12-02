@@ -95,6 +95,15 @@ impl ResponseHandler {
                     .await?;
                     return Ok(flags);
                 }
+                if crate::components::app::directory_contract::is_directory_contract_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::directory_contract::handle_contract_response(
+                        contract_response,
+                    )
+                    .await?;
+                    return Ok(flags);
+                }
                 if crate::components::app::dm_inbox_contract::is_dm_inbox_contract_response(
                     &contract_response,
                 ) {

@@ -247,6 +247,13 @@ const WASM_TARGETS: &[WasmTarget] = &[
         destinations: &["ui/public/contracts/blob_contract.wasm"],
         watch_paths: &["plaza-blob", "plaza-blob-core"],
     },
+    WasmTarget {
+        package: "plaza-directory-contract",
+        manifest_dir: "directory-contract",
+        wasm_file: "plaza_directory_contract.wasm",
+        destinations: &["ui/public/contracts/plaza_directory_contract.wasm"],
+        watch_paths: &["directory-contract", "directory-core"],
+    },
 ];
 
 fn newest_mtime(path: &Path) -> Option<std::time::SystemTime> {

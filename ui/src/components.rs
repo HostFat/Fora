@@ -11,6 +11,7 @@ pub mod compose_modal;
 pub mod confirm_modal;
 pub mod conversation;
 pub mod device_drawer;
+pub mod explore_view;
 pub mod icons;
 pub mod invite_click_interceptor;
 pub mod join_screen;

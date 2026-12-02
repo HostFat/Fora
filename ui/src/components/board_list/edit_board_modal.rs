@@ -44,6 +44,39 @@ pub fn BoardSettingsContent(
 
     let board_key_str = bs58::encode(board_vk.as_bytes()).into_string();
     let is_current_board = crate::components::app::CURRENT_BOARD.read().owner_key == Some(board_vk);
+    let is_public_board = config.privacy_mode == PrivacyMode::Public;
+    let share_dir_activity = *crate::components::app::SHARE_DIRECTORY_ACTIVITY.read();
+
+    let existing_listing = crate::components::app::directory_contract::listing_for_board(&board_vk);
+    let mut dir_desc = use_signal(|| {
+        existing_listing
+            .as_ref()
+            .map(|l| l.description.clone())
+            .unwrap_or_default()
+    });
+    let mut dir_tag = use_signal(|| {
+        existing_listing
+            .as_ref()
+            .map(|l| l.tag.clone())
+            .unwrap_or_default()
+    });
+    let mut dir_busy = use_signal(|| false);
+    let mut dir_loaded_prefill = use_signal(|| existing_listing.is_some());
+
+    use_effect(move || {
+        if is_public_board {
+            spawn(async {
+                let _ = crate::components::app::directory_contract::load_directory(false).await;
+            });
+        }
+    });
+    if !*dir_loaded_prefill.peek() {
+        if let Some(ref listing) = existing_listing {
+            dir_desc.set(listing.description.clone());
+            dir_tag.set(listing.tag.clone());
+            dir_loaded_prefill.set(true);
+        }
+    }
 
     rsx! {
         for key in [board_key_str] {
@@ -80,12 +113,188 @@ pub fn BoardSettingsContent(
                 is_owner: *user_is_owner.read()
             }
 
-            // Local display preferences (editable by any user on this device)
+            // Public Directory (Explore) opt-in for public board owners
+            if *user_is_owner.read() && is_public_board {
+                div { class: "mt-4 pt-4 border-t border-border/70 space-y-3",
+                    div { class: "flex items-center justify-between gap-2",
+                        div {
+                            h2 { class: "text-sm font-semibold text-text", "Public Directory (Explore)" }
+                            p { class: "text-xs text-text-muted",
+                                "Opt-in to display this public board's metadata in Explore. Only the board name, description, and tag are published."
+                            }
+                        }
+                        if existing_listing.is_some() {
+                            span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-medium flex-shrink-0",
+                                "Listed"
+                            }
+                        } else {
+                            span { class: "px-2 py-0.5 rounded-full bg-surface border border-border text-text-muted text-[11px] flex-shrink-0",
+                                "Not listed"
+                            }
+                        }
+                    }
+                    div { class: "space-y-2.5",
+                        div {
+                            div { class: "flex items-center justify-between mb-1",
+                                label { class: "block text-xs font-medium text-text-muted", "Short description (optional)" }
+                                span {
+                                    class: if dir_desc.read().len() > plaza_directory_core::MAX_DESCRIPTION_BYTES {
+                                        "text-[11px] text-red-400"
+                                    } else {
+                                        "text-[11px] text-text-muted"
+                                    },
+                                    "{dir_desc.read().len()}/{plaza_directory_core::MAX_DESCRIPTION_BYTES}"
+                                }
+                            }
+                            input {
+                                class: "w-full px-2.5 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder:text-text-muted",
+                                dir: "auto",
+                                value: "{dir_desc}",
+                                placeholder: "Brief summary shown on Explore",
+                                oninput: move |evt| dir_desc.set(evt.value()),
+                            }
+                        }
+                        div {
+                            div { class: "flex items-center justify-between mb-1",
+                                label { class: "block text-xs font-medium text-text-muted", "Language or topic tag (optional)" }
+                                span {
+                                    class: if dir_tag.read().len() > plaza_directory_core::MAX_TAG_BYTES {
+                                        "text-[11px] text-red-400"
+                                    } else {
+                                        "text-[11px] text-text-muted"
+                                    },
+                                    "{dir_tag.read().len()}/{plaza_directory_core::MAX_TAG_BYTES}"
+                                }
+                            }
+                            input {
+                                class: "w-full px-2.5 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder:text-text-muted",
+                                value: "{dir_tag}",
+                                placeholder: "e.g. en, it, tech, privacy",
+                                oninput: move |evt| dir_tag.set(evt.value()),
+                            }
+                        }
+                        div { class: "flex items-center gap-2 flex-wrap pt-1",
+                            button {
+                                r#type: "button",
+                                disabled: *dir_busy.read(),
+                                class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs font-medium transition-colors",
+                                onclick: move |_| {
+                                    let desc = dir_desc.read().trim().to_string();
+                                    let tag = dir_tag.read().trim().to_string();
+                                    if desc.len() > plaza_directory_core::MAX_DESCRIPTION_BYTES {
+                                        crate::components::app::toasts::show_error(format!(
+                                            "Description must be at most {} bytes.",
+                                            plaza_directory_core::MAX_DESCRIPTION_BYTES
+                                        ));
+                                        return;
+                                    }
+                                    if tag.len() > plaza_directory_core::MAX_TAG_BYTES {
+                                        crate::components::app::toasts::show_error(format!(
+                                            "Tag must be at most {} bytes.",
+                                            plaza_directory_core::MAX_TAG_BYTES
+                                        ));
+                                        return;
+                                    }
+                                    let board_info = BOARDS.peek().map.get(&board_vk).map(|b| {
+                                        let name = b
+                                            .board_state
+                                            .configuration
+                                            .configuration
+                                            .display
+                                            .name
+                                            .as_public_bytes()
+                                            .and_then(|raw| String::from_utf8(raw.to_vec()).ok())
+                                            .unwrap_or_else(|| "Public Board".to_string());
+                                        (b.owner_key().clone(), name)
+                                    });
+                                    let Some((owner_sk, board_name)) = board_info else {
+                                        return;
+                                    };
+                                    dir_busy.set(true);
+                                    spawn(async move {
+                                        crate::util::sleep(std::time::Duration::from_millis(20)).await;
+                                        match crate::components::app::directory_contract::publish_board_listing(
+                                            owner_sk,
+                                            board_name,
+                                            desc,
+                                            tag,
+                                        )
+                                        .await
+                                        {
+                                            Ok(()) => {
+                                                crate::components::app::toasts::show(
+                                                    "Public Directory listing published.",
+                                                );
+                                            }
+                                            Err(err) => {
+                                                crate::components::app::toasts::show_error(format!(
+                                                    "Could not publish listing: {err}"
+                                                ));
+                                            }
+                                        }
+                                        dir_busy.set(false);
+                                    });
+                                },
+                                if *dir_busy.read() {
+                                    "Publishing (PoW)…"
+                                } else if existing_listing.is_some() {
+                                    "Update Listing"
+                                } else {
+                                    "Publish to Directory"
+                                }
+                            }
+                            if existing_listing.is_some() {
+                                button {
+                                    r#type: "button",
+                                    disabled: *dir_busy.read(),
+                                    class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-red-500/10 border border-border text-icon-danger text-xs font-medium transition-colors disabled:opacity-50",
+                                    onclick: move |_| {
+                                        crate::components::confirm_modal::ask_confirm(
+                                            "Remove from Public Directory?",
+                                            "This board will no longer appear in Explore Public Boards. You can re-list it anytime.",
+                                            "Remove",
+                                            move || {
+                                                let owner_sk = BOARDS
+                                                    .peek()
+                                                    .map
+                                                    .get(&board_vk)
+                                                    .map(|b| b.owner_key().clone());
+                                                let Some(owner_sk) = owner_sk else {
+                                                    return;
+                                                };
+                                                dir_busy.set(true);
+                                                spawn(async move {
+                                                    match crate::components::app::directory_contract::delist_board(owner_sk).await {
+                                                        Ok(()) => {
+                                                            crate::components::app::toasts::show(
+                                                                "Board removed from Public Directory.",
+                                                            );
+                                                        }
+                                                        Err(err) => {
+                                                            crate::components::app::toasts::show_error(format!(
+                                                                "Could not remove listing: {err}"
+                                                            ));
+                                                        }
+                                                    }
+                                                    dir_busy.set(false);
+                                                });
+                                            },
+                                        );
+                                    },
+                                    "Remove from Directory"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Local display & privacy preferences (editable by any user on this device)
             div { class: "mt-4 pt-4 border-t border-border/70 space-y-3",
                 div {
-                    h2 { class: "text-sm font-semibold text-text", "Display preferences (this device)" }
+                    h2 { class: "text-sm font-semibold text-text", "Display & privacy preferences (this device)" }
                     p { class: "text-xs text-text-muted",
-                        "Choose how many topics and replies to show per page on your device."
+                        "Choose how many topics and replies to show per page and whether your activity is shared with Explore."
                     }
                 }
                 div { class: "grid grid-cols-2 gap-3",
@@ -127,6 +336,24 @@ pub fn BoardSettingsContent(
                             for opt in [10usize, 20, 30, 50] {
                                 option { value: "{opt}", "{opt}" }
                             }
+                        }
+                    }
+                }
+                label { class: "flex items-start gap-3 pt-2 border-t border-border/50 cursor-pointer",
+                    input {
+                        r#type: "checkbox",
+                        class: "mt-0.5 w-4 h-4 rounded border-border accent-accent",
+                        checked: share_dir_activity,
+                        onchange: move |evt| {
+                            crate::components::app::set_share_directory_activity(evt.checked());
+                        },
+                    }
+                    div { class: "flex flex-col",
+                        span { class: "text-xs sm:text-sm font-medium text-text",
+                            "Share activity with Public Directory"
+                        }
+                        span { class: "text-xs text-text-muted",
+                            "When posting on listed public boards, send at most one anonymous daily PoW ping in the background. Message content and your identity are never shared."
                         }
                     }
                 }

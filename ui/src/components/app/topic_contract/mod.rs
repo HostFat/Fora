@@ -948,6 +948,14 @@ pub async fn create_topic_with_options(
         .unwrap_or(0)
         .max(system_time_ms(get_current_system_time()));
     mark_own_topic_activity_read(owner, prepared.topic_id, read_at);
+    if let Ok(board) = board_for(owner) {
+        if !board.is_private() {
+            crate::components::app::directory_contract::maybe_ping_board_activity(
+                owner,
+                board.self_sk.verifying_key(),
+            );
+        }
+    }
     Ok(prepared.topic_id)
 }
 
@@ -1114,6 +1122,14 @@ async fn publish_prepared_reply(
         }
     }
     mark_own_topic_activity_read(owner, prepared.topic_id, read_at);
+    if let Ok(board) = board_for(owner) {
+        if !board.is_private() {
+            crate::components::app::directory_contract::maybe_ping_board_activity(
+                owner,
+                board.self_sk.verifying_key(),
+            );
+        }
+    }
     Ok(())
 }
 

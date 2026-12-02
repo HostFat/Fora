@@ -1,0 +1,397 @@
+//! Client synchronization and background PoW publishing for the permissionless
+//! Public Board Directory contract (`plaza-directory-contract`).
+
+use crate::components::app::send_client_request;
+use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
+use crate::util::to_cbor_vec;
+use dioxus::logger::tracing::{debug, warn};
+use dioxus::prelude::*;
+use ed25519_dalek::{SigningKey, VerifyingKey};
+use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
+use freenet_stdlib::prelude::{
+    ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
+    UpdateData, WrappedContract, WrappedState,
+};
+use plaza_directory_core::{
+    derive_daily_author_tag, utc_day_from_ms, DirectoryActivityPingV1, DirectoryDeltaV1,
+    DirectoryListingV1, DirectoryParametersV1, DirectoryStateV1,
+};
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex};
+
+pub static DIRECTORY_STATE: GlobalSignal<DirectoryStateV1> =
+    Global::new(DirectoryStateV1::default);
+pub static DIRECTORY_SYNCED: GlobalSignal<bool> = Global::new(|| cfg!(feature = "no-sync"));
+pub static DIRECTORY_LOADING: GlobalSignal<bool> = Global::new(|| false);
+pub static DIRECTORY_LAST_FETCH_MS: GlobalSignal<i64> = Global::new(|| 0);
+
+static SENT_PINGS_SESSION: LazyLock<Mutex<HashSet<([u8; 32], u32, [u8; 16])>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn now_ms() -> i64 {
+    plaza_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+}
+
+pub fn directory_params() -> DirectoryParametersV1 {
+    DirectoryParametersV1::default()
+}
+
+pub fn directory_key() -> ContractKey {
+    let params = directory_params();
+    let encoded = Parameters::from(to_cbor_vec(&params));
+    contract_key_for(WasmAsset::DirectoryContract, encoded)
+}
+
+pub fn directory_contract_id() -> ContractInstanceId {
+    *directory_key().id()
+}
+
+pub fn is_directory_contract_response(response: &ContractResponse) -> bool {
+    let expected = directory_contract_id();
+    match response {
+        ContractResponse::GetResponse { key, .. }
+        | ContractResponse::PutResponse { key }
+        | ContractResponse::UpdateResponse { key, .. }
+        | ContractResponse::UpdateNotification { key, .. }
+        | ContractResponse::SubscribeResponse { key, .. } => *key.id() == expected,
+        _ => false,
+    }
+}
+
+/// Return the current active listing for `owner_vk` if listed in the directory.
+pub fn listing_for_board(owner_vk: &VerifyingKey) -> Option<DirectoryListingV1> {
+    let bytes = owner_vk.to_bytes();
+    DIRECTORY_STATE
+        .read()
+        .entries
+        .iter()
+        .find(|e| e.listing.board_owner == bytes)
+        .map(|e| e.listing.clone())
+}
+
+fn highest_known_listing_meta(owner_bytes: &[u8; 32]) -> (u64, Option<i64>) {
+    let state = DIRECTORY_STATE.peek();
+    let mut best_gen = 0u64;
+    let mut first_listed: Option<i64> = None;
+    for entry in &state.entries {
+        if &entry.listing.board_owner == owner_bytes {
+            if entry.listing.generation >= best_gen {
+                best_gen = entry.listing.generation;
+                first_listed = Some(entry.listing.first_listed_at);
+            }
+        }
+    }
+    for tomb in &state.delisted {
+        if &tomb.board_owner == owner_bytes && tomb.generation >= best_gen {
+            best_gen = tomb.generation;
+            first_listed = Some(tomb.first_listed_at);
+        }
+    }
+    (best_gen, first_listed)
+}
+
+/// Fetch and subscribe to the global public board directory contract.
+pub async fn load_directory(force: bool) -> Result<(), String> {
+    #[cfg(feature = "no-sync")]
+    {
+        let _ = force;
+        *DIRECTORY_SYNCED.write() = true;
+        *DIRECTORY_LOADING.write() = false;
+        return Ok(());
+    }
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let now = now_ms();
+        let last = *DIRECTORY_LAST_FETCH_MS.peek();
+        if !force && now.saturating_sub(last) < 10_000 {
+            return Ok(());
+        }
+        *DIRECTORY_LAST_FETCH_MS.write() = now;
+        *DIRECTORY_LOADING.write() = true;
+        let contract_id = directory_contract_id();
+        let res = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+            key: contract_id,
+            return_contract_code: false,
+            subscribe: true,
+            blocking_subscribe: false,
+        }))
+        .await
+        .map_err(|e| format!("get public directory: {e}"));
+        if res.is_err() {
+            *DIRECTORY_LOADING.write() = false;
+        }
+        res
+    }
+}
+
+async fn publish_directory_delta(delta: DirectoryDeltaV1) -> Result<(), String> {
+    let params = directory_params();
+    let merged_state = {
+        let mut next = DIRECTORY_STATE.peek().clone();
+        next.apply_delta(&params, &delta)?;
+        *DIRECTORY_STATE.write() = next.clone();
+        next
+    };
+
+    #[cfg(feature = "no-sync")]
+    {
+        let _ = merged_state;
+        *DIRECTORY_SYNCED.write() = true;
+        return Ok(());
+    }
+
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let key = directory_key();
+        let synced = *DIRECTORY_SYNCED.peek();
+        if synced {
+            let delta_bytes = to_cbor_vec(&delta);
+            match send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
+                key,
+                data: UpdateData::Delta(delta_bytes.into()),
+            }))
+            .await
+            {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    warn!("directory Update failed, falling back to Put: {err}");
+                }
+            }
+        }
+        let code = load_contract_code(WasmAsset::DirectoryContract).await?;
+        let contract = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
+            code,
+            Parameters::from(to_cbor_vec(&params)),
+        )));
+        let state = WrappedState::new(to_cbor_vec(&merged_state));
+        send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+            contract,
+            state,
+            related_contracts: Default::default(),
+            subscribe: true,
+            blocking_subscribe: false,
+        }))
+        .await
+        .map_err(|e| format!("put public directory: {e}"))
+    }
+}
+
+/// Sign (with 18-bit BLAKE3 PoW) and publish or update a public board listing.
+pub async fn publish_board_listing(
+    owner_sk: SigningKey,
+    name: String,
+    description: String,
+    tag: String,
+) -> Result<(), String> {
+    let params = directory_params();
+    let owner_bytes = owner_sk.verifying_key().to_bytes();
+    let (prev_gen, prev_first) = highest_known_listing_meta(&owner_bytes);
+    let now = now_ms();
+    let first_listed_at = prev_first.unwrap_or(now).min(now);
+    let generation = prev_gen.saturating_add(1).max(1);
+
+    let listing = DirectoryListingV1::new_signed(
+        &params,
+        &owner_sk,
+        name,
+        description,
+        tag,
+        first_listed_at,
+        now,
+        generation,
+        false,
+    )?;
+
+    publish_directory_delta(DirectoryDeltaV1 {
+        listings: vec![listing],
+        pings: Vec::new(),
+    })
+    .await
+}
+
+/// Sign and publish an instant delist tombstone removing a board from the directory.
+pub async fn delist_board(owner_sk: SigningKey) -> Result<(), String> {
+    let params = directory_params();
+    let owner_bytes = owner_sk.verifying_key().to_bytes();
+    let (prev_gen, prev_first) = highest_known_listing_meta(&owner_bytes);
+    let now = now_ms();
+    let first_listed_at = prev_first.unwrap_or(now).min(now);
+    let generation = prev_gen.saturating_add(1).max(1);
+
+    let listing = DirectoryListingV1::new_signed(
+        &params,
+        &owner_sk,
+        String::new(),
+        String::new(),
+        String::new(),
+        first_listed_at,
+        now,
+        generation,
+        true,
+    )?;
+
+    publish_directory_delta(DirectoryDeltaV1 {
+        listings: vec![listing],
+        pings: Vec::new(),
+    })
+    .await
+}
+
+/// Fire-and-forget background activity ping after posting a topic or reply on a
+/// public board. Strictly respects:
+/// 1. User preference (`SHARE_DIRECTORY_ACTIVITY`, enabled by default, opt-out anytime)
+/// 2. Board owner opt-in (only pings boards explicitly listed in the directory)
+/// 3. Once-per-UTC-day per `(board, author)` deduplication (0 CPU / 0 traffic when already pinged)
+pub fn maybe_ping_board_activity(board_owner: VerifyingKey, author_vk: VerifyingKey) {
+    #[cfg(feature = "no-sync")]
+    {
+        let _ = (board_owner, author_vk);
+        return;
+    }
+
+    #[cfg(not(feature = "no-sync"))]
+    {
+        if !*crate::components::app::SHARE_DIRECTORY_ACTIVITY.peek() {
+            return;
+        }
+        let owner_bytes = board_owner.to_bytes();
+        let now = now_ms();
+        let Ok(day) = utc_day_from_ms(now) else {
+            return;
+        };
+        let author_tag = derive_daily_author_tag(&owner_bytes, &author_vk, day);
+
+        if SENT_PINGS_SESSION
+            .lock()
+            .map(|set| set.contains(&(owner_bytes, day, author_tag)))
+            .unwrap_or(false)
+        {
+            return;
+        }
+
+        crate::util::safe_spawn_local(async move {
+            // Brief yield so the UI renders the user's new post before any background work.
+            crate::util::sleep(std::time::Duration::from_millis(80)).await;
+
+            if !*crate::components::app::SHARE_DIRECTORY_ACTIVITY.peek() {
+                return;
+            }
+
+            // Ensure we have fetched the directory at least once so we know if this board opted in.
+            if !*DIRECTORY_SYNCED.peek() {
+                let _ = load_directory(false).await;
+                for _ in 0..10 {
+                    if *DIRECTORY_SYNCED.peek() {
+                        break;
+                    }
+                    crate::util::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            }
+
+            // Only ping boards that are actively listed in the directory and not already
+            // pinged today by this user's daily salted author_tag.
+            let should_ping = {
+                let state = DIRECTORY_STATE.peek();
+                state
+                    .entries
+                    .iter()
+                    .find(|e| e.listing.board_owner == owner_bytes)
+                    .map(|entry| {
+                        !entry
+                            .recent_pings
+                            .iter()
+                            .any(|p| p.day == day && p.author_tag == author_tag)
+                    })
+                    .unwrap_or(false)
+            };
+            if !should_ping {
+                return;
+            }
+
+            if let Ok(mut set) = SENT_PINGS_SESSION.lock() {
+                if !set.insert((owner_bytes, day, author_tag)) {
+                    return;
+                }
+            }
+
+            let params = directory_params();
+            match DirectoryActivityPingV1::mine(&params, owner_bytes, &author_vk, now_ms()) {
+                Ok(ping) => {
+                    if let Err(err) = publish_directory_delta(DirectoryDeltaV1 {
+                        listings: Vec::new(),
+                        pings: vec![ping],
+                    })
+                    .await
+                    {
+                        debug!("background directory activity ping failed: {err}");
+                        if let Ok(mut set) = SENT_PINGS_SESSION.lock() {
+                            set.remove(&(owner_bytes, day, author_tag));
+                        }
+                    }
+                }
+                Err(err) => {
+                    debug!("directory activity ping mine failed: {err}");
+                }
+            }
+        });
+    }
+}
+
+pub async fn handle_contract_response(response: ContractResponse) -> Result<(), String> {
+    let params = directory_params();
+    match response {
+        ContractResponse::GetResponse { state, .. } => {
+            if !state.as_ref().is_empty() {
+                let incoming: DirectoryStateV1 = ciborium::de::from_reader(state.as_ref())
+                    .map_err(|e| format!("decode directory state: {e}"))?;
+                let mut merged = DIRECTORY_STATE.peek().clone();
+                merged.merge_state(&params, &incoming)?;
+                *DIRECTORY_STATE.write() = merged;
+            }
+            *DIRECTORY_SYNCED.write() = true;
+            *DIRECTORY_LOADING.write() = false;
+        }
+        ContractResponse::PutResponse { .. } | ContractResponse::UpdateResponse { .. } => {
+            *DIRECTORY_SYNCED.write() = true;
+            *DIRECTORY_LOADING.write() = false;
+        }
+        ContractResponse::SubscribeResponse { .. } => {}
+        ContractResponse::UpdateNotification { update, .. } => {
+            let mut merged = DIRECTORY_STATE.peek().clone();
+            match update {
+                UpdateData::State(bytes) => {
+                    if !bytes.as_ref().is_empty() {
+                        let incoming: DirectoryStateV1 = ciborium::de::from_reader(bytes.as_ref())
+                            .map_err(|e| format!("decode directory notification state: {e}"))?;
+                        merged.merge_state(&params, &incoming)?;
+                    }
+                }
+                UpdateData::Delta(bytes) => {
+                    if !bytes.as_ref().is_empty() {
+                        let delta: DirectoryDeltaV1 = ciborium::de::from_reader(bytes.as_ref())
+                            .map_err(|e| format!("decode directory notification delta: {e}"))?;
+                        merged.apply_delta(&params, &delta)?;
+                    }
+                }
+                UpdateData::StateAndDelta { state, delta } => {
+                    if !state.as_ref().is_empty() {
+                        let incoming: DirectoryStateV1 = ciborium::de::from_reader(state.as_ref())
+                            .map_err(|e| format!("decode directory state: {e}"))?;
+                        merged.merge_state(&params, &incoming)?;
+                    }
+                    if !delta.as_ref().is_empty() {
+                        let d: DirectoryDeltaV1 = ciborium::de::from_reader(delta.as_ref())
+                            .map_err(|e| format!("decode directory delta: {e}"))?;
+                        merged.apply_delta(&params, &d)?;
+                    }
+                }
+                _ => {}
+            }
+            *DIRECTORY_STATE.write() = merged;
+            *DIRECTORY_SYNCED.write() = true;
+            *DIRECTORY_LOADING.write() = false;
+        }
+        _ => {}
+    }
+    Ok(())
+}

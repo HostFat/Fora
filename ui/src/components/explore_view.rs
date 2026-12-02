@@ -1,0 +1,558 @@
+//! Permissionless Public Board Directory ("Explore") view.
+//!
+//! Displays two independent buckets from the global `plaza-directory-contract`:
+//! - `Active Now` (top 50 boards by latest activity)
+//! - `Top (30d)` (top 50 boards by unique daily contributors in the last 30 days)
+//! Plus client-side search, tag filtering, a "New" boards filter (`first_listed_at`),
+//! and the user's global opt-out toggle for background directory activity pings.
+
+use crate::components::app::{
+    directory_contract::{
+        self, DIRECTORY_LOADING, DIRECTORY_STATE, DIRECTORY_SYNCED,
+    },
+    set_share_directory_activity, BOARDS, CURRENT_BOARD, SHARE_DIRECTORY_ACTIVITY,
+};
+use crate::components::icons::{BackHomeIcons, Ld};
+use crate::util::format_dm_message_time;
+use dioxus::prelude::*;
+use dioxus_free_icons::icons::ld_icons::{
+    LdClock, LdFlame, LdGlobe, LdRefreshCw, LdSearch, LdSparkles, LdUsers, LdX,
+};
+use ed25519_dalek::VerifyingKey;
+use plaza_directory_core::{DirectoryBoardEntryV1, MS_PER_DAY};
+use std::collections::BTreeSet;
+use web_sys::window;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MobileBucketTab {
+    ActiveNow,
+    Top30d,
+}
+
+fn now_ms() -> i64 {
+    plaza_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+}
+
+fn format_short_date(ts_ms: i64) -> String {
+    crate::util::format_dm_list_time(ts_ms)
+}
+
+fn open_public_board(owner_bytes: [u8; 32]) {
+    let b58 = bs58::encode(owner_bytes).into_string();
+    let already_joined = VerifyingKey::from_bytes(&owner_bytes)
+        .ok()
+        .is_some_and(|vk| BOARDS.peek().map.contains_key(&vk));
+    let target = if already_joined {
+        format!("/board/{b58}")
+    } else {
+        format!("/view/{b58}")
+    };
+    if let Some(win) = window() {
+        let _ = win.location().set_hash(&target);
+    }
+}
+
+fn matches_filters(entry: &DirectoryBoardEntryV1, query: &str, selected_tag: &str) -> bool {
+    if !selected_tag.is_empty() && !entry.listing.tag.eq_ignore_ascii_case(selected_tag) {
+        return false;
+    }
+    if query.is_empty() {
+        return true;
+    }
+    let q = query.to_lowercase();
+    entry.listing.name.to_lowercase().contains(&q)
+        || entry.listing.description.to_lowercase().contains(&q)
+        || entry.listing.tag.to_lowercase().contains(&q)
+}
+
+#[component]
+fn DirectoryBoardCard(
+    entry: DirectoryBoardEntryV1,
+    ref_day: u32,
+    now: i64,
+) -> Element {
+    let owner_bytes = entry.listing.board_owner;
+    let already_joined = VerifyingKey::from_bytes(&owner_bytes)
+        .ok()
+        .is_some_and(|vk| BOARDS.read().map.contains_key(&vk));
+    let score_7d = entry.score_7d(ref_day);
+    let score_30d = entry.score_30d(ref_day);
+    let last_act = entry.last_activity_at();
+    let is_new = now.saturating_sub(entry.listing.first_listed_at) <= 7 * MS_PER_DAY;
+    let last_act_label = format_dm_message_time(last_act);
+    let listed_label = format_short_date(entry.listing.first_listed_at);
+
+    rsx! {
+        div { class: "rounded-xl border border-border bg-panel hover:border-accent/50 transition-colors p-4 flex flex-col gap-2.5",
+            div { class: "flex items-start justify-between gap-2",
+                div { class: "min-w-0 flex-1",
+                    div { class: "flex items-center gap-1.5 flex-wrap",
+                        h3 { class: "text-sm sm:text-base font-semibold text-text truncate",
+                            "{entry.listing.name}"
+                        }
+                        if !entry.listing.tag.is_empty() {
+                            span { class: "px-2 py-0.5 rounded-full bg-surface border border-border text-[11px] text-text-muted font-medium",
+                                "#{entry.listing.tag}"
+                            }
+                        }
+                        if is_new {
+                            span { class: "px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold uppercase tracking-wide",
+                                "New"
+                            }
+                        }
+                        if already_joined {
+                            span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-accent/40 text-accent text-[10px] font-medium",
+                                "Joined"
+                            }
+                        }
+                    }
+                    if !entry.listing.description.is_empty() {
+                        p { class: "text-xs sm:text-sm text-text-muted mt-1 line-clamp-2 break-words",
+                            "{entry.listing.description}"
+                        }
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "flex-shrink-0 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors",
+                    onclick: move |_| open_public_board(owner_bytes),
+                    if already_joined { "Open" } else { "View" }
+                }
+            }
+
+            div { class: "flex items-center justify-between gap-2 flex-wrap text-[11px] text-text-muted pt-1 border-t border-border/50",
+                div { class: "flex items-center gap-3 flex-wrap",
+                    span {
+                        class: "inline-flex items-center gap-1",
+                        title: "Unique daily contributors in the last 7 / 30 days",
+                        Ld { icon: LdUsers, size: 12, class: "text-accent" }
+                        if score_30d == 0 {
+                            "New listing"
+                        } else {
+                            "{score_7d} (7d) · {score_30d} (30d)"
+                        }
+                    }
+                    span {
+                        class: "inline-flex items-center gap-1",
+                        title: "Latest activity",
+                        Ld { icon: LdClock, size: 12 }
+                        "{last_act_label}"
+                    }
+                }
+                span { title: "First listed in directory",
+                    "Listed {listed_label}"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn ExploreView() -> Element {
+    let mut search_query = use_signal(String::new);
+    let mut selected_tag = use_signal(String::new);
+    let mut only_new = use_signal(|| false);
+    let mut mobile_tab = use_signal(|| MobileBucketTab::ActiveNow);
+
+    use_effect(move || {
+        spawn(async {
+            let _ = directory_contract::load_directory(false).await;
+        });
+    });
+
+    let state = DIRECTORY_STATE.read().clone();
+    let synced = *DIRECTORY_SYNCED.read();
+    let loading = *DIRECTORY_LOADING.read();
+    let share_activity = *SHARE_DIRECTORY_ACTIVITY.read();
+    let now = now_ms();
+    let ref_day = state.max_day();
+
+    let back_target = CURRENT_BOARD
+        .read()
+        .owner_key
+        .map(|vk| format!("/board/{}", bs58::encode(vk.as_bytes()).into_string()))
+        .unwrap_or_else(|| "/".to_string());
+
+    let all_tags: Vec<String> = state
+        .entries
+        .iter()
+        .filter_map(|e| {
+            let t = e.listing.tag.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_lowercase())
+            }
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let query = search_query.read().trim().to_string();
+    let cur_tag = selected_tag.read().clone();
+
+    let active_now: Vec<DirectoryBoardEntryV1> = state
+        .active_now_ranked()
+        .into_iter()
+        .filter(|e| matches_filters(e, &query, &cur_tag))
+        .cloned()
+        .collect();
+
+    let top_30d: Vec<DirectoryBoardEntryV1> = state
+        .top_30d_ranked()
+        .into_iter()
+        .filter(|e| matches_filters(e, &query, &cur_tag))
+        .cloned()
+        .collect();
+
+    let mut newest_boards: Vec<DirectoryBoardEntryV1> = state
+        .entries
+        .iter()
+        .filter(|e| matches_filters(e, &query, &cur_tag))
+        .cloned()
+        .collect();
+    newest_boards.sort_by(|a, b| {
+        b.listing
+            .first_listed_at
+            .cmp(&a.listing.first_listed_at)
+            .then_with(|| b.last_activity_at().cmp(&a.last_activity_at()))
+    });
+
+    let total_listed = state.entries.len();
+    let recent_new_count = state
+        .entries
+        .iter()
+        .filter(|e| now.saturating_sub(e.listing.first_listed_at) <= 14 * MS_PER_DAY)
+        .count();
+
+    let show_new_only = *only_new.read();
+    let current_mobile_tab = *mobile_tab.read();
+
+    rsx! {
+        div { class: "flex-1 flex flex-col bg-bg overflow-hidden min-h-0",
+            // Page header
+            div { class: "px-4 py-3 border-b border-border flex items-center justify-between gap-2 flex-shrink-0",
+                div { class: "flex items-center gap-2.5 min-w-0",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
+                        title: "Back",
+                        onclick: move |_| {
+                            if let Some(win) = window() {
+                                let _ = win.location().set_hash(&back_target);
+                            }
+                        },
+                        BackHomeIcons { size: 14 }
+                        span { class: "hidden md:inline", "Back" }
+                    }
+                    h2 { class: "text-base sm:text-lg font-semibold text-text flex items-center gap-2 truncate",
+                        Ld { icon: LdGlobe, size: 18, class: "text-accent flex-shrink-0" }
+                        span { class: "truncate", "Explore Public Boards" }
+                    }
+                    if total_listed > 0 {
+                        span { class: "hidden sm:inline-flex px-2 py-0.5 rounded-full bg-surface border border-border text-xs text-text-muted",
+                            "{total_listed}"
+                        }
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors flex-shrink-0",
+                    title: "Refresh directory from Freenet",
+                    disabled: loading,
+                    onclick: move |_| {
+                        spawn(async {
+                            let _ = directory_contract::load_directory(true).await;
+                        });
+                    },
+                    Ld {
+                        icon: LdRefreshCw,
+                        size: 14,
+                        class: if loading { "animate-spin text-accent" } else { "text-accent" },
+                    }
+                    span { class: "hidden sm:inline", "Refresh" }
+                }
+            }
+
+            // Main scrollable body
+            div { class: "flex-1 overflow-y-auto",
+                div { class: "max-w-6xl mx-auto px-3 sm:px-6 py-4 space-y-4",
+                    // Search + New filter + Tag chips
+                    div { class: "flex flex-col gap-2.5",
+                        div { class: "flex items-center gap-2 flex-wrap",
+                            div { class: "relative flex-1 min-w-[200px]",
+                                span { class: "absolute left-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none",
+                                    Ld { icon: LdSearch, size: 14 }
+                                }
+                                input {
+                                    r#type: "text",
+                                    class: "w-full pl-9 pr-8 py-1.5 rounded-lg bg-surface border border-border text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
+                                    placeholder: "Search public boards by name, description, or tag…",
+                                    value: "{search_query}",
+                                    oninput: move |evt| search_query.set(evt.value()),
+                                }
+                                if !search_query.read().is_empty() {
+                                    button {
+                                        r#type: "button",
+                                        class: "absolute right-2 top-1/2 -translate-y-1/2 p-1 text-text-muted hover:text-text",
+                                        aria_label: "Clear search",
+                                        onclick: move |_| search_query.set(String::new()),
+                                        Ld { icon: LdX, size: 14 }
+                                    }
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: if show_new_only {
+                                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-white text-xs sm:text-sm font-medium transition-colors"
+                                } else {
+                                    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors"
+                                },
+                                onclick: move |_| {
+                                    let next = !*only_new.peek();
+                                    only_new.set(next);
+                                },
+                                Ld { icon: LdSparkles, size: 14 }
+                                span { "New" }
+                                if recent_new_count > 0 {
+                                    span { class: if show_new_only {
+                                        "px-1.5 py-0.2 rounded-full bg-white/20 text-[11px]"
+                                    } else {
+                                        "px-1.5 py-0.2 rounded-full bg-panel text-text-muted text-[11px]"
+                                    },
+                                        "{recent_new_count}"
+                                    }
+                                }
+                            }
+                        }
+
+                        if !all_tags.is_empty() {
+                            div { class: "flex items-center gap-1.5 flex-wrap",
+                                button {
+                                    r#type: "button",
+                                    class: if cur_tag.is_empty() {
+                                        "px-2.5 py-1 rounded-full bg-accent/15 border border-accent/50 text-accent text-xs font-medium"
+                                    } else {
+                                        "px-2.5 py-1 rounded-full bg-surface border border-border text-text-muted hover:text-text text-xs"
+                                    },
+                                    onclick: move |_| selected_tag.set(String::new()),
+                                    "All tags"
+                                }
+                                for tag in all_tags.iter() {
+                                    {
+                                        let t = tag.clone();
+                                        let is_sel = cur_tag.eq_ignore_ascii_case(&t);
+                                        rsx! {
+                                            button {
+                                                key: "tag-{t}",
+                                                r#type: "button",
+                                                class: if is_sel {
+                                                    "px-2.5 py-1 rounded-full bg-accent/15 border border-accent/50 text-accent text-xs font-medium"
+                                                } else {
+                                                    "px-2.5 py-1 rounded-full bg-surface border border-border text-text-muted hover:text-text text-xs"
+                                                },
+                                                onclick: move |_| {
+                                                    if is_sel {
+                                                        selected_tag.set(String::new());
+                                                    } else {
+                                                        selected_tag.set(t.clone());
+                                                    }
+                                                },
+                                                "#{tag}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Empty / loading states
+                    if !synced && loading && total_listed == 0 {
+                        div { class: "rounded-xl border border-border bg-panel p-8 text-center text-sm text-text-muted",
+                            "Loading public boards from Freenet…"
+                        }
+                    } else if total_listed == 0 {
+                        div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-2",
+                            p { class: "text-base font-medium text-text", "No public boards listed yet" }
+                            p { class: "text-xs sm:text-sm text-text-muted max-w-md mx-auto",
+                                "Board owners can opt-in when creating a public board or anytime under Board Settings → Public Directory."
+                            }
+                        }
+                    } else if show_new_only {
+                        // Dedicated "Newest Boards" view when the New filter is active
+                        div { class: "space-y-3",
+                            div { class: "flex items-center justify-between gap-2",
+                                h3 { class: "text-sm font-semibold text-text flex items-center gap-1.5",
+                                    Ld { icon: LdSparkles, size: 15, class: "text-accent" }
+                                    span { "Newest Listed Boards" }
+                                }
+                                span { class: "text-xs text-text-muted",
+                                    "{newest_boards.len()} board(s)"
+                                }
+                            }
+                            if newest_boards.is_empty() {
+                                p { class: "text-sm text-text-muted py-6 text-center",
+                                    "No boards match your current filter."
+                                }
+                            } else {
+                                div { class: "grid grid-cols-1 lg:grid-cols-2 gap-3",
+                                    for entry in newest_boards.into_iter() {
+                                        {
+                                            let key = bs58::encode(entry.listing.board_owner).into_string();
+                                            rsx! {
+                                                DirectoryBoardCard {
+                                                    key: "new-{key}",
+                                                    entry,
+                                                    ref_day,
+                                                    now,
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // Mobile bucket switcher (Active Now / Top 30d)
+                        div { class: "flex lg:hidden gap-2",
+                            button {
+                                r#type: "button",
+                                class: if current_mobile_tab == MobileBucketTab::ActiveNow {
+                                    "flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-accent text-white text-xs font-medium"
+                                } else {
+                                    "flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-surface border border-border text-text-muted text-xs font-medium"
+                                },
+                                onclick: move |_| mobile_tab.set(MobileBucketTab::ActiveNow),
+                                Ld { icon: LdClock, size: 14 }
+                                span { "Active Now ({active_now.len()})" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: if current_mobile_tab == MobileBucketTab::Top30d {
+                                    "flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-accent text-white text-xs font-medium"
+                                } else {
+                                    "flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-surface border border-border text-text-muted text-xs font-medium"
+                                },
+                                onclick: move |_| mobile_tab.set(MobileBucketTab::Top30d),
+                                Ld { icon: LdFlame, size: 14 }
+                                span { "Top 30d ({top_30d.len()})" }
+                            }
+                        }
+
+                        // Two-column layout on desktop, tabbed on mobile
+                        div { class: "grid grid-cols-1 lg:grid-cols-2 gap-5 items-start",
+                            // Column 1: Active Now
+                            div {
+                                class: if current_mobile_tab == MobileBucketTab::ActiveNow {
+                                    "space-y-3"
+                                } else {
+                                    "hidden lg:block space-y-3"
+                                },
+                                div { class: "flex items-center justify-between gap-2 pb-1 border-b border-border/70",
+                                    div {
+                                        h3 { class: "text-sm font-semibold text-text flex items-center gap-1.5",
+                                            Ld { icon: LdClock, size: 15, class: "text-accent" }
+                                            span { "Active Now" }
+                                        }
+                                        p { class: "text-[11px] text-text-muted",
+                                            "Latest activity across listed public boards (up to 50)"
+                                        }
+                                    }
+                                    span { class: "text-xs text-text-muted", "{active_now.len()}" }
+                                }
+                                if active_now.is_empty() {
+                                    p { class: "text-xs text-text-muted py-4 text-center",
+                                        "No boards match your filter."
+                                    }
+                                } else {
+                                    div { class: "space-y-2.5",
+                                        for entry in active_now.into_iter() {
+                                            {
+                                                let key = bs58::encode(entry.listing.board_owner).into_string();
+                                                rsx! {
+                                                    DirectoryBoardCard {
+                                                        key: "active-{key}",
+                                                        entry,
+                                                        ref_day,
+                                                        now,
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Column 2: Top (30d)
+                            div {
+                                class: if current_mobile_tab == MobileBucketTab::Top30d {
+                                    "space-y-3"
+                                } else {
+                                    "hidden lg:block space-y-3"
+                                },
+                                div { class: "flex items-center justify-between gap-2 pb-1 border-b border-border/70",
+                                    div {
+                                        h3 { class: "text-sm font-semibold text-text flex items-center gap-1.5",
+                                            Ld { icon: LdFlame, size: 15, class: "text-accent" }
+                                            span { "Top (30d)" }
+                                        }
+                                        p { class: "text-[11px] text-text-muted",
+                                            "Most active by unique daily contributors in the last 30 days (up to 50)"
+                                        }
+                                    }
+                                    span { class: "text-xs text-text-muted", "{top_30d.len()}" }
+                                }
+                                if top_30d.is_empty() {
+                                    p { class: "text-xs text-text-muted py-4 text-center",
+                                        "No boards match your filter."
+                                    }
+                                } else {
+                                    div { class: "space-y-2.5",
+                                        for entry in top_30d.into_iter() {
+                                            {
+                                                let key = bs58::encode(entry.listing.board_owner).into_string();
+                                                rsx! {
+                                                    DirectoryBoardCard {
+                                                        key: "top-{key}",
+                                                        entry,
+                                                        ref_day,
+                                                        now,
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Privacy & owner info strip
+                    div { class: "rounded-xl border border-border/70 bg-panel p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3",
+                        div { class: "space-y-0.5",
+                            p { class: "text-xs sm:text-sm font-medium text-text",
+                                "Share activity with Public Directory (this device)"
+                            }
+                            p { class: "text-xs text-text-muted",
+                                "When you post on a listed public board, send at most one anonymous daily PoW ping in the background. Message text and your identity are never shared."
+                            }
+                        }
+                        label { class: "inline-flex items-center gap-2 cursor-pointer flex-shrink-0 text-xs sm:text-sm text-text",
+                            input {
+                                r#type: "checkbox",
+                                class: "w-4 h-4 rounded border-border accent-accent",
+                                checked: share_activity,
+                                onchange: move |evt| {
+                                    set_share_directory_activity(evt.checked());
+                                },
+                            }
+                            span { if share_activity { "Enabled" } else { "Disabled" } }
+                        }
+                    }
+                }
+                crate::components::app::AppFooter {}
+            }
+        }
+    }
+}

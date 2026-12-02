@@ -27,12 +27,13 @@ pub enum WasmAsset {
     ModerationContract,
     ProfileContract,
     MemberContract,
+    DirectoryContract,
     ChatDelegate,
     DmDelegate,
 }
 
 impl WasmAsset {
-    pub const ALL: [WasmAsset; 12] = [
+    pub const ALL: [WasmAsset; 13] = [
         Self::BoardContract,
         Self::BlobContract,
         Self::DmContract,
@@ -43,6 +44,7 @@ impl WasmAsset {
         Self::ModerationContract,
         Self::ProfileContract,
         Self::MemberContract,
+        Self::DirectoryContract,
         Self::ChatDelegate,
         Self::DmDelegate,
     ];
@@ -59,6 +61,7 @@ impl WasmAsset {
             Self::ModerationContract => "plaza_moderation_contract.wasm",
             Self::ProfileContract => "plaza_profile_contract.wasm",
             Self::MemberContract => "plaza_member_contract.wasm",
+            Self::DirectoryContract => "plaza_directory_contract.wasm",
             Self::ChatDelegate => "plaza_delegate.wasm",
             Self::DmDelegate => "plaza_dm_delegate.wasm",
         }
@@ -76,6 +79,7 @@ impl WasmAsset {
             Self::ModerationContract => MODERATION_CONTRACT_CODE_HASH,
             Self::ProfileContract => PROFILE_CONTRACT_CODE_HASH,
             Self::MemberContract => MEMBER_CONTRACT_CODE_HASH,
+            Self::DirectoryContract => DIRECTORY_CONTRACT_CODE_HASH,
             Self::ChatDelegate => CHAT_DELEGATE_CODE_HASH,
             Self::DmDelegate => DM_DELEGATE_CODE_HASH,
         }

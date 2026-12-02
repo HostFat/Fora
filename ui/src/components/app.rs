@@ -1,4 +1,5 @@
 pub mod chat_delegate;
+pub mod directory_contract;
 pub mod dm_contract;
 pub mod dm_delegate;
 pub mod dm_inbox_contract;
@@ -62,6 +63,8 @@ pub fn notify_contract_evicted(
 pub enum Route {
     #[route("/")]
     Home,
+    #[route("/explore")]
+    Explore,
     #[route("/invite/:invite_code")]
     Invite { invite_code: String },
     #[route("/join/:token")]
@@ -392,6 +395,45 @@ const UI_PREF_DIRTY_THEME: u8 = 1 << 0;
 const UI_PREF_DIRTY_WIDTH: u8 = 1 << 1;
 const UI_PREF_DIRTY_TOPICS_PER_PAGE: u8 = 1 << 2;
 const UI_PREF_DIRTY_REPLIES_PER_PAGE: u8 = 1 << 3;
+const UI_PREF_DIRTY_DIRECTORY_ACTIVITY: u8 = 1 << 4;
+
+fn load_share_directory_activity() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            if let Ok(Some(storage)) = window.local_storage() {
+                if let Ok(Some(val)) = storage.get_item("plaza-share-directory-activity") {
+                    return val != "0" && val != "false";
+                }
+            }
+        }
+    }
+    true
+}
+
+fn save_share_directory_activity_to_local_storage(enabled: bool) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            if let Ok(Some(storage)) = window.local_storage() {
+                let _ = storage.set_item(
+                    "plaza-share-directory-activity",
+                    if enabled { "1" } else { "0" },
+                );
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = enabled;
+    }
+}
+
+pub fn set_share_directory_activity(enabled: bool) {
+    *SHARE_DIRECTORY_ACTIVITY.write() = enabled;
+    save_share_directory_activity_to_local_storage(enabled);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_ACTIVITY);
+}
 
 static UI_PREFS_LOADED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(cfg!(feature = "no-sync"));
@@ -407,6 +449,8 @@ struct PersistedUiPrefs {
     topics_per_page: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replies_per_page: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    share_directory_activity: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,6 +459,7 @@ struct UiPrefsSnapshot {
     reading_width: ReadingWidth,
     topics_per_page: usize,
     replies_per_page: usize,
+    share_directory_activity: bool,
 }
 
 impl UiPrefsSnapshot {
@@ -423,6 +468,7 @@ impl UiPrefsSnapshot {
             && self.reading_width == ReadingWidth::Full
             && self.topics_per_page == 20
             && self.replies_per_page == 20
+            && self.share_directory_activity
     }
 
     fn to_persisted(self) -> PersistedUiPrefs {
@@ -431,6 +477,7 @@ impl UiPrefsSnapshot {
             reading_width: Some(self.reading_width.storage_value().to_string()),
             topics_per_page: Some(self.topics_per_page),
             replies_per_page: Some(self.replies_per_page),
+            share_directory_activity: Some(self.share_directory_activity),
         }
     }
 }
@@ -463,6 +510,11 @@ fn merge_ui_prefs(
                 merged.replies_per_page = val;
             }
         }
+        if dirty_mask & UI_PREF_DIRTY_DIRECTORY_ACTIVITY == 0 {
+            if let Some(val) = prefs.share_directory_activity {
+                merged.share_directory_activity = val;
+            }
+        }
     }
     let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
     (merged, should_persist)
@@ -478,6 +530,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         reading_width: *READING_WIDTH.peek(),
         topics_per_page: *TOPICS_PER_PAGE.peek(),
         replies_per_page: *REPLIES_PER_PAGE.peek(),
+        share_directory_activity: *SHARE_DIRECTORY_ACTIVITY.peek(),
     }
 }
 
@@ -532,6 +585,10 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
         *REPLIES_PER_PAGE.write() = merged.replies_per_page;
         save_page_size_to_local_storage("plaza-replies-per-page", merged.replies_per_page);
     }
+    if merged.share_directory_activity != current.share_directory_activity {
+        *SHARE_DIRECTORY_ACTIVITY.write() = merged.share_directory_activity;
+        save_share_directory_activity_to_local_storage(merged.share_directory_activity);
+    }
 
     if should_persist {
         persist_ui_prefs_snapshot(merged);
@@ -543,6 +600,8 @@ pub static TOPICS_PER_PAGE: GlobalSignal<usize> =
     Global::new(|| load_page_size("plaza-topics-per-page", 20));
 pub static REPLIES_PER_PAGE: GlobalSignal<usize> =
     Global::new(|| load_page_size("plaza-replies-per-page", 20));
+pub static SHARE_DIRECTORY_ACTIVITY: GlobalSignal<bool> =
+    Global::new(load_share_directory_activity);
 pub static READING_WIDTH: GlobalSignal<ReadingWidth> = Global::new(load_reading_width);
 pub static WIP_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
 /// Shared confirmation modal for removing a board from this device (type board name).
@@ -1288,9 +1347,30 @@ fn Home() -> Element {
                 p { class: "text-sm mt-1 mb-4", "Forums on Freenet" }
                 p { class: "text-xl", "Select a board above or create one" }
                 p { class: "text-sm mt-2", "Topics will appear here" }
+                button {
+                    r#type: "button",
+                    class: "mt-6 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-sm font-medium transition-colors",
+                    onclick: move |_| {
+                        if let Some(win) = window() {
+                            let _ = win.location().set_hash("/explore");
+                        }
+                    },
+                    crate::components::icons::Ld {
+                        icon: dioxus_free_icons::icons::ld_icons::LdGlobe,
+                        size: 16,
+                    }
+                    span { "Explore Public Boards" }
+                }
             }
             AppFooter {}
         }
+    }
+}
+
+#[component]
+fn Explore() -> Element {
+    rsx! {
+        crate::components::explore_view::ExploreView {}
     }
 }
 
@@ -2064,6 +2144,7 @@ mod ui_prefs_tests {
             reading_width: ReadingWidth::Full,
             topics_per_page: 20,
             replies_per_page: 20,
+            share_directory_activity: true,
         }
     }
 
@@ -2074,6 +2155,7 @@ mod ui_prefs_tests {
             reading_width: ReadingWidth::Compact,
             topics_per_page: 30,
             replies_per_page: 50,
+            share_directory_activity: false,
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -2090,12 +2172,14 @@ mod ui_prefs_tests {
             reading_width: ReadingWidth::Full,
             topics_per_page: 20,
             replies_per_page: 20,
+            share_directory_activity: true,
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
             reading_width: Some("wide".to_string()),
             topics_per_page: Some(50),
             replies_per_page: Some(10),
+            share_directory_activity: Some(false),
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -2103,6 +2187,7 @@ mod ui_prefs_tests {
         assert_eq!(merged.reading_width, ReadingWidth::Wide);
         assert_eq!(merged.topics_per_page, 50);
         assert_eq!(merged.replies_per_page, 10);
+        assert!(!merged.share_directory_activity);
         assert!(should_persist);
     }
 
@@ -2113,12 +2198,14 @@ mod ui_prefs_tests {
             reading_width: Some("compact".to_string()),
             topics_per_page: Some(999),
             replies_per_page: Some(0),
+            share_directory_activity: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
         assert_eq!(merged.reading_width, ReadingWidth::Compact);
         assert_eq!(merged.topics_per_page, 20);
         assert_eq!(merged.replies_per_page, 20);
+        assert!(merged.share_directory_activity);
         assert!(!should_persist);
 
         // When the delegate has no stored blob yet but local state has non-default
@@ -2128,6 +2215,7 @@ mod ui_prefs_tests {
             reading_width: ReadingWidth::Wide,
             topics_per_page: 20,
             replies_per_page: 20,
+            share_directory_activity: true,
         };
         let (migrated, should_persist) = merge_ui_prefs(local, None, 0);
         assert_eq!(migrated, local);
