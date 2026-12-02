@@ -428,6 +428,19 @@ pub fn conversation_cleared_before(contract_id: ContractInstanceId) -> i64 {
 /// new message later, the conversation reappears with only the new messages.
 pub fn clear_conversation(contract_id: ContractInstanceId) {
     let cid = contract_id.to_string();
+    let is_unscoped_orphan = {
+        let has_peer_or_board = {
+            let store = DM_PEERS.peek();
+            store.by_contract_board.contains_key(&cid)
+                || store.by_contract_member.contains_key(&cid)
+                || store.by_peer.values().any(|rec| rec.contract_id == cid)
+        };
+        let is_empty_or_unsynced = dm_contract::DM_CONVERSATIONS
+            .peek()
+            .get(&contract_id)
+            .is_some_and(|conv| !conv.synced || conv.state.messages.messages.is_empty());
+        !has_peer_or_board && is_empty_or_unsynced
+    };
     let latest_msg = dm_contract::DM_CONVERSATIONS
         .peek()
         .get(&contract_id)
@@ -459,6 +472,11 @@ pub fn clear_conversation(contract_id: ContractInstanceId) {
     });
     if *DM_SELECTED.peek() == Some(contract_id) {
         *DM_SELECTED.write() = None;
+    }
+    if is_unscoped_orphan {
+        crate::util::safe_spawn_local(async move {
+            let _ = dm_contract::remove_conversation(contract_id).await;
+        });
     }
     schedule_persist_ui_state();
 }
@@ -641,9 +659,25 @@ pub fn is_conversation_hidden_by_clear(
         .any(|m| is_message_visible(contract_id, m, my_id))
 }
 
+/// Whether an unscoped DM conversation (no recorded board or peer metadata,
+/// e.g. a legacy/pre-v780 migrated chat or a manual `/dm/join/...` link)
+/// should be shown inside a board's Messages list.
+///
+/// Unsynced or empty unscoped conversations are hidden unless explicitly
+/// selected (such as immediately after opening a `/dm/join/...` link), so
+/// stale/dead records in a reused profile's DM delegate never leak into
+/// unrelated boards.
+fn should_show_unscoped_conversation(
+    is_selected: bool,
+    synced: bool,
+    has_messages: bool,
+) -> bool {
+    is_selected || (synced && has_messages)
+}
+
 /// True when `contract_id` belongs to the currently active board (either
 /// explicitly recorded for this board, its peer is a member/owner of it, or
-/// it is an unscoped conversation such as one joined via a manual `/dm/join/` link).
+/// it is an active/selected unscoped conversation such as one joined via `/dm/join/`).
 pub fn conversation_belongs_to_current_board(contract_id: ContractInstanceId) -> bool {
     let Some(board_owner) = CURRENT_BOARD.read().owner_key else {
         return false;
@@ -674,9 +708,13 @@ pub fn conversation_belongs_to_current_board(contract_id: ContractInstanceId) ->
         return stored_board == &board_owner_b58;
     }
     let Some(mid_str) = peer_mid else {
-        // Unscoped conversation (e.g. joined via `/dm/join/...` link):
-        // include it so it remains accessible.
-        return true;
+        let is_selected = *DM_SELECTED.read() == Some(contract_id);
+        let (synced, has_messages) = dm_contract::DM_CONVERSATIONS
+            .read()
+            .get(&contract_id)
+            .map(|conv| (conv.synced, !conv.state.messages.messages.is_empty()))
+            .unwrap_or((false, false));
+        return should_show_unscoped_conversation(is_selected, synced, has_messages);
     };
     let Ok(target_mid) = mid_str.parse::<MemberId>() else {
         return false;
@@ -2118,47 +2156,58 @@ pub async fn ensure_dm_with_member(
         Some(target_nickname.clone()),
     )
     .await?;
-    let contract_bytes: [u8; 32] = contract_id
-        .as_bytes()
-        .try_into()
-        .map_err(|_| "DM contract id is not 32 bytes".to_string())?;
 
-    let payload = DmInboxPayloadV1 {
-        contract_id: contract_bytes,
-        token,
-        key_version,
-        key,
-        board_owner,
-        sender_nickname,
-    };
-    let payload_bytes = to_cbor_vec(&payload);
-    let (ciphertext, nonce, ephemeral_pk) = crate::util::ecies::try_encrypt(&target_vk, &payload_bytes)?;
+    let publish_res: Result<(), String> = async {
+        let contract_bytes: [u8; 32] = contract_id
+            .as_bytes()
+            .try_into()
+            .map_err(|_| "DM contract id is not 32 bytes".to_string())?;
 
-    let mut entry_id = [0u8; 32];
-    OsRng.fill_bytes(&mut entry_id);
-    let board_secret: Option<[u8; 32]> = if board_data.is_private() {
-        board_data.current_secret().copied().or_else(|| {
-            board_data
-                .secrets
-                .iter()
-                .max_by_key(|(version, _)| *version)
-                .map(|(_, secret)| *secret)
-        })
-    } else {
-        None
-    };
-    let entry = DmInboxEntryV1::new_with_board_proof(
-        &target_vk,
-        entry_id,
-        &board_data.self_sk,
-        now_ms(),
-        ephemeral_pk.to_bytes(),
-        nonce,
-        ciphertext,
-        board_secret.as_ref(),
-    );
+        let payload = DmInboxPayloadV1 {
+            contract_id: contract_bytes,
+            token,
+            key_version,
+            key,
+            board_owner,
+            sender_nickname,
+        };
+        let payload_bytes = to_cbor_vec(&payload);
+        let (ciphertext, nonce, ephemeral_pk) =
+            crate::util::ecies::try_encrypt(&target_vk, &payload_bytes)?;
 
-    publish_inbox_entry(target_vk, entry).await?;
+        let mut entry_id = [0u8; 32];
+        OsRng.fill_bytes(&mut entry_id);
+        let board_secret: Option<[u8; 32]> = if board_data.is_private() {
+            board_data.current_secret().copied().or_else(|| {
+                board_data
+                    .secrets
+                    .iter()
+                    .max_by_key(|(version, _)| *version)
+                    .map(|(_, secret)| *secret)
+            })
+        } else {
+            None
+        };
+        let entry = DmInboxEntryV1::new_with_board_proof(
+            &target_vk,
+            entry_id,
+            &board_data.self_sk,
+            now_ms(),
+            ephemeral_pk.to_bytes(),
+            nonce,
+            ciphertext,
+            board_secret.as_ref(),
+        );
+
+        publish_inbox_entry(target_vk, entry).await
+    }
+    .await;
+
+    if let Err(err) = publish_res {
+        let _ = dm_contract::remove_conversation(contract_id).await;
+        return Err(err);
+    }
+
     register_peer(
         board_owner,
         self_vk,
@@ -2278,4 +2327,29 @@ pub async fn send_dm_to_members(
         }
     }
     (sent, failed)
+}
+
+#[cfg(test)]
+mod unscoped_dm_tests {
+    use super::should_show_unscoped_conversation;
+
+    #[test]
+    fn unscoped_unsynced_or_empty_orphans_are_hidden_unless_selected() {
+        // Stale / migrated / broken-code-hash record stuck in Syncing... with no messages
+        assert!(!should_show_unscoped_conversation(false, false, false));
+        // Unsynced even if cached messages exist
+        assert!(!should_show_unscoped_conversation(false, false, true));
+        // Synced but completely empty (no messages)
+        assert!(!should_show_unscoped_conversation(false, true, false));
+        // Active unscoped chat (e.g. joined via /dm/join/ and synced with messages)
+        assert!(should_show_unscoped_conversation(false, true, true));
+    }
+
+    #[test]
+    fn explicitly_selected_unscoped_conversation_stays_visible_while_joining() {
+        assert!(should_show_unscoped_conversation(true, false, false));
+        assert!(should_show_unscoped_conversation(true, true, false));
+        assert!(should_show_unscoped_conversation(true, false, true));
+        assert!(should_show_unscoped_conversation(true, true, true));
+    }
 }
