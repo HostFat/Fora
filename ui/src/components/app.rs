@@ -396,6 +396,7 @@ const UI_PREF_DIRTY_WIDTH: u8 = 1 << 1;
 const UI_PREF_DIRTY_TOPICS_PER_PAGE: u8 = 1 << 2;
 const UI_PREF_DIRTY_REPLIES_PER_PAGE: u8 = 1 << 3;
 const UI_PREF_DIRTY_DIRECTORY_ACTIVITY: u8 = 1 << 4;
+const UI_PREF_DIRTY_DIRECTORY_BOARD_OVERRIDES: u8 = 1 << 5;
 
 fn load_share_directory_activity() -> bool {
     #[cfg(target_arch = "wasm32")]
@@ -429,10 +430,93 @@ fn save_share_directory_activity_to_local_storage(enabled: bool) {
     }
 }
 
+fn load_directory_activity_board_overrides() -> std::collections::BTreeMap<String, bool> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            if let Ok(Some(storage)) = window.local_storage() {
+                if let Ok(Some(raw)) = storage.get_item("plaza-directory-activity-overrides") {
+                    if let Ok(map) = freenet_stdlib::prelude::serde_json::from_str::<
+                        std::collections::BTreeMap<String, bool>,
+                    >(&raw)
+                    {
+                        return map;
+                    }
+                }
+            }
+        }
+    }
+    std::collections::BTreeMap::new()
+}
+
+fn save_directory_activity_board_overrides_to_local_storage(
+    overrides: &std::collections::BTreeMap<String, bool>,
+) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            if let Ok(Some(storage)) = window.local_storage() {
+                if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(overrides) {
+                    let _ = storage.set_item("plaza-directory-activity-overrides", &json);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = overrides;
+    }
+}
+
 pub fn set_share_directory_activity(enabled: bool) {
     *SHARE_DIRECTORY_ACTIVITY.write() = enabled;
     save_share_directory_activity_to_local_storage(enabled);
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_ACTIVITY);
+}
+
+pub fn share_directory_activity_override(owner: &VerifyingKey) -> Option<bool> {
+    let key = bs58::encode(owner.as_bytes()).into_string();
+    DIRECTORY_ACTIVITY_BOARD_OVERRIDES.read().get(&key).copied()
+}
+
+pub fn share_directory_activity_for_board(owner: &VerifyingKey) -> bool {
+    let key = bs58::encode(owner.as_bytes()).into_string();
+    if let Some(&override_val) = DIRECTORY_ACTIVITY_BOARD_OVERRIDES.read().get(&key) {
+        override_val
+    } else {
+        *SHARE_DIRECTORY_ACTIVITY.read()
+    }
+}
+
+pub fn share_directory_activity_for_board_peek(owner: &VerifyingKey) -> bool {
+    let key = bs58::encode(owner.as_bytes()).into_string();
+    if let Some(&override_val) = DIRECTORY_ACTIVITY_BOARD_OVERRIDES.peek().get(&key) {
+        override_val
+    } else {
+        *SHARE_DIRECTORY_ACTIVITY.peek()
+    }
+}
+
+pub fn set_share_directory_activity_for_board(owner: VerifyingKey, enabled: bool) {
+    let key = bs58::encode(owner.as_bytes()).into_string();
+    let updated = {
+        let mut map = DIRECTORY_ACTIVITY_BOARD_OVERRIDES.write();
+        map.insert(key, enabled);
+        map.clone()
+    };
+    save_directory_activity_board_overrides_to_local_storage(&updated);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_BOARD_OVERRIDES);
+}
+
+pub fn clear_share_directory_activity_override(owner: VerifyingKey) {
+    let key = bs58::encode(owner.as_bytes()).into_string();
+    let updated = {
+        let mut map = DIRECTORY_ACTIVITY_BOARD_OVERRIDES.write();
+        map.remove(&key);
+        map.clone()
+    };
+    save_directory_activity_board_overrides_to_local_storage(&updated);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_BOARD_OVERRIDES);
 }
 
 static UI_PREFS_LOADED: std::sync::atomic::AtomicBool =
@@ -451,33 +535,41 @@ struct PersistedUiPrefs {
     replies_per_page: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     share_directory_activity: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory_activity_board_overrides: Option<std::collections::BTreeMap<String, bool>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct UiPrefsSnapshot {
     theme: AppTheme,
     reading_width: ReadingWidth,
     topics_per_page: usize,
     replies_per_page: usize,
     share_directory_activity: bool,
+    directory_activity_board_overrides: std::collections::BTreeMap<String, bool>,
 }
 
 impl UiPrefsSnapshot {
-    fn is_all_default(self) -> bool {
+    fn is_all_default(&self) -> bool {
         self.theme == AppTheme::D1
             && self.reading_width == ReadingWidth::Full
             && self.topics_per_page == 20
             && self.replies_per_page == 20
             && self.share_directory_activity
+            && self.directory_activity_board_overrides.is_empty()
     }
 
-    fn to_persisted(self) -> PersistedUiPrefs {
+    fn to_persisted(&self) -> PersistedUiPrefs {
         PersistedUiPrefs {
             theme: Some(self.theme.code().to_string()),
             reading_width: Some(self.reading_width.storage_value().to_string()),
             topics_per_page: Some(self.topics_per_page),
             replies_per_page: Some(self.replies_per_page),
             share_directory_activity: Some(self.share_directory_activity),
+            directory_activity_board_overrides: (!self
+                .directory_activity_board_overrides
+                .is_empty())
+            .then(|| self.directory_activity_board_overrides.clone()),
         }
     }
 }
@@ -515,6 +607,11 @@ fn merge_ui_prefs(
                 merged.share_directory_activity = val;
             }
         }
+        if dirty_mask & UI_PREF_DIRTY_DIRECTORY_BOARD_OVERRIDES == 0 {
+            if let Some(overrides) = prefs.directory_activity_board_overrides {
+                merged.directory_activity_board_overrides = overrides;
+            }
+        }
     }
     let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
     (merged, should_persist)
@@ -531,6 +628,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         topics_per_page: *TOPICS_PER_PAGE.peek(),
         replies_per_page: *REPLIES_PER_PAGE.peek(),
         share_directory_activity: *SHARE_DIRECTORY_ACTIVITY.peek(),
+        directory_activity_board_overrides: DIRECTORY_ACTIVITY_BOARD_OVERRIDES.peek().clone(),
     }
 }
 
@@ -566,7 +664,7 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
     });
     let dirty_mask = UI_PREFS_DIRTY_MASK.load(std::sync::atomic::Ordering::SeqCst);
     let current = current_ui_prefs_snapshot();
-    let (merged, should_persist) = merge_ui_prefs(current, loaded, dirty_mask);
+    let (merged, should_persist) = merge_ui_prefs(current.clone(), loaded, dirty_mask);
 
     if merged.theme != current.theme {
         *APP_THEME.write() = merged.theme;
@@ -589,6 +687,13 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
         *SHARE_DIRECTORY_ACTIVITY.write() = merged.share_directory_activity;
         save_share_directory_activity_to_local_storage(merged.share_directory_activity);
     }
+    if merged.directory_activity_board_overrides != current.directory_activity_board_overrides {
+        *DIRECTORY_ACTIVITY_BOARD_OVERRIDES.write() =
+            merged.directory_activity_board_overrides.clone();
+        save_directory_activity_board_overrides_to_local_storage(
+            &merged.directory_activity_board_overrides,
+        );
+    }
 
     if should_persist {
         persist_ui_prefs_snapshot(merged);
@@ -602,6 +707,9 @@ pub static REPLIES_PER_PAGE: GlobalSignal<usize> =
     Global::new(|| load_page_size("plaza-replies-per-page", 20));
 pub static SHARE_DIRECTORY_ACTIVITY: GlobalSignal<bool> =
     Global::new(load_share_directory_activity);
+pub static DIRECTORY_ACTIVITY_BOARD_OVERRIDES: GlobalSignal<
+    std::collections::BTreeMap<String, bool>,
+> = Global::new(load_directory_activity_board_overrides);
 pub static READING_WIDTH: GlobalSignal<ReadingWidth> = Global::new(load_reading_width);
 pub static WIP_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
 /// Shared confirmation modal for removing a board from this device (type board name).
@@ -2145,17 +2253,22 @@ mod ui_prefs_tests {
             topics_per_page: 20,
             replies_per_page: 20,
             share_directory_activity: true,
+            directory_activity_board_overrides: std::collections::BTreeMap::new(),
         }
     }
 
     #[test]
     fn persisted_ui_prefs_json_roundtrips() {
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert("boardA".to_string(), false);
+        overrides.insert("boardB".to_string(), true);
         let snap = UiPrefsSnapshot {
             theme: AppTheme::L2,
             reading_width: ReadingWidth::Compact,
             topics_per_page: 30,
             replies_per_page: 50,
             share_directory_activity: false,
+            directory_activity_board_overrides: overrides,
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -2173,6 +2286,7 @@ mod ui_prefs_tests {
             topics_per_page: 20,
             replies_per_page: 20,
             share_directory_activity: true,
+            directory_activity_board_overrides: std::collections::BTreeMap::new(),
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -2180,6 +2294,7 @@ mod ui_prefs_tests {
             topics_per_page: Some(50),
             replies_per_page: Some(10),
             share_directory_activity: Some(false),
+            directory_activity_board_overrides: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -2199,6 +2314,7 @@ mod ui_prefs_tests {
             topics_per_page: Some(999),
             replies_per_page: Some(0),
             share_directory_activity: None,
+            directory_activity_board_overrides: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -2206,6 +2322,7 @@ mod ui_prefs_tests {
         assert_eq!(merged.topics_per_page, 20);
         assert_eq!(merged.replies_per_page, 20);
         assert!(merged.share_directory_activity);
+        assert!(merged.directory_activity_board_overrides.is_empty());
         assert!(!should_persist);
 
         // When the delegate has no stored blob yet but local state has non-default
@@ -2216,8 +2333,9 @@ mod ui_prefs_tests {
             topics_per_page: 20,
             replies_per_page: 20,
             share_directory_activity: true,
+            directory_activity_board_overrides: std::collections::BTreeMap::new(),
         };
-        let (migrated, should_persist) = merge_ui_prefs(local, None, 0);
+        let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);
         assert!(should_persist);
 

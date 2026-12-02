@@ -32,21 +32,6 @@ pub fn BoardSettingsContent(
         })
     });
 
-    let Some(config) = board_config.clone().read().deref().clone() else {
-        return rsx! {};
-    };
-
-    let wrapper_class = if is_modal {
-        "p-6"
-    } else {
-        "max-w-2xl bg-panel border border-border/70 rounded-xl p-5 sm:p-6"
-    };
-
-    let board_key_str = bs58::encode(board_vk.as_bytes()).into_string();
-    let is_current_board = crate::components::app::CURRENT_BOARD.read().owner_key == Some(board_vk);
-    let is_public_board = config.privacy_mode == PrivacyMode::Public;
-    let share_dir_activity = *crate::components::app::SHARE_DIRECTORY_ACTIVITY.read();
-
     let existing_listing = crate::components::app::directory_contract::listing_for_board(&board_vk);
     let mut dir_desc = use_signal(|| {
         existing_listing
@@ -64,12 +49,34 @@ pub fn BoardSettingsContent(
     let mut dir_loaded_prefill = use_signal(|| existing_listing.is_some());
 
     use_effect(move || {
-        if is_public_board {
+        let is_pub = board_config
+            .read()
+            .as_ref()
+            .is_some_and(|c| c.privacy_mode == PrivacyMode::Public);
+        if is_pub {
             spawn(async {
                 let _ = crate::components::app::directory_contract::load_directory(false).await;
             });
         }
     });
+
+    let Some(config) = board_config.clone().read().deref().clone() else {
+        return rsx! {};
+    };
+
+    let wrapper_class = if is_modal {
+        "p-6"
+    } else {
+        "max-w-2xl bg-panel border border-border/70 rounded-xl p-5 sm:p-6"
+    };
+
+    let board_key_str = bs58::encode(board_vk.as_bytes()).into_string();
+    let is_current_board = crate::components::app::CURRENT_BOARD.read().owner_key == Some(board_vk);
+    let is_public_board = config.privacy_mode == PrivacyMode::Public;
+    let share_dir_activity = crate::components::app::share_directory_activity_for_board(&board_vk);
+    let has_dir_override =
+        crate::components::app::share_directory_activity_override(&board_vk).is_some();
+
     if !*dir_loaded_prefill.peek() {
         if let Some(ref listing) = existing_listing {
             dir_desc.set(listing.description.clone());
@@ -339,21 +346,49 @@ pub fn BoardSettingsContent(
                         }
                     }
                 }
-                label { class: "flex items-start gap-3 pt-2 border-t border-border/50 cursor-pointer",
-                    input {
-                        r#type: "checkbox",
-                        class: "mt-0.5 w-4 h-4 rounded border-border accent-accent",
-                        checked: share_dir_activity,
-                        onchange: move |evt| {
-                            crate::components::app::set_share_directory_activity(evt.checked());
-                        },
-                    }
-                    div { class: "flex flex-col",
-                        span { class: "text-xs sm:text-sm font-medium text-text",
-                            "Share activity with Public Directory"
-                        }
-                        span { class: "text-xs text-text-muted",
-                            "When posting on listed public boards, send at most one anonymous daily PoW ping in the background. Message content and your identity are never shared."
+                if is_public_board {
+                    div { class: "pt-2 border-t border-border/50 space-y-1.5",
+                        div { class: "flex items-start justify-between gap-2",
+                            label { class: "flex items-start gap-3 cursor-pointer flex-1",
+                                input {
+                                    r#type: "checkbox",
+                                    class: "mt-0.5 w-4 h-4 rounded border-border accent-accent",
+                                    checked: share_dir_activity,
+                                    onchange: move |evt| {
+                                        crate::components::app::set_share_directory_activity_for_board(
+                                            board_vk,
+                                            evt.checked(),
+                                        );
+                                    },
+                                }
+                                div { class: "flex flex-col",
+                                    div { class: "flex items-center gap-1.5 flex-wrap",
+                                        span { class: "text-xs sm:text-sm font-medium text-text",
+                                            "Share my activity on this board with Public Directory"
+                                        }
+                                        if has_dir_override {
+                                            span { class: "px-1.5 py-0.2 rounded-full bg-surface border border-border text-[10px] text-text-muted",
+                                                "Custom"
+                                            }
+                                        }
+                                    }
+                                    span { class: "text-xs text-text-muted",
+                                        "Overrides the global Explore default for this board only. Sends at most one anonymous daily PoW ping when you post if this board is listed; message text and your identity are never shared."
+                                    }
+                                }
+                            }
+                            if has_dir_override {
+                                button {
+                                    r#type: "button",
+                                    class: "text-[11px] text-accent hover:underline flex-shrink-0 mt-0.5",
+                                    onclick: move |_| {
+                                        crate::components::app::clear_share_directory_activity_override(
+                                            board_vk,
+                                        );
+                                    },
+                                    "Use default"
+                                }
+                            }
                         }
                     }
                 }

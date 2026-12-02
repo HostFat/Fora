@@ -322,6 +322,25 @@ pub fn ComposeTopicModal(
         });
     }
 
+    // Fetch public directory metadata lazily when opening the composer on a public board
+    // so `+ Additional Options...` knows whether the board is listed in Explore.
+    use_effect(move || {
+        if *open.read()
+            && !*crate::components::app::directory_contract::DIRECTORY_SYNCED.peek()
+        {
+            let is_pub = BOARDS
+                .peek()
+                .map
+                .get(&owner)
+                .is_some_and(|b| !b.is_private());
+            if is_pub {
+                spawn(async {
+                    let _ = crate::components::app::directory_contract::load_directory(false).await;
+                });
+            }
+        }
+    });
+
     if !*open.read() {
         return rsx! {};
     }
@@ -377,6 +396,11 @@ pub fn ComposeTopicModal(
     let att_count = attachments.read().len();
     let show_extra = *additional_open.read() || att_count > 0 || *poll_enabled.read();
     let saved_drafts = load_saved_drafts(owner);
+    let is_public_board = board.as_ref().is_some_and(|b| !b.is_private());
+    let board_listed_in_directory = is_public_board
+        && crate::components::app::directory_contract::listing_for_board(&owner).is_some();
+    let share_dir_for_board =
+        crate::components::app::share_directory_activity_for_board(&owner);
 
     let preview_images: Vec<ImageRef> = attachments
         .read()
@@ -1014,6 +1038,32 @@ pub fn ComposeTopicModal(
                                                     option { value: "always", "Always" }
                                                     option { value: "after_vote", "After voting" }
                                                     option { value: "after_close", "After close" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if board_listed_in_directory {
+                                    div { class: "pt-2 border-t border-border/60",
+                                        label { class: "flex items-start gap-2.5 cursor-pointer",
+                                            input {
+                                                r#type: "checkbox",
+                                                class: "mt-0.5 w-3.5 h-3.5 rounded border-border accent-accent",
+                                                checked: share_dir_for_board,
+                                                onchange: move |evt| {
+                                                    crate::components::app::set_share_directory_activity_for_board(
+                                                        owner,
+                                                        evt.checked(),
+                                                    );
+                                                },
+                                            }
+                                            div { class: "flex flex-col",
+                                                span { class: "text-xs font-medium text-text",
+                                                    "Share activity on this board with Public Directory"
+                                                }
+                                                span { class: "text-[11px] text-text-muted",
+                                                    "Sends at most one anonymous daily PoW ping for this board (no message text or identity shared). Saved for this board."
                                                 }
                                             }
                                         }

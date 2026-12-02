@@ -532,10 +532,10 @@ pub fn ExploreView() -> Element {
                     div { class: "rounded-xl border border-border/70 bg-panel p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3",
                         div { class: "space-y-0.5",
                             p { class: "text-xs sm:text-sm font-medium text-text",
-                                "Share activity with Public Directory (this device)"
+                                "Default for public boards: share activity with Public Directory"
                             }
                             p { class: "text-xs text-text-muted",
-                                "When you post on a listed public board, send at most one anonymous daily PoW ping in the background. Message text and your identity are never shared."
+                                "Applies to listed public boards unless overridden per board in Board Settings or in the post composer. Sends at most one anonymous daily PoW ping; message text and your identity are never shared."
                             }
                         }
                         label { class: "inline-flex items-center gap-2 cursor-pointer flex-shrink-0 text-xs sm:text-sm text-text",

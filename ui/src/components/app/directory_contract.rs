@@ -251,7 +251,7 @@ pub fn maybe_ping_board_activity(board_owner: VerifyingKey, author_vk: Verifying
 
     #[cfg(not(feature = "no-sync"))]
     {
-        if !*crate::components::app::SHARE_DIRECTORY_ACTIVITY.peek() {
+        if !crate::components::app::share_directory_activity_for_board_peek(&board_owner) {
             return;
         }
         let owner_bytes = board_owner.to_bytes();
@@ -273,7 +273,7 @@ pub fn maybe_ping_board_activity(board_owner: VerifyingKey, author_vk: Verifying
             // Brief yield so the UI renders the user's new post before any background work.
             crate::util::sleep(std::time::Duration::from_millis(80)).await;
 
-            if !*crate::components::app::SHARE_DIRECTORY_ACTIVITY.peek() {
+            if !crate::components::app::share_directory_activity_for_board_peek(&board_owner) {
                 return;
             }
 
