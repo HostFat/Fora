@@ -15,8 +15,8 @@ use crate::components::structure_modal::{StructureModal, StructureRequest};
 use crate::util::avatar::get_avatar;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdCheck, LdEllipsisVertical, LdFlag, LdFolderPlus, LdHome, LdLink, LdLock, LdMegaphone,
-    LdMessageSquarePlus, LdPin, LdPlus, LdQuote, LdShieldCheck, LdSquarePen,
+    LdBellPlus, LdBellRing, LdEllipsisVertical, LdFlag, LdFolderPlus, LdHome, LdLink, LdLock,
+    LdMegaphone, LdMessageSquarePlus, LdPin, LdQuote, LdShieldCheck, LdSquarePen,
 };
 use plaza_core::board_state::message::MessageId;
 use plaza_core::board_state::reports::ReportReason;
@@ -468,10 +468,12 @@ pub fn TopicIndexView(
                                 button {
                                     r#type: "button",
                                     class: if is_following {
-                                        "inline-flex items-center gap-1 px-3 py-1.5 text-xs rounded-lg bg-accent/15 border border-accent/50 text-accent"
+                                        "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-accent/15 border border-accent/50 text-accent transition-colors"
                                     } else {
-                                        "inline-flex items-center gap-1 px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text"
+                                        "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors"
                                     },
+                                    title: if is_following { "Following section notifications" } else { "Follow section notifications" },
+                                    aria_label: if is_following { "Following" } else { "Follow" },
                                     onclick: move |_| {
                                         BOARDS.with_mut(|boards| {
                                             if let Some(board) = boards.map.get_mut(&owner) {
@@ -491,11 +493,11 @@ pub fn TopicIndexView(
                                         });
                                     },
                                     if is_following {
-                                        Ld { icon: LdCheck, size: 13, class: "text-accent" }
-                                        span { "Following" }
+                                        Ld { icon: LdBellRing, size: 14, class: "text-accent" }
+                                        span { class: "hidden sm:inline", "Following" }
                                     } else {
-                                        Ld { icon: LdPlus, size: 13, class: "text-accent" }
-                                        span { "Follow" }
+                                        Ld { icon: LdBellPlus, size: 14, class: "text-accent" }
+                                        span { class: "hidden sm:inline", "Follow" }
                                     }
                                 }
                             }

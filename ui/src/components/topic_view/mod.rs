@@ -22,7 +22,7 @@ use crate::util::image_processing::ImageMode;
 use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdFlag, LdImage, LdImageOff, LdInfo, LdPencil, LdReply, LdTrash2,
+    LdFlag, LdImage, LdImageOff, LdInfo, LdPencil, LdQuote, LdReply, LdTrash2,
 };
 use plaza_core::board_state::content::{PollContentV1, PollResultsVisibility};
 use plaza_core::board_state::images::ImageRef;
@@ -1423,10 +1423,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 button {
                                     r#type: "button",
                                     class: if header_is_quoted {
-                                        "md:hidden inline-flex items-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-xs text-accent leading-none"
+                                        "md:hidden inline-flex items-center justify-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent transition-colors"
                                     } else {
-                                        "md:hidden inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/50 hover:text-text leading-none"
+                                        "md:hidden inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors"
                                     },
+                                    title: "Quote",
+                                    aria_label: "Quote",
                                     onclick: {
                                         let target = header.header.id();
                                         let q_author = author.clone();
@@ -1445,7 +1447,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                             });
                                         }
                                     },
-                                    "Quote"
+                                    Ld { icon: LdQuote, size: 12 }
                                 }
                             }
                             if can_report {
@@ -2035,10 +2037,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 button {
                                                     r#type: "button",
                                                     class: if post_is_quoted {
-                                                        "md:hidden inline-flex items-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-xs text-accent leading-none"
+                                                        "md:hidden inline-flex items-center justify-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-accent transition-colors"
                                                     } else {
-                                                        "md:hidden inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/50 hover:text-text leading-none"
+                                                        "md:hidden inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors"
                                                     },
+                                                    title: "Quote",
+                                                    aria_label: "Quote",
                                                     onclick: move |_| {
                                                         QUOTE_COLLECTION.with_mut(|list| {
                                                             if let Some(pos) = list.iter().position(|q| q.target == id) {
@@ -2052,7 +2056,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                             }
                                                         });
                                                     },
-                                                    "Quote"
+                                                    Ld { icon: LdQuote, size: 12 }
                                                 }
                                             }
                                             if can_report {
@@ -2393,9 +2397,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         button {
                             r#type: "button",
                             class: if *quick_reply_info_open.read() {
-                                "inline-flex items-center justify-center w-8 h-8 rounded-lg bg-accent/15 text-accent border border-accent/40 transition-colors"
+                                "inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-accent/15 text-accent border border-accent/40 transition-colors"
                             } else {
-                                "inline-flex items-center justify-center w-8 h-8 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors"
+                                "inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors"
                             },
                             title: "Quick Reply info",
                             aria_label: "Quick Reply info",
@@ -2409,7 +2413,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         button {
                             r#type: "button",
                             disabled: *busy.read() || reply.read().trim().is_empty(),
-                            class: "px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-medium",
+                            class: "inline-flex items-center justify-center h-8 sm:h-9 px-4 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-medium transition-colors",
                             onclick: move |_| {
                                 quick_preview.set(false);
                                 trigger_send_reply();
@@ -2418,7 +2422,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         }
                         button {
                             r#type: "button",
-                            class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium",
+                            class: "inline-flex items-center justify-center h-8 sm:h-9 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors",
                             onclick: move |_| {
                                 let next = !*quick_preview.peek();
                                 quick_preview.set(next);
