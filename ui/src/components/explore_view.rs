@@ -105,10 +105,13 @@ fn DirectoryBoardCard(
                     div { class: "min-w-0 flex-1",
                         button {
                             r#type: "button",
-                            class: "block w-full text-left text-base sm:text-lg font-bold leading-snug text-text hover:text-accent hover:underline transition-colors break-words",
-                            title: "Open board",
+                            class: "block w-full text-left text-base sm:text-lg font-bold leading-snug text-text hover:text-accent hover:underline transition-colors",
+                            title: "{entry.listing.name}",
+                            aria_label: "Open board {entry.listing.name}",
                             onclick: move |_| open_public_board(owner_bytes),
-                            "{entry.listing.name}"
+                            span { class: "line-clamp-2 break-words",
+                                "{entry.listing.name}"
+                            }
                         }
                         if has_badges {
                             div { class: "flex items-center gap-1.5 flex-wrap mt-1",
