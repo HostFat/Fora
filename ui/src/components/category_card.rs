@@ -34,7 +34,6 @@ pub fn CategoryCard(
     #[props(default)] allow_group_change: bool,
     #[props(default)] collapsed: bool,
     #[props(default)] on_toggle_collapsed: Option<EventHandler<()>>,
-    #[props(default)] on_new_section: Option<EventHandler<()>>,
     #[props(default)] on_child_click: Option<EventHandler<MessageId>>,
     on_click: EventHandler<()>,
 ) -> Element {
@@ -247,23 +246,6 @@ pub fn CategoryCard(
                                         }
                                         if let Some((author, time)) = last_activity.clone() {
                                             p { class: "mt-0.5", "{time} by {author}" }
-                                        }
-                                    }
-                                }
-                                if is_group {
-                                    if let Some(handler) = on_new_section.as_ref() {
-                                        button {
-                                            r#type: "button",
-                                            class: "px-2 py-1 rounded bg-accent/10 text-accent hover:bg-accent/20",
-                                            title: "Create a section in this group",
-                                            onclick: {
-                                                let handler = handler.clone();
-                                                move |evt| {
-                                                    evt.stop_propagation();
-                                                    handler.call(());
-                                                }
-                                            },
-                                            "+ Section"
                                         }
                                     }
                                 }

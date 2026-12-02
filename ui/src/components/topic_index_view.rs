@@ -15,8 +15,8 @@ use crate::components::structure_modal::{StructureModal, StructureRequest};
 use crate::util::avatar::get_avatar;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdCheck, LdEllipsisVertical, LdFlag, LdHome, LdLink, LdLock, LdMegaphone, LdPencil, LdPin,
-    LdPlus, LdQuote, LdShieldCheck,
+    LdCheck, LdEllipsisVertical, LdFlag, LdFolderPlus, LdHome, LdLink, LdLock, LdMegaphone,
+    LdMessageSquarePlus, LdPencil, LdPin, LdPlus, LdQuote, LdShieldCheck,
 };
 use plaza_core::board_state::message::MessageId;
 use plaza_core::board_state::reports::ReportReason;
@@ -605,7 +605,9 @@ pub fn TopicIndexView(
                                 if can_manage_sections {
                                     button {
                                         r#type: "button",
-                                        class: "px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                        class: "inline-flex items-center justify-center px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                        title: "Create group",
+                                        aria_label: "+ Group",
                                         onclick: move |_| {
                                             structure_open.set(Some(StructureRequest {
                                                 is_group: true,
@@ -614,11 +616,16 @@ pub fn TopicIndexView(
                                                 lock_parent: false,
                                             }));
                                         },
-                                        "+ Group"
+                                        span { class: "sm:hidden inline-flex items-center",
+                                            Ld { icon: LdFolderPlus, size: 15 }
+                                        }
+                                        span { class: "hidden sm:inline", "+ Group" }
                                     }
                                     button {
                                         r#type: "button",
-                                        class: "px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                        class: "inline-flex items-center justify-center px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                        title: "Create section",
+                                        aria_label: "+ Section",
                                         onclick: move |_| {
                                             structure_open.set(Some(StructureRequest {
                                                 is_group: false,
@@ -627,7 +634,10 @@ pub fn TopicIndexView(
                                                 lock_parent: false,
                                             }));
                                         },
-                                        "+ Section"
+                                        span { class: "sm:hidden inline-flex items-center",
+                                            Ld { icon: LdMessageSquarePlus, size: 15 }
+                                        }
+                                        span { class: "hidden sm:inline", "+ Section" }
                                     }
                                 }
                             }
@@ -676,18 +686,6 @@ pub fn TopicIndexView(
                                                 spawn(async {
                                                     let _ = save_boards_to_delegate().await;
                                                 });
-                                            },
-                                            on_new_section: if can_manage_sections {
-                                                Some(EventHandler::new(move |_| {
-                                                    structure_open.set(Some(StructureRequest {
-                                                        is_group: false,
-                                                        parent: Some(gid),
-                                                        parent_is_group: true,
-                                                        lock_parent: true,
-                                                    }));
-                                                }))
-                                            } else {
-                                                None
                                             },
                                             on_click: move |_| {},
                                         }

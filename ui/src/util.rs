@@ -62,6 +62,25 @@ export function format_dm_list_time_local(timestamp_ms) {
     const yyyy = date.getFullYear();
     return `${dd}/${mm}/${yyyy}`;
 }
+export function format_dm_message_time_local(timestamp_ms) {
+    const date = new Date(timestamp_ms);
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfMsgDay = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const diffDays = Math.round((startOfToday - startOfMsgDay) / 86400000);
+    const time = date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+    if (diffDays <= 0) {
+        return time;
+    }
+    if (diffDays < 7) {
+        const day = date.toLocaleDateString('en-US', { weekday: 'short' });
+        return `${day} ${time}`;
+    }
+    const dd = String(date.getDate()).padStart(2, '0');
+    const mm = String(date.getMonth() + 1).padStart(2, '0');
+    const yyyy = date.getFullYear();
+    return `${dd}/${mm}/${yyyy} ${time}`;
+}
 export function format_full_datetime_local(timestamp_ms) {
     const date = new Date(timestamp_ms);
     return date.toLocaleString(undefined, {
@@ -314,6 +333,7 @@ extern "C" {
     fn get_current_time() -> f64;
     fn format_time_local(timestamp_ms: f64) -> String;
     fn format_dm_list_time_local(timestamp_ms: f64) -> String;
+    fn format_dm_message_time_local(timestamp_ms: f64) -> String;
     fn format_full_datetime_local(timestamp_ms: f64) -> String;
     fn js_copy_to_clipboard(text: &str);
     fn wrap_textarea_selection(id: &str, before: &str, after: &str) -> String;
@@ -873,6 +893,35 @@ pub fn format_dm_list_time(timestamp_ms: i64) -> String {
     }
 }
 
+/// Format a UTC timestamp for DM message bubbles:
+/// - Today: `HH:MM`
+/// - Within the last 6 days: abbreviated weekday + time (`Mon 22:43`, `Sun 09:15`, …)
+/// - Older: `DD/MM/YYYY HH:MM`
+pub fn format_dm_message_time(timestamp_ms: i64) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        format_dm_message_time_local(timestamp_ms as f64)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use chrono::{Local, TimeZone, Utc};
+        let Some(utc_time) = Utc.timestamp_millis_opt(timestamp_ms).single() else {
+            return String::new();
+        };
+        let local_dt = utc_time.with_timezone(&Local);
+        let today = Local::now().date_naive();
+        let diff_days = (today - local_dt.date_naive()).num_days();
+        if diff_days <= 0 {
+            local_dt.format("%H:%M").to_string()
+        } else if diff_days < 7 {
+            local_dt.format("%a %H:%M").to_string()
+        } else {
+            local_dt.format("%d/%m/%Y %H:%M").to_string()
+        }
+    }
+}
+
 /// Format a UTC timestamp as a full local datetime string for tooltips
 pub fn format_utc_as_full_datetime(timestamp_ms: i64) -> String {
     #[cfg(target_arch = "wasm32")]
@@ -1267,5 +1316,31 @@ mod share_url_tests {
         );
         assert_eq!(left2, 40.0);
         assert_eq!(top2, 560.0 - 168.0 - 6.0);
+    }
+
+    #[test]
+    fn format_dm_message_time_varies_by_age() {
+        use chrono::{Duration, Local};
+
+        let now = Local::now();
+        let today = format_dm_message_time(now.timestamp_millis());
+        assert_eq!(today.len(), 5, "same-day timestamp should be HH:MM, got {today}");
+        assert_eq!(&today[2..3], ":");
+
+        let three_days_ago = now - Duration::days(3);
+        let same_week = format_dm_message_time(three_days_ago.timestamp_millis());
+        assert_eq!(
+            same_week,
+            three_days_ago.format("%a %H:%M").to_string(),
+            "within 6 days should show abbreviated weekday + HH:MM"
+        );
+
+        let ten_days_ago = now - Duration::days(10);
+        let older = format_dm_message_time(ten_days_ago.timestamp_millis());
+        assert_eq!(
+            older,
+            ten_days_ago.format("%d/%m/%Y %H:%M").to_string(),
+            "7+ days ago should show DD/MM/YYYY HH:MM"
+        );
     }
 }
