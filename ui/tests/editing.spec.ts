@@ -43,7 +43,12 @@ test("a member can edit and delete their own topic", async ({ page }) => {
   await expect(confirmModal).toBeVisible();
   await confirmModal.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(confirmModal).toHaveCount(0);
-  await expect(page.getByText("Edit delete test", { exact: true })).toBeVisible();
+  await expect(
+    page
+      .getByText("Edit delete test", { exact: true })
+      .and(page.locator(":visible"))
+      .first(),
+  ).toBeVisible();
 
   await page
     .getByRole("button", { name: "Delete", exact: true })

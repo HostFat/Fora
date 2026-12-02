@@ -1243,7 +1243,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         "Delete this topic? It will be moved to the board trash and removed from the topic list.",
                                                         "Delete topic",
                                                         move || {
-                                                            crate::util::safe_spawn_local(async move {
+                                                            spawn(async move {
                                                                 match topic_contract::delete_post(
                                                                     owner,
                                                                     topic_id_value,
@@ -1525,7 +1525,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         "Delete this topic? It will be moved to the board trash and removed from the topic list.",
                                                         "Delete topic",
                                                         move || {
-                                                            crate::util::safe_spawn_local(async move {
+                                                            spawn(async move {
                                                                 match topic_contract::delete_post(
                                                                     owner,
                                                                     topic_id_value,
@@ -1923,7 +1923,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                 "Delete this reply? It will be moved to the board trash.",
                                                                 "Delete reply",
                                                                 move || {
-                                                                    crate::util::safe_spawn_local(async move {
+                                                                    spawn(async move {
                                                                         if let Err(message) = topic_contract::delete_post(
                                                                             owner, topic_id_value, part, id,
                                                                         ).await {
@@ -2139,7 +2139,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                     "Delete this reply? It will be moved to the board trash.",
                                                                     "Delete reply",
                                                                     move || {
-                                                                        crate::util::safe_spawn_local(async move {
+                                                                        spawn(async move {
                                                                             if let Err(message) = topic_contract::delete_post(
                                                                                 owner, topic_id_value, part, id,
                                                                             ).await {
@@ -2267,7 +2267,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                                     "Delete this reply? It will be moved to the board trash.",
                                                                                     "Delete reply",
                                                                                     move || {
-                                                                                        crate::util::safe_spawn_local(async move {
+                                                                                        spawn(async move {
                                                                                             if let Err(message) = topic_contract::delete_post(
                                                                                                 owner, topic_id_value, part, id,
                                                                                             ).await {

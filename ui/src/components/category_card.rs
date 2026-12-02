@@ -328,7 +328,7 @@ pub fn CategoryCard(
                                                                     message,
                                                                     confirm_label,
                                                                     move || {
-                                                                        crate::util::safe_spawn_local(async move {
+                                                                        spawn(async move {
                                                                             if let Err(err) = topic_contract::delete_section(owner, section_id).await {
                                                                                 crate::components::app::toasts::show_error(err);
                                                                             }
