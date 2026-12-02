@@ -10,13 +10,15 @@ use crate::components::app::{
     directory_contract::{
         self, DIRECTORY_LOADING, DIRECTORY_STATE, DIRECTORY_SYNCED,
     },
-    set_share_directory_activity, BOARDS, CURRENT_BOARD, SHARE_DIRECTORY_ACTIVITY,
+    hide_directory_board, parse_board_id_for_blacklist, set_share_directory_activity,
+    unhide_directory_board, BOARDS, CURRENT_BOARD, DIRECTORY_HIDDEN_BOARDS,
+    SHARE_DIRECTORY_ACTIVITY,
 };
 use crate::components::icons::{BackHomeIcons, Ld};
 use crate::util::format_dm_message_time;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdClock, LdFlame, LdGlobe, LdRefreshCw, LdSearch, LdSparkles, LdUsers, LdX,
+    LdClock, LdEyeOff, LdFlame, LdGlobe, LdRefreshCw, LdSearch, LdSparkles, LdUsers, LdX,
 };
 use ed25519_dalek::VerifyingKey;
 use plaza_directory_core::{DirectoryBoardEntryV1, MS_PER_DAY};
@@ -35,6 +37,14 @@ fn now_ms() -> i64 {
 
 fn format_short_date(ts_ms: i64) -> String {
     crate::util::format_dm_list_time(ts_ms)
+}
+
+fn format_short_board_id(id: &str) -> String {
+    if id.len() <= 16 {
+        id.to_string()
+    } else {
+        format!("{}…{}", &id[..8], &id[id.len() - 6..])
+    }
 }
 
 fn open_public_board(owner_bytes: [u8; 32]) {
@@ -112,11 +122,28 @@ fn DirectoryBoardCard(
                         }
                     }
                 }
-                button {
-                    r#type: "button",
-                    class: "flex-shrink-0 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors",
-                    onclick: move |_| open_public_board(owner_bytes),
-                    if already_joined { "Open" } else { "View" }
+                div { class: "flex items-center gap-1.5 flex-shrink-0",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center justify-center p-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors",
+                        title: "Hide board from Explore",
+                        aria_label: "Hide board from Explore",
+                        onclick: {
+                            let board_id_b58 = bs58::encode(owner_bytes).into_string();
+                            let board_label = entry.listing.name.clone();
+                            move |_| {
+                                hide_directory_board(board_id_b58.clone(), board_label.clone());
+                                crate::components::app::toasts::show("Board hidden from Explore.");
+                            }
+                        },
+                        Ld { icon: LdEyeOff, size: 14 }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors",
+                        onclick: move |_| open_public_board(owner_bytes),
+                        if already_joined { "Open" } else { "View" }
+                    }
                 }
             }
 
@@ -153,6 +180,9 @@ pub fn ExploreView() -> Element {
     let mut selected_tag = use_signal(String::new);
     let mut only_new = use_signal(|| false);
     let mut mobile_tab = use_signal(|| MobileBucketTab::ActiveNow);
+    let mut blacklist_modal_open = use_signal(|| false);
+    let mut blacklist_input = use_signal(String::new);
+    let mut blacklist_error = use_signal(|| None::<String>);
 
     use_effect(move || {
         spawn(async {
@@ -161,11 +191,18 @@ pub fn ExploreView() -> Element {
     });
 
     let state = DIRECTORY_STATE.read().clone();
+    let hidden_boards = DIRECTORY_HIDDEN_BOARDS.read().clone();
+    let hidden_count = hidden_boards.len();
     let synced = *DIRECTORY_SYNCED.read();
     let loading = *DIRECTORY_LOADING.read();
     let share_activity = *SHARE_DIRECTORY_ACTIVITY.read();
     let now = now_ms();
     let ref_day = state.max_day();
+
+    let is_hidden = |entry: &DirectoryBoardEntryV1| -> bool {
+        let b58 = bs58::encode(entry.listing.board_owner).into_string();
+        hidden_boards.contains_key(&b58)
+    };
 
     let back_target = CURRENT_BOARD
         .read()
@@ -173,8 +210,13 @@ pub fn ExploreView() -> Element {
         .map(|vk| format!("/board/{}", bs58::encode(vk.as_bytes()).into_string()))
         .unwrap_or_else(|| "/".to_string());
 
-    let all_tags: Vec<String> = state
+    let visible_entries: Vec<&DirectoryBoardEntryV1> = state
         .entries
+        .iter()
+        .filter(|e| !is_hidden(e))
+        .collect();
+
+    let all_tags: Vec<String> = visible_entries
         .iter()
         .filter_map(|e| {
             let t = e.listing.tag.trim();
@@ -194,20 +236,20 @@ pub fn ExploreView() -> Element {
     let active_now: Vec<DirectoryBoardEntryV1> = state
         .active_now_ranked()
         .into_iter()
-        .filter(|e| matches_filters(e, &query, &cur_tag))
+        .filter(|e| !is_hidden(e) && matches_filters(e, &query, &cur_tag))
         .cloned()
         .collect();
 
     let top_30d: Vec<DirectoryBoardEntryV1> = state
         .top_30d_ranked()
         .into_iter()
-        .filter(|e| matches_filters(e, &query, &cur_tag))
+        .filter(|e| !is_hidden(e) && matches_filters(e, &query, &cur_tag))
         .cloned()
         .collect();
 
-    let mut newest_boards: Vec<DirectoryBoardEntryV1> = state
-        .entries
+    let mut newest_boards: Vec<DirectoryBoardEntryV1> = visible_entries
         .iter()
+        .copied()
         .filter(|e| matches_filters(e, &query, &cur_tag))
         .cloned()
         .collect();
@@ -218,12 +260,35 @@ pub fn ExploreView() -> Element {
             .then_with(|| b.last_activity_at().cmp(&a.last_activity_at()))
     });
 
-    let total_listed = state.entries.len();
-    let recent_new_count = state
-        .entries
+    let total_raw = state.entries.len();
+    let total_listed = visible_entries.len();
+    let recent_new_count = visible_entries
         .iter()
         .filter(|e| now.saturating_sub(e.listing.first_listed_at) <= 14 * MS_PER_DAY)
         .count();
+
+    let mut add_blacklist_entry = {
+        let entries_snapshot = state.entries.clone();
+        move || {
+            let raw = blacklist_input.peek().clone();
+            match parse_board_id_for_blacklist(&raw) {
+                Ok(canonical_id) => {
+                    let known_name = entries_snapshot
+                        .iter()
+                        .find(|e| bs58::encode(e.listing.board_owner).into_string() == canonical_id)
+                        .map(|e| e.listing.name.clone())
+                        .unwrap_or_default();
+                    hide_directory_board(canonical_id, known_name);
+                    blacklist_input.set(String::new());
+                    blacklist_error.set(None);
+                    crate::components::app::toasts::show("Board added to blacklist.");
+                }
+                Err(err) => {
+                    blacklist_error.set(Some(err));
+                }
+            }
+        }
+    };
 
     let show_new_only = *only_new.read();
     let current_mobile_tab = *mobile_tab.read();
@@ -255,22 +320,41 @@ pub fn ExploreView() -> Element {
                         }
                     }
                 }
-                button {
-                    r#type: "button",
-                    class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors flex-shrink-0",
-                    title: "Refresh directory from Freenet",
-                    disabled: loading,
-                    onclick: move |_| {
-                        spawn(async {
-                            let _ = directory_contract::load_directory(true).await;
-                        });
-                    },
-                    Ld {
-                        icon: LdRefreshCw,
-                        size: 14,
-                        class: if loading { "animate-spin text-accent" } else { "text-accent" },
+                div { class: "flex items-center gap-2 flex-shrink-0",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors flex-shrink-0",
+                        title: "Manage hidden boards blacklist",
+                        aria_label: "Hidden boards",
+                        onclick: move |_| {
+                            blacklist_error.set(None);
+                            blacklist_modal_open.set(true);
+                        },
+                        Ld { icon: LdEyeOff, size: 14, class: "text-text-muted" }
+                        span { class: "hidden sm:inline", "Hidden" }
+                        if hidden_count > 0 {
+                            span { class: "px-1.5 py-0.2 rounded-full bg-panel border border-border text-[11px] text-text-muted",
+                                "{hidden_count}"
+                            }
+                        }
                     }
-                    span { class: "hidden sm:inline", "Refresh" }
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors flex-shrink-0",
+                        title: "Refresh directory from Freenet",
+                        disabled: loading,
+                        onclick: move |_| {
+                            spawn(async {
+                                let _ = directory_contract::load_directory(true).await;
+                            });
+                        },
+                        Ld {
+                            icon: LdRefreshCw,
+                            size: 14,
+                            class: if loading { "animate-spin text-accent" } else { "text-accent" },
+                        }
+                        span { class: "hidden sm:inline", "Refresh" }
+                    }
                 }
             }
 
@@ -368,15 +452,28 @@ pub fn ExploreView() -> Element {
                     }
 
                     // Empty / loading states
-                    if !synced && loading && total_listed == 0 {
+                    if !synced && loading && total_raw == 0 {
                         div { class: "rounded-xl border border-border bg-panel p-8 text-center text-sm text-text-muted",
                             "Loading public boards from Freenet…"
                         }
-                    } else if total_listed == 0 {
+                    } else if total_raw == 0 {
                         div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-2",
                             p { class: "text-base font-medium text-text", "No public boards listed yet" }
                             p { class: "text-xs sm:text-sm text-text-muted max-w-md mx-auto",
                                 "Board owners can opt-in when creating a public board or anytime under Board Settings → Public Directory."
+                            }
+                        }
+                    } else if total_listed == 0 {
+                        div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-3",
+                            p { class: "text-base font-medium text-text", "All listed boards are currently hidden" }
+                            p { class: "text-xs sm:text-sm text-text-muted max-w-md mx-auto",
+                                "You have {hidden_count} board(s) in your local blacklist."
+                            }
+                            button {
+                                r#type: "button",
+                                class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-accent transition-colors",
+                                onclick: move |_| blacklist_modal_open.set(true),
+                                "Manage hidden boards"
                             }
                         }
                     } else if show_new_only {
@@ -552,6 +649,133 @@ pub fn ExploreView() -> Element {
                     }
                 }
                 crate::components::app::AppFooter {}
+            }
+        }
+
+        // Hidden boards (Blacklist) modal
+        if *blacklist_modal_open.read() {
+            div {
+                class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                tabindex: "0",
+                onkeydown: move |evt: KeyboardEvent| {
+                    if evt.key() == Key::Escape {
+                        evt.prevent_default();
+                        blacklist_modal_open.set(false);
+                    }
+                },
+                div {
+                    class: "absolute inset-0 bg-black/50",
+                    onclick: move |_| blacklist_modal_open.set(false),
+                }
+                div {
+                    class: "relative z-10 w-full max-w-md bg-panel rounded-xl shadow-xl border border-border overflow-hidden flex flex-col max-h-[85vh]",
+                    onclick: move |evt| evt.stop_propagation(),
+                    div { class: "px-5 py-4 border-b border-border flex items-center justify-between flex-shrink-0",
+                        h3 { class: "text-base font-semibold text-text inline-flex items-center gap-2",
+                            Ld { icon: LdEyeOff, size: 16, class: "text-accent" }
+                            span { "Hidden boards (Blacklist)" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "p-1 text-text-muted hover:text-text transition-colors",
+                            aria_label: "Close",
+                            onclick: move |_| blacklist_modal_open.set(false),
+                            Ld { icon: LdX, size: 16 }
+                        }
+                    }
+                    div { class: "px-5 py-4 space-y-4 overflow-y-auto",
+                        div { class: "space-y-2",
+                            label { class: "block text-xs font-medium text-text-muted",
+                                "Add a board to hide by ID or link"
+                            }
+                            div { class: "flex items-center gap-2",
+                                input {
+                                    r#type: "text",
+                                    class: "flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-surface border border-border text-xs sm:text-sm text-text placeholder:text-text-muted font-mono focus:outline-none focus:border-accent",
+                                    placeholder: "Board ID (base58) or /board/… link",
+                                    value: "{blacklist_input}",
+                                    oninput: move |evt| {
+                                        blacklist_input.set(evt.value());
+                                        blacklist_error.set(None);
+                                    },
+                                    onkeydown: {
+                                        let mut add_on_enter = add_blacklist_entry.clone();
+                                        move |evt: KeyboardEvent| {
+                                            if evt.key() == Key::Enter {
+                                                evt.prevent_default();
+                                                add_on_enter();
+                                            }
+                                        }
+                                    },
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
+                                    onclick: move |_| add_blacklist_entry(),
+                                    "Add"
+                                }
+                            }
+                            if let Some(err) = blacklist_error.read().as_ref() {
+                                p { class: "text-xs text-red-400", "{err}" }
+                            }
+                        }
+
+                        div { class: "border-t border-border/60 pt-3 space-y-2",
+                            if hidden_boards.is_empty() {
+                                p { class: "text-sm text-text-muted",
+                                    "No hidden boards. Click the eye-off icon on any board in Explore or paste its ID above."
+                                }
+                            } else {
+                                for (bid, saved_label) in hidden_boards.iter() {
+                                    {
+                                        let bid_remove = bid.clone();
+                                        let live_name = state
+                                            .entries
+                                            .iter()
+                                            .find(|e| bs58::encode(e.listing.board_owner).into_string() == *bid)
+                                            .map(|e| e.listing.name.clone());
+                                        let display_label = live_name
+                                            .filter(|s| !s.is_empty())
+                                            .or_else(|| (!saved_label.is_empty()).then(|| saved_label.clone()))
+                                            .unwrap_or_else(|| "Hidden board".to_string());
+                                        let short_id = format_short_board_id(bid);
+                                        rsx! {
+                                            div {
+                                                key: "hidden-{bid}",
+                                                class: "flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-surface border border-border",
+                                                div { class: "min-w-0",
+                                                    p { class: "text-sm font-medium text-text truncate", "{display_label}" }
+                                                    p {
+                                                        class: "text-xs font-mono text-text-muted truncate",
+                                                        title: "{bid}",
+                                                        "{short_id}"
+                                                    }
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-2.5 py-1 rounded-lg bg-panel hover:bg-surface-hover border border-border text-xs font-medium text-accent transition-colors flex-shrink-0",
+                                                    onclick: move |_| {
+                                                        unhide_directory_board(&bid_remove);
+                                                        crate::components::app::toasts::show("Board restored to Explore.");
+                                                    },
+                                                    "Remove"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "px-5 py-3 border-t border-border flex justify-end flex-shrink-0",
+                        button {
+                            r#type: "button",
+                            class: "px-4 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-sm text-text transition-colors",
+                            onclick: move |_| blacklist_modal_open.set(false),
+                            "Close"
+                        }
+                    }
+                }
             }
         }
     }

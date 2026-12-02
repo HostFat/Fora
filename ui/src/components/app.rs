@@ -397,6 +397,7 @@ const UI_PREF_DIRTY_TOPICS_PER_PAGE: u8 = 1 << 2;
 const UI_PREF_DIRTY_REPLIES_PER_PAGE: u8 = 1 << 3;
 const UI_PREF_DIRTY_DIRECTORY_ACTIVITY: u8 = 1 << 4;
 const UI_PREF_DIRTY_DIRECTORY_BOARD_OVERRIDES: u8 = 1 << 5;
+const UI_PREF_DIRTY_DIRECTORY_HIDDEN_BOARDS: u8 = 1 << 6;
 
 fn load_share_directory_activity() -> bool {
     #[cfg(target_arch = "wasm32")]
@@ -519,6 +520,94 @@ pub fn clear_share_directory_activity_override(owner: VerifyingKey) {
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_BOARD_OVERRIDES);
 }
 
+fn load_directory_hidden_boards() -> std::collections::BTreeMap<String, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            if let Ok(Some(storage)) = window.local_storage() {
+                if let Ok(Some(raw)) = storage.get_item("plaza-directory-hidden-boards") {
+                    if let Ok(map) = freenet_stdlib::prelude::serde_json::from_str::<
+                        std::collections::BTreeMap<String, String>,
+                    >(&raw)
+                    {
+                        return map;
+                    }
+                }
+            }
+        }
+    }
+    std::collections::BTreeMap::new()
+}
+
+fn save_directory_hidden_boards_to_local_storage(
+    hidden: &std::collections::BTreeMap<String, String>,
+) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(window) = web_sys::window() {
+            if let Ok(Some(storage)) = window.local_storage() {
+                if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(hidden) {
+                    let _ = storage.set_item("plaza-directory-hidden-boards", &json);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = hidden;
+    }
+}
+
+pub fn hide_directory_board(board_id_b58: String, label: String) {
+    let updated = {
+        let mut map = DIRECTORY_HIDDEN_BOARDS.write();
+        map.insert(board_id_b58, label);
+        map.clone()
+    };
+    save_directory_hidden_boards_to_local_storage(&updated);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_HIDDEN_BOARDS);
+}
+
+pub fn unhide_directory_board(board_id_b58: &str) {
+    let updated = {
+        let mut map = DIRECTORY_HIDDEN_BOARDS.write();
+        map.remove(board_id_b58);
+        map.clone()
+    };
+    save_directory_hidden_boards_to_local_storage(&updated);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_HIDDEN_BOARDS);
+}
+
+/// Extract and validate a canonical base58 board owner key from either a raw
+/// base58 board ID or a URL/hash containing `/board/<id>` or `/view/<id>`.
+pub fn parse_board_id_for_blacklist(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a board ID.".to_string());
+    }
+    let candidate = if let Some(idx) = trimmed.find("/board/") {
+        &trimmed[idx + "/board/".len()..]
+    } else if let Some(idx) = trimmed.find("/view/") {
+        &trimmed[idx + "/view/".len()..]
+    } else {
+        trimmed
+    };
+    let candidate = candidate
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let bytes = bs58::decode(candidate)
+        .into_vec()
+        .map_err(|_| "Invalid board ID (not valid base58).".to_string())?;
+    let raw_key: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| "Invalid board ID (expected 32-byte board key).".to_string())?;
+    let vk = VerifyingKey::from_bytes(&raw_key)
+        .map_err(|_| "Invalid board ID (not a valid Ed25519 public key).".to_string())?;
+    Ok(bs58::encode(vk.as_bytes()).into_string())
+}
+
 static UI_PREFS_LOADED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(cfg!(feature = "no-sync"));
 static UI_PREFS_DIRTY_MASK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -537,6 +626,8 @@ struct PersistedUiPrefs {
     share_directory_activity: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     directory_activity_board_overrides: Option<std::collections::BTreeMap<String, bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory_hidden_boards: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -547,6 +638,7 @@ struct UiPrefsSnapshot {
     replies_per_page: usize,
     share_directory_activity: bool,
     directory_activity_board_overrides: std::collections::BTreeMap<String, bool>,
+    directory_hidden_boards: std::collections::BTreeMap<String, String>,
 }
 
 impl UiPrefsSnapshot {
@@ -557,6 +649,7 @@ impl UiPrefsSnapshot {
             && self.replies_per_page == 20
             && self.share_directory_activity
             && self.directory_activity_board_overrides.is_empty()
+            && self.directory_hidden_boards.is_empty()
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -570,6 +663,8 @@ impl UiPrefsSnapshot {
                 .directory_activity_board_overrides
                 .is_empty())
             .then(|| self.directory_activity_board_overrides.clone()),
+            directory_hidden_boards: (!self.directory_hidden_boards.is_empty())
+                .then(|| self.directory_hidden_boards.clone()),
         }
     }
 }
@@ -612,6 +707,11 @@ fn merge_ui_prefs(
                 merged.directory_activity_board_overrides = overrides;
             }
         }
+        if dirty_mask & UI_PREF_DIRTY_DIRECTORY_HIDDEN_BOARDS == 0 {
+            if let Some(hidden) = prefs.directory_hidden_boards {
+                merged.directory_hidden_boards = hidden;
+            }
+        }
     }
     let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
     (merged, should_persist)
@@ -629,6 +729,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         replies_per_page: *REPLIES_PER_PAGE.peek(),
         share_directory_activity: *SHARE_DIRECTORY_ACTIVITY.peek(),
         directory_activity_board_overrides: DIRECTORY_ACTIVITY_BOARD_OVERRIDES.peek().clone(),
+        directory_hidden_boards: DIRECTORY_HIDDEN_BOARDS.peek().clone(),
     }
 }
 
@@ -694,6 +795,10 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
             &merged.directory_activity_board_overrides,
         );
     }
+    if merged.directory_hidden_boards != current.directory_hidden_boards {
+        *DIRECTORY_HIDDEN_BOARDS.write() = merged.directory_hidden_boards.clone();
+        save_directory_hidden_boards_to_local_storage(&merged.directory_hidden_boards);
+    }
 
     if should_persist {
         persist_ui_prefs_snapshot(merged);
@@ -710,6 +815,8 @@ pub static SHARE_DIRECTORY_ACTIVITY: GlobalSignal<bool> =
 pub static DIRECTORY_ACTIVITY_BOARD_OVERRIDES: GlobalSignal<
     std::collections::BTreeMap<String, bool>,
 > = Global::new(load_directory_activity_board_overrides);
+pub static DIRECTORY_HIDDEN_BOARDS: GlobalSignal<std::collections::BTreeMap<String, String>> =
+    Global::new(load_directory_hidden_boards);
 pub static READING_WIDTH: GlobalSignal<ReadingWidth> = Global::new(load_reading_width);
 pub static WIP_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
 /// Shared confirmation modal for removing a board from this device (type board name).
@@ -2254,6 +2361,7 @@ mod ui_prefs_tests {
             replies_per_page: 20,
             share_directory_activity: true,
             directory_activity_board_overrides: std::collections::BTreeMap::new(),
+            directory_hidden_boards: std::collections::BTreeMap::new(),
         }
     }
 
@@ -2262,6 +2370,8 @@ mod ui_prefs_tests {
         let mut overrides = std::collections::BTreeMap::new();
         overrides.insert("boardA".to_string(), false);
         overrides.insert("boardB".to_string(), true);
+        let mut hidden = std::collections::BTreeMap::new();
+        hidden.insert("spamBoardId".to_string(), "Spam Forum".to_string());
         let snap = UiPrefsSnapshot {
             theme: AppTheme::L2,
             reading_width: ReadingWidth::Compact,
@@ -2269,6 +2379,7 @@ mod ui_prefs_tests {
             replies_per_page: 50,
             share_directory_activity: false,
             directory_activity_board_overrides: overrides,
+            directory_hidden_boards: hidden,
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -2287,6 +2398,7 @@ mod ui_prefs_tests {
             replies_per_page: 20,
             share_directory_activity: true,
             directory_activity_board_overrides: std::collections::BTreeMap::new(),
+            directory_hidden_boards: std::collections::BTreeMap::new(),
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -2295,6 +2407,7 @@ mod ui_prefs_tests {
             replies_per_page: Some(10),
             share_directory_activity: Some(false),
             directory_activity_board_overrides: None,
+            directory_hidden_boards: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -2315,6 +2428,7 @@ mod ui_prefs_tests {
             replies_per_page: Some(0),
             share_directory_activity: None,
             directory_activity_board_overrides: None,
+            directory_hidden_boards: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -2323,6 +2437,7 @@ mod ui_prefs_tests {
         assert_eq!(merged.replies_per_page, 20);
         assert!(merged.share_directory_activity);
         assert!(merged.directory_activity_board_overrides.is_empty());
+        assert!(merged.directory_hidden_boards.is_empty());
         assert!(!should_persist);
 
         // When the delegate has no stored blob yet but local state has non-default
@@ -2334,6 +2449,7 @@ mod ui_prefs_tests {
             replies_per_page: 20,
             share_directory_activity: true,
             directory_activity_board_overrides: std::collections::BTreeMap::new(),
+            directory_hidden_boards: std::collections::BTreeMap::new(),
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);
@@ -2343,6 +2459,25 @@ mod ui_prefs_tests {
         let (unchanged, should_persist) = merge_ui_prefs(defaults(), None, 0);
         assert_eq!(unchanged, defaults());
         assert!(!should_persist);
+    }
+
+    #[test]
+    fn parse_board_id_for_blacklist_accepts_raw_and_urls() {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[42u8; 32]);
+        let b58 = bs58::encode(sk.verifying_key().as_bytes()).into_string();
+
+        assert_eq!(parse_board_id_for_blacklist(&b58).unwrap(), b58);
+        assert_eq!(
+            parse_board_id_for_blacklist(&format!("https://example.org/#/board/{b58}/category/xyz"))
+                .unwrap(),
+            b58
+        );
+        assert_eq!(
+            parse_board_id_for_blacklist(&format!("/view/{b58}?foo=1")).unwrap(),
+            b58
+        );
+        assert!(parse_board_id_for_blacklist("").is_err());
+        assert!(parse_board_id_for_blacklist("not-a-valid-key").is_err());
     }
 }
 
