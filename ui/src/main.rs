@@ -8,6 +8,7 @@ mod components;
 mod constants;
 #[cfg(feature = "example-data")]
 mod example_data;
+pub mod i18n;
 #[cfg(all(feature = "example-data", target_arch = "wasm32"))]
 mod test_hooks;
 mod invites;
@@ -75,6 +76,7 @@ fn main() {
 
     util::viso::capture_viso_callback_early();
     util::apply_search_route_to_hash();
+    i18n::apply_locale_to_dom(i18n::load_language_pref_from_local_storage().resolve());
 
     LaunchBuilder::new()
         .with_cfg(dioxus::web::Config::new().history(Rc::new(dioxus::web::HashHistory::default())))

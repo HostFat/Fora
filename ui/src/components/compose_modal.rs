@@ -13,6 +13,7 @@ use crate::components::conversation::image_composer::{
     open_file_input, restore_pending_uploads, ComposerAttachment, ComposerAttachmentState,
     ImageComposerPanel, MarkdownToolbar, RichMessageBody,
 };
+use crate::i18n::{t, tf};
 use crate::util::image_processing::ImageMode;
 use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
 use dioxus::prelude::*;
@@ -124,11 +125,11 @@ pub fn ComposeTopicModal(
             }
             let title_text = title.peek().trim().to_string();
             if title_text.is_empty() {
-                error.set(Some("Add a title before sending.".to_string()));
+                error.set(Some(t("Add a title before sending.")));
                 return;
             }
             let Some(section) = decode_id(&section_value.peek()) else {
-                error.set(Some("Choose a section for the topic.".to_string()));
+                error.set(Some(t("Choose a section for the topic.")));
                 return;
             };
             let with_poll = *poll_enabled.peek();
@@ -139,7 +140,7 @@ pub fn ComposeTopicModal(
                 .filter(|s| !s.is_empty())
                 .collect();
             if with_poll && opts.len() < 2 {
-                error.set(Some("A poll needs at least two options.".to_string()));
+                error.set(Some(t("A poll needs at least two options.")));
                 return;
             }
             let still_uploading = attachments
@@ -316,7 +317,7 @@ pub fn ComposeTopicModal(
                 drop(list);
                 auto_send.set(false);
                 error.set(Some(
-                    "An image failed to upload. Retry or remove it before sending.".to_string(),
+                    t("An image failed to upload. Retry or remove it before sending."),
                 ));
                 return;
             }
@@ -476,7 +477,7 @@ pub fn ComposeTopicModal(
                             size: 14,
                             class: "text-accent",
                         }
-                        span { "Home" }
+                        span { {t("Home")} }
                     }
                     if let (Some(sec_id), Some(ref sec_label)) = (selected_section, selected_section_name) {
                         span { "›" }
@@ -498,7 +499,7 @@ pub fn ComposeTopicModal(
                         }
                     }
                     span { "›" }
-                    span { class: "text-text font-medium", "Start new topic" }
+                    span { class: "text-text font-medium", {t("Start new topic")} }
                 }
                 button {
                     r#type: "button",
@@ -507,7 +508,7 @@ pub fn ComposeTopicModal(
                         auto_send.set(false);
                         open.set(false);
                     },
-                    "← Back to forum"
+                    {t("← Back to forum")}
                 }
             }
 
@@ -516,17 +517,17 @@ pub fn ComposeTopicModal(
                 div { class: "border border-border rounded-lg overflow-hidden bg-panel",
                     div { class: "px-3 sm:px-4 py-2 bg-surface/60 border-b border-border flex items-center justify-between gap-2 text-xs",
                         span { class: "font-semibold text-text truncate min-w-0",
-                            if title.read().trim().is_empty() {
-                                "Preview — (Untitled topic)"
+                            {if title.read().trim().is_empty() {
+                                t("Preview — (Untitled topic)")
                             } else {
-                                "Preview — {title}"
-                            }
+                                tf("Preview — {title}", &[("title", &title.read())])
+                            }}
                         }
                         button {
                             r#type: "button",
                             class: "text-text-muted hover:text-text flex-shrink-0",
                             onclick: move |_| show_preview.set(false),
-                            "Hide preview"
+                            {t("Hide preview")}
                         }
                     }
                     div { class: "px-3 sm:px-4 py-3.5 min-h-[72px]",
@@ -534,7 +535,7 @@ pub fn ComposeTopicModal(
                             h1 { class: "text-lg font-semibold text-text mb-2", "{title}" }
                         }
                         if preview_html.is_empty() && preview_images.is_empty() {
-                            p { class: "text-xs text-text-muted italic", "Nothing to preview yet." }
+                            p { class: "text-xs text-text-muted italic", {t("Nothing to preview yet.")} }
                         } else {
                             RichMessageBody {
                                 html: preview_html,
@@ -549,7 +550,7 @@ pub fn ComposeTopicModal(
             // Main full-width composer container
             div { class: "border border-border rounded-none sm:rounded-lg overflow-hidden bg-panel flex flex-col",
                 div { class: "px-3 sm:px-4 py-2 bg-surface/70 border-b border-border flex items-center justify-between gap-2",
-                    span { class: "text-sm font-semibold text-text", "Start new topic" }
+                    span { class: "text-sm font-semibold text-text", {t("Start new topic")} }
                     span {
                         class: if body.read().len() > max_message {
                             "text-xs text-red-400"
@@ -564,11 +565,11 @@ pub fn ComposeTopicModal(
                     // Section + Title fields (compact 2-column label/input on desktop, stacked on mobile)
                     if sections.is_empty() {
                         p { class: "text-sm text-text-muted",
-                            "Create a section before opening a topic."
+                            {t("Create a section before opening a topic.")}
                         }
                     } else {
                         div { class: "grid grid-cols-1 sm:grid-cols-[88px_1fr] items-center gap-1.5 sm:gap-3",
-                            label { class: "text-xs font-semibold text-text-muted", "Section:" }
+                            label { class: "text-xs font-semibold text-text-muted", {t("Section:")} }
                             select {
                                 class: "w-full sm:max-w-md px-3 py-1.5 bg-surface border border-border rounded-lg text-sm text-text",
                                 value: "{section_value}",
@@ -590,7 +591,7 @@ pub fn ComposeTopicModal(
 
                     div { class: "grid grid-cols-1 sm:grid-cols-[88px_1fr] items-center gap-1.5 sm:gap-3",
                         div { class: "flex items-center justify-between sm:block",
-                            label { class: "text-xs font-semibold text-text-muted", "Subject:" }
+                            label { class: "text-xs font-semibold text-text-muted", {t("Subject:")} }
                             span {
                                 class: if title.read().len() > max_title {
                                     "sm:hidden text-[11px] text-red-400"
@@ -604,7 +605,7 @@ pub fn ComposeTopicModal(
                             input {
                                 class: "flex-1 min-w-0 px-3 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent",
                                 dir: "auto",
-                                placeholder: "Add a title...",
+                                placeholder: t("Add a title..."),
                                 maxlength: max_title as i64,
                                 value: "{title}",
                                 oninput: move |event| {
@@ -634,7 +635,7 @@ pub fn ComposeTopicModal(
                         button {
                             r#type: "button",
                             class: "inline-flex items-center justify-center px-2 py-1 text-xs rounded bg-surface hover:bg-surface-hover text-text flex-shrink-0",
-                            title: "Insert emoji",
+                            title: t("Insert emoji"),
                             onclick: move |_| {
                                 let next = !*show_emoji.peek();
                                 show_emoji.set(next);
@@ -653,7 +654,7 @@ pub fn ComposeTopicModal(
                                 } else {
                                     "inline-flex items-center gap-1 px-2 py-1 text-xs rounded bg-surface hover:bg-surface-hover border border-border text-text flex-shrink-0"
                                 },
-                                title: "Attach image",
+                                title: t("Attach image"),
                                 onclick: move |_| {
                                     additional_open.set(true);
                                     open_file_input(COMPOSE_IMAGE_INPUT_ID);
@@ -664,9 +665,9 @@ pub fn ComposeTopicModal(
                                     class: "text-accent",
                                 }
                                 if att_count > 0 {
-                                    span { "Image ({att_count})" }
+                                    span { {tf("Image ({count})", &[("count", &att_count.to_string())])} }
                                 } else {
-                                    span { "Image" }
+                                    span { {t("Image")} }
                                 }
                             }
                         }
@@ -681,7 +682,7 @@ pub fn ComposeTopicModal(
                                 let next = !*show_preview.peek();
                                 show_preview.set(next);
                             },
-                            if *show_preview.read() { "Hide Preview" } else { "Preview" }
+                            {if *show_preview.read() { t("Hide Preview") } else { t("Preview") }}
                         }
                     }
 
@@ -706,7 +707,7 @@ pub fn ComposeTopicModal(
                             id: "{COMPOSE_BODY_ID}",
                             class: "w-full px-3 sm:px-4 py-2.5 bg-surface border border-border rounded-lg text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent resize-y min-h-[240px] sm:min-h-[340px] text-sm leading-relaxed",
                             dir: "auto",
-                            placeholder: "Type your message...",
+                            placeholder: t("Type your message..."),
                             rows: "12",
                             value: "{body}",
                             oninput: move |event| {
@@ -812,7 +813,7 @@ pub fn ComposeTopicModal(
                                         }
                                     }
                                     div { class: "px-3 py-1.5 text-[10px] text-text-muted border-t border-border",
-                                        "↑↓ select · Enter insert · Esc close"
+                                        {t("↑↓ select · Enter insert · Esc close")}
                                     }
                                 }
                             }
@@ -828,13 +829,13 @@ pub fn ComposeTopicModal(
                                 let next = !*additional_open.peek();
                                 additional_open.set(next);
                             },
-                            if show_extra { "− Additional Options..." } else { "+ Additional Options..." }
+                            {if show_extra { t("− Additional Options...") } else { t("+ Additional Options...") }}
                             if !show_extra {
                                 span { class: "font-normal text-text-muted",
                                     {if auto_allowed {
-                                        format!("(Images, Poll, Drafts ({}), Moderate replies)", saved_drafts.len())
+                                        tf("(Images, Poll, Drafts ({count}), Moderate replies)", &[("count", &saved_drafts.len().to_string())])
                                     } else {
-                                        format!("(Images, Poll, Drafts ({}))", saved_drafts.len())
+                                        tf("(Images, Poll, Drafts ({count}))", &[("count", &saved_drafts.len().to_string())])
                                     }}
                                 }
                             }
@@ -865,12 +866,12 @@ pub fn ComposeTopicModal(
                                             checked: *poll_enabled.read(),
                                             onchange: move |e| poll_enabled.set(e.checked()),
                                         }
-                                        "Attach a poll"
+                                        {t("Attach a poll")}
                                     }
                                     if auto_allowed {
                                         label {
                                             class: "inline-flex items-center gap-1.5 cursor-pointer select-none",
-                                            title: "Let this topic's author delete replies and configure a custom reply PoW. Off by default.",
+                                            title: t("Let this topic's author delete replies and configure a custom reply PoW. Off by default."),
                                             input {
                                                 r#type: "checkbox",
                                                 checked: *auto_moderated.read(),
@@ -882,18 +883,18 @@ pub fn ComposeTopicModal(
                                                     }
                                                 },
                                             }
-                                            "Self-moderated (moderate replies)"
+                                            {t("Self-moderated (moderate replies)")}
                                         }
                                     }
                                     button {
                                         r#type: "button",
                                         class: "px-2.5 py-1 text-xs rounded bg-surface hover:bg-surface-hover border border-border text-text",
                                         onclick: move |_| {
-                                            let t = title.read().trim().to_string();
-                                            let b = body.read().trim().to_string();
-                                            if t.is_empty() && b.is_empty() {
+                                            let draft_title = title.read().trim().to_string();
+                                            let draft_body = body.read().trim().to_string();
+                                            if draft_title.is_empty() && draft_body.is_empty() {
                                                 crate::components::app::toasts::show_error(
-                                                    "Write something before saving a draft.",
+                                                    t("Write something before saving a draft."),
                                                 );
                                                 return;
                                             }
@@ -911,9 +912,9 @@ pub fn ComposeTopicModal(
                                             );
                                             list.truncate(15);
                                             persist_saved_drafts(owner, &list);
-                                            crate::components::app::toasts::show("Draft saved.");
+                                            crate::components::app::toasts::show(t("Draft saved."));
                                         },
-                                        "Save as draft"
+                                        {t("Save as draft")}
                                     }
                                 }
 
@@ -921,10 +922,10 @@ pub fn ComposeTopicModal(
                                     div { class: "rounded-lg border border-border bg-surface/50 p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs",
                                         div { class: "min-w-0",
                                             p { class: "font-medium text-text",
-                                                "Minimum reply PoW for this self-moderated topic"
+                                                {t("Minimum reply PoW for this self-moderated topic")}
                                             }
                                             p { class: "text-[11px] text-text-muted",
-                                                "You can raise or lower this anytime after posting. Effective difficulty cannot drop below the forum minimum ({board_min_post_pow}b)."
+                                                {tf("You can raise or lower this anytime after posting. Effective difficulty cannot drop below the forum minimum ({bits}b).", &[("bits", &board_min_post_pow.to_string())])}
                                             }
                                         }
                                         select {
@@ -938,7 +939,7 @@ pub fn ComposeTopicModal(
                                             option {
                                                 value: "0",
                                                 selected: *initial_post_pow_bits.read() == 0,
-                                                "Forum default ({board_min_post_pow}b)"
+                                                {tf("Forum default ({bits}b)", &[("bits", &board_min_post_pow.to_string())])}
                                             }
                                             for preset in crate::util::pow_miner::POST_POW_PRESETS.iter().filter(|p| p.bits > board_min_post_pow) {
                                                 option {
@@ -951,7 +952,7 @@ pub fn ComposeTopicModal(
                                                 option {
                                                     value: "24",
                                                     selected: *initial_post_pow_bits.read() == 24,
-                                                    "Very High (24 bits · ~20–60s)"
+                                                    {t("Very High (24 bits · ~20–60s)")}
                                                 }
                                             }
                                         }
@@ -962,7 +963,7 @@ pub fn ComposeTopicModal(
                                 if !saved_drafts.is_empty() {
                                     div { class: "rounded-lg border border-border bg-surface/50 p-2.5 space-y-1.5",
                                         div { class: "text-[11px] font-medium text-text-muted",
-                                            "Saved drafts ({saved_drafts.len()})"
+                                            {tf("Saved drafts ({count})", &[("count", &saved_drafts.len().to_string())])}
                                         }
                                         for (idx, draft) in saved_drafts.iter().enumerate() {
                                             {
@@ -991,15 +992,13 @@ pub fn ComposeTopicModal(
                                                         button {
                                                             r#type: "button",
                                                             class: "text-text-muted hover:text-red-400 px-1",
-                                                            title: "Delete draft",
+                                                            title: t("Delete draft"),
                                                             onclick: move |_| {
                                                                 let name = draft_label.clone();
                                                                 crate::components::confirm_modal::ask_confirm(
-                                                                    "Delete saved draft?",
-                                                                    format!(
-                                                                        "Delete the saved draft \"{name}\"? This cannot be undone."
-                                                                    ),
-                                                                    "Delete draft",
+                                                                    t("Delete saved draft?"),
+                                                                    tf("Delete the saved draft \"{name}\"? This cannot be undone.", &[("name", &name)]),
+                                                                    t("Delete draft"),
                                                                     move || {
                                                                         let mut list = load_saved_drafts(owner);
                                                                         if let Some(pos) = list
@@ -1048,10 +1047,10 @@ pub fn ComposeTopicModal(
                                             }
                                             div { class: "flex flex-col",
                                                 span { class: "text-xs font-medium text-text",
-                                                    "Share activity on this forum with Public Directory"
+                                                    {t("Share activity on this forum with Public Directory")}
                                                 }
                                                 span { class: "text-[11px] text-text-muted",
-                                                    "Sends at most one anonymous daily PoW ping for this forum (no message text or identity shared). Saved for this forum."
+                                                    {t("Sends at most one anonymous daily PoW ping for this forum (no message text or identity shared). Saved for this forum.")}
                                                 }
                                             }
                                         }
@@ -1065,7 +1064,7 @@ pub fn ComposeTopicModal(
                         div { class: "rounded-lg border border-accent/40 bg-accent/10 p-2.5 space-y-1.5",
                             div { class: "flex items-center justify-between gap-2 text-xs",
                                 span { class: "text-text font-medium",
-                                    "Computing {prog.target_bits}-bit posting PoW… ({prog.hashes_done} hashes)"
+                                    {tf("Computing {bits}-bit posting PoW… ({hashes} hashes)", &[("bits", &prog.target_bits.to_string()), ("hashes", &prog.hashes_done.to_string())])}
                                 }
                                 button {
                                     r#type: "button",
@@ -1075,7 +1074,7 @@ pub fn ComposeTopicModal(
                                             flag.set(true);
                                         }
                                     },
-                                    "Cancel"
+                                    {t("Cancel")}
                                 }
                             }
                             div { class: "w-full h-1.5 rounded-full bg-surface overflow-hidden",
@@ -1088,7 +1087,7 @@ pub fn ComposeTopicModal(
                     }
                     if *auto_send.read() {
                         p { class: "text-xs text-accent",
-                            "Uploading, the post will be published automatically."
+                            {t("Uploading, the post will be published automatically.")}
                         }
                     }
                     if let Some(message) = error.read().as_ref() {
@@ -1100,13 +1099,13 @@ pub fn ComposeTopicModal(
                 div { class: "px-3 sm:px-4 py-2.5 bg-surface/60 border-t border-border flex items-center justify-between gap-2 flex-wrap",
                     div { class: "flex items-center gap-2",
                         span { class: "hidden md:inline text-xs text-text-muted",
-                            "Press Ctrl+Enter to send"
+                            {t("Press Ctrl+Enter to send")}
                         }
                         if required_creation_pow > 0 {
                             span {
                                 class: "px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-icon-warn font-medium",
-                                title: "This forum requires client-side Proof-of-Work to create a new topic.",
-                                "Requires {required_creation_pow}b PoW"
+                                title: t("This forum requires client-side Proof-of-Work to create a new topic."),
+                                {tf("Requires {bits}b PoW", &[("bits", &required_creation_pow.to_string())])}
                             }
                         }
                     }
@@ -1118,7 +1117,7 @@ pub fn ComposeTopicModal(
                                 auto_send.set(false);
                                 open.set(false);
                             },
-                            "Cancel"
+                            {t("Cancel")}
                         }
                         button {
                             r#type: "button",
@@ -1127,13 +1126,13 @@ pub fn ComposeTopicModal(
                                 || title.read().trim().is_empty()
                                 || sections.is_empty(),
                             onclick: move |_| trigger_publish(),
-                            if *busy.read() {
-                                "Publishing…"
+                            {if *busy.read() {
+                                t("Publishing…")
                             } else if *auto_send.read() {
-                                "Waiting for upload…"
+                                t("Waiting for upload…")
                             } else {
-                                "Send Topic"
-                            }
+                                t("Send Topic")
+                            }}
                         }
                     }
                 }
@@ -1158,21 +1157,21 @@ pub(crate) fn PollBuilderSection(
             if let Some(mut poll_question) = question {
                 input {
                     class: "w-full min-w-0 px-3 py-2 bg-panel border border-border rounded-lg text-sm text-text placeholder-text-muted",
-                    placeholder: "Poll question",
+                    placeholder: t("Poll question"),
                     value: "{poll_question}",
                     oninput: move |event| poll_question.set(event.value()),
                 }
             } else {
                 div { class: "flex items-center justify-between gap-2 flex-wrap",
-                    span { class: "text-xs font-semibold text-text", "Poll options" }
-                    span { class: "text-[11px] text-text-muted", "The subject is the question" }
+                    span { class: "text-xs font-semibold text-text", {t("Poll options")} }
+                    span { class: "text-[11px] text-text-muted", {t("The subject is the question")} }
                 }
             }
             for (index, opt) in options.read().iter().enumerate() {
                 div { key: "poll-opt-{index}", class: "flex items-center gap-2",
                     input {
                         class: "flex-1 min-w-0 px-3 py-1.5 bg-panel border border-border rounded-lg text-sm text-text placeholder-text-muted",
-                        placeholder: "Option {index + 1}",
+                        placeholder: tf("Option {n}", &[("n", &(index + 1).to_string())]),
                         value: "{opt}",
                         oninput: move |event| {
                             let val = event.value();
@@ -1210,7 +1209,7 @@ pub(crate) fn PollBuilderSection(
                             }
                         });
                     },
-                    "+ Add option"
+                    {t("+ Add option")}
                 }
                 label { class: "flex items-center gap-1.5 text-xs text-text-muted cursor-pointer select-none",
                     input {
@@ -1218,12 +1217,12 @@ pub(crate) fn PollBuilderSection(
                         checked: *multiselect.read(),
                         onchange: move |e| multiselect.set(e.checked()),
                     }
-                    "Allow multiple choices"
+                    {t("Allow multiple choices")}
                 }
             }
             div { class: "flex flex-wrap items-center gap-3 text-xs text-text-muted",
                 label { class: "flex items-center gap-1.5",
-                    "Closes in"
+                    {t("Closes in")}
                     input {
                         r#type: "number",
                         min: "0",
@@ -1232,10 +1231,10 @@ pub(crate) fn PollBuilderSection(
                         value: "{days}",
                         oninput: move |e| days.set(e.value()),
                     }
-                    "days (0 = never)"
+                    {t("days (0 = never)")}
                 }
                 label { class: "flex items-center gap-1.5",
-                    "Results"
+                    {t("Results")}
                     select {
                         class: "px-2 py-1 bg-panel border border-border rounded text-xs text-text",
                         value: match *results.read() {
@@ -1251,9 +1250,9 @@ pub(crate) fn PollBuilderSection(
                             };
                             results.set(vis);
                         },
-                        option { value: "always", "Always" }
-                        option { value: "after_vote", "After voting" }
-                        option { value: "after_close", "After close" }
+                        option { value: "always", {t("Always")} }
+                        option { value: "after_vote", {t("After voting")} }
+                        option { value: "after_close", {t("After close")} }
                     }
                 }
             }

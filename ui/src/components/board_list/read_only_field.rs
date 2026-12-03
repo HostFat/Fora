@@ -1,4 +1,5 @@
 use crate::components::app::{mark_needs_sync, BOARDS};
+use crate::i18n::{t, tf};
 use dioxus::logger::tracing::*;
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
@@ -43,7 +44,7 @@ pub fn ReadOnlyField(board_vk: VerifyingKey, config: Configuration, is_owner: bo
             };
             let result = BOARDS.with_mut(|boards| {
                 let Some(board_data) = boards.map.get_mut(&owner_key) else {
-                    return Err("Forum state not found for current forum".to_string());
+                    return Err(t("Forum state not found for current forum"));
                 };
                 ComposableState::apply_delta(
                     &mut board_data.board_state,
@@ -55,15 +56,16 @@ pub fn ReadOnlyField(board_vk: VerifyingKey, config: Configuration, is_owner: bo
             match result {
                 Ok(()) => {
                     info!("Read-only mode toggled");
-                    crate::components::app::toasts::show(
+                    crate::components::app::toasts::show(t(
                         "Forum mode saved. Syncing with the network…",
-                    );
+                    ));
                     mark_needs_sync(owner_key);
                 }
                 Err(error) => {
                     error!("Failed to change read-only mode: {error}");
-                    crate::components::app::toasts::show_error(format!(
-                        "Forum mode: {error}"
+                    crate::components::app::toasts::show_error(tf(
+                        "Forum mode: {error}",
+                        &[("error", &error)],
                     ));
                 }
             }
@@ -82,9 +84,9 @@ pub fn ReadOnlyField(board_vk: VerifyingKey, config: Configuration, is_owner: bo
                     onchange: toggle,
                 }
                 div {
-                    span { class: "block text-sm font-medium text-text", "Demo mode (read-only)" }
+                    span { class: "block text-sm font-medium text-text", {t("Demo mode (read-only)")} }
                     span { class: "block text-xs text-text-muted",
-                        "Only the owner and admins can post, edit, react or report. Everyone else reads the forum. The switch stays off for normal forums."
+                        {t("Only the owner and admins can post, edit, react or report. Everyone else reads the forum. The switch stays off for normal forums.")}
                     }
                 }
             }

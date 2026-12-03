@@ -12,6 +12,7 @@ use crate::components::conversation::image_composer::{
     open_file_input, ComposerAttachment, ComposerAttachmentState, ImageComposerPanel,
     MarkdownToolbar, RichMessageBody,
 };
+use crate::i18n::{t, tf};
 use crate::util::image_processing::ImageMode;
 use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
 use dioxus::prelude::*;
@@ -133,7 +134,7 @@ pub fn ReplyComposerView(
                             size: 14,
                             class: "text-accent",
                         }
-                        span { "Home" }
+                        span { {t("Home")} }
                     }
                     if let Some(ref sec) = section_name {
                         span { "›" }
@@ -157,7 +158,7 @@ pub fn ReplyComposerView(
                     }
                     span { "›" }
                     span { class: "text-text font-medium truncate",
-                        "Post reply ({title})"
+                        {tf("Post reply ({title})", &[("title", &title)])}
                     }
                 }
                 button {
@@ -167,7 +168,7 @@ pub fn ReplyComposerView(
                         auto_send.set(false);
                         compose_open.set(false);
                     },
-                    "← Back to topic"
+                    {t("← Back to topic")}
                 }
             }
 
@@ -177,19 +178,19 @@ pub fn ReplyComposerView(
                     div { class: "px-3 sm:px-4 py-2 bg-surface/60 border-b border-border flex items-center justify-between gap-2 text-xs",
                         span {
                             class: "font-semibold text-text truncate min-w-0",
-                            title: "Preview — Re: {title}",
-                            "Preview — Re: {title}"
+                            title: tf("Preview — Re: {title}", &[("title", &title)]),
+                            {tf("Preview — Re: {title}", &[("title", &title)])}
                         }
                         button {
                             r#type: "button",
                             class: "text-text-muted hover:text-text flex-shrink-0",
                             onclick: move |_| reply_preview.set(false),
-                            "Hide preview"
+                            {t("Hide preview")}
                         }
                     }
                     div { class: "px-3 sm:px-4 py-3.5 min-h-[72px]",
                         if preview_html.is_empty() && preview_imgs.is_empty() {
-                            p { class: "text-xs text-text-muted italic", "Nothing to preview yet." }
+                            p { class: "text-xs text-text-muted italic", {t("Nothing to preview yet.")} }
                         } else {
                             RichMessageBody {
                                 html: preview_html,
@@ -205,7 +206,7 @@ pub fn ReplyComposerView(
             div { class: "border border-border rounded-none sm:rounded-lg overflow-hidden bg-panel flex flex-col",
                 div { class: "px-3 sm:px-4 py-2 bg-surface/70 border-b border-border flex items-center justify-between gap-2",
                     span { class: "text-sm font-semibold text-text",
-                        if *poll_mode.read() { "Create Poll Reply" } else { "Post reply" }
+                        {if *poll_mode.read() { t("Create Poll Reply") } else { t("Post reply") }}
                     }
                     if !*poll_mode.read() {
                         span {
@@ -232,7 +233,7 @@ pub fn ReplyComposerView(
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center justify-center px-2 py-1 text-xs rounded bg-surface hover:bg-surface-hover text-text flex-shrink-0",
-                                title: "Insert emoji",
+                                title: t("Insert emoji"),
                                 onclick: move |_| {
                                     let next = !*reply_emoji.peek();
                                     reply_emoji.set(next);
@@ -251,7 +252,7 @@ pub fn ReplyComposerView(
                                     } else {
                                         "inline-flex items-center gap-1 px-2 py-1 text-xs rounded bg-surface hover:bg-surface-hover border border-border text-text flex-shrink-0"
                                     },
-                                    title: "Attach image",
+                                    title: t("Attach image"),
                                     onclick: move |_| {
                                         additional_open.set(true);
                                         open_file_input(TOPIC_IMAGE_INPUT_ID);
@@ -262,9 +263,9 @@ pub fn ReplyComposerView(
                                         class: "text-accent",
                                     }
                                     if att_count > 0 {
-                                        span { "Image ({att_count})" }
+                                        span { {tf("Image ({count})", &[("count", &att_count.to_string())])} }
                                     } else {
-                                        span { "Image" }
+                                        span { {t("Image")} }
                                     }
                                 }
                             }
@@ -279,7 +280,7 @@ pub fn ReplyComposerView(
                                     let next = !*reply_preview.peek();
                                     reply_preview.set(next);
                                 },
-                                if *reply_preview.read() { "Hide Preview" } else { "Preview" }
+                                {if *reply_preview.read() { t("Hide Preview") } else { t("Preview") }}
                             }
                         }
 
@@ -310,7 +311,7 @@ pub fn ReplyComposerView(
                                 id: "{TOPIC_REPLY_INPUT_ID}",
                                 class: "w-full px-3 sm:px-4 py-2.5 bg-surface border border-border rounded-lg text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent resize-y min-h-[240px] sm:min-h-[340px] text-sm leading-relaxed",
                                 dir: "auto",
-                                placeholder: "Type your message...",
+                                placeholder: t("Type your message..."),
                                 rows: "12",
                                 value: "{reply}",
                                 oninput: move |event| {
@@ -439,7 +440,7 @@ pub fn ReplyComposerView(
                                             }
                                         }
                                         div { class: "px-3 py-1.5 text-[10px] text-text-muted border-t border-border",
-                                            "↑↓ select · Enter insert · Esc close"
+                                            {t("↑↓ select · Enter insert · Esc close")}
                                         }
                                     }
                                 }
@@ -456,10 +457,10 @@ pub fn ReplyComposerView(
                                 let next = !*additional_open.peek();
                                 additional_open.set(next);
                             },
-                            if show_extra { "− Additional Options..." } else { "+ Additional Options..." }
+                            {if show_extra { t("− Additional Options...") } else { t("+ Additional Options...") }}
                             if !show_extra {
                                 span { class: "font-normal text-text-muted",
-                                    if images_allowed { "(Images, Poll)" } else { "(Poll)" }
+                                    {if images_allowed { t("(Images, Poll)") } else { t("(Poll)") }}
                                 }
                             }
                         }
@@ -487,7 +488,7 @@ pub fn ReplyComposerView(
                                         checked: *poll_mode.read(),
                                         onchange: move |e| poll_mode.set(e.checked()),
                                     }
-                                    "Create a poll instead of a text reply"
+                                    {t("Create a poll instead of a text reply")}
                                 }
 
                                 if *poll_mode.read() {
@@ -503,7 +504,7 @@ pub fn ReplyComposerView(
                                                     r#type: "button",
                                                     class: "px-3 py-1.5 rounded-lg border border-border text-xs text-text",
                                                     onclick: move |_| poll_mode.set(false),
-                                                    "Back to text reply"
+                                                    {t("Back to text reply")}
                                                 }
                                                 button {
                                                     r#type: "button",
@@ -567,7 +568,7 @@ pub fn ReplyComposerView(
                                                             poll_busy.set(false);
                                                         });
                                                     },
-                                                    if *poll_busy.read() { "Creating…" } else { "Create poll" }
+                                                    {if *poll_busy.read() { t("Creating…") } else { t("Create poll") }}
                                                 }
                                             }
                                         }),
@@ -590,10 +591,10 @@ pub fn ReplyComposerView(
                                             }
                                             div { class: "flex flex-col",
                                                 span { class: "text-xs font-medium text-text",
-                                                    "Share activity on this forum with Public Directory"
+                                                    {t("Share activity on this forum with Public Directory")}
                                                 }
                                                 span { class: "text-[11px] text-text-muted",
-                                                    "Sends at most one anonymous daily PoW ping for this forum (no message text or identity shared). Saved for this forum."
+                                                    {t("Sends at most one anonymous daily PoW ping for this forum (no message text or identity shared). Saved for this forum.")}
                                                 }
                                             }
                                         }
@@ -607,7 +608,7 @@ pub fn ReplyComposerView(
                         div { class: "rounded-lg border border-accent/40 bg-accent/10 p-2.5 space-y-1.5",
                             div { class: "flex items-center justify-between gap-2 text-xs",
                                 span { class: "text-text font-medium",
-                                    "Computing {prog.target_bits}-bit reply PoW… ({prog.hashes_done} hashes)"
+                                    {tf("Computing {bits}-bit reply PoW… ({hashes} hashes)", &[("bits", &prog.target_bits.to_string()), ("hashes", &prog.hashes_done.to_string())])}
                                 }
                                 button {
                                     r#type: "button",
@@ -617,7 +618,7 @@ pub fn ReplyComposerView(
                                             flag.set(true);
                                         }
                                     },
-                                    "Cancel"
+                                    {t("Cancel")}
                                 }
                             }
                             div { class: "w-full h-1.5 rounded-full bg-surface overflow-hidden",
@@ -630,7 +631,7 @@ pub fn ReplyComposerView(
                     }
                     if *auto_send.read() {
                         p { class: "text-xs text-accent",
-                            "Uploading, the post will be published automatically."
+                            {t("Uploading, the post will be published automatically.")}
                         }
                     }
                     if let Some(message) = error.read().as_ref() {
@@ -643,13 +644,13 @@ pub fn ReplyComposerView(
                     div { class: "px-3 sm:px-4 py-2.5 bg-surface/60 border-t border-border flex items-center justify-between gap-2 flex-wrap",
                         div { class: "flex items-center gap-2",
                             span { class: "hidden md:inline text-xs text-text-muted",
-                                "Press Ctrl+Enter to send"
+                                {t("Press Ctrl+Enter to send")}
                             }
                             if required_pow > 0 {
                                 span {
                                     class: "px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-icon-warn font-medium",
-                                    title: "This discussion requires client-side Proof-of-Work to post a reply.",
-                                    "Requires {required_pow}b PoW"
+                                    title: t("This discussion requires client-side Proof-of-Work to post a reply."),
+                                    {tf("Requires {bits}b PoW", &[("bits", &required_pow.to_string())])}
                                 }
                             }
                         }
@@ -661,7 +662,7 @@ pub fn ReplyComposerView(
                                     auto_send.set(false);
                                     compose_open.set(false);
                                 },
-                                "Cancel"
+                                {t("Cancel")}
                             }
                             button {
                                 r#type: "button",
@@ -671,13 +672,13 @@ pub fn ReplyComposerView(
                                         && !has_uploading),
                                 class: "px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-medium",
                                 onclick: move |_| on_submit.call(()),
-                                if *busy.read() {
-                                    "Sending…"
+                                {if *busy.read() {
+                                    t("Sending…")
                                 } else if *auto_send.read() {
-                                    "Waiting for upload…"
+                                    t("Waiting for upload…")
                                 } else {
-                                    "Send Reply"
-                                }
+                                    t("Send Reply")
+                                }}
                             }
                         }
                     }

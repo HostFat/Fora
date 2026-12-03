@@ -1,4 +1,5 @@
 use crate::components::app::{mark_needs_sync, BOARDS};
+use crate::i18n::{t, tf};
 use crate::util::pow_miner::{IDENTITY_POW_PRESETS, POST_POW_PRESETS};
 use dioxus::logger::tracing::*;
 use dioxus::prelude::*;
@@ -14,35 +15,45 @@ use wasm_bindgen_futures::spawn_local;
 pub fn entry_policy_summary(config: &Configuration) -> String {
     let is_public = config.privacy_mode == PrivacyMode::Public;
     let usd = config.ghostkey_bypass_min_usd.unwrap_or(1).max(1);
+    let usd_str = usd.to_string();
     let base = if !is_public {
         if config.ghostkey_only_join {
-            format!("Invite-only + GhostKey ≥ ${usd}")
+            tf("Invite-only + GhostKey ≥ ${usd}", &[("usd", &usd_str)])
         } else {
-            "Invite-only".to_string()
+            t("Invite-only")
         }
     } else if config.open_join_enabled && config.ghostkey_only_join {
-        format!("Open public join (GhostKey ≥ ${usd})")
+        tf("Open public join (GhostKey ≥ ${usd})", &[("usd", &usd_str)])
     } else if config.open_join_enabled {
         if config.min_identity_pow_bits == 0 {
-            "Open public join (no PoW required)".to_string()
+            t("Open public join (no PoW required)")
         } else if let Some(bypass) = config.ghostkey_bypass_min_usd {
-            format!(
-                "Open public join ({}-bit PoW or GhostKey ≥ ${bypass})",
-                config.min_identity_pow_bits
+            tf(
+                "Open public join ({bits}-bit PoW or GhostKey ≥ ${usd})",
+                &[
+                    ("bits", &config.min_identity_pow_bits.to_string()),
+                    ("usd", &bypass.to_string()),
+                ],
             )
         } else {
-            format!(
-                "Open public join ({}-bit identity PoW)",
-                config.min_identity_pow_bits
+            tf(
+                "Open public join ({bits}-bit identity PoW)",
+                &[("bits", &config.min_identity_pow_bits.to_string())],
             )
         }
     } else if config.ghostkey_only_join {
-        format!("Invite-only + GhostKey ≥ ${usd}")
+        tf("Invite-only + GhostKey ≥ ${usd}", &[("usd", &usd_str)])
     } else {
-        "Invite-only".to_string()
+        t("Invite-only")
     };
     if config.min_post_pow_bits > 0 {
-        format!("{base} · {}-bit posting PoW", config.min_post_pow_bits)
+        tf(
+            "{base} · {bits}-bit posting PoW",
+            &[
+                ("base", &base),
+                ("bits", &config.min_post_pow_bits.to_string()),
+            ],
+        )
     } else {
         base
     }
@@ -85,7 +96,7 @@ fn apply_config_change(
         };
         let result = BOARDS.with_mut(|boards| {
             let Some(board_data) = boards.map.get_mut(&owner_key) else {
-                return Err("Forum state not found for current forum".to_string());
+                return Err(t("Forum state not found for current forum"));
             };
             ComposableState::apply_delta(
                 &mut board_data.board_state,
@@ -96,15 +107,16 @@ fn apply_config_change(
         });
         match result {
             Ok(()) => {
-                crate::components::app::toasts::show(
+                crate::components::app::toasts::show(t(
                     "Forum settings saved. Syncing with the network…",
-                );
+                ));
                 mark_needs_sync(owner_key);
             }
             Err(error) => {
                 error!("Failed to change board features: {error}");
-                crate::components::app::toasts::show_error(format!(
-                    "Forum settings: {error}"
+                crate::components::app::toasts::show_error(tf(
+                    "Forum settings: {error}",
+                    &[("error", &error)],
                 ));
             }
         }
@@ -127,7 +139,7 @@ fn GhostKeyMinUsdSelector(
 ) -> Element {
     rsx! {
         div { class: "{container_class}",
-            span { class: "{label_class}", "Minimum GhostKey value:" }
+            span { class: "{label_class}", {t("Minimum GhostKey value:")} }
             for preset_usd in [1u32, 5, 10, 20] {
                 {
                     let cfg_preset = config.clone();
@@ -192,7 +204,7 @@ fn GhostKeyMinUsdSelector(
                             },
                         );
                     },
-                    "Apply"
+                    {t("Apply")}
                 }
             }
         }
@@ -230,9 +242,9 @@ pub fn BoardFeatureSwitchesField(
                     },
                 }
                 div {
-                    span { class: "block text-sm font-medium text-text", "Reactions" }
+                    span { class: "block text-sm font-medium text-text", {t("Reactions")} }
                     span { class: "block text-xs text-text-muted",
-                        "Posts and replies accept emoji reactions. Turning it off hides the picker and every existing reaction; the actions stay in the forum and come back when it is turned on again."
+                        {t("Posts and replies accept emoji reactions. Turning it off hides the picker and every existing reaction; the actions stay in the forum and come back when it is turned on again.")}
                     }
                 }
             }
@@ -249,9 +261,9 @@ pub fn BoardFeatureSwitchesField(
                     },
                 }
                 div {
-                    span { class: "block text-sm font-medium text-text", "Auto-moderated topics by default" }
+                    span { class: "block text-sm font-medium text-text", {t("Auto-moderated topics by default")} }
                     span { class: "block text-xs text-text-muted",
-                        "Sections allow topic authors to delete replies and set a higher per-topic posting PoW unless overridden. The composer option stays unchecked by default, and the contract rejects a flagged topic where the setting is off."
+                        {t("Sections allow topic authors to delete replies and set a higher per-topic posting PoW unless overridden. The composer option stays unchecked by default, and the contract rejects a flagged topic where the setting is off.")}
                     }
                 }
             }
@@ -268,9 +280,9 @@ pub fn BoardFeatureSwitchesField(
                     },
                 }
                 div {
-                    span { class: "block text-sm font-medium text-text", "Personal 1-to-1 invites" }
+                    span { class: "block text-sm font-medium text-text", {t("Personal 1-to-1 invites")} }
                     span { class: "block text-xs text-text-muted",
-                        "Allow any member to generate personal 1-to-1 invite links from the Members page."
+                        {t("Allow any member to generate personal 1-to-1 invite links from the Members page.")}
                     }
                 }
             }
@@ -331,13 +343,13 @@ pub fn BoardEntryPolicyField(
     rsx! {
         div { class: "space-y-3",
             p { class: "text-xs text-text-muted",
-                "Choose who can join this forum (invites, Identity PoW / Viso, or GhostKey-only) and whether posting requires BLAKE3 Proof-of-Work."
+                {t("Choose who can join this forum (invites, Identity PoW / Viso, or GhostKey-only) and whether posting requires BLAKE3 Proof-of-Work.")}
             }
 
             // Unified entry policy dropdown
             div { class: "space-y-1.5",
                 label { class: "block text-xs font-medium text-text",
-                    "Forum entry policy"
+                    {t("Forum entry policy")}
                 }
                 select {
                     class: "w-full sm:max-w-md px-2.5 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",
@@ -388,34 +400,34 @@ pub fn BoardEntryPolicyField(
                     option {
                         value: "invite_only",
                         selected: entry_mode == "invite_only",
-                        "Invite-only (no open join)"
+                        {t("Invite-only (no open join)")}
                     }
                     if is_public {
                         option {
                             value: "open_pow",
                             selected: entry_mode == "open_pow",
-                            "Open public join — Identity PoW / Viso (optional GhostKey bypass)"
+                            {t("Open public join — Identity PoW / Viso (optional GhostKey bypass)")}
                         }
                         option {
                             value: "open_ghostkey",
                             selected: entry_mode == "open_ghostkey",
-                            "Open public join — GhostKey only (≥ $X required)"
+                            {t("Open public join — GhostKey only (≥ $X required)")}
                         }
                     }
                     option {
                         value: "invite_ghostkey",
                         selected: entry_mode == "invite_ghostkey",
-                        "Invite-only + GhostKey required (≥ $X)"
+                        {t("Invite-only + GhostKey required (≥ $X)")}
                     }
                 }
                 p { class: "text-[11px] text-text-muted",
-                    if ghostkey_only_join {
-                        "Only identities backed by a verified Freenet GhostKey certificate meeting the minimum USD value below can join."
+                    {if ghostkey_only_join {
+                        t("Only identities backed by a verified Freenet GhostKey certificate meeting the minimum USD value below can join.")
                     } else if open_join_enabled {
-                        "Visitors opening this public forum from Explore or a preview link can click Join Forum directly if their identity meets the PoW or GhostKey bypass below."
+                        t("Visitors opening this public forum from Explore or a preview link can click Join Forum directly if their identity meets the PoW or GhostKey bypass below.")
                     } else {
-                        "New members need an invite link from the owner or an authorized member."
-                    }
+                        t("New members need an invite link from the owner or an authorized member.")
+                    }}
                 }
             }
 
@@ -457,9 +469,9 @@ pub fn BoardEntryPolicyField(
                                 },
                             }
                             div {
-                                span { class: "block text-xs font-medium text-text", "Allow invite links to bypass GhostKey requirement" }
+                                span { class: "block text-xs font-medium text-text", {t("Allow invite links to bypass GhostKey requirement")} }
                                 span { class: "block text-[11px] text-text-muted",
-                                    "Off by default: even invited members must present a GhostKey meeting the minimum USD value above."
+                                    {t("Off by default: even invited members must present a GhostKey meeting the minimum USD value above.")}
                                 }
                             }
                         }
@@ -469,7 +481,7 @@ pub fn BoardEntryPolicyField(
                 // Identity PoW + optional GhostKey bypass controls
                 div { class: "space-y-1.5 pl-4 border-l-2 border-border/60",
                     label { class: "block text-xs font-medium text-text",
-                        "Minimum Identity PoW to join"
+                        {t("Minimum Identity PoW to join")}
                     }
                     select {
                         class: "w-full sm:max-w-xs px-2.5 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",
@@ -499,16 +511,16 @@ pub fn BoardEntryPolicyField(
                         option {
                             value: "26",
                             selected: min_identity_pow_bits == 26,
-                            "Extreme (26 bits · ~1–3 min)"
+                            {t("Extreme (26 bits · ~1–3 min)")}
                         }
                         option {
                             value: "28",
                             selected: min_identity_pow_bits == 28,
-                            "Max (28 bits · several min)"
+                            {t("Max (28 bits · several min)")}
                         }
                     }
                     p { class: "text-[11px] text-text-muted",
-                        "Users can raise PoW on an existing identity without changing keys, or use a Viso persona with equal/higher ante PoW."
+                        {t("Users can raise PoW on an existing identity without changing keys, or use a Viso persona with equal/higher ante PoW.")}
                     }
 
                     if min_identity_pow_bits > 0 {
@@ -531,9 +543,9 @@ pub fn BoardEntryPolicyField(
                                 },
                             }
                             div {
-                                span { class: "block text-xs font-medium text-text", "Also require Identity PoW for invite links" }
+                                span { class: "block text-xs font-medium text-text", {t("Also require Identity PoW for invite links")} }
                                 span { class: "block text-[11px] text-text-muted",
-                                    "Off by default so invited members can join immediately without extra PoW."
+                                    {t("Off by default so invited members can join immediately without extra PoW.")}
                                 }
                             }
                         }
@@ -567,9 +579,9 @@ pub fn BoardEntryPolicyField(
                                 },
                             }
                             div {
-                                span { class: "block text-xs font-medium text-text", "Allow GhostKey bypass for joining" }
+                                span { class: "block text-xs font-medium text-text", {t("Allow GhostKey bypass for joining")} }
                                 span { class: "block text-[11px] text-text-muted",
-                                    "Members with a valid Freenet GhostKey certificate of at least the chosen USD value bypass Identity PoW."
+                                    {t("Members with a valid Freenet GhostKey certificate of at least the chosen USD value bypass Identity PoW.")}
                                 }
                             }
                         }
@@ -593,7 +605,7 @@ pub fn BoardEntryPolicyField(
             // Board-wide posting PoW (applies to both public and private boards)
             div { class: "space-y-1.5 pt-1",
                 label { class: "block text-xs font-medium text-text",
-                    "Minimum Posting PoW (topics & replies)"
+                    {t("Minimum Posting PoW (topics & replies)")}
                 }
                 select {
                     class: "w-full sm:max-w-xs px-2.5 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",
@@ -623,11 +635,11 @@ pub fn BoardEntryPolicyField(
                     option {
                         value: "24",
                         selected: min_post_pow_bits == 24,
-                        "Very High (24 bits · ~20–60s)"
+                        {t("Very High (24 bits · ~20–60s)")}
                     }
                 }
                 p { class: "text-[11px] text-text-muted",
-                    "0 = off by default. Owners, admins, and moderators are exempt. Authors of auto-moderated topics can raise or lower PoW for their own discussion above this floor."
+                    {t("0 = off by default. Owners, admins, and moderators are exempt. Authors of auto-moderated topics can raise or lower PoW for their own discussion above this floor.")}
                 }
             }
 
@@ -652,9 +664,9 @@ pub fn BoardEntryPolicyField(
                         },
                     }
                     div {
-                        span { class: "block text-xs font-medium text-text", "Exempt GhostKey members from posting PoW" }
+                        span { class: "block text-xs font-medium text-text", {t("Exempt GhostKey members from posting PoW")} }
                         span { class: "block text-[11px] text-text-muted",
-                            "Members who joined with a valid GhostKey certificate skip the per-post PoW wait."
+                            {t("Members who joined with a valid GhostKey certificate skip the per-post PoW wait.")}
                         }
                     }
                 }

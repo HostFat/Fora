@@ -17,6 +17,7 @@ use crate::components::conversation::image_composer::{
     restore_pending_uploads, ComposerAttachment, ComposerAttachmentState, RichMessageBody,
 };
 use crate::components::icons::Ld;
+use crate::i18n::{t, tf};
 use crate::util::avatar::get_avatar;
 use crate::util::image_processing::ImageMode;
 use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
@@ -42,14 +43,14 @@ pub fn TopicView(board_id: String, topic_id: String) -> Element {
     let Ok(bytes) = bs58::decode(&topic_id).into_vec() else {
         return rsx! {
             div { class: "max-w-3xl mx-auto px-4 py-8 text-red-400",
-                "The topic id in this link is not valid."
+                {t("The topic id in this link is not valid.")}
             }
         };
     };
     let Ok(bytes): Result<[u8; 32], _> = bytes.try_into() else {
         return rsx! {
             div { class: "max-w-3xl mx-auto px-4 py-8 text-red-400",
-                "The topic id in this link is not valid."
+                {t("The topic id in this link is not valid.")}
             }
         };
     };
@@ -249,7 +250,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
             drop(list);
             auto_send.set(false);
             error.set(Some(
-                "An image failed to upload. Retry or remove it before sending.".to_string(),
+                t("An image failed to upload. Retry or remove it before sending."),
             ));
             return;
         }
@@ -550,7 +551,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
 
     let Some(board_data) = board.read().clone() else {
         return rsx! {
-            div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", "Loading forum…" }
+            div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", {t("Loading forum…")} }
         };
     };
 
@@ -564,12 +565,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let head = topic_contract::topic_head(owner, topic_id_value);
     let Some(head) = head else {
         return rsx! {
-            div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", "Loading topic…" }
+            div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", {t("Loading topic…")} }
         };
     };
     let Some(header) = head.header.as_ref() else {
         return rsx! {
-            div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", "Loading topic…" }
+            div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", {t("Loading topic…")} }
         };
     };
     let head_part_state = topic_contract::TopicPartState::Head(head.clone());
@@ -578,12 +579,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     } else {
         let Some(page_state) = topic_contract::topic_state(owner, topic_id_value, part) else {
             return rsx! {
-                div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", "Loading topic…" }
+                div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", {t("Loading topic…")} }
             };
         };
         if !page_state.is_loaded() {
             return rsx! {
-                div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", "Loading topic…" }
+                div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", {t("Loading topic…")} }
             };
         }
         page_state
@@ -594,7 +595,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         topic_contract::effective_topic_content(&board_data, &head)
             .unwrap_or((header.header.title.clone(), header.header.body.clone()));
     let title =
-        topic_contract::read_text(&board_data, &header_title).unwrap_or_else(|| "Untitled".to_string());
+        topic_contract::read_text(&board_data, &header_title).unwrap_or_else(|| t("Untitled"));
     let body = topic_contract::read_text(&board_data, &header_body).unwrap_or_default();
     let topic_edited = topic_contract::is_topic_edited(&head);
     let can_edit_topic = header.header.author == self_id;
@@ -805,29 +806,29 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         if let Some(ref sec_name) = back_section_name {
                             "← {sec_name}"
                         } else {
-                            "← Topics"
+                            {t("← Topics")}
                         }
                     }
                     if closed {
-                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-icon-danger", "Closed" }
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-icon-danger", {t("Closed")} }
                     }
                     if pinned {
-                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent", "Pinned" }
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent", {t("Pinned")} }
                     }
                     if announced {
-                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-icon-warn", "Announced" }
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-icon-warn", {t("Announced")} }
                     }
                     if hidden {
-                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-icon-danger", "Hidden" }
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-icon-danger", {t("Hidden")} }
                     }
                     if header.header.auto_moderated {
-                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-icon-warn", "Auto-moderated" }
+                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-icon-warn", {t("Auto-moderated")} }
                     }
                     if effective_post_pow > 0 {
                         span {
                             class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted font-mono",
-                            title: "Minimum reply PoW: {effective_post_pow} bits (forum floor: {board_min_pow}b, topic override: {topic_override_pow}b)",
-                            "PoW {effective_post_pow}b"
+                            title: tf("Minimum reply PoW: {effective} bits (forum floor: {floor}b, topic override: {override}b)", &[("effective", &effective_post_pow.to_string()), ("floor", &board_min_pow.to_string()), ("override", &topic_override_pow.to_string())]),
+                            {tf("PoW {bits}b", &[("bits", &effective_post_pow.to_string())])}
                         }
                     }
                 }
@@ -836,8 +837,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         button {
                             r#type: "button",
                             class: "inline-flex items-center gap-1 px-2 py-1 rounded border border-border bg-panel hover:bg-surface text-[11px] text-text-muted hover:text-text transition-colors",
-                            title: "Copy public preview link to this topic",
-                            aria_label: "Copy public preview link",
+                            title: t("Copy public preview link to this topic"),
+                            aria_label: t("Copy public preview link"),
                             onclick: {
                                 let share_bid = board_id.clone();
                                 let share_tid = topic_key.clone();
@@ -847,12 +848,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     ));
                                     crate::util::copy_to_clipboard(&url);
                                     crate::components::app::toasts::show(
-                                        "Public preview link copied.",
+                                        t("Public preview link copied."),
                                     );
                                 }
                             },
                             Ld { icon: LdLink, size: 12 }
-                            span { class: "hidden sm:inline", "Share" }
+                            span { class: "hidden sm:inline", {t("Share")} }
                         }
                     }
                     if can_manage_topic_pow {
@@ -863,7 +864,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             } else {
                                 "px-2 py-1 rounded border border-border bg-panel hover:bg-surface text-[11px] text-text"
                             },
-                            title: "Raise or lower reply PoW for this self-moderated topic",
+                            title: t("Raise or lower reply PoW for this self-moderated topic"),
                             onclick: move |_| {
                                 let next = !*topic_pow_panel_open.peek();
                                 if next {
@@ -871,7 +872,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 }
                                 topic_pow_panel_open.set(next);
                             },
-                            "Topic PoW"
+                            {t("Topic PoW")}
                         }
                     }
                     {
@@ -887,8 +888,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     } else {
                                         "inline-flex items-center justify-center w-6 h-6 rounded-full text-text-muted hover:text-text hover:bg-surface transition-colors cursor-pointer"
                                     },
-                                    title: "About auto-loading images",
-                                    aria_label: "About auto-loading images",
+                                    title: t("About auto-loading images"),
+                                    aria_label: t("About auto-loading images"),
                                     aria_expanded: "{images_info_open}",
                                     onmouseenter: move |_| {
                                         images_info_style.set(crate::util::anchored_popover_style(
@@ -925,11 +926,11 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         "inline-flex items-center justify-center w-7 h-7 rounded-lg border border-border bg-panel hover:bg-surface text-text-muted hover:text-text transition-colors cursor-pointer"
                                     },
                                     title: if auto_load {
-                                        "Auto-load images: On (click to disable)"
+                                        t("Auto-load images: On (click to disable)")
                                     } else {
-                                        "Auto-load images: Off (click to enable)"
+                                        t("Auto-load images: Off (click to enable)")
                                     },
-                                    aria_label: "Toggle auto-load images",
+                                    aria_label: t("Toggle auto-load images"),
                                     aria_pressed: "{auto_load}",
                                     onclick: move |_| {
                                         let enabled = !auto_load;
@@ -960,10 +961,10 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         class: "w-60 rounded-lg border border-border bg-panel p-2.5 shadow-xl text-xs text-text-muted leading-relaxed pointer-events-none",
                                         style: "{images_info_style}",
                                         p { class: "font-medium text-text mb-0.5",
-                                            if auto_load { "Auto-load images: On" } else { "Auto-load images: Off" }
+                                            {if auto_load { t("Auto-load images: On") } else { t("Auto-load images: Off") }}
                                         }
                                         p {
-                                            "When enabled, every image in this topic opens automatically without asking first."
+                                            {t("When enabled, every image in this topic opens automatically without asking first.")}
                                         }
                                     }
                                 }
@@ -973,9 +974,16 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     button {
                         r#type: "button",
                         class: "hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded border border-border bg-panel hover:bg-surface text-[11px] text-text-muted hover:text-text transition-colors",
-                        title: "Switch reading width (Full / Wide / Compact)",
+                        title: t("Switch reading width (Full / Wide / Compact)"),
                         onclick: move |_| set_reading_width(reading_width.next()),
-                        "Width: {reading_width.label()}"
+                        {
+                            let width_label = match reading_width {
+                                crate::components::app::ReadingWidth::Full => t("Full"),
+                                crate::components::app::ReadingWidth::Wide => t("Wide"),
+                                crate::components::app::ReadingWidth::Compact => t("Compact"),
+                            };
+                            tf("Width: {width}", &[("width", &width_label)])
+                        }
                     }
                     if is_owner {
                         button {
@@ -989,18 +997,18 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 let next = !*mod_panel_open.peek();
                                 mod_panel_open.set(next);
                             },
-                            if *mod_panel_open.read() { "Mod ▴" } else { "Mod ▾" }
+                            {if *mod_panel_open.read() { t("Mod ▴") } else { t("Mod ▾") }}
                         }
                     }
                     if can_reply_here {
                         button {
                             r#type: "button",
                             class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1 bg-accent hover:bg-accent-hover text-white rounded text-xs font-medium transition-colors",
-                            title: "Reply",
-                            aria_label: "Reply",
+                            title: t("Reply"),
+                            aria_label: t("Reply"),
                             onclick: move |_| compose_open.set(true),
                             Ld { icon: LdReply, size: 13 }
-                            span { class: "hidden sm:inline", "Reply" }
+                            span { class: "hidden sm:inline", {t("Reply")} }
                         }
                     }
                 }
@@ -1011,10 +1019,10 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 div { class: "border border-border/70 rounded-xl bg-panel px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs",
                     div { class: "min-w-0",
                         p { class: "font-medium text-text",
-                            "Dynamic Reply PoW (Self-Moderated Topic)"
+                            {t("Dynamic Reply PoW (Self-Moderated Topic)")}
                         }
                         p { class: "text-[11px] text-text-muted",
-                            "Raise or lower reply PoW at any time. Effective difficulty is max(forum floor {board_min_pow}b, topic setting {topic_override_pow}b) = {effective_post_pow}b. Changes apply to new replies only."
+                            {tf("Raise or lower reply PoW at any time. Effective difficulty is max(forum floor {floor}b, topic setting {override}b) = {effective}b. Changes apply to new replies only.", &[("floor", &board_min_pow.to_string()), ("override", &topic_override_pow.to_string()), ("effective", &effective_post_pow.to_string())])}
                         }
                     }
                     div { class: "flex items-center gap-2 flex-wrap",
@@ -1030,7 +1038,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             option {
                                 value: "0",
                                 selected: *topic_pow_draft.read() == 0,
-                                "Forum default ({board_min_pow}b)"
+                                {tf("Forum default ({bits}b)", &[("bits", &board_min_pow.to_string())])}
                             }
                             for preset in crate::util::pow_miner::POST_POW_PRESETS.iter().filter(|p| p.bits > 0) {
                                 option {
@@ -1042,7 +1050,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             option {
                                 value: "24",
                                 selected: *topic_pow_draft.read() == 24,
-                                "Very High (24 bits · ~20–60s)"
+                                {t("Very High (24 bits · ~20–60s)")}
                             }
                         }
                         button {
@@ -1065,11 +1073,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     .await
                                     {
                                         Ok(()) => {
-                                            crate::components::app::toasts::show(format!(
-                                                "Topic reply PoW updated to {}b (effective {}b).",
-                                                bits,
-                                                bits.max(board_min_pow)
-                                            ));
+                                            crate::components::app::toasts::show(
+                                                tf("Topic reply PoW updated to {bits}b (effective {effective}b).", &[("bits", &bits.to_string()), ("effective", &bits.max(board_min_pow).to_string())]),
+                                            );
                                             topic_pow_panel_open.set(false);
                                         }
                                         Err(msg) => {
@@ -1080,7 +1086,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     topic_pow_busy.set(false);
                                 });
                             },
-                            if *topic_pow_busy.read() { "Saving…" } else { "Save" }
+                            {if *topic_pow_busy.read() { t("Saving…") } else { t("Save") }}
                         }
                     }
                 }
@@ -1090,11 +1096,11 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
             if is_owner && *mod_panel_open.read() {
                 div { class: "border border-border/70 rounded-xl bg-panel px-3 py-2.5 flex flex-wrap items-center gap-2 text-xs",
                     {[
-                        (if pinned { "Unpin" } else { "Pin" }, TopicFlagKind::Pinned, pinned),
-                        (if closed { "Reopen" } else { "Close" }, TopicFlagKind::Closed, closed),
-                        (if announced { "Unannounce" } else { "Announce" }, TopicFlagKind::Announced, announced),
-                        (if hidden { "Unhide" } else { "Hide" }, TopicFlagKind::Hidden, hidden),
-                        ("Approve", TopicFlagKind::Approved, false),
+                        (if pinned { t("Unpin") } else { t("Pin") }, TopicFlagKind::Pinned, pinned),
+                        (if closed { t("Reopen") } else { t("Close") }, TopicFlagKind::Closed, closed),
+                        (if announced { t("Unannounce") } else { t("Announce") }, TopicFlagKind::Announced, announced),
+                        (if hidden { t("Unhide") } else { t("Hide") }, TopicFlagKind::Hidden, hidden),
+                        (t("Approve"), TopicFlagKind::Approved, false),
                     ]
                     .into_iter()
                     .map(|(label, kind, current)| {
@@ -1142,7 +1148,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 let id = entry.section.id;
                                 let value = bs58::encode(id.as_bytes()).into_string();
                                 let label = topic_contract::section_name(&board_data, &id)
-                                    .unwrap_or_else(|| "Section".to_string());
+                                    .unwrap_or_else(|| t("Section"));
                                 rsx! { option { value: "{value}", "{label}" } }
                             }
                         }
@@ -1169,7 +1175,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 }
                             });
                         },
-                        "Move"
+                        {t("Move")}
                     }
                     if board_data.board_state.topics.entries.len() > 1 {
                         select {
@@ -1187,7 +1193,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 };
                                 merge_target.set(parsed);
                             },
-                            option { value: "", "Merge into…" }
+                            option { value: "", {t("Merge into…")} }
                             for entry in board_data.board_state.topics.entries.iter().filter(|entry| entry.entry.topic_id != topic_id_value) {
                                 {
                                     let id = entry.entry.topic_id;
@@ -1218,7 +1224,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     }
                                 });
                             },
-                            "Merge"
+                            {t("Merge")}
                         }
                     }
                     button {
@@ -1238,7 +1244,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 }
                             });
                         },
-                        "Continue"
+                        {t("Continue")}
                     }
                 }
             }
@@ -1248,11 +1254,11 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 // SMF-style table header strip
                 div { class: "bg-thread-head rounded-t-xl px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs font-semibold",
                     div { class: "flex items-center gap-3 min-w-0",
-                        span { class: "hidden md:inline-block md:w-40 lg:w-44 flex-shrink-0 opacity-80", "Author" }
-                        h1 { class: "min-w-0 break-words leading-snug text-xs sm:text-sm font-semibold", "Topic: {title}" }
+                        span { class: "hidden md:inline-block md:w-40 lg:w-44 flex-shrink-0 opacity-80", {t("Author")} }
+                        h1 { class: "min-w-0 break-words leading-snug text-xs sm:text-sm font-semibold", {tf("Topic: {title}", &[("title", &title)])} }
                     }
                     span { class: "text-[11px] font-normal opacity-80 flex-shrink-0",
-                        "{total_visible_posts} post(s)"
+                        {tf("{count} post(s)", &[("count", &total_visible_posts.to_string())])}
                     }
                 }
 
@@ -1282,7 +1288,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 },
                                 "{author}"
                             }
-                            span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", "OP" }
+                            span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
                         }
                         div { class: "flex items-center gap-1.5 text-[11px] text-text-muted flex-shrink-0",
                             if header.header.created_at > 0 {
@@ -1292,7 +1298,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 }
                             }
                             if topic_edited {
-                                span { class: "italic", "· edited" }
+                                span { class: "italic", "· " {t("edited")} }
                             }
                             span { class: "font-mono", "#1" }
                         }
@@ -1317,7 +1323,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 },
                                 "{author}"
                             }
-                            span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", "OP" }
+                            span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
                         }
                         img {
                             src: "{header_avatar}",
@@ -1343,7 +1349,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     }
                                 }
                                 if topic_edited {
-                                    span { class: "italic", "· edited" }
+                                    span { class: "italic", "· " {t("edited")} }
                                 }
                             }
                             div { class: "flex items-center gap-1.5 flex-shrink-0",
@@ -1355,7 +1361,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         } else {
                                             "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-text"
                                         },
-                                        title: "Quote topic",
+                                        title: t("Quote topic"),
                                         onclick: {
                                             let target = header.header.id();
                                             let q_author = author.clone();
@@ -1374,7 +1380,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 });
                                             }
                                         },
-                                        "Quote"
+                                        {t("Quote")}
                                     }
                                 }
                                 if can_edit_topic {
@@ -1382,15 +1388,15 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         r#type: "button",
                                         class: "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-text",
                                         onclick: {
-                                            let t = title.clone();
-                                            let b = body.clone();
+                                            let orig_title = title.clone();
+                                            let orig_body = body.clone();
                                             move |_| {
-                                                edit_title.set(t.clone());
-                                                edit_body.set(b.clone());
+                                                edit_title.set(orig_title.clone());
+                                                edit_body.set(orig_body.clone());
                                                 editing_topic.set(true);
                                             }
                                         },
-                                        "Edit"
+                                        {t("Edit")}
                                     }
                                     if !deleted {
                                         button {
@@ -1404,9 +1410,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     let delete_nav = delete_nav.clone();
                                                     let delete_board = delete_board.clone();
                                                     crate::components::confirm_modal::ask_confirm(
-                                                        "Delete topic?",
-                                                        "Delete this topic? It will be moved to the forum trash and removed from the topic list.",
-                                                        "Delete topic",
+                                                        t("Delete topic?"),
+                                                        t("Delete this topic? It will be moved to the forum trash and removed from the topic list."),
+                                                        t("Delete topic"),
                                                         move || {
                                                             spawn(async move {
                                                                 match topic_contract::delete_post(
@@ -1432,14 +1438,14 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     );
                                                 }
                                             },
-                                            "Delete"
+                                            {t("Delete")}
                                         }
                                     }
                                 }
                                 button {
                                     r#type: "button",
                                     class: "px-1.5 py-0.5 text-xs rounded text-text-muted hover:text-text hover:bg-surface font-mono",
-                                    title: "Copy topic link",
+                                    title: t("Copy topic link"),
                                     onclick: {
                                         let bid = board_id.clone();
                                         let tid = topic_key.clone();
@@ -1448,7 +1454,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 "/forum/{bid}/topic/{tid}"
                                             ));
                                             crate::util::copy_to_clipboard(&url);
-                                            crate::components::app::toasts::show("Link copied");
+                                            crate::components::app::toasts::show(t("Link copied"));
                                         }
                                     },
                                     "#1"
@@ -1462,12 +1468,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 a {
                                     href: "{dest_href}",
                                     class: "inline-block mb-2 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-icon-warn hover:underline",
-                                    "Merged into {dest_label}"
+                                    {tf("Merged into {dest}", &[("dest", dest_label)])}
                                 }
                             }
                             if part > 0 {
                                 div { class: "mb-2 flex items-center gap-2 flex-wrap text-xs text-text-muted",
-                                    span { "Part {part + 1}. Earlier posts are in previous parts." }
+                                    span { {tf("Part {part}. Earlier posts are in previous parts.", &[("part", &(part + 1).to_string())])} }
                                     {
                                         let next_earlier = (0..part)
                                             .rev()
@@ -1493,7 +1499,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                             }
                                                         });
                                                     },
-                                                    "Load earlier posts"
+                                                    {t("Load earlier posts")}
                                                 }
                                             }
                                         } else {
@@ -1512,7 +1518,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             if header_versions.len() > 1 {
                                 details { class: "mt-3 text-xs text-text-muted",
                                     summary { class: "cursor-pointer hover:text-text select-none",
-                                        "View {header_versions.len()} versions"
+                                        {tf("View {count} versions", &[("count", &header_versions.len().to_string())])}
                                     }
                                     div { class: "mt-2 space-y-2 border-l-2 border-border pl-3",
                                         for (v_idx, (ts, v_title, v_body)) in header_versions.iter().enumerate() {
@@ -1530,19 +1536,19 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 }
                             }
                             if deleted {
-                                p { class: "mt-3 text-sm text-red-400", "This topic was deleted." }
+                                p { class: "mt-3 text-sm text-red-400", {t("This topic was deleted.")} }
                             }
                             if can_edit_topic && *editing_topic.read() {
                                 div { class: "mt-4 flex flex-col gap-2",
                                     input {
                                         class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
-                                        placeholder: "Topic title",
+                                        placeholder: t("Topic title"),
                                         value: "{edit_title}",
                                         oninput: move |event| edit_title.set(event.value()),
                                     }
                                     textarea {
                                         class: "w-full min-h-32 px-3 py-2 bg-surface border border-border rounded-lg text-text resize-y",
-                                        placeholder: "Topic body",
+                                        placeholder: t("Topic body"),
                                         value: "{edit_body}",
                                         oninput: move |event| edit_body.set(event.value()),
                                     }
@@ -1551,7 +1557,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                             r#type: "button",
                                             class: "px-3 py-1.5 rounded-lg border border-border text-sm text-text",
                                             onclick: move |_| editing_topic.set(false),
-                                            "Cancel"
+                                            {t("Cancel")}
                                         }
                                         button {
                                             r#type: "button",
@@ -1575,7 +1581,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     }
                                                 });
                                             },
-                                            "Save topic"
+                                            {t("Save topic")}
                                         }
                                     }
                                 }
@@ -1603,8 +1609,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     } else {
                                         "md:hidden inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors"
                                     },
-                                    title: "Quote",
-                                    aria_label: "Quote",
+                                    title: t("Quote"),
+                                    aria_label: t("Quote"),
                                     onclick: {
                                         let target = header.header.id();
                                         let q_author = author.clone();
@@ -1630,12 +1636,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 button {
                                     r#type: "button",
                                     class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:text-icon-danger hover:border-red-500/40 transition-colors",
-                                    title: "Report topic",
-                                    aria_label: "Report topic",
+                                    title: t("Report topic"),
+                                    aria_label: t("Report topic"),
                                     onclick: move |_| {
                                         let reason = web_sys::window().and_then(|window| {
                                             window
-                                                .prompt_with_message("Why are you reporting this topic?")
+                                                .prompt_with_message(&t("Why are you reporting this topic?"))
                                                 .ok()
                                                 .flatten()
                                         });
@@ -1643,7 +1649,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         let reason = reason.trim().to_string();
                                         if reason.is_empty() {
                                             crate::components::app::toasts::show_error(
-                                                "Please enter a reason for the report.",
+                                                t("Please enter a reason for the report."),
                                             );
                                             return;
                                         }
@@ -1660,12 +1666,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                             {
                                                 Ok(()) => {
                                                     crate::components::app::toasts::show(
-                                                        "Report submitted.",
+                                                        t("Report submitted."),
                                                     );
                                                 }
                                                 Err(e) => {
                                                     crate::components::app::toasts::show_error(
-                                                        format!("Could not submit report: {e}"),
+                                                        tf("Could not submit report: {err}", &[("err", &e)]),
                                                     );
                                                 }
                                             }
@@ -1679,14 +1685,14 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     button {
                                         r#type: "button",
                                         class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-accent hover:border-accent/50 transition-colors",
-                                        title: "Edit",
-                                        aria_label: "Edit",
+                                        title: t("Edit"),
+                                        aria_label: t("Edit"),
                                         onclick: {
-                                            let t = title.clone();
-                                            let b = body.clone();
+                                            let orig_title = title.clone();
+                                            let orig_body = body.clone();
                                             move |_| {
-                                                edit_title.set(t.clone());
-                                                edit_body.set(b.clone());
+                                                edit_title.set(orig_title.clone());
+                                                edit_body.set(orig_body.clone());
                                                 editing_topic.set(true);
                                             }
                                         },
@@ -1696,8 +1702,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-icon-danger hover:border-red-500/40 transition-colors",
-                                            title: "Delete",
-                                            aria_label: "Delete",
+                                            title: t("Delete"),
+                                            aria_label: t("Delete"),
                                             onclick: {
                                                 let header_id = header.header.id();
                                                 let delete_nav = split_navigator.clone();
@@ -1706,9 +1712,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     let delete_nav = delete_nav.clone();
                                                     let delete_board = delete_board.clone();
                                                     crate::components::confirm_modal::ask_confirm(
-                                                        "Delete topic?",
-                                                        "Delete this topic? It will be moved to the forum trash and removed from the topic list.",
-                                                        "Delete topic",
+                                                        t("Delete topic?"),
+                                                        t("Delete this topic? It will be moved to the forum trash and removed from the topic list."),
+                                                        t("Delete topic"),
                                                         move || {
                                                             spawn(async move {
                                                                 match topic_contract::delete_post(
@@ -1752,11 +1758,11 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         class: "bg-surface border border-border rounded-xl p-4",
                         div { class: "flex items-center gap-2",
                             h3 { class: "text-sm font-semibold text-text",
-                                "Part {previous + 1}"
+                                {tf("Part {part}", &[("part", &(previous + 1).to_string())])}
                             }
                             if previous_state.is_sealed() {
                                 span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-panel border border-border text-text-muted",
-                                    "Sealed"
+                                    {t("Sealed")}
                                 }
                             }
                         }
@@ -1821,7 +1827,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         }
                                                     } else if let Some(poll_title) = poll_title {
                                                         div { class: "mt-1 prose-message text-text",
-                                                            p { "[Poll: {poll_title}]" }
+                                                            p { {tf("[Poll: {title}]", &[("title", &poll_title)])} }
                                                         }
                                                     }
                                                 }
@@ -1845,7 +1851,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 }
 
                 if paged_posts.is_empty() {
-                    div { class: "px-4 py-4 text-xs text-text-muted", "No replies yet." }
+                    div { class: "px-4 py-4 text-xs text-text-muted", {t("No replies yet.")} }
                 } else {
                     for (reply_idx, post) in paged_posts.into_iter().enumerate() {
                         {
@@ -1964,13 +1970,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 "{author}"
                                             }
                                             if is_op_author {
-                                                span { class: "text-[10px] px-1 py-0.5 rounded bg-accent/15 text-accent font-medium", "OP" }
+                                                span { class: "text-[10px] px-1 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
                                             }
                                             if pending {
-                                                span { class: "text-[10px] px-1 py-0.5 rounded bg-amber-500/20 text-icon-warn", "Pending" }
+                                                span { class: "text-[10px] px-1 py-0.5 rounded bg-amber-500/20 text-icon-warn", {t("Pending")} }
                                             }
                                             if author_banned {
-                                                span { class: "text-[10px] px-1 py-0.5 rounded bg-red-500/20 text-icon-danger", "Banned" }
+                                                span { class: "text-[10px] px-1 py-0.5 rounded bg-red-500/20 text-icon-danger", {t("Banned")} }
                                             }
                                         }
                                         div { class: "flex items-center gap-1.5 text-[11px] text-text-muted flex-shrink-0",
@@ -1997,7 +2003,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 "{author}"
                                             }
                                             if is_op_author {
-                                                span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", "OP" }
+                                                span { class: "text-[10px] px-1.5 py-0.5 rounded bg-accent/15 text-accent font-medium", {t("OP")} }
                                             }
                                         }
                                         img {
@@ -2006,7 +2012,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                             class: "w-11 h-11 rounded-full my-1",
                                         }
                                         if author_banned {
-                                            span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 w-fit", "Banned" }
+                                            span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 w-fit", {t("Banned")} }
                                         }
                                     }
 
@@ -2015,17 +2021,17 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         // Desktop compact header bar
                                         div { class: "hidden md:flex items-center justify-between gap-2 px-4 py-1.5 border-b border-border/50 text-xs",
                                             div { class: "flex items-center gap-1.5 text-[11px] text-text-muted min-w-0 flex-wrap",
-                                                span { class: "font-medium text-text/80 truncate max-w-md", "Re: {title}" }
+                                                span { class: "font-medium text-text/80 truncate max-w-md", {tf("Re: {title}", &[("title", &title)])} }
                                                 span { "·" }
                                                 span {
                                                     title: "{format_full_time(post_value.created_at)}",
                                                     "{format_full_time(post_value.created_at)}"
                                                 }
                                                 if post_edited {
-                                                    span { class: "italic", "· edited" }
+                                                    span { class: "italic", "· " {t("edited")} }
                                                 }
                                                 if pending {
-                                                    span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300", "Pending approval" }
+                                                    span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300", {t("Pending approval")} }
                                                 }
                                             }
                                             div { class: "flex items-center gap-1.5 flex-shrink-0",
@@ -2037,7 +2043,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         } else {
                                                             "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-text"
                                                         },
-                                                        title: "Quote reply",
+                                                        title: t("Quote reply"),
                                                         onclick: move |_| {
                                                             QUOTE_COLLECTION.with_mut(|list| {
                                                                 if let Some(pos) = list.iter().position(|q| q.target == id) {
@@ -2051,7 +2057,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                 }
                                                             });
                                                         },
-                                                        "Quote"
+                                                        {t("Quote")}
                                                     }
                                                 }
                                                 if pending && can_moderate {
@@ -2068,7 +2074,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                 }
                                                             });
                                                         },
-                                                        "Approve"
+                                                        {t("Approve")}
                                                     }
                                                     button {
                                                         r#type: "button",
@@ -2083,7 +2089,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                 }
                                                             });
                                                         },
-                                                        "Reject"
+                                                        {t("Reject")}
                                                     }
                                                 }
                                                 if can_edit && !has_poll {
@@ -2094,7 +2100,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                             edit_reply.set(content_for_edit.clone());
                                                             editing_post.set(Some(id));
                                                         },
-                                                        "Edit"
+                                                        {t("Edit")}
                                                     }
                                                 }
                                                 if can_delete {
@@ -2104,9 +2110,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         onclick: move |_| {
                                                             let owner = owner;
                                                             crate::components::confirm_modal::ask_confirm(
-                                                                "Delete reply?",
-                                                                "Delete this reply? It will be moved to the forum trash.",
-                                                                "Delete reply",
+                                                                t("Delete reply?"),
+                                                                t("Delete this reply? It will be moved to the forum trash."),
+                                                                t("Delete reply"),
                                                                 move || {
                                                                     spawn(async move {
                                                                         if let Err(message) = topic_contract::delete_post(
@@ -2119,7 +2125,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                 },
                                                             );
                                                         },
-                                                        "Delete"
+                                                        {t("Delete")}
                                                     }
                                                 }
                                                 if is_owner && !has_poll {
@@ -2129,13 +2135,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         onclick: move |_| {
                                                             let title = web_sys::window()
                                                                 .and_then(|window| {
-                                                                    window.prompt_with_message("New topic title").ok().flatten()
+                                                                    window.prompt_with_message(&t("New topic title")).ok().flatten()
                                                                 });
                                                             let Some(title) = title else { return; };
                                                             let title = title.trim().to_string();
                                                             if title.is_empty() {
                                                                 crate::components::app::toasts::show_error(
-                                                                    "Please enter a title for the new topic.",
+                                                                    t("Please enter a title for the new topic."),
                                                                 );
                                                                 return;
                                                             }
@@ -2157,7 +2163,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                 }
                                                             });
                                                         },
-                                                        "Split"
+                                                        {t("Split")}
                                                     }
                                                 }
                                                 span { class: "text-[11px] font-mono text-text-muted pl-1", "#{post_num}" }
@@ -2176,7 +2182,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                             if post_versions.len() > 1 {
                                                 details { class: "mt-2 text-xs text-text-muted",
                                                     summary { class: "cursor-pointer hover:text-text select-none",
-                                                        "View {post_versions.len()} versions"
+                                                        {tf("View {count} versions", &[("count", &post_versions.len().to_string())])}
                                                     }
                                                     div { class: "mt-1.5 space-y-1.5 border-l-2 border-border pl-3",
                                                         for (v_idx, (ts, v_text)) in post_versions.iter().enumerate() {
@@ -2207,7 +2213,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 div { class: "mt-3 flex flex-col gap-2",
                                                     textarea {
                                                         class: "w-full min-h-28 px-3 py-2 bg-surface border border-border rounded-lg text-text resize-y",
-                                                        placeholder: "Edit reply",
+                                                        placeholder: t("Edit reply"),
                                                         value: "{edit_reply}",
                                                         oninput: move |event| edit_reply.set(event.value()),
                                                     }
@@ -2216,7 +2222,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                             r#type: "button",
                                                             class: "px-3 py-1.5 rounded-lg border border-border text-sm text-text",
                                                             onclick: move |_| editing_post.set(None),
-                                                            "Cancel"
+                                                            {t("Cancel")}
                                                         }
                                                         button {
                                                             r#type: "button",
@@ -2233,7 +2239,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                     }
                                                                 });
                                                             },
-                                                            "Save reply"
+                                                            {t("Save reply")}
                                                         }
                                                     }
                                                 }
@@ -2261,8 +2267,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     } else {
                                                         "md:hidden inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors"
                                                     },
-                                                    title: "Quote",
-                                                    aria_label: "Quote",
+                                                    title: t("Quote"),
+                                                    aria_label: t("Quote"),
                                                     onclick: move |_| {
                                                         QUOTE_COLLECTION.with_mut(|list| {
                                                             if let Some(pos) = list.iter().position(|q| q.target == id) {
@@ -2283,18 +2289,18 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 button {
                                                     r#type: "button",
                                                     class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:text-icon-danger hover:border-red-500/40 transition-colors",
-                                                    title: "Report reply",
-                                                    aria_label: "Report reply",
+                                                    title: t("Report reply"),
+                                                    aria_label: t("Report reply"),
                                                     onclick: move |_| {
                                                         let reason = web_sys::window()
                                                             .and_then(|window| {
-                                                                window.prompt_with_message("Why are you reporting this reply?").ok().flatten()
+                                                                window.prompt_with_message(&t("Why are you reporting this reply?")).ok().flatten()
                                                             });
                                                         let Some(reason) = reason else { return; };
                                                         let reason = reason.trim().to_string();
                                                         if reason.is_empty() {
                                                             crate::components::app::toasts::show_error(
-                                                                "Please enter a reason for the report.",
+                                                                t("Please enter a reason for the report."),
                                                             );
                                                             return;
                                                         }
@@ -2305,12 +2311,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                             ).await {
                                                                 Ok(()) => {
                                                                     crate::components::app::toasts::show(
-                                                                        "Report submitted.",
+                                                                        t("Report submitted."),
                                                                     );
                                                                 }
                                                                 Err(e) => {
                                                                     crate::components::app::toasts::show_error(
-                                                                        format!("Could not submit report: {e}"),
+                                                                        tf("Could not submit report: {err}", &[("err", &e)]),
                                                                     );
                                                                 }
                                                             }
@@ -2325,8 +2331,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         button {
                                                             r#type: "button",
                                                             class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-accent hover:border-accent/50 transition-colors",
-                                                            title: "Edit",
-                                                            aria_label: "Edit",
+                                                            title: t("Edit"),
+                                                            aria_label: t("Edit"),
                                                             onclick: {
                                                                 let content_inline = content_for_edit_m.clone();
                                                                 move |_| {
@@ -2341,13 +2347,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         button {
                                                             r#type: "button",
                                                             class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-icon-danger hover:border-red-500/40 transition-colors",
-                                                            title: "Delete",
-                                                            aria_label: "Delete",
+                                                            title: t("Delete"),
+                                                            aria_label: t("Delete"),
                                                             onclick: move |_| {
                                                                 crate::components::confirm_modal::ask_confirm(
-                                                                    "Delete reply?",
-                                                                    "Delete this reply? It will be moved to the forum trash.",
-                                                                    "Delete reply",
+                                                                    t("Delete reply?"),
+                                                                    t("Delete this reply? It will be moved to the forum trash."),
+                                                                    t("Delete reply"),
                                                                     move || {
                                                                         spawn(async move {
                                                                             if let Err(message) = topic_contract::delete_post(
@@ -2376,7 +2382,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                         mobile_post_menu.set(Some(id));
                                                                     }
                                                                 },
-                                                                "Mod ▾"
+                                                                {t("Mod ▾")}
                                                             }
                                                             if mobile_menu_open {
                                                                 div {
@@ -2401,7 +2407,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                                     }
                                                                                 });
                                                                             },
-                                                                            "Approve"
+                                                                            {t("Approve")}
                                                                         }
                                                                         button {
                                                                             r#type: "button",
@@ -2416,7 +2422,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                                     }
                                                                                 });
                                                                             },
-                                                                            "Reject"
+                                                                            {t("Reject")}
                                                                         }
                                                                     }
                                                                     if mod_menu_edit {
@@ -2431,7 +2437,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                                     editing_post.set(Some(id));
                                                                                 }
                                                                             },
-                                                                            "Edit"
+                                                                            {t("Edit")}
                                                                         }
                                                                     }
                                                                     if is_owner && !has_poll {
@@ -2442,13 +2448,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                                 mobile_post_menu.set(None);
                                                                                 let title = web_sys::window()
                                                                                     .and_then(|window| {
-                                                                                        window.prompt_with_message("New topic title").ok().flatten()
+                                                                                        window.prompt_with_message(&t("New topic title")).ok().flatten()
                                                                                     });
                                                                                 let Some(title) = title else { return; };
                                                                                 let title = title.trim().to_string();
                                                                                 if title.is_empty() {
                                                                                     crate::components::app::toasts::show_error(
-                                                                                        "Please enter a title for the new topic.",
+                                                                                        t("Please enter a title for the new topic."),
                                                                                     );
                                                                                     return;
                                                                                 }
@@ -2470,7 +2476,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                                     }
                                                                                 });
                                                                             },
-                                                                            "Split"
+                                                                            {t("Split")}
                                                                         }
                                                                     }
                                                                     if mod_menu_delete {
@@ -2480,9 +2486,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                             onclick: move |_| {
                                                                                 mobile_post_menu.set(None);
                                                                                 crate::components::confirm_modal::ask_confirm(
-                                                                                    "Delete reply?",
-                                                                                    "Delete this reply? It will be moved to the forum trash.",
-                                                                                    "Delete reply",
+                                                                                    t("Delete reply?"),
+                                                                                    t("Delete this reply? It will be moved to the forum trash."),
+                                                                                    t("Delete reply"),
                                                                                     move || {
                                                                                         spawn(async move {
                                                                                             if let Err(message) = topic_contract::delete_post(
@@ -2495,7 +2501,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                                     },
                                                                                 );
                                                                             },
-                                                                            "Delete"
+                                                                            {t("Delete")}
                                                                         }
                                                                     }
                                                                 }
@@ -2515,23 +2521,25 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
 
             if banned {
                 div { class: "bg-red-500/10 border border-red-500/30 rounded-xl p-4 text-sm text-icon-danger",
-                    "You are banned from this forum. You can read the topic but not reply."
+                    {t("You are banned from this forum. You can read the topic but not reply.")}
                 }
             } else if suspended {
                 div { class: "bg-amber-500/10 border border-amber-500/30 rounded-xl p-4 text-sm text-icon-warn",
-                    "You are suspended. You can read the topic but not reply until the suspension ends."
+                    {t("You are suspended. You can read the topic but not reply until the suspension ends.")}
                 }
             }
 
             if let Some((ref dest_label, ref dest_href)) = merged_into_target {
                 div { class: "bg-amber-500/10 border border-amber-500/30 rounded-xl p-4 text-sm text-icon-warn",
-                    "This topic was merged into "
+                    {t("This topic was merged into")}
+                    " "
                     a {
                         href: "{dest_href}",
                         class: "underline font-medium hover:text-accent break-words",
                         "{dest_label}"
                     }
-                    ". Replies stay in the original contract."
+                    ". "
+                    {t("Replies stay in the original contract.")}
                 }
             }
 
@@ -2567,9 +2575,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         }
                     },
                     if let Some(ref sec_name) = back_section_name {
-                        "← Back to {sec_name}"
+                        {tf("← Back to {section}", &[("section", sec_name)])}
                     } else {
-                        "← Back to topics"
+                        {t("← Back to topics")}
                     }
                 }
             }
@@ -2582,9 +2590,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             let qr_html = mention_dir.render_html(&reply.read(), Some(self_id));
                             rsx! {
                                 div { class: "border border-border/70 rounded-xl bg-panel px-3 py-2.5 text-sm",
-                                    div { class: "text-[11px] font-semibold text-text-muted mb-1", "Preview" }
+                                    div { class: "text-[11px] font-semibold text-text-muted mb-1", {t("Preview")} }
                                     if qr_html.is_empty() {
-                                        p { class: "text-xs text-text-muted italic", "Nothing to preview yet." }
+                                        p { class: "text-xs text-text-muted italic", {t("Nothing to preview yet.")} }
                                     } else {
                                         RichMessageBody {
                                             html: qr_html,
@@ -2599,7 +2607,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     textarea {
                         class: "w-full min-h-[115px] px-3 py-2 bg-surface border border-border rounded-xl text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent resize-y",
                         dir: "auto",
-                        placeholder: "Write a quick reply…",
+                        placeholder: t("Write a quick reply…"),
                         rows: "4",
                         value: "{reply}",
                         oninput: move |event| {
@@ -2632,11 +2640,15 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     if *quick_reply_info_open.read() {
                         div { class: "rounded-xl border border-border/70 bg-panel px-3 py-2 text-xs text-text-muted space-y-1.5",
                             p {
-                                "With "
-                                em { class: "text-text not-italic font-medium", "Quick Reply" }
-                                " you can use Markdown and @mentions. Press "
+                                {t("With")}
+                                " "
+                                em { class: "text-text not-italic font-medium", {t("Quick Reply")} }
+                                " "
+                                {t("you can use Markdown and @mentions. Press")}
+                                " "
                                 kbd { class: "px-1 py-0.5 rounded bg-surface border border-border text-[11px] font-mono text-text", "Ctrl+Enter" }
-                                " to post."
+                                " "
+                                {t("to post.")}
                             }
                             button {
                                 r#type: "button",
@@ -2645,7 +2657,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     quick_reply_info_open.set(false);
                                     compose_open.set(true);
                                 },
-                                "Need images or a poll? Open full Reply →"
+                                {t("Need images or a poll? Open full Reply →")}
                             }
                         }
                     }
@@ -2653,7 +2665,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         div { class: "rounded-xl border border-accent/40 bg-accent/10 p-2.5 space-y-1.5",
                             div { class: "flex items-center justify-between gap-2 text-xs",
                                 span { class: "text-text font-medium",
-                                    "Computing {prog.target_bits}-bit reply PoW… ({prog.hashes_done} hashes)"
+                                    {tf("Computing {bits}-bit reply PoW… ({hashes} hashes)", &[("bits", &prog.target_bits.to_string()), ("hashes", &prog.hashes_done.to_string())])}
                                 }
                                 button {
                                     r#type: "button",
@@ -2663,7 +2675,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                             flag.set(true);
                                         }
                                     },
-                                    "Cancel"
+                                    {t("Cancel")}
                                 }
                             }
                             div { class: "w-full h-1.5 rounded-full bg-surface overflow-hidden",
@@ -2679,16 +2691,16 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             button {
                                 r#type: "button",
                                 class: "inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs font-medium transition-colors",
-                                title: "Open full reply editor (images, poll, formatting)",
+                                title: t("Open full reply editor (images, poll, formatting)"),
                                 onclick: move |_| compose_open.set(true),
                                 Ld { icon: LdReply, size: 13 }
-                                span { "Full editor" }
+                                span { {t("Full editor")} }
                             }
                             if required_reply_pow_bits > 0 {
                                 span {
                                     class: "px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-icon-warn font-medium",
-                                    title: "This discussion requires client-side Proof-of-Work to post a reply.",
-                                    "Requires {required_reply_pow_bits}b PoW"
+                                    title: t("This discussion requires client-side Proof-of-Work to post a reply."),
+                                    {tf("Requires {bits}b PoW", &[("bits", &required_reply_pow_bits.to_string())])}
                                 }
                             }
                         }
@@ -2700,8 +2712,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 } else {
                                     "inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors"
                                 },
-                                title: "Quick Reply info",
-                                aria_label: "Quick Reply info",
+                                title: t("Quick Reply info"),
+                                aria_label: t("Quick Reply info"),
                                 aria_expanded: "{quick_reply_info_open}",
                                 onclick: move |_| {
                                     let next = !*quick_reply_info_open.peek();
@@ -2717,7 +2729,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     quick_preview.set(false);
                                     trigger_send_reply();
                                 },
-                                if *busy.read() { "Posting…" } else { "Post" }
+                                {if *busy.read() { t("Posting…") } else { t("Post") }}
                             }
                             button {
                                 r#type: "button",
@@ -2726,7 +2738,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     let next = !*quick_preview.peek();
                                     quick_preview.set(next);
                                 },
-                                if *quick_preview.read() { "Hide Preview" } else { "Preview" }
+                                {if *quick_preview.read() { t("Hide Preview") } else { t("Preview") }}
                             }
                         }
                     }
@@ -2751,8 +2763,8 @@ fn topic_display_label(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     match title {
-        Some(t) => {
-            let mut chars = t.chars();
+        Some(raw) => {
+            let mut chars = raw.chars();
             let clipped: String = chars.by_ref().take(max_chars).collect();
             if chars.next().is_some() {
                 format!("{clipped}…")
@@ -2760,6 +2772,6 @@ fn topic_display_label(
                 clipped
             }
         }
-        None => format!("Topic {}", short_topic(id)),
+        None => tf("Topic {id}", &[("id", &short_topic(id))]),
     }
 }

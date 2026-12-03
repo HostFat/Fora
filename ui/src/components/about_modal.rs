@@ -4,6 +4,7 @@
 
 use crate::components::app::ABOUT_MODAL;
 use crate::components::device_drawer::{open as open_device, DeviceTab};
+use crate::i18n::t;
 use dioxus::prelude::*;
 use web_sys::window;
 
@@ -38,9 +39,9 @@ pub fn AboutModal() -> Element {
 
     let node = window()
         .and_then(|w| w.location().host().ok())
-        .unwrap_or_else(|| "unknown".to_string());
+        .unwrap_or_else(|| t("unknown"));
     let site = site_contract_id();
-    let site_label = site.clone().unwrap_or_else(|| "local".to_string());
+    let site_label = site.clone().unwrap_or_else(|| t("local"));
 
     rsx! {
         div {
@@ -69,36 +70,36 @@ pub fn AboutModal() -> Element {
                     div { class: "flex flex-col",
                         span { class: "text-lg font-semibold text-text", "Fora" }
                         span { class: "text-xs tracking-wide text-text-muted",
-                            "Forums on Freenet"
+                            {t("Forums on Freenet")}
                         }
                     }
                 }
 
                 div { class: "px-6 py-5 space-y-3 text-sm text-text-muted",
-                    p { "Forums, categories, topics and posts live in Freenet contracts, so no server holds them and no account is needed." }
+                    p { {t("Forums, categories, topics and posts live in Freenet contracts, so no server holds them and no account is needed.")} }
                     p { class: "text-icon-warn",
-                        "Development preview: things can break and data can be lost without notice. Do not rely on it for long-term content."
+                        {t("Development preview: things can break and data can be lost without notice. Do not rely on it for long-term content.")}
                     }
                     dl { class: "grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 font-mono text-xs",
-                        dt { class: "text-text-muted", "Version" }
+                        dt { class: "text-text-muted", {t("Version")} }
                         dd { class: "text-text", "{VERSION}" }
                         if !WEB_CONTAINER_VERSION.is_empty() {
-                            dt { class: "text-text-muted", "Web deploy" }
+                            dt { class: "text-text-muted", {t("Web deploy")} }
                             dd { class: "text-text", "v{WEB_CONTAINER_VERSION}" }
                         }
-                        dt { class: "text-text-muted", "Build" }
+                        dt { class: "text-text-muted", {t("Build")} }
                         dd { class: "text-text", "#{COMMIT_COUNT} · {COMMIT} · {COMMIT_DATE}" }
-                        dt { class: "text-text-muted", "Built" }
+                        dt { class: "text-text-muted", {t("Built")} }
                         dd { class: "text-text", "{BUILD_TIMESTAMP}" }
-                        dt { class: "text-text-muted", "Node" }
+                        dt { class: "text-text-muted", {t("Node")} }
                         dd { class: "text-text break-all", "{node}" }
                         if let Some(site) = site {
-                            dt { class: "text-text-muted", "Site" }
+                            dt { class: "text-text-muted", {t("Site")} }
                             dd { class: "text-text break-all", "{site}" }
                         }
                     }
                     p { class: "text-xs",
-                        "To check whether this site is current, compare the commit above with the latest commit in the repository."
+                        {t("To check whether this site is current, compare the commit above with the latest commit in the repository.")}
                     }
 
                     // The device drawer holds the actions on local data, so
@@ -116,9 +117,9 @@ pub fn AboutModal() -> Element {
                             class: "text-accent",
                         }
                         div { class: "flex flex-1 flex-col",
-                            span { class: "text-sm font-medium text-text", "Identities and backup" }
+                            span { class: "text-sm font-medium text-text", {t("Identities and backup")} }
                             span { class: "text-xs text-text-muted",
-                                "Profiles, private-forum keys and the local backup file."
+                                {t("Profiles, private-forum keys and the local backup file.")}
                             }
                         }
                         span { class: "text-text-muted text-lg", "›" }
@@ -126,28 +127,28 @@ pub fn AboutModal() -> Element {
 
                     details { class: "border-t border-border pt-3",
                         summary { class: "text-sm text-text cursor-pointer",
-                            "Contract versions and rekey"
+                            {t("Contract versions and rekey")}
                         }
                         div { class: "mt-2 space-y-2 text-xs text-text-muted",
                             p {
-                                "The app bundle and each forum contract are separate. A new build updates the web container state, so the site id above stays the same while the version and commit change."
+                                {t("The app bundle and each forum contract are separate. A new build updates the web container state, so the site id above stays the same while the version and commit change.")}
                             }
                             ul { class: "list-disc pl-4 space-y-1",
                                 li {
-                                    "A forum contract key comes from its wasm plus the forum owner. Changing the forum contract creates a new key; this client records the migration and the owner sends a signed upgrade pointer to the old contract."
+                                    {t("A forum contract key comes from its wasm plus the forum owner. Changing the forum contract creates a new key; this client records the migration and the owner sends a signed upgrade pointer to the old contract.")}
                                 }
                                 li {
-                                    "Profile and owner keys are local and are not part of the contract key, so they survive a rekey."
+                                    {t("Profile and owner keys are local and are not part of the contract key, so they survive a rekey.")}
                                 }
                                 li {
-                                    "Download a backup before deploying. After deploying, open the app once as the owner, let the sync chip settle, and check that the forum opens from the new key."
+                                    {t("Download a backup before deploying. After deploying, open the app once as the owner, let the sync chip settle, and check that the forum opens from the new key.")}
                                 }
                             }
                         }
                     }
                     div { class: "text-xs space-y-1",
                         p {
-                            "Source code: "
+                            {t("Source code:")} " "
                             a {
                                 href: "https://github.com/HostFat/Fora",
                                 target: "_blank",
@@ -157,7 +158,7 @@ pub fn AboutModal() -> Element {
                             }
                         }
                         p {
-                            "Maintainer & contact: "
+                            {t("Maintainer & contact:")} " "
                             a {
                                 href: "https://github.com/HostFat",
                                 target: "_blank",
@@ -171,7 +172,7 @@ pub fn AboutModal() -> Element {
                                 target: "_blank",
                                 rel: "noopener noreferrer",
                                 class: "text-accent hover:underline",
-                                "Report an issue"
+                                {t("Report an issue")}
                             }
                         }
                     }
@@ -185,14 +186,14 @@ pub fn AboutModal() -> Element {
                                 "Fora {VERSION}\nBuild #{COMMIT_COUNT} · {COMMIT} · {COMMIT_DATE}\nBuilt {BUILD_TIMESTAMP}\nNode {node}\nSite {site_label}"
                             );
                             crate::util::copy_to_clipboard(&details);
-                            crate::components::app::toasts::show("Build details copied.");
+                            crate::components::app::toasts::show(t("Build details copied."));
                         },
-                        "Copy details"
+                        {t("Copy details")}
                     }
                     button {
                         class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text text-sm rounded-lg transition-colors",
                         onclick: move |_| *ABOUT_MODAL.write() = false,
-                        "Close"
+                        {t("Close")}
                     }
                 }
             }

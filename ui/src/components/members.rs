@@ -4,6 +4,7 @@ use crate::components::app::{
     mark_needs_sync, BOARDS, CURRENT_BOARD, MEMBER_INFO_MODAL,
 };
 use crate::components::icons::{BackHomeIcons, Ld, StarFilledIcon};
+use crate::i18n::{t, tf};
 use crate::util::ecies::unseal_bytes_with_secrets;
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
@@ -108,15 +109,15 @@ enum MemberTag {
 }
 
 impl MemberTag {
-    fn tooltip(self) -> &'static str {
+    fn tooltip(self) -> String {
         match self {
-            MemberTag::Owner => "Forum Owner",
-            MemberTag::Admin => "Admin",
-            MemberTag::SelfUser => "You",
-            MemberTag::InvitedByYou => "Invited by You",
-            MemberTag::InYourNetwork => "In Your Network",
-            MemberTag::InvitedYou => "Invited You",
-            MemberTag::InYourInviteChain => "In Your Invite Chain",
+            MemberTag::Owner => t("Forum Owner"),
+            MemberTag::Admin => t("Admin"),
+            MemberTag::SelfUser => t("You"),
+            MemberTag::InvitedByYou => t("Invited by You"),
+            MemberTag::InYourNetwork => t("In Your Network"),
+            MemberTag::InvitedYou => t("Invited You"),
+            MemberTag::InYourInviteChain => t("In Your Invite Chain"),
         }
     }
 }
@@ -432,7 +433,7 @@ pub fn MembersView() -> Element {
                         Err(_) => mi.member_info.preferred_nickname.to_string_lossy(),
                     }
                 })
-                .unwrap_or_else(|| "Unknown".to_string());
+                .unwrap_or_else(|| t("Unknown"));
 
             let effective_is_owner =
                 is_owner || (member_id == self_member_id && board_data.is_active_owner());
@@ -776,7 +777,7 @@ pub fn MembersView() -> Element {
                     button {
                         r#type: "button",
                         class: "md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
-                        title: "Back to forum",
+                        title: t("Back to forum"),
                         onclick: move |_| {
                             let target = format!("/forum/{back_board_id}");
                             if let Some(window) = web_sys::window() {
@@ -787,7 +788,7 @@ pub fn MembersView() -> Element {
                     }
                     h2 { class: "text-lg font-semibold text-text flex items-center gap-1.5",
                         Ld { icon: LdUsers, size: 18, class: "text-accent" }
-                        span { "Members" }
+                        span { {t("Members")} }
                     }
                 }
                 if personal_invites_enabled {
@@ -797,7 +798,7 @@ pub fn MembersView() -> Element {
                             class: "flex items-center gap-2 px-3 py-1.5 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors",
                             onclick: move |_| invite_modal_active.set(true),
                             Ld { icon: LdUserPlus, size: 14 }
-                            span { "Personal invite" }
+                            span { {t("Personal invite")} }
                         }
                     }
                 }
@@ -809,7 +810,7 @@ pub fn MembersView() -> Element {
                     if show_master_checkbox {
                         label {
                             class: "inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-surface border border-border cursor-pointer flex-shrink-0",
-                            title: "Clear selection",
+                            title: t("Clear selection"),
                             input {
                                 r#type: "checkbox",
                                 class: "w-4 h-4 accent-accent cursor-pointer",
@@ -829,8 +830,8 @@ pub fn MembersView() -> Element {
                     button {
                         r#type: "button",
                         class: "w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors",
-                        title: if name_asc { "Sorted A–Z (click for Z–A)" } else { "Sorted Z–A (click for A–Z)" },
-                        aria_label: if name_asc { "Sort Z to A" } else { "Sort A to Z" },
+                        title: if name_asc { t("Sorted A–Z (click for Z–A)") } else { t("Sorted Z–A (click for A–Z)") },
+                        aria_label: if name_asc { t("Sort Z to A") } else { t("Sort A to Z") },
                         onclick: move |_| {
                             let next = !*sort_name_asc.peek();
                             sort_name_asc.set(next);
@@ -844,7 +845,7 @@ pub fn MembersView() -> Element {
                     input {
                         r#type: "text",
                         class: "flex-1 min-w-0 px-3 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50",
-                        placeholder: "Search members by name or ID…",
+                        placeholder: t("Search members by name or ID…"),
                         value: "{query_raw}",
                         oninput: move |evt| search_query.set(evt.value()),
                     }
@@ -858,8 +859,8 @@ pub fn MembersView() -> Element {
                                 .map(|(_, name)| name.clone())
                         });
                         let filter_title = match active_role_name {
-                            Some(ref name) => format!("Filtered by role: {name}"),
-                            None => "Filter by role".to_string(),
+                            Some(ref name) => tf("Filtered by role: {name}", &[("name", name)]),
+                            None => t("Filter by role"),
                         };
                         let filter_btn_class = if active_role.is_some() {
                             "w-9 h-9 rounded-lg bg-accent-soft border border-accent/60 flex items-center justify-center flex-shrink-0 transition-colors"
@@ -874,7 +875,7 @@ pub fn MembersView() -> Element {
                                     r#type: "button",
                                     class: "{filter_btn_class}",
                                     title: "{filter_title}",
-                                    aria_label: "Filter by role",
+                                    aria_label: t("Filter by role"),
                                     onclick: move |evt| {
                                         evt.stop_propagation();
                                         top_menu_open.set(false);
@@ -903,7 +904,7 @@ pub fn MembersView() -> Element {
                                                 role_filter.set(None);
                                                 role_menu_open.set(false);
                                             },
-                                            span { "All roles" }
+                                            span { {t("All roles")} }
                                             if active_role.is_none() {
                                                 Ld { icon: LdCheck, size: 14, class: "text-accent" }
                                             }
@@ -943,13 +944,13 @@ pub fn MembersView() -> Element {
                             "w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors"
                         },
                         title: if only_favorites {
-                            format!("Showing Favorites ({favorites_count}) — click to show all")
+                            tf("Showing Favorites ({count}) — click to show all", &[("count", &favorites_count.to_string())])
                         } else if favorites_count > 0 {
-                            format!("Show Favorites ({favorites_count})")
+                            tf("Show Favorites ({count})", &[("count", &favorites_count.to_string())])
                         } else {
-                            "Show Favorites".to_string()
+                            t("Show Favorites")
                         },
-                        aria_label: "Toggle Favorites filter",
+                        aria_label: t("Toggle Favorites filter"),
                         onclick: move |_| {
                             let next = !*favorites_only.peek();
                             favorites_only.set(next);
@@ -965,8 +966,8 @@ pub fn MembersView() -> Element {
                             button {
                                 r#type: "button",
                                 class: "w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text flex items-center justify-center text-lg leading-none transition-colors",
-                                title: "Actions for selected members",
-                                aria_label: "Actions for selected members",
+                                title: t("Actions for selected members"),
+                                aria_label: t("Actions for selected members"),
                                 onclick: move |evt| {
                                     evt.stop_propagation();
                                     open_row_menu.set(None);
@@ -997,7 +998,7 @@ pub fn MembersView() -> Element {
                                                         handle_member_click(only_id);
                                                     },
                                                     Ld { icon: LdInfo, size: 15, class: "text-accent" }
-                                                    span { "Info" }
+                                                    span { {t("Info")} }
                                                 }
                                                 if let Some(mail_addr) = only_mail {
                                                     a {
@@ -1009,7 +1010,7 @@ pub fn MembersView() -> Element {
                                                             top_menu_open.set(false);
                                                             crate::util::copy_to_clipboard(&mail_addr);
                                                             crate::components::app::toasts::show(
-                                                                "Mail address copied. Opening Freenet Mail…",
+                                                                t("Mail address copied. Opening Freenet Mail…"),
                                                             );
                                                         },
                                                         Ld { icon: LdMail, size: 15, class: "text-accent" }
@@ -1039,7 +1040,7 @@ pub fn MembersView() -> Element {
                                                     }
                                                 },
                                                 Ld { icon: LdMessageSquare, size: 15, class: "text-accent" }
-                                                span { "DM" }
+                                                span { {t("DM")} }
                                             }
                                         }
                                     }
@@ -1055,13 +1056,13 @@ pub fn MembersView() -> Element {
                                                     top_menu_open.set(false);
                                                     crate::util::copy_to_clipboard(&payload);
                                                     crate::components::app::toasts::show(if count == 1 {
-                                                        "Copied 1 member ID.".to_string()
+                                                        t("Copied 1 member ID.")
                                                     } else {
-                                                        format!("Copied {count} member IDs.")
+                                                        tf("Copied {count} member IDs.", &[("count", &count.to_string())])
                                                     });
                                                 },
                                                 Ld { icon: LdCopy, size: 15, class: "text-text-muted" }
-                                                span { "Copy ID" }
+                                                span { {t("Copy ID")} }
                                             }
                                         }
                                     }
@@ -1079,17 +1080,17 @@ pub fn MembersView() -> Element {
                                                     let add = !all_fav;
                                                     set_favorites_batch(&bid, &fav_ids, add);
                                                     crate::components::app::toasts::show(if add {
-                                                        "Added to Favorites.".to_string()
+                                                        t("Added to Favorites.")
                                                     } else {
-                                                        "Removed from Favorites.".to_string()
+                                                        t("Removed from Favorites.")
                                                     });
                                                 },
                                                 if all_fav {
                                                     StarFilledIcon { size: 15, class: "text-accent" }
-                                                    span { "Remove Favorites" }
+                                                    span { {t("Remove Favorites")} }
                                                 } else {
                                                     Ld { icon: LdStar, size: 15, class: "text-text-muted" }
-                                                    span { "Favorites" }
+                                                    span { {t("Favorites")} }
                                                 }
                                             }
                                         }
@@ -1102,10 +1103,10 @@ pub fn MembersView() -> Element {
                                             let title = if targets.len() == 1 {
                                                 single_selected
                                                     .as_ref()
-                                                    .map(|r| format!("Roles for {}", r.nickname))
-                                                    .unwrap_or_else(|| "Roles".to_string())
+                                                    .map(|r| tf("Roles for {name}", &[("name", &r.nickname)]))
+                                                    .unwrap_or_else(|| t("Roles"))
                                             } else {
-                                                format!("Roles for {} selected members", targets.len())
+                                                tf("Roles for {count} selected members", &[("count", &targets.len().to_string())])
                                             };
                                             rsx! {
                                                 button {
@@ -1116,7 +1117,7 @@ pub fn MembersView() -> Element {
                                                         open_roles(targets.clone(), title.clone());
                                                     },
                                                     Ld { icon: LdTag, size: 15, class: "text-accent" }
-                                                    span { "Roles" }
+                                                    span { {t("Roles")} }
                                                 }
                                             }
                                         }
@@ -1142,7 +1143,7 @@ pub fn MembersView() -> Element {
                                                         ban_modal_targets.set(targets.clone());
                                                     },
                                                     Ld { icon: LdBan, size: 15, class: "text-icon-danger" }
-                                                    span { "Ban user" }
+                                                    span { {t("Ban user")} }
                                                 }
                                             }
                                         }
@@ -1159,7 +1160,7 @@ pub fn MembersView() -> Element {
             ul { class: "flex-1 px-4 py-4 space-y-1.5",
                 if filtered_members.is_empty() {
                     li { class: "text-sm text-text-muted px-2 py-4",
-                        "No matching members."
+                        {t("No matching members.")}
                     }
                 }
                 for (MemberRow {
@@ -1226,7 +1227,7 @@ pub fn MembersView() -> Element {
                                     button {
                                         r#type: "button",
                                         class: "flex-1 min-w-0 text-left px-3 sm:px-4 py-2 rounded-lg text-text hover:bg-surface transition-colors select-none",
-                                        title: "Member ID: {member_id}",
+                                        title: tf("Member ID: {id}", &[("id", &member_id.to_string())]),
                                         onpointerdown: move |evt| {
                                             if !selectable || *browse_selection_mode.peek() {
                                                 return;
@@ -1296,7 +1297,7 @@ pub fn MembersView() -> Element {
                                         }
                                         if is_fav {
                                             " "
-                                            span { class: "inline-flex items-center align-middle", title: "Favorite",
+                                            span { class: "inline-flex items-center align-middle", title: t("Favorite"),
                                                 StarFilledIcon { size: 13, class: "text-accent" }
                                             }
                                         }
@@ -1304,7 +1305,7 @@ pub fn MembersView() -> Element {
                                         span { class: "text-xs font-mono text-text-muted break-all", "· {displayed_id}" }
                                         if is_deactivated {
                                             span { class: "ml-2 text-xs uppercase tracking-wide text-text-muted",
-                                                "deactivated"
+                                                {t("deactivated")}
                                             }
                                         }
                                     }
@@ -1315,8 +1316,8 @@ pub fn MembersView() -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "px-2 py-1.5 rounded-md text-text-muted hover:text-text hover:bg-surface transition-colors inline-flex items-center justify-center",
-                                                title: "Member options",
-                                                aria_label: "Member options",
+                                                title: t("Member options"),
+                                                aria_label: t("Member options"),
                                                 onclick: move |evt| {
                                                     evt.stop_propagation();
                                                     top_menu_open.set(false);
@@ -1345,7 +1346,7 @@ pub fn MembersView() -> Element {
                                                             handle_member_click(member_id);
                                                         },
                                                         Ld { icon: LdInfo, size: 15, class: "text-accent" }
-                                                        span { "Info" }
+                                                        span { {t("Info")} }
                                                     }
                                                     if !is_self {
                                                         button {
@@ -1359,7 +1360,7 @@ pub fn MembersView() -> Element {
                                                                 });
                                                             },
                                                             Ld { icon: LdMessageSquare, size: 15, class: "text-accent" }
-                                                            span { "DM" }
+                                                            span { {t("DM")} }
                                                         }
                                                     }
                                                     button {
@@ -1368,10 +1369,10 @@ pub fn MembersView() -> Element {
                                                         onclick: move |_| {
                                                             open_row_menu.set(None);
                                                             crate::util::copy_to_clipboard(&copy_id_str);
-                                                            crate::components::app::toasts::show("Member ID copied.");
+                                                            crate::components::app::toasts::show(t("Member ID copied."));
                                                         },
                                                         Ld { icon: LdCopy, size: 15, class: "text-text-muted" }
-                                                        span { "Copy ID" }
+                                                        span { {t("Copy ID")} }
                                                     }
                                                     if let Some(address) = mail_address {
                                                         a {
@@ -1383,7 +1384,7 @@ pub fn MembersView() -> Element {
                                                                 open_row_menu.set(None);
                                                                 crate::util::copy_to_clipboard(&address);
                                                                 crate::components::app::toasts::show(
-                                                                    "Mail address copied. Opening Freenet Mail…",
+                                                                    t("Mail address copied. Opening Freenet Mail…"),
                                                                 );
                                                             },
                                                             Ld { icon: LdMail, size: 15, class: "text-accent" }
@@ -1398,17 +1399,17 @@ pub fn MembersView() -> Element {
                                                                 open_row_menu.set(None);
                                                                 let added = toggle_favorite(&fav_bid, member_id);
                                                                 crate::components::app::toasts::show(if added {
-                                                                    "Added to Favorites."
+                                                                    t("Added to Favorites.")
                                                                 } else {
-                                                                    "Removed from Favorites."
+                                                                    t("Removed from Favorites.")
                                                                 });
                                                             },
                                                             if is_fav {
                                                                 StarFilledIcon { size: 15, class: "text-accent" }
-                                                                span { "Remove favorite" }
+                                                                span { {t("Remove favorite")} }
                                                             } else {
                                                                 Ld { icon: LdStar, size: 15, class: "text-text-muted" }
-                                                                span { "Favorite" }
+                                                                span { {t("Favorite")} }
                                                             }
                                                         }
                                                     }
@@ -1420,11 +1421,11 @@ pub fn MembersView() -> Element {
                                                                 open_row_menu.set(None);
                                                                 open_roles_single(
                                                                     vec![member_id],
-                                                                    format!("Roles for {}", roles_nick),
+                                                                    tf("Roles for {name}", &[("name", &roles_nick)]),
                                                                 );
                                                             },
                                                             Ld { icon: LdTag, size: 15, class: "text-accent" }
-                                                            span { "Roles" }
+                                                            span { {t("Roles")} }
                                                         }
                                                     }
                                                     if can_ban {
@@ -1439,7 +1440,7 @@ pub fn MembersView() -> Element {
                                                                 ban_modal_targets.set(vec![member_id]);
                                                             },
                                                             Ld { icon: LdBan, size: 15, class: "text-icon-danger" }
-                                                            span { "Ban user" }
+                                                            span { {t("Ban user")} }
                                                         }
                                                     }
                                                 }
@@ -1454,7 +1455,7 @@ pub fn MembersView() -> Element {
             }
             if !retired_identities.is_empty() {
                 div { class: "px-4 pb-4 text-xs text-text-muted",
-                    "Deactivated identities: "
+                    {t("Deactivated identities: ")}
                     for (name, id) in retired_identities.iter() {
                         span { key: "{id}", class: "text-text mr-2", "{name} ({id})" }
                     }
@@ -1495,7 +1496,7 @@ pub fn MembersView() -> Element {
                     }
                     div { class: "px-5 py-4 max-h-72 overflow-y-auto space-y-2",
                         p { class: "text-xs text-text-muted mb-2",
-                            "Checked roles will be assigned, unchecked roles will be removed. Partially assigned roles stay unchanged unless toggled."
+                            {t("Checked roles will be assigned, unchecked roles will be removed. Partially assigned roles stay unchanged unless toggled.")}
                         }
                         for (rid, rname) in board_roles.iter() {
                             {
@@ -1508,7 +1509,10 @@ pub fn MembersView() -> Element {
                                 let is_checked = matches!(choice, BulkRoleChoice::Checked);
                                 let mixed_badge = match choice {
                                     BulkRoleChoice::Mixed(have, total) => {
-                                        Some(format!("{have}/{total} currently have this"))
+                                        Some(tf(
+                                            "{have}/{total} currently have this",
+                                            &[("have", &have.to_string()), ("total", &total.to_string())],
+                                        ))
                                     }
                                     _ => None,
                                 };
@@ -1557,7 +1561,7 @@ pub fn MembersView() -> Element {
                             r#type: "button",
                             class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text text-sm rounded-lg border border-border transition-colors",
                             onclick: move |_| roles_modal_targets.set(Vec::new()),
-                            "Cancel"
+                            {t("Cancel")}
                         }
                         button {
                             r#type: "button",
@@ -1597,11 +1601,11 @@ pub fn MembersView() -> Element {
                                 if !changes.is_empty() {
                                     crate::util::feedback::submit(
                                         crate::util::access::set_roles_for_members(changes),
-                                        "Roles updated",
+                                        &t("Roles updated"),
                                     );
                                 }
                             },
-                            "OK"
+                            {t("OK")}
                         }
                     }
                 }
@@ -1637,7 +1641,7 @@ pub fn MembersView() -> Element {
                             class: "relative z-10 w-full max-w-md bg-panel rounded-xl shadow-xl border border-border overflow-hidden",
                             onclick: move |evt| evt.stop_propagation(),
                             div { class: "px-5 py-4 border-b border-border flex items-center justify-between",
-                                h3 { class: "text-base font-semibold text-text", "Confirm Ban" }
+                                h3 { class: "text-base font-semibold text-text", {t("Confirm Ban")} }
                                 button {
                                     r#type: "button",
                                     class: "p-1 text-text-muted hover:text-text",
@@ -1652,24 +1656,26 @@ pub fn MembersView() -> Element {
                             div { class: "px-5 py-4 space-y-3",
                                 if let Some(name) = single_name {
                                     p { class: "text-sm text-text",
-                                        "Are you sure you want to ban "
-                                        span { class: "font-semibold", "{name}" }
-                                        "? They will be removed from the forum. You can lift the ban later from Manage → Moderation → Banned."
+                                        {tf(
+                                            "Are you sure you want to ban {name}? They will be removed from the forum. You can lift the ban later from Manage → Moderation → Banned.",
+                                            &[("name", &name)],
+                                        )}
                                     }
                                 } else {
                                     p { class: "text-sm text-text",
-                                        "Are you sure you want to ban all "
-                                        span { class: "font-semibold", "{target_count}" }
-                                        " selected members? They will be removed from the forum. You can lift bans later from Manage → Moderation → Banned."
+                                        {tf(
+                                            "Are you sure you want to ban all {count} selected members? They will be removed from the forum. You can lift bans later from Manage → Moderation → Banned.",
+                                            &[("count", &target_count.to_string())],
+                                        )}
                                     }
                                 }
                                 div { class: "flex flex-wrap items-center gap-2 text-sm",
-                                    span { class: "text-text-muted", "Duration" }
+                                    span { class: "text-text-muted", {t("Duration")} }
                                     for (label, days) in [
-                                        ("Permanent", 0i64),
-                                        ("1 day", 1),
-                                        ("7 days", 7),
-                                        ("30 days", 30),
+                                        (t("Permanent"), 0i64),
+                                        (t("1 day"), 1),
+                                        (t("7 days"), 7),
+                                        (t("30 days"), 30),
                                     ] {
                                         button {
                                             r#type: "button",
@@ -1690,7 +1696,7 @@ pub fn MembersView() -> Element {
                                     class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text text-sm rounded-lg border border-border transition-colors",
                                     disabled: *ban_busy.read(),
                                     onclick: move |_| ban_modal_targets.set(Vec::new()),
-                                    "Cancel"
+                                    {t("Cancel")}
                                 }
                                 button {
                                     r#type: "button",
@@ -1722,18 +1728,22 @@ pub fn MembersView() -> Element {
                                             ban_modal_targets.set(Vec::new());
                                             if failed == 0 {
                                                 crate::components::app::toasts::show(if banned == 1 {
-                                                    "Member banned.".to_string()
+                                                    t("Member banned.")
                                                 } else {
-                                                    format!("Banned {banned} members.")
+                                                    tf("Banned {count} members.", &[("count", &banned.to_string())])
                                                 });
                                             } else {
-                                                crate::components::app::toasts::show_error(format!(
-                                                    "Banned {banned}, failed {failed}."
+                                                crate::components::app::toasts::show_error(tf(
+                                                    "Banned {banned}, failed {failed}.",
+                                                    &[
+                                                        ("banned", &banned.to_string()),
+                                                        ("failed", &failed.to_string()),
+                                                    ],
                                                 ));
                                             }
                                         });
                                     },
-                                    if *ban_busy.read() { "Banning…" } else { "OK" }
+                                    {if *ban_busy.read() { t("Banning…") } else { t("OK") }}
                                 }
                             }
                         }
@@ -1770,7 +1780,7 @@ pub fn MembersView() -> Element {
                             class: "relative z-10 w-full max-w-md bg-panel rounded-xl shadow-xl border border-border overflow-hidden",
                             onclick: move |evt| evt.stop_propagation(),
                             div { class: "px-5 py-4 border-b border-border flex items-center justify-between",
-                                h3 { class: "text-base font-semibold text-text", "Send DM to {count} members" }
+                                h3 { class: "text-base font-semibold text-text", {tf("Send DM to {count} members", &[("count", &count.to_string())])} }
                                 button {
                                     r#type: "button",
                                     class: "p-1 text-text-muted hover:text-text",
@@ -1784,11 +1794,11 @@ pub fn MembersView() -> Element {
                             }
                             div { class: "px-5 py-4 space-y-3",
                                 p { class: "text-xs text-text-muted",
-                                    "Each selected member will receive this message in their own private 1:1 DM conversation."
+                                    {t("Each selected member will receive this message in their own private 1:1 DM conversation.")}
                                 }
                                 textarea {
                                     class: "w-full h-32 px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 resize-none",
-                                    placeholder: "Write your direct message…",
+                                    placeholder: t("Write your direct message…"),
                                     value: "{dm_draft}",
                                     oninput: move |evt| dm_draft.set(evt.value()),
                                 }
@@ -1799,7 +1809,7 @@ pub fn MembersView() -> Element {
                                     class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text text-sm rounded-lg border border-border transition-colors",
                                     disabled: *dm_sending.read(),
                                     onclick: move |_| dm_modal_targets.set(Vec::new()),
-                                    "Cancel"
+                                    {t("Cancel")}
                                 }
                                 button {
                                     r#type: "button",
@@ -1822,17 +1832,22 @@ pub fn MembersView() -> Element {
                                             dm_modal_targets.set(Vec::new());
                                             dm_draft.set(String::new());
                                             if failed == 0 {
-                                                crate::components::app::toasts::show(format!(
-                                                    "Sent DM to {sent} member(s)."
+                                                crate::components::app::toasts::show(tf(
+                                                    "Sent DM to {sent} member(s).",
+                                                    &[("sent", &sent.to_string())],
                                                 ));
                                             } else {
-                                                crate::components::app::toasts::show_error(format!(
-                                                    "Sent DM to {sent}, failed {failed}."
+                                                crate::components::app::toasts::show_error(tf(
+                                                    "Sent DM to {sent}, failed {failed}.",
+                                                    &[
+                                                        ("sent", &sent.to_string()),
+                                                        ("failed", &failed.to_string()),
+                                                    ],
                                                 ));
                                             }
                                         });
                                     },
-                                    if *dm_sending.read() { "Sending…" } else { "Send" }
+                                    {if *dm_sending.read() { t("Sending…") } else { t("Send") }}
                                 }
                             }
                         }
@@ -1896,11 +1911,7 @@ fn ExportIdentityModal(is_active: Signal<bool>) -> Element {
                             };
                             AuthorizedMember::new(member, &board_data.self_sk)
                         } else {
-                            token_text.set(
-                                "Cannot export: membership data not available. \
-                                 Try sending a message first."
-                                    .to_string(),
-                            );
+                            token_text.set(t("Cannot export: membership data not available. Try sending a message first."));
                             return;
                         }
                     };
@@ -1958,7 +1969,7 @@ fn ExportIdentityModal(is_active: Signal<bool>) -> Element {
     let handle_copy = move |_| {
         let text = token_text.read().clone();
         crate::util::copy_to_clipboard(&text);
-        crate::components::app::toasts::show("Identity token copied.");
+        crate::components::app::toasts::show(t("Identity token copied."));
     };
 
     rsx! {
@@ -1982,13 +1993,13 @@ fn ExportIdentityModal(is_active: Signal<bool>) -> Element {
                 class: "bg-panel border border-border rounded-xl shadow-lg p-6 max-w-lg w-full mx-4",
                 onclick: move |e| e.stop_propagation(),
                 h3 { class: "text-lg font-semibold text-text mb-4",
-                    "Export Identity"
+                    {t("Export Identity")}
                 }
                 p { class: "text-sm text-text-muted mb-3",
-                    "Copy this token and import it in another Fora client to use the same identity."
+                    {t("Copy this token and import it in another Fora client to use the same identity.")}
                 }
                 p { class: "text-sm text-yellow-500 font-medium mb-3",
-                    "Warning: This token contains your private key. Treat it like a password."
+                    {t("Warning: This token contains your private key. Treat it like a password.")}
                 }
                 textarea {
                     class: "w-full h-40 bg-surface border border-border rounded-lg p-3 text-xs font-mono text-text resize-none",
@@ -2002,12 +2013,12 @@ fn ExportIdentityModal(is_active: Signal<bool>) -> Element {
                             is_active.set(false);
                             token_text.set(String::new());
                         },
-                        "Close"
+                        {t("Close")}
                     }
                     button {
                         class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors",
                         onclick: handle_copy,
-                        "Copy to Clipboard"
+                        {t("Copy to Clipboard")}
                     }
                 }
             }
@@ -2036,7 +2047,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                     let boards = BOARDS.read();
                     if boards.map.contains_key(&owner_key) {
                         error_msg.set(Some(
-                            "You already have an identity for this forum.".to_string(),
+                            t("You already have an identity for this forum."),
                         ));
                         return;
                     }
@@ -2117,7 +2128,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                     export
                         .board_name
                         .clone()
-                        .unwrap_or_else(|| "Imported identity".to_string()),
+                        .unwrap_or_else(|| t("Imported identity")),
                     signing_key_for_migration.clone(),
                 );
 
@@ -2202,7 +2213,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                 });
 
                 success_msg.set(Some(
-                    "Identity imported! Syncing forum state...".to_string(),
+                    t("Identity imported! Syncing forum state..."),
                 ));
                 error_msg.set(None);
             }
@@ -2218,29 +2229,32 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                                 match crate::util::spectator::open_spectator_board(owner) {
                                     Ok(()) => {
                                         success_msg.set(Some(
-                                            "Forum opened read-only. Import its identity token to write.".to_string(),
+                                            t("Forum opened read-only. Import its identity token to write."),
                                         ));
                                         error_msg.set(None);
                                     }
                                     Err(error) => {
-                                        error_msg.set(Some(format!(
-                                            "Could not open the forum: {error}"
+                                        error_msg.set(Some(tf(
+                                            "Could not open the forum: {error}",
+                                            &[("error", &error)],
                                         )));
                                         success_msg.set(None);
                                     }
                                 }
                             }
                             Err(_) => {
-                                error_msg.set(Some(format!(
-                                    "Invalid identity token or forum ID: {e}"
+                                error_msg.set(Some(tf(
+                                    "Invalid identity token or forum ID: {error}",
+                                    &[("error", &e.to_string())],
                                 )));
                                 success_msg.set(None);
                             }
                         }
                     }
                     _ => {
-                        error_msg.set(Some(format!(
-                            "Invalid identity token or forum ID: {e}"
+                        error_msg.set(Some(tf(
+                            "Invalid identity token or forum ID: {error}",
+                            &[("error", &e.to_string())],
                         )));
                         success_msg.set(None);
                     }
@@ -2274,43 +2288,43 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                 class: "bg-panel border border-border rounded-xl shadow-lg p-6 max-w-lg w-full mx-4",
                 onclick: move |e| e.stop_propagation(),
                 h3 { class: "text-lg font-semibold text-text mb-4",
-                    "Import identity or forum"
+                    {t("Import identity or forum")}
                 }
                 p { class: "text-sm text-text-muted mb-3",
-                    "Paste an identity token to restore a forum with its keys, or a forum ID (owner public key) to open it read-only."
+                    {t("Paste an identity token to restore a forum with its keys, or a forum ID (owner public key) to open it read-only.")}
                 }
                 div { class: "mb-3 p-3 rounded-lg bg-surface border border-border text-xs text-text-muted space-y-2",
                     div {
-                        span { class: "font-semibold text-text", "Where to find an Identity Token (full access): " }
-                        "Open "
-                        span { class: "font-medium text-text", "This device" }
+                        span { class: "font-semibold text-text", {t("Where to find an Identity Token (full access): ")} }
+                        {t("Open ")}
+                        span { class: "font-medium text-text", {t("This device")} }
                         " → "
-                        span { class: "font-medium text-text", "Backup" }
+                        span { class: "font-medium text-text", {t("Backup")} }
                         " → "
-                        span { class: "font-medium text-text", "Export single-forum identity token" }
+                        span { class: "font-medium text-text", {t("Export single-forum identity token")} }
                         " → "
-                        span { class: "font-medium text-text", "Export ID" }
+                        span { class: "font-medium text-text", {t("Export ID")} }
                         ". "
                         span { class: "text-icon-warn font-medium",
-                            "Keep it private: it contains your secret signing key — never share it publicly."
+                            {t("Keep it private: it contains your secret signing key — never share it publicly.")}
                         }
                     }
                     div {
-                        span { class: "font-semibold text-text", "Where to find a Forum ID (read-only): " }
-                        "Open "
-                        span { class: "font-medium text-text", "Forum Settings" }
+                        span { class: "font-semibold text-text", {t("Where to find a Forum ID (read-only): ")} }
+                        {t("Open ")}
+                        span { class: "font-medium text-text", {t("Forum Settings")} }
                         " → "
-                        span { class: "font-medium text-text", "Technical & Danger zone" }
+                        span { class: "font-medium text-text", {t("Technical & Danger zone")} }
                         " → "
-                        span { class: "font-medium text-text", "Forum Public Key" }
-                        ", or copy the key right after "
+                        span { class: "font-medium text-text", {t("Forum Public Key")} }
+                        {t(", or copy the key right after ")}
                         code { class: "font-mono text-text", "#/forum/" }
-                        " in the browser URL."
+                        {t(" in the browser URL.")}
                     }
                 }
                 textarea {
                     class: "w-full h-40 bg-surface border border-border rounded-lg p-3 text-xs font-mono text-text resize-none",
-                    placeholder: "-----BEGIN FORA IDENTITY-----\n...\n-----END FORA IDENTITY-----\n\nor a forum ID such as 7TbmNiTz9qvQaPvFHP4JUjJhCaM7aUFxL7A9SUp3qunj",
+                    placeholder: t("-----BEGIN FORA IDENTITY-----\n...\n-----END FORA IDENTITY-----\n\nor a forum ID such as 7TbmNiTz9qvQaPvFHP4JUjJhCaM7aUFxL7A9SUp3qunj"),
                     value: "{token_input}",
                     oninput: move |e| token_input.set(e.value()),
                 }
@@ -2333,12 +2347,12 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                             success_msg.set(None);
                             token_input.set(String::new());
                         },
-                        "Cancel"
+                        {t("Cancel")}
                     }
                     button {
                         class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors",
                         onclick: handle_import,
-                        "Import"
+                        {t("Import")}
                     }
                 }
             }

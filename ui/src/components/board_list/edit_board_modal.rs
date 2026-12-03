@@ -4,6 +4,7 @@ use super::board_features_field::{
 use super::board_name_field::BoardNameField;
 use crate::components::app::{mark_needs_sync, BOARDS, EDIT_BOARD_MODAL};
 use crate::components::icons::Ld;
+use crate::i18n::{t, tf};
 use crate::util::ecies::unseal_bytes_with_secrets;
 use dioxus::logger::tracing::{error, info};
 use dioxus::prelude::*;
@@ -113,11 +114,11 @@ pub fn BoardSettingsContent(
                 .unwrap_or_default();
             (name, mail)
         })
-        .unwrap_or_else(|| ("Forum".to_string(), String::new()));
+        .unwrap_or_else(|| (t("Forum"), String::new()));
 
     rsx! {
         div { class: "{wrapper_class} space-y-3",
-            h1 { class: "text-xl font-semibold text-text", "Forum Settings" }
+            h1 { class: "text-xl font-semibold text-text", {t("Forum Settings")} }
 
             if is_owner {
                 // 1. General (open by default)
@@ -125,7 +126,7 @@ pub fn BoardSettingsContent(
                     class: "rounded-xl border border-border/70 bg-bg/40 p-4",
                     open: true,
                     summary { class: "text-sm font-semibold text-text cursor-pointer select-none",
-                        "General"
+                        {t("General")}
                     }
                     div { class: "mt-3",
                         BoardNameField {
@@ -150,7 +151,7 @@ pub fn BoardSettingsContent(
                 details {
                     class: "rounded-xl border border-border/70 bg-bg/40 p-4",
                     summary { class: "text-sm font-semibold text-text cursor-pointer select-none",
-                        "Entry & Anti-Spam"
+                        {t("Entry & Anti-Spam")}
                     }
                     div { class: "mt-3",
                         BoardEntryPolicyField {
@@ -165,7 +166,7 @@ pub fn BoardSettingsContent(
                 details {
                     class: "rounded-xl border border-border/70 bg-bg/40 p-4",
                     summary { class: "text-sm font-semibold text-text cursor-pointer select-none",
-                        "Features & Images"
+                        {t("Features & Images")}
                     }
                     div { class: "mt-3",
                         BoardFeatureSwitchesField {
@@ -186,25 +187,25 @@ pub fn BoardSettingsContent(
                     details {
                         class: "rounded-xl border border-border/70 bg-bg/40 p-4",
                         summary { class: "flex items-center justify-between gap-2 text-sm font-semibold text-text cursor-pointer select-none",
-                            span { "Public Directory" }
+                            span { {t("Public Directory")} }
                             if existing_listing.is_some() {
                                 span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-medium flex-shrink-0",
-                                    "Listed"
+                                    {t("Listed")}
                                 }
                             } else {
                                 span { class: "px-2 py-0.5 rounded-full bg-surface border border-border text-text-muted text-[11px] font-medium flex-shrink-0",
-                                    "Not listed"
+                                    {t("Not listed")}
                                 }
                             }
                         }
                         div { class: "mt-3 space-y-3",
                             p { class: "text-xs text-text-muted",
-                                "Opt-in to display this public forum's metadata in Explore. Only the forum name, description, and tag are published."
+                                {t("Opt-in to display this public forum's metadata in Explore. Only the forum name, description, and tag are published.")}
                             }
                             div { class: "space-y-2.5",
                                 div {
                                     div { class: "flex items-center justify-between mb-1",
-                                        label { class: "block text-xs font-medium text-text-muted", "Short description (optional)" }
+                                        label { class: "block text-xs font-medium text-text-muted", {t("Short description (optional)")} }
                                         span {
                                             class: if dir_desc.read().len() > fora_directory_core::MAX_DESCRIPTION_BYTES {
                                                 "text-[11px] text-red-400"
@@ -218,13 +219,13 @@ pub fn BoardSettingsContent(
                                         class: "w-full px-2.5 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder:text-text-muted",
                                         dir: "auto",
                                         value: "{dir_desc}",
-                                        placeholder: "Brief summary shown on Explore",
+                                        placeholder: t("Brief summary shown on Explore"),
                                         oninput: move |evt| dir_desc.set(evt.value()),
                                     }
                                 }
                                 div {
                                     div { class: "flex items-center justify-between mb-1",
-                                        label { class: "block text-xs font-medium text-text-muted", "Language or topic tag (optional)" }
+                                        label { class: "block text-xs font-medium text-text-muted", {t("Language or topic tag (optional)")} }
                                         span {
                                             class: if dir_tag.read().len() > fora_directory_core::MAX_TAG_BYTES {
                                                 "text-[11px] text-red-400"
@@ -237,7 +238,7 @@ pub fn BoardSettingsContent(
                                     input {
                                         class: "w-full px-2.5 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder:text-text-muted",
                                         value: "{dir_tag}",
-                                        placeholder: "e.g. en, it, tech, privacy",
+                                        placeholder: t("e.g. en, it, tech, privacy"),
                                         oninput: move |evt| dir_tag.set(evt.value()),
                                     }
                                 }
@@ -250,16 +251,16 @@ pub fn BoardSettingsContent(
                                             let desc = dir_desc.read().trim().to_string();
                                             let tag = dir_tag.read().trim().to_string();
                                             if desc.len() > fora_directory_core::MAX_DESCRIPTION_BYTES {
-                                                crate::components::app::toasts::show_error(format!(
-                                                    "Description must be at most {} bytes.",
-                                                    fora_directory_core::MAX_DESCRIPTION_BYTES
+                                                crate::components::app::toasts::show_error(tf(
+                                                    "Description must be at most {max} bytes.",
+                                                    &[("max", &fora_directory_core::MAX_DESCRIPTION_BYTES.to_string())],
                                                 ));
                                                 return;
                                             }
                                             if tag.len() > fora_directory_core::MAX_TAG_BYTES {
-                                                crate::components::app::toasts::show_error(format!(
-                                                    "Tag must be at most {} bytes.",
-                                                    fora_directory_core::MAX_TAG_BYTES
+                                                crate::components::app::toasts::show_error(tf(
+                                                    "Tag must be at most {max} bytes.",
+                                                    &[("max", &fora_directory_core::MAX_TAG_BYTES.to_string())],
                                                 ));
                                                 return;
                                             }
@@ -272,7 +273,7 @@ pub fn BoardSettingsContent(
                                                     .name
                                                     .as_public_bytes()
                                                     .and_then(|raw| String::from_utf8(raw.to_vec()).ok())
-                                                    .unwrap_or_else(|| "Public Forum".to_string());
+                                                    .unwrap_or_else(|| t("Public Forum"));
                                                 (b.owner_key().clone(), name)
                                             });
                                             let Some((owner_sk, board_name)) = board_info else {
@@ -290,26 +291,27 @@ pub fn BoardSettingsContent(
                                                 .await
                                                 {
                                                     Ok(()) => {
-                                                        crate::components::app::toasts::show(
+                                                        crate::components::app::toasts::show(t(
                                                             "Public Directory listing published.",
-                                                        );
+                                                        ));
                                                     }
                                                     Err(err) => {
-                                                        crate::components::app::toasts::show_error(format!(
-                                                            "Could not publish listing: {err}"
+                                                        crate::components::app::toasts::show_error(tf(
+                                                            "Could not publish listing: {error}",
+                                                            &[("error", &err.to_string())],
                                                         ));
                                                     }
                                                 }
                                                 dir_busy.set(false);
                                             });
                                         },
-                                        if *dir_busy.read() {
-                                            "Publishing (PoW)…"
+                                        {if *dir_busy.read() {
+                                            t("Publishing (PoW)…")
                                         } else if existing_listing.is_some() {
-                                            "Update Listing"
+                                            t("Update Listing")
                                         } else {
-                                            "Publish to Directory"
-                                        }
+                                            t("Publish to Directory")
+                                        }}
                                     }
                                     if existing_listing.is_some() {
                                         button {
@@ -318,9 +320,9 @@ pub fn BoardSettingsContent(
                                             class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-red-500/10 border border-border text-icon-danger text-xs font-medium transition-colors disabled:opacity-50",
                                             onclick: move |_| {
                                                 crate::components::confirm_modal::ask_confirm(
-                                                    "Remove from Public Directory?",
-                                                    "This forum will no longer appear in Explore Public Forums. You can re-list it anytime.",
-                                                    "Remove",
+                                                    t("Remove from Public Directory?"),
+                                                    t("This forum will no longer appear in Explore Public Forums. You can re-list it anytime."),
+                                                    t("Remove"),
                                                     move || {
                                                         let owner_sk = BOARDS
                                                             .peek()
@@ -334,13 +336,14 @@ pub fn BoardSettingsContent(
                                                         spawn(async move {
                                                             match crate::components::app::directory_contract::delist_board(owner_sk).await {
                                                                 Ok(()) => {
-                                                                    crate::components::app::toasts::show(
+                                                                    crate::components::app::toasts::show(t(
                                                                         "Forum removed from Public Directory.",
-                                                                    );
+                                                                    ));
                                                                 }
                                                                 Err(err) => {
-                                                                    crate::components::app::toasts::show_error(format!(
-                                                                        "Could not remove listing: {err}"
+                                                                    crate::components::app::toasts::show_error(tf(
+                                                                        "Could not remove listing: {error}",
+                                                                        &[("error", &err.to_string())],
                                                                     ));
                                                                 }
                                                             }
@@ -349,7 +352,7 @@ pub fn BoardSettingsContent(
                                                     },
                                                 );
                                             },
-                                            "Remove from Directory"
+                                            {t("Remove from Directory")}
                                         }
                                     }
                                 }
@@ -372,16 +375,16 @@ pub fn BoardSettingsContent(
                                         div { class: "flex flex-col",
                                             div { class: "flex items-center gap-1.5 flex-wrap",
                                                 span { class: "text-xs sm:text-sm font-medium text-text",
-                                                    "Share my activity on this forum with Public Directory"
+                                                    {t("Share my activity on this forum with Public Directory")}
                                                 }
                                                 if has_dir_override {
                                                     span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] text-text-muted",
-                                                        "Custom"
+                                                        {t("Custom")}
                                                     }
                                                 }
                                             }
                                             span { class: "text-xs text-text-muted",
-                                                "Overrides the global Explore default for this forum only. Sends at most one anonymous daily PoW ping when you post if this forum is listed."
+                                                {t("Overrides the global Explore default for this forum only. Sends at most one anonymous daily PoW ping when you post if this forum is listed.")}
                                             }
                                         }
                                     }
@@ -394,7 +397,7 @@ pub fn BoardSettingsContent(
                                                     board_vk,
                                                 );
                                             },
-                                            "Use default"
+                                            {t("Use default")}
                                         }
                                     }
                                 }
@@ -406,36 +409,36 @@ pub fn BoardSettingsContent(
                 // Non-owner compact read-only summary (3 rows: privacy, entry policy, contact mail)
                 div { class: "rounded-xl border border-border/70 bg-bg/40 p-4 space-y-2.5 text-xs sm:text-sm",
                     div { class: "flex items-center justify-between gap-2",
-                        span { class: "text-text-muted", "Forum" }
+                        span { class: "text-text-muted", {t("Forum")} }
                         span { class: "font-medium text-text truncate", dir: "auto", "{display_name}" }
                     }
                     div { class: "flex items-center justify-between gap-2",
-                        span { class: "text-text-muted", "Privacy" }
+                        span { class: "text-text-muted", {t("Privacy")} }
                         span { class: "text-text",
-                            if is_public_board {
-                                if config.read_only { "Public · Read-only demo" } else { "Public" }
+                            {if is_public_board {
+                                if config.read_only { t("Public · Read-only demo") } else { t("Public") }
                             } else if config.read_only {
-                                "Private (encrypted) · Read-only demo"
+                                t("Private (encrypted) · Read-only demo")
                             } else {
-                                "Private (encrypted)"
-                            }
+                                t("Private (encrypted)")
+                            }}
                         }
                     }
                     div { class: "flex items-start justify-between gap-2",
-                        span { class: "text-text-muted flex-shrink-0", "Entry policy" }
+                        span { class: "text-text-muted flex-shrink-0", {t("Entry policy")} }
                         span { class: "text-text text-right", "{entry_policy_summary(&config)}" }
                     }
                     div { class: "pt-2 border-t border-border/50 space-y-1",
                         label {
                             class: "block text-xs font-medium text-text-muted",
                             r#for: "board-contact-mail",
-                            "Freenet Mail contact"
+                            {t("Freenet Mail contact")}
                         }
                         input {
                             id: "board-contact-mail",
                             class: "w-full px-2.5 py-1.5 bg-surface border border-border rounded-lg text-text font-mono text-xs disabled:opacity-75",
                             dir: "auto",
-                            placeholder: "Not set by owner",
+                            placeholder: t("Not set by owner"),
                             value: "{contact_mail_text}",
                             readonly: true,
                             disabled: true,
@@ -461,16 +464,16 @@ pub fn BoardSettingsContent(
                                 div { class: "flex flex-col",
                                     div { class: "flex items-center gap-1.5 flex-wrap",
                                         span { class: "text-xs sm:text-sm font-medium text-text",
-                                            "Share my activity on this forum with Public Directory"
+                                            {t("Share my activity on this forum with Public Directory")}
                                         }
                                         if has_dir_override {
                                             span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] text-text-muted",
-                                                "Custom"
+                                                {t("Custom")}
                                             }
                                         }
                                     }
                                     span { class: "text-xs text-text-muted",
-                                        "Overrides the global Explore default for this forum only."
+                                        {t("Overrides the global Explore default for this forum only.")}
                                     }
                                 }
                             }
@@ -483,7 +486,7 @@ pub fn BoardSettingsContent(
                                             board_vk,
                                         );
                                     },
-                                    "Use default"
+                                    {t("Use default")}
                                 }
                             }
                         }
@@ -494,13 +497,13 @@ pub fn BoardSettingsContent(
             // 5. Danger Zone & Technical details (collapsed by default)
             details { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
                 summary { class: "text-sm font-semibold text-text-muted cursor-pointer hover:text-text select-none",
-                    "Danger Zone & Technical"
+                    {t("Danger Zone & Technical")}
                 }
                 div { class: "mt-3 space-y-4",
                     if is_owner && is_current_board {
                         details { class: "rounded-lg border border-border/60 bg-panel/60 p-3",
                             summary { class: "text-xs font-medium text-text cursor-pointer select-none",
-                                "Transfer ownership"
+                                {t("Transfer ownership")}
                             }
                             div { class: "mt-3",
                                 crate::components::admin_view::OwnershipView {}
@@ -512,8 +515,8 @@ pub fn BoardSettingsContent(
                         div {
                             label {
                                 class: "block text-xs font-medium text-text-muted mb-1",
-                                title: "Ed25519 public key (Curve25519 elliptic curve)",
-                                "Forum Public Key"
+                                title: t("Ed25519 public key (Curve25519 elliptic curve)"),
+                                {t("Forum Public Key")}
                             }
                             input {
                                 r#type: "text",
@@ -525,7 +528,7 @@ pub fn BoardSettingsContent(
                         div {
                             label {
                                 class: "block text-xs font-medium text-text-muted mb-1",
-                                "Contract ID"
+                                {t("Contract ID")}
                             }
                             input {
                                 r#type: "text",
@@ -544,7 +547,7 @@ pub fn BoardSettingsContent(
                                     div {
                                         label {
                                             class: "block text-xs font-medium text-text-muted mb-1",
-                                            "Public preview link (read-only)"
+                                            {t("Public preview link (read-only)")}
                                         }
                                         div { class: "flex gap-2",
                                             input {
@@ -558,9 +561,9 @@ pub fn BoardSettingsContent(
                                                 class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg border border-border transition-colors flex-shrink-0",
                                                 onclick: move |_| {
                                                     let _ = crate::util::copy_to_clipboard(&preview_link);
-                                                    crate::components::app::toasts::show("Public preview link copied.");
+                                                    crate::components::app::toasts::show(t("Public preview link copied."));
                                                 },
-                                                "Copy"
+                                                {t("Copy")}
                                             }
                                         }
                                     }
@@ -576,7 +579,7 @@ pub fn BoardSettingsContent(
                                     div {
                                         label {
                                             class: "block text-xs font-medium text-text-muted mb-1",
-                                            "Secret Version"
+                                            {t("Secret Version")}
                                         }
                                         div { class: "flex items-center gap-2",
                                             input {
@@ -589,12 +592,12 @@ pub fn BoardSettingsContent(
                                                 button {
                                                     r#type: "button",
                                                     class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-text-muted hover:text-text text-xs transition-colors flex items-center gap-1.5 flex-shrink-0",
-                                                    title: "Rotate forum secret - generates a new encryption key for future messages",
+                                                    title: t("Rotate forum secret - generates a new encryption key for future messages"),
                                                     onclick: move |_| {
                                                         crate::components::confirm_modal::ask_confirm(
-                                                            "Rotate forum encryption key?",
-                                                            "Generate a new encryption key for future messages in this forum? Older messages remain readable with previous keys, and the new key will sync to forum members.",
-                                                            "Rotate key",
+                                                            t("Rotate forum encryption key?"),
+                                                            t("Generate a new encryption key for future messages in this forum? Older messages remain readable with previous keys, and the new key will sync to forum members."),
+                                                            t("Rotate key"),
                                                             move || {
                                                                 info!("Rotating secret for board");
                                                                 BOARDS.with_mut(|boards| {
@@ -613,21 +616,23 @@ pub fn BoardSettingsContent(
                                                                                     &Some(delta),
                                                                                 ) {
                                                                                     error!("Failed to apply rotation delta: {}", e);
-                                                                                    crate::components::app::toasts::show_error(format!(
-                                                                                        "Could not rotate the secret: {e}"
+                                                                                    crate::components::app::toasts::show_error(tf(
+                                                                                        "Could not rotate the secret: {error}",
+                                                                                        &[("error", &e.to_string())],
                                                                                     ));
                                                                                 } else {
                                                                                     board_data.generate_missing_pq_secrets();
                                                                                     mark_needs_sync(board_vk);
-                                                                                    crate::components::app::toasts::show(
+                                                                                    crate::components::app::toasts::show(t(
                                                                                         "Secret rotated. Syncing with the network…",
-                                                                                    );
+                                                                                    ));
                                                                                 }
                                                                             }
                                                                             Err(e) => {
                                                                                 error!("Failed to rotate secret: {}", e);
-                                                                                crate::components::app::toasts::show_error(format!(
-                                                                                    "Could not rotate the secret: {e}"
+                                                                                crate::components::app::toasts::show_error(tf(
+                                                                                    "Could not rotate the secret: {error}",
+                                                                                    &[("error", &e.to_string())],
                                                                                 ));
                                                                             }
                                                                         }
@@ -637,7 +642,7 @@ pub fn BoardSettingsContent(
                                                         );
                                                     },
                                                     Ld { icon: LdRefreshCw, size: 13, class: "text-accent" }
-                                                    span { "Rotate" }
+                                                    span { {t("Rotate")} }
                                                 }
                                             }
                                         }
@@ -662,7 +667,7 @@ pub fn BoardSettingsContent(
                                 *crate::components::app::REMOVE_BOARD_MODAL.write() =
                                     Some((board_vk, name));
                             },
-                            "Remove forum from this device"
+                            {t("Remove forum from this device")}
                         }
                         if cfg!(debug_assertions) {
                             div { class: "pt-2 border-t border-border/60",
@@ -672,7 +677,7 @@ pub fn BoardSettingsContent(
                                     onclick: move |_| {
                                         crate::components::app::sync_info::simulate_board_error(board_vk);
                                     },
-                                    "Simulate sync error (dev)"
+                                    {t("Simulate sync error (dev)")}
                                 }
                             }
                         }
@@ -723,8 +728,8 @@ pub fn EditBoardModal() -> Element {
                 // Close button
                 button {
                     r#type: "button",
-                    aria_label: "Close",
-                    title: "Close",
+                    aria_label: t("Close"),
+                    title: t("Close"),
                     class: "absolute top-3 right-3 p-1 text-text-muted hover:text-text transition-colors",
                     onclick: move |_| {
                         EDIT_BOARD_MODAL.write().board = None;

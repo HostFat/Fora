@@ -12,6 +12,7 @@ use crate::components::compose_modal::ComposeTopicModal;
 use crate::components::conversation::image_composer::TopicThumb;
 use crate::components::icons::Ld;
 use crate::components::structure_modal::{StructureModal, StructureRequest};
+use crate::i18n::{t, tf};
 use crate::util::avatar::get_avatar;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
@@ -130,13 +131,13 @@ pub fn TopicIndexView(
 
     let Some(board_data) = board.read().clone() else {
         return rsx! {
-            div { class: "max-w-4xl mx-auto px-4 py-8 text-text-muted", "Loading forum…" }
+            div { class: "max-w-4xl mx-auto px-4 py-8 text-text-muted", {t("Loading forum…")} }
         };
     };
     if board_data.board_state.mode != BoardModeV1::SectionedTopicIndex {
         return rsx! {
             div { class: "max-w-4xl mx-auto px-4 py-8 text-text-muted",
-                "This forum uses the legacy message layout."
+                {t("This forum uses the legacy message layout.")}
             }
         };
     }
@@ -219,7 +220,7 @@ pub fn TopicIndexView(
         .filter(|entry| !entry.section.is_group)
         .map(|entry| {
             let label = topic_contract::section_name(&board_data, &entry.section.id)
-                .unwrap_or_else(|| "Section".to_string());
+                .unwrap_or_else(|| t("Section"));
             (entry.section.id, label)
         })
         .collect();
@@ -278,7 +279,7 @@ pub fn TopicIndexView(
     let breadcrumbs: Vec<BreadcrumbItem> = {
         let mut crumbs = vec![BreadcrumbItem {
             id: None,
-            name: "Home".to_string(),
+            name: t("Home"),
             is_group: false,
         }];
         if let Some(sec_id) = active_filter {
@@ -443,7 +444,7 @@ pub fn TopicIndexView(
                                         },
                                         if crumb.id.is_none() {
                                             Ld { icon: LdHome, size: 14, class: "text-accent" }
-                                            span { "Home" }
+                                            span { {t("Home")} }
                                         } else {
                                             "{crumb.name}"
                                         }
@@ -457,11 +458,11 @@ pub fn TopicIndexView(
                                 button {
                                     r#type: "button",
                                     class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs font-medium rounded-lg transition-colors",
-                                    title: "New Topic",
-                                    aria_label: "New Topic",
+                                    title: t("New Topic"),
+                                    aria_label: t("New Topic"),
                                     onclick: move |_| compose_open.set(true),
                                     Ld { icon: LdSquarePen, size: 14 }
-                                    span { class: "hidden sm:inline", "New Topic" }
+                                    span { class: "hidden sm:inline", {t("New Topic")} }
                                 }
                             }
                             if !board_data.spectator {
@@ -472,8 +473,8 @@ pub fn TopicIndexView(
                                     } else {
                                         "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors"
                                     },
-                                    title: if is_following { "Following section notifications" } else { "Follow section notifications" },
-                                    aria_label: if is_following { "Following" } else { "Follow" },
+                                    title: if is_following { t("Following section notifications") } else { t("Follow section notifications") },
+                                    aria_label: if is_following { t("Following") } else { t("Follow") },
                                     onclick: move |_| {
                                         BOARDS.with_mut(|boards| {
                                             if let Some(board) = boards.map.get_mut(&owner) {
@@ -494,10 +495,10 @@ pub fn TopicIndexView(
                                     },
                                     if is_following {
                                         Ld { icon: LdBellRing, size: 14, class: "text-accent" }
-                                        span { class: "hidden sm:inline", "Following" }
+                                        span { class: "hidden sm:inline", {t("Following")} }
                                     } else {
                                         Ld { icon: LdBellPlus, size: 14, class: "text-accent" }
-                                        span { class: "hidden sm:inline", "Follow" }
+                                        span { class: "hidden sm:inline", {t("Follow")} }
                                     }
                                 }
                             }
@@ -505,8 +506,8 @@ pub fn TopicIndexView(
                                 button {
                                     r#type: "button",
                                     class: "inline-flex items-center justify-center px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
-                                    title: "Create a subsection inside this section",
-                                    aria_label: "+ Subsection",
+                                    title: t("Create a subsection inside this section"),
+                                    aria_label: t("+ Subsection"),
                                     onclick: move |_| {
                                         structure_open.set(Some(StructureRequest {
                                             is_group: false,
@@ -518,7 +519,7 @@ pub fn TopicIndexView(
                                     span { class: "sm:hidden inline-flex items-center",
                                         Ld { icon: LdMessageSquarePlus, size: 15 }
                                     }
-                                    span { class: "hidden sm:inline", "+ Subsection" }
+                                    span { class: "hidden sm:inline", {t("+ Subsection")} }
                                 }
                             }
                         }
@@ -536,7 +537,7 @@ pub fn TopicIndexView(
                         rsx! {
                             if !child_rows.is_empty() {
                                 div {
-                                    h2 { class: "text-sm font-semibold text-text-muted uppercase tracking-wide mb-2", "Subsections" }
+                                    h2 { class: "text-sm font-semibold text-text-muted uppercase tracking-wide mb-2", {t("Subsections")} }
                                     div { class: "space-y-2.5",
                                         for child in child_rows.iter() {
                                             {
@@ -596,32 +597,39 @@ pub fn TopicIndexView(
                 if active_filter.is_none() {
                     div { class: "space-y-4",
                         div { class: "flex items-center justify-between gap-2 flex-wrap",
-                            h2 { class: "text-lg font-semibold text-text-muted", "Sections" }
+                            h2 { class: "text-lg font-semibold text-text-muted", {t("Sections")} }
                             div { class: "flex items-center gap-2 flex-wrap",
                                 button {
                                     r#type: "button",
                                     class: "hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-panel hover:bg-surface text-xs text-text-muted hover:text-text transition-colors",
-                                    title: "Switch reading width (Full / Wide / Compact)",
+                                    title: t("Switch reading width (Full / Wide / Compact)"),
                                     onclick: move |_| set_reading_width(reading_width.next()),
-                                    "Width: {reading_width.label()}"
+                                    {
+                                        let width_label = match reading_width {
+                                            crate::components::app::ReadingWidth::Full => t("Full"),
+                                            crate::components::app::ReadingWidth::Wide => t("Wide"),
+                                            crate::components::app::ReadingWidth::Compact => t("Compact"),
+                                        };
+                                        tf("Width: {width}", &[("width", &width_label)])
+                                    }
                                 }
                                 if can_compose && !topic_sections.is_empty() {
                                     button {
                                         r#type: "button",
                                         class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs font-medium rounded-lg transition-colors",
-                                        title: "New Topic",
-                                        aria_label: "New Topic",
+                                        title: t("New Topic"),
+                                        aria_label: t("New Topic"),
                                         onclick: move |_| compose_open.set(true),
                                         Ld { icon: LdSquarePen, size: 14 }
-                                        span { class: "hidden sm:inline", "New Topic" }
+                                        span { class: "hidden sm:inline", {t("New Topic")} }
                                     }
                                 }
                                 if can_manage_sections {
                                     button {
                                         r#type: "button",
                                         class: "inline-flex items-center justify-center px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
-                                        title: "Create group",
-                                        aria_label: "+ Group",
+                                        title: t("Create group"),
+                                        aria_label: t("+ Group"),
                                         onclick: move |_| {
                                             structure_open.set(Some(StructureRequest {
                                                 is_group: true,
@@ -633,13 +641,13 @@ pub fn TopicIndexView(
                                         span { class: "sm:hidden inline-flex items-center",
                                             Ld { icon: LdFolderPlus, size: 15 }
                                         }
-                                        span { class: "hidden sm:inline", "+ Group" }
+                                        span { class: "hidden sm:inline", {t("+ Group")} }
                                     }
                                     button {
                                         r#type: "button",
                                         class: "inline-flex items-center justify-center px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
-                                        title: "Create section",
-                                        aria_label: "+ Section",
+                                        title: t("Create section"),
+                                        aria_label: t("+ Section"),
                                         onclick: move |_| {
                                             structure_open.set(Some(StructureRequest {
                                                 is_group: false,
@@ -651,14 +659,14 @@ pub fn TopicIndexView(
                                         span { class: "sm:hidden inline-flex items-center",
                                             Ld { icon: LdMessageSquarePlus, size: 15 }
                                         }
-                                        span { class: "hidden sm:inline", "+ Section" }
+                                        span { class: "hidden sm:inline", {t("+ Section")} }
                                     }
                                 }
                             }
                         }
 
                         if groups.is_empty() && ungrouped.is_empty() {
-                            p { class: "text-sm text-text-muted", "No sections yet." }
+                            p { class: "text-sm text-text-muted", {t("No sections yet.")} }
                         }
 
                         // Expandable / collapsible groups with full CategoryCard children
@@ -763,7 +771,7 @@ pub fn TopicIndexView(
                         if !ungrouped.is_empty() {
                             div { class: "space-y-2.5",
                                 if !groups.is_empty() {
-                                    h3 { class: "text-sm font-semibold text-text-muted pt-1", "Ungrouped" }
+                                    h3 { class: "text-sm font-semibold text-text-muted pt-1", {t("Ungrouped")} }
                                 }
                                 for sec in ungrouped.iter() {
                                     {
@@ -822,13 +830,13 @@ pub fn TopicIndexView(
                     div { class: "bg-amber-500/10 border border-amber-500/30 rounded-xl px-4 py-3 space-y-1.5",
                         div { class: "inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-icon-warn",
                             Ld { icon: LdMegaphone, size: 14, class: "text-icon-warn" }
-                            span { "Announcements" }
+                            span { {t("Announcements")} }
                         }
                         for ann in announcements.iter() {
                             {
                                 let tid = bs58::encode(ann.entry.topic_id.as_bytes()).into_string();
                                 let ttitle = topic_contract::read_text(&board_data, &ann.entry.title)
-                                    .unwrap_or_else(|| "Announcement".to_string());
+                                    .unwrap_or_else(|| t("Announcement"));
                                 let bid = board_id.clone();
                                 let nav = navigator.clone();
                                 rsx! {
@@ -855,11 +863,11 @@ pub fn TopicIndexView(
                 // --- TOPICS LIST HEADER + SORT TOGGLE ---
                 div { class: "flex items-center justify-between gap-3 flex-wrap pt-1",
                     h2 { class: "text-base font-semibold text-text",
-                        if active_filter.is_some() {
-                            "Topics ({total})"
+                        {if active_filter.is_some() {
+                            tf("Topics ({count})", &[("count", &total.to_string())])
                         } else {
-                            "Recent Topics ({total})"
-                        }
+                            tf("Recent Topics ({count})", &[("count", &total.to_string())])
+                        }}
                     }
                     div { class: "flex items-center gap-1 text-xs",
                         button {
@@ -870,7 +878,7 @@ pub fn TopicIndexView(
                                 "px-2.5 py-1 rounded-md bg-surface text-text-muted hover:text-text"
                             },
                             onclick: move |_| sort_mode.set(SortMode::RecentActivity),
-                            "Recent activity"
+                            {t("Recent activity")}
                         }
                         button {
                             r#type: "button",
@@ -880,14 +888,14 @@ pub fn TopicIndexView(
                                 "px-2.5 py-1 rounded-md bg-surface text-text-muted hover:text-text"
                             },
                             onclick: move |_| sort_mode.set(SortMode::Newest),
-                            "Newest"
+                            {t("Newest")}
                         }
                     }
                 }
 
                 // --- FORUM-STYLE TOPIC ROWS (PostRow) ---
                 if visible.is_empty() {
-                    p { class: "text-text-muted text-sm", "No topics yet. Use New Topic to start the first discussion." }
+                    p { class: "text-text-muted text-sm", {t("No topics yet. Use New Topic to start the first discussion.")} }
                 } else {
                     div { class: "flex flex-col gap-2",
                         for entry in visible {
@@ -896,7 +904,7 @@ pub fn TopicIndexView(
                                 let topics_idx = &board_data.board_state.topics;
                                 let tid_val = entry_value.topic_id;
                                 let title = topic_contract::read_text(&board_data, &entry_value.title)
-                                    .unwrap_or_else(|| "Untitled".to_string());
+                                    .unwrap_or_else(|| t("Untitled"));
                                 let preview = topic_contract::read_text(&board_data, &entry_value.preview)
                                     .map(|raw| crate::util::mentions::readable_mentions(&raw))
                                     .unwrap_or_default();
@@ -980,31 +988,31 @@ pub fn TopicIndexView(
                                             div { class: "flex-1 min-w-0",
                                                 div { class: "flex flex-wrap items-center gap-x-2 gap-y-0.5",
                                                     if pinned {
-                                                        span { class: "inline-flex items-center", title: "Pinned",
+                                                        span { class: "inline-flex items-center", title: t("Pinned"),
                                                             Ld { icon: LdPin, size: 13, class: "text-accent" }
                                                         }
                                                     }
                                                     if closed {
-                                                        span { class: "inline-flex items-center", title: "Closed",
+                                                        span { class: "inline-flex items-center", title: t("Closed"),
                                                             Ld { icon: LdLock, size: 13, class: "text-icon-warn" }
                                                         }
                                                     }
                                                     if announced {
-                                                        span { class: "inline-flex items-center", title: "Announcement",
+                                                        span { class: "inline-flex items-center", title: t("Announcement"),
                                                             Ld { icon: LdMegaphone, size: 13, class: "text-icon-warn" }
                                                         }
                                                     }
                                                     if auto_mod {
-                                                        span { class: "inline-flex items-center", title: "Auto-moderated: the author can delete replies",
+                                                        span { class: "inline-flex items-center", title: t("Auto-moderated: the author can delete replies"),
                                                             Ld { icon: LdShieldCheck, size: 13, class: "text-accent" }
                                                         }
                                                     }
                                                     if pending > 0 {
-                                                        span { class: "text-xs text-amber-400", "{pending} pending" }
+                                                        span { class: "text-xs text-amber-400", {tf("{count} pending", &[("count", &pending.to_string())])} }
                                                     }
                                                     span { class: "text-base font-semibold text-text truncate min-w-0 max-w-full", "{title}" }
                                                     if unread {
-                                                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent", "New" }
+                                                        span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent", {t("New")} }
                                                     }
                                                     if active_filter.is_none() {
                                                         if let Some(sec_name) = section_label.as_ref() {
@@ -1015,7 +1023,7 @@ pub fn TopicIndexView(
                                                     }
                                                 }
                                                 div { class: "mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-text-muted",
-                                                    span { "by {author}" }
+                                                    span { {tf("by {author}", &[("author", &author)])} }
                                                     span { "·" }
                                                     span {
                                                         title: "{format_full_time(entry_value.created_at)}",
@@ -1023,13 +1031,13 @@ pub fn TopicIndexView(
                                                     }
                                                     span { "·" }
                                                     span {
-                                                        if reply_count == 1 { "1 reply" } else { "{reply_count} replies" }
+                                                        {if reply_count == 1 { t("1 reply") } else { tf("{count} replies", &[("count", &reply_count.to_string())]) }}
                                                     }
                                                     if last_at > entry_value.created_at {
                                                         span { "·" }
                                                         span {
                                                             title: "{format_full_time(last_at)}",
-                                                            "last {format_time(last_at)}"
+                                                            {tf("last {time}", &[("time", &format_time(last_at))])}
                                                         }
                                                     }
                                                 }
@@ -1047,7 +1055,7 @@ pub fn TopicIndexView(
                                                         } else {
                                                             "hidden md:inline-flex p-1.5 text-xs rounded text-text-muted hover:text-text hover:bg-surface"
                                                         },
-                                                        title: "Quote this topic",
+                                                        title: t("Quote this topic"),
                                                         onclick: {
                                                             let author_quote = author_quote.clone();
                                                             let body_quote = body_quote.clone();
@@ -1071,13 +1079,13 @@ pub fn TopicIndexView(
                                                 button {
                                                     r#type: "button",
                                                     class: "p-1.5 text-xs rounded text-text-muted hover:text-accent hover:bg-surface inline-flex items-center justify-center",
-                                                    title: "Copy link",
+                                                    title: t("Copy link"),
                                                     onclick: move |_| {
                                                         let url = crate::util::freenet_open_url(&format!(
                                                             "/forum/{bid_link}/topic/{tid_link}"
                                                         ));
                                                         crate::util::copy_to_clipboard(&url);
-                                                        crate::components::app::toasts::show("Link copied");
+                                                        crate::components::app::toasts::show(t("Link copied"));
                                                     },
                                                     Ld { icon: LdLink, size: 14 }
                                                 }
@@ -1085,10 +1093,10 @@ pub fn TopicIndexView(
                                                     button {
                                                         r#type: "button",
                                                         class: "hidden md:inline-flex p-1.5 text-xs rounded text-text-muted hover:text-icon-danger hover:bg-surface items-center justify-center",
-                                                        title: "Report topic",
+                                                        title: t("Report topic"),
                                                         onclick: move |_| {
                                                             let reason = web_sys::window().and_then(|w| {
-                                                                w.prompt_with_message("Why are you reporting this topic?")
+                                                                w.prompt_with_message(&t("Why are you reporting this topic?"))
                                                                     .ok()
                                                                     .flatten()
                                                             });
@@ -1096,7 +1104,7 @@ pub fn TopicIndexView(
                                                             let reason = reason.trim().to_string();
                                                             if reason.is_empty() {
                                                                 crate::components::app::toasts::show_error(
-                                                                    "Please enter a reason for the report.",
+                                                                    t("Please enter a reason for the report."),
                                                                 );
                                                                 return;
                                                             }
@@ -1112,12 +1120,12 @@ pub fn TopicIndexView(
                                                                 {
                                                                     Ok(()) => {
                                                                         crate::components::app::toasts::show(
-                                                                            "Report submitted.",
+                                                                            t("Report submitted."),
                                                                         );
                                                                     }
                                                                     Err(e) => {
                                                                         crate::components::app::toasts::show_error(
-                                                                            format!("Could not submit report: {e}"),
+                                                                            tf("Could not submit report: {err}", &[("err", &e)]),
                                                                         );
                                                                     }
                                                                 }
@@ -1146,8 +1154,8 @@ pub fn TopicIndexView(
                                                                     } else {
                                                                         "px-2 py-1 text-sm leading-none rounded text-text-muted hover:text-text hover:bg-surface"
                                                                     },
-                                                                    title: "Topic actions",
-                                                                    aria_label: "Topic actions",
+                                                                    title: t("Topic actions"),
+                                                                    aria_label: t("Topic actions"),
                                                                     onclick: move |_| {
                                                                         let next = if *mod_menu_topic.peek() == Some(tid_val) {
                                                                             None
@@ -1189,7 +1197,7 @@ pub fn TopicIndexView(
                                                                                     }
                                                                                 },
                                                                                 Ld { icon: LdQuote, size: 14, class: "text-accent" }
-                                                                                span { if is_quoted { "Remove quote" } else { "Quote topic" } }
+                                                                                span { {if is_quoted { t("Remove quote") } else { t("Quote topic") }} }
                                                                             }
                                                                             button {
                                                                                 r#type: "button",
@@ -1197,7 +1205,7 @@ pub fn TopicIndexView(
                                                                                 onclick: move |_| {
                                                                                     mod_menu_topic.set(None);
                                                                                     let reason = web_sys::window().and_then(|w| {
-                                                                                        w.prompt_with_message("Why are you reporting this topic?")
+                                                                                        w.prompt_with_message(&t("Why are you reporting this topic?"))
                                                                                             .ok()
                                                                                             .flatten()
                                                                                     });
@@ -1205,7 +1213,7 @@ pub fn TopicIndexView(
                                                                                     let reason = reason.trim().to_string();
                                                                                     if reason.is_empty() {
                                                                                         crate::components::app::toasts::show_error(
-                                                                                            "Please enter a reason for the report.",
+                                                                                            t("Please enter a reason for the report."),
                                                                                         );
                                                                                         return;
                                                                                     }
@@ -1221,19 +1229,19 @@ pub fn TopicIndexView(
                                                                                         {
                                                                                             Ok(()) => {
                                                                                                 crate::components::app::toasts::show(
-                                                                                                    "Report submitted.",
+                                                                                                    t("Report submitted."),
                                                                                                 );
                                                                                             }
                                                                                             Err(e) => {
                                                                                                 crate::components::app::toasts::show_error(
-                                                                                                    format!("Could not submit report: {e}"),
+                                                                                                    tf("Could not submit report: {err}", &[("err", &e)]),
                                                                                                 );
                                                                                             }
                                                                                         }
                                                                                     });
                                                                                 },
                                                                                 Ld { icon: LdFlag, size: 14, class: "text-icon-danger" }
-                                                                                span { "Report" }
+                                                                                span { {t("Report")} }
                                                                             }
                                                                         }
                                                                         if is_owner {
@@ -1257,7 +1265,7 @@ pub fn TopicIndexView(
                                                                                     });
                                                                                 },
                                                                                 Ld { icon: LdPin, size: 14, class: "text-accent" }
-                                                                                span { if pinned { "Unpin topic" } else { "Pin topic" } }
+                                                                                span { {if pinned { t("Unpin topic") } else { t("Pin topic") }} }
                                                                             }
                                                                             button {
                                                                                 r#type: "button",
@@ -1279,7 +1287,7 @@ pub fn TopicIndexView(
                                                                                     });
                                                                                 },
                                                                                 Ld { icon: LdLock, size: 14, class: "text-icon-warn" }
-                                                                                span { if closed { "Reopen topic" } else { "Close topic" } }
+                                                                                span { {if closed { t("Reopen topic") } else { t("Close topic") }} }
                                                                             }
                                                                             button {
                                                                                 r#type: "button",
@@ -1301,7 +1309,7 @@ pub fn TopicIndexView(
                                                                                     });
                                                                                 },
                                                                                 Ld { icon: LdMegaphone, size: 14, class: "text-icon-warn" }
-                                                                                span { if announced { "Unannounce" } else { "Announce" } }
+                                                                                span { {if announced { t("Unannounce") } else { t("Announce") }} }
                                                                             }
                                                                         }
                                                                     }
@@ -1327,15 +1335,15 @@ pub fn TopicIndexView(
                             class: "px-3 py-1.5 rounded-lg border border-border text-sm text-text disabled:opacity-40",
                             disabled: current_page == 0,
                             onclick: move |_| page.set(current_page.saturating_sub(1)),
-                            "Previous"
+                            {t("Previous")}
                         }
-                        span { class: "text-xs text-text-muted", "Page {current_page + 1} of {pages}" }
+                        span { class: "text-xs text-text-muted", {tf("Page {current} of {total}", &[("current", &(current_page + 1).to_string()), ("total", &pages.to_string())])} }
                         button {
                             r#type: "button",
                             class: "px-3 py-1.5 rounded-lg border border-border text-sm text-text disabled:opacity-40",
                             disabled: current_page + 1 >= pages,
                             onclick: move |_| page.set((current_page + 1).min(pages - 1)),
-                            "Next"
+                            {t("Next")}
                         }
                     }
                 }
@@ -1359,7 +1367,7 @@ pub fn TopicIndexView(
                                     loading_more.set(false);
                                 });
                             },
-                            if *loading_more.read() { "Loading older topics…" } else { "Load older topics" }
+                            {if *loading_more.read() { t("Loading older topics…") } else { t("Load older topics") }}
                         }
                     }
                 }

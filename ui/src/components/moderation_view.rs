@@ -3,6 +3,7 @@
 
 use crate::components::app::{BOARDS, CURRENT_BOARD};
 use crate::components::members::member_info_modal::ban_button::lift_ban;
+use crate::i18n::{t, tf};
 use crate::util::message_actions::ActionContext;
 use crate::util::moderation_queue;
 use crate::util::{format_short_member_id, format_utc_as_local_time};
@@ -77,7 +78,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                 &board,
                 &entry.entry.title,
             )
-            .unwrap_or_else(|| "Untitled".to_string());
+            .unwrap_or_else(|| t("Untitled"));
             Some((entry.entry.topic_id, title, count))
         })
         .collect();
@@ -162,7 +163,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                         "px-3 py-1.5 rounded-md text-xs sm:text-sm text-text-muted hover:text-text"
                     },
                     onclick: move |_| subtab.set("queue".to_string()),
-                    "Queue"
+                    {t("Queue")}
                 }
                 button {
                     r#type: "button",
@@ -175,9 +176,9 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                     {
                         let ban_count = board.board_state.bans.0.len();
                         if ban_count > 0 {
-                            format!("Banned ({ban_count})")
+                            tf("Banned ({count})", &[("count", &ban_count.to_string())])
                         } else {
-                            "Banned".to_string()
+                            t("Banned")
                         }
                     }
                 }
@@ -189,7 +190,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                         "px-3 py-1.5 rounded-md text-xs sm:text-sm text-text-muted hover:text-text"
                     },
                     onclick: move |_| subtab.set("audit".to_string()),
-                    "Audit log"
+                    {t("Audit log")}
                 }
             }
 
@@ -206,11 +207,11 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                     rsx! {
                         div { class: "space-y-3",
                             p { class: "text-xs text-text-muted",
-                                "To ban a member, open Members → ⋮ → Ban user."
+                                {t("To ban a member, open Members → ⋮ → Ban user.")}
                             }
                             if banned_users.is_empty() {
                                 div { class: "bg-surface rounded-lg p-4 text-text-muted text-sm",
-                                    "No users have been banned."
+                                    {t("No users have been banned.")}
                                 }
                             } else {
                                 div { class: "space-y-2",
@@ -240,17 +241,17 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                                         p { class: "text-text-muted text-xs font-mono", "{short_id}" }
                                                     }
                                                     div { class: "text-right text-xs text-text-muted flex-shrink-0",
-                                                        p { "By {banned_by_nick}" }
+                                                        p { {tf("By {name}", &[("name", &banned_by_nick)])} }
                                                         if let Some(until) = expires_ms {
                                                             p { class: if expired { "text-amber-400" } else { "" },
-                                                                if expired {
-                                                                    "Expired {format_utc_as_local_time(until)}"
+                                                                {if expired {
+                                                                    tf("Expired {time}", &[("time", &format_utc_as_local_time(until))])
                                                                 } else {
-                                                                    "Until {format_utc_as_local_time(until)}"
-                                                                }
+                                                                    tf("Until {time}", &[("time", &format_utc_as_local_time(until))])
+                                                                }}
                                                             }
                                                         } else {
-                                                            p { "Permanent" }
+                                                            p { {t("Permanent")} }
                                                         }
                                                     }
                                                     if is_owner {
@@ -261,17 +262,18 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                                                 match lift_ban(ban_id.clone(), banned_user) {
                                                                     Ok(()) => {
                                                                         crate::components::app::toasts::show(
-                                                                            "Ban lifted. Syncing with the network…",
+                                                                            t("Ban lifted. Syncing with the network…"),
                                                                         );
                                                                     }
                                                                     Err(e) => {
-                                                                        crate::components::app::toasts::show_error(format!(
-                                                                            "Could not lift the ban: {e}"
+                                                                        crate::components::app::toasts::show_error(tf(
+                                                                            "Could not lift the ban: {error}",
+                                                                            &[("error", &e)],
                                                                         ));
                                                                     }
                                                                 }
                                                             },
-                                                            "Lift"
+                                                            {t("Lift")}
                                                         }
                                                     }
                                                 }
@@ -292,9 +294,9 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
 
             // Approval setting
             div { class: "bg-surface rounded-lg p-4",
-                h2 { class: "text-lg font-semibold text-text mb-1", "New member posts" }
+                h2 { class: "text-lg font-semibold text-text mb-1", {t("New member posts")} }
                 p { class: "text-text-muted text-sm mb-3",
-                    "When enabled, posts by members without an approved post wait here. The author and moderators still see them; other members do not."
+                    {t("When enabled, posts by members without an approved post wait here. The author and moderators still see them; other members do not.")}
                 }
                 if is_owner {
                     button {
@@ -316,15 +318,15 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                 }
                             }
                         },
-                        if approval_required {
-                            "Approval queue is on"
+                        {if approval_required {
+                            t("Approval queue is on")
                         } else {
-                            "Approval queue is off"
-                        }
+                            t("Approval queue is off")
+                        }}
                     }
                 } else {
                     p { class: "text-text-muted text-sm",
-                        "Only the forum owner can change this setting."
+                        {t("Only the forum owner can change this setting.")}
                     }
                 }
             }
@@ -332,10 +334,10 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
             // Reports filed from topic contracts.
             div { class: "bg-surface rounded-lg p-4",
                 h2 { class: "text-lg font-semibold text-text mb-3",
-                    "Topic reports ({topic_reports.len()})"
+                    {tf("Topic reports ({count})", &[("count", &topic_reports.len().to_string())])}
                 }
                 if topic_reports.is_empty() {
-                    p { class: "text-text-muted text-sm", "No topic reports." }
+                    p { class: "text-text-muted text-sm", {t("No topic reports.")} }
                 } else {
                     div { class: "space-y-2",
                         for entry in topic_reports.iter() {
@@ -351,7 +353,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                             &topic.entry.title,
                                         )
                                     })
-                                    .unwrap_or_else(|| "Untitled".to_string());
+                                    .unwrap_or_else(|| t("Untitled"));
                                 let reporter = board
                                     .display_nickname(report.reporter)
                                     .unwrap_or_else(|| report.reporter.to_string());
@@ -368,9 +370,9 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                             div { class: "flex-1 min-w-48",
                                                 p { class: "text-text font-medium", "{title}" }
                                                 p { class: "text-xs text-text-muted",
-                                                    "by {reporter} · {reason}"
+                                                    {tf("by {reporter} · {reason}", &[("reporter", &reporter), ("reason", &reason)])}
                                                     if let Some(post) = report.post_id {
-                                                        " · reply {post}"
+                                                        {tf(" · reply {post}", &[("post", &post.to_string())])}
                                                     }
                                                 }
                                             }
@@ -382,7 +384,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                                         let _ = window.location().set_hash(&link);
                                                     }
                                                 },
-                                                "Open"
+                                                {t("Open")}
                                             }
                                             button {
                                                 r#type: "button",
@@ -403,7 +405,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                                         }
                                                     });
                                                 },
-                                                "Resolve"
+                                                {t("Resolve")}
                                             }
                                         }
                                         if !body.trim().is_empty() {
@@ -420,10 +422,10 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
             // Topic approvals for index boards.
             div { class: "bg-surface rounded-lg p-4",
                 h2 { class: "text-lg font-semibold text-text mb-3",
-                    "Topic approvals ({topic_approvals.len()})"
+                    {tf("Topic approvals ({count})", &[("count", &topic_approvals.len().to_string())])}
                 }
                 if topic_approvals.is_empty() {
-                    p { class: "text-text-muted text-sm", "No topic replies are waiting." }
+                    p { class: "text-text-muted text-sm", {t("No topic replies are waiting.")} }
                 } else {
                     div { class: "space-y-2",
                         for (topic_id, title, count) in topic_approvals.iter() {
@@ -437,7 +439,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                     div { class: "flex flex-wrap items-center gap-3 bg-panel border border-border rounded-lg px-3 py-2",
                                         div { class: "flex-1 min-w-48",
                                             p { class: "text-text font-medium", "{title}" }
-                                            p { class: "text-xs text-text-muted", "{count} pending reply(ies)" }
+                                            p { class: "text-xs text-text-muted", {tf("{count} pending reply(ies)", &[("count", &count.to_string())])} }
                                         }
                                         button {
                                             r#type: "button",
@@ -447,7 +449,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                                     let _ = window.location().set_hash(&link);
                                                 }
                                             },
-                                            "Open"
+                                            {t("Open")}
                                         }
                                     }
                                 }
@@ -460,9 +462,9 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
             // Category key rotation
             if is_owner && !restricted.is_empty() {
                 div { class: "bg-surface rounded-lg p-4 space-y-2",
-                    h2 { class: "text-lg font-semibold text-text", "Restricted section keys" }
+                    h2 { class: "text-lg font-semibold text-text", {t("Restricted section keys")} }
                     p { class: "text-text-muted text-xs",
-                        "A new version protects future posts. Old posts stay readable with the key kept on your device."
+                        {t("A new version protects future posts. Old posts stay readable with the key kept on your device.")}
                     }
                     for (category_id, category) in restricted.iter() {
                         {
@@ -489,11 +491,12 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                         onclick: move |_| {
                                             let section_name = section_label_for_confirm.clone();
                                             crate::components::confirm_modal::ask_confirm(
-                                                "Rotate section encryption key?",
-                                                format!(
-                                                    "Generate a new encryption key for \"{section_name}\"? Future messages in this section will use the new key."
+                                                t("Rotate section encryption key?"),
+                                                tf(
+                                                    "Generate a new encryption key for \"{name}\"? Future messages in this section will use the new key.",
+                                                    &[("name", &section_name)],
                                                 ),
-                                                "Rotate key",
+                                                t("Rotate key"),
                                                 move || {
                                                     let mut changed = false;
                                                     let mut failure = None;
@@ -519,7 +522,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                                 },
                                             );
                                         },
-                                        "Rotate key"
+                                        {t("Rotate key")}
                                     }
                                 }
                             }

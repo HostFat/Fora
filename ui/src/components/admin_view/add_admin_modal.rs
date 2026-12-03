@@ -1,5 +1,6 @@
 use crate::board_data::BoardData;
 use crate::components::app::{mark_needs_sync, BOARDS, CURRENT_BOARD};
+use crate::i18n::{t, tf};
 use crate::util::get_current_system_time;
 use dioxus::logger::tracing::{error, info};
 use dioxus::prelude::*;
@@ -130,12 +131,13 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                     &Some(delta),
                 ) {
                     error!("Failed to apply admin delta: {:?}", e);
-                    crate::components::app::toasts::show_error(format!(
-                        "Could not add the admin: {e}"
+                    crate::components::app::toasts::show_error(tf(
+                        "Could not add the admin: {error}",
+                        &[("error", &e.to_string())],
                     ));
                 } else {
                     info!("Successfully added admin {:?}", member_id);
-                    crate::components::app::toasts::show("Admin added. Syncing with the network…");
+                    crate::components::app::toasts::show(t("Admin added. Syncing with the network…"));
                     mark_needs_sync(current_board);
                 }
             }
@@ -155,7 +157,7 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                 class: "relative z-10 w-full max-w-md mx-4 bg-panel rounded-xl shadow-xl border border-border",
                 div {
                     class: "p-6",
-                    h1 { class: "text-xl font-semibold text-text mb-4", "Add Admin" }
+                    h1 { class: "text-xl font-semibold text-text mb-4", {t("Add Admin")} }
 
                     // Warning banner
                     div { class: "bg-amber-500/20 border border-amber-500/50 rounded-lg p-4 mb-4",
@@ -168,9 +170,9 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                                 }
                             }
                             div {
-                                p { class: "text-icon-warn font-semibold", "Admins get forum-wide powers" }
+                                p { class: "text-icon-warn font-semibold", {t("Admins get forum-wide powers")} }
                                 p { class: "text-text-muted text-sm mt-1",
-                                    "Admins can create and edit categories, moderate posts and manage bans. The owner can remove an admin later; the removal is signed by the owner and is permanent for that member."
+                                    {t("Admins can create and edit categories, moderate posts and manage bans. The owner can remove an admin later; the removal is signed by the owner and is permanent for that member.")}
                                 }
                             }
                         }
@@ -178,12 +180,12 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
 
                     if available_members.read().is_empty() {
                         p { class: "text-text-muted mb-4",
-                            "No members available to add as admin. All members are either already admins or the owner."
+                            {t("No members available to add as admin. All members are either already admins or the owner.")}
                         }
                     } else {
                         // Member selection dropdown
                         div { class: "mb-4",
-                            label { class: "block text-sm text-text-muted mb-2", "Select Member" }
+                            label { class: "block text-sm text-text-muted mb-2", {t("Select Member")} }
                             select {
                                 class: "w-full bg-surface border border-border rounded-lg px-3 py-2 text-text focus:outline-none focus:ring-2 focus:ring-accent",
                                 onchange: move |evt| {
@@ -197,7 +199,7 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                                         .find(|member_id| member_id.to_string() == value);
                                     selected_member.set(found);
                                 },
-                                option { value: "", "-- Select a member --" }
+                                option { value: "", {t("-- Select a member --")} }
                                 for member_id in available_members.read().iter() {
                                     option {
                                         value: "{member_id}",
@@ -213,14 +215,14 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                         button {
                             class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text rounded-lg transition-colors",
                             onclick: move |_| on_close.call(()),
-                            "Cancel"
+                            {t("Cancel")}
                         }
                         if !available_members.read().is_empty() {
                             button {
                                 class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed",
                                 disabled: selected_member.read().is_none(),
                                 onclick: add_admin,
-                                "Add as Admin"
+                                {t("Add as Admin")}
                             }
                         }
                     }

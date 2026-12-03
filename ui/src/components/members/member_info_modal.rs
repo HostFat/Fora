@@ -7,6 +7,7 @@ use crate::components::icons::Ld;
 use crate::components::members::member_info_modal::ban_button::BanButton;
 use crate::components::members::member_info_modal::invited_by_field::InvitedByField;
 use crate::components::members::member_info_modal::nickname_field::NicknameField;
+use crate::i18n::{t, tf};
 use crate::util::ecies::unseal_bytes_with_secrets;
 use crate::util::format_utc_as_local_time;
 use crate::util::member_moderation as member_actions;
@@ -77,7 +78,7 @@ pub fn MemberInfoModal() -> Element {
                 div { class: "fixed inset-0 z-50 flex items-center justify-center",
                     div { class: "absolute inset-0 bg-black/50", onclick: handle_close_modal }
                     div { class: "relative bg-surface border border-border rounded-lg p-4 text-text-muted",
-                        "Forum state not available"
+                        {t("Forum state not available")}
                     }
                 }
             };
@@ -101,12 +102,12 @@ pub fn MemberInfoModal() -> Element {
                     div { class: "fixed inset-0 z-50 flex items-center justify-center p-4",
                         div { class: "absolute inset-0 bg-black/50", onclick: handle_close_modal }
                         div { class: "relative z-10 w-full max-w-sm bg-panel border border-border rounded-xl shadow-xl p-5 space-y-3",
-                            p { class: "text-sm text-icon-danger", "Member information is missing or unavailable." }
+                            p { class: "text-sm text-icon-danger", {t("Member information is missing or unavailable.")} }
                             button {
                                 r#type: "button",
                                 class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover text-xs text-text",
                                 onclick: handle_close_modal,
-                                "Close"
+                                {t("Close")}
                             }
                         }
                     }
@@ -141,12 +142,12 @@ pub fn MemberInfoModal() -> Element {
                 div { class: "fixed inset-0 z-50 flex items-center justify-center p-4",
                     div { class: "absolute inset-0 bg-black/50", onclick: handle_close_modal }
                     div { class: "relative z-10 w-full max-w-sm bg-panel border border-border rounded-xl shadow-xl p-5 space-y-3",
-                        p { class: "text-sm text-icon-danger", "Member not found in forum members list." }
+                        p { class: "text-sm text-icon-danger", {t("Member not found in forum members list.")} }
                         button {
                             r#type: "button",
                             class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover text-xs text-text",
                             onclick: handle_close_modal,
-                            "Close"
+                            {t("Close")}
                         }
                     }
                 }
@@ -204,7 +205,7 @@ pub fn MemberInfoModal() -> Element {
         // the joiner itself), resolve the invite-link creator (e.g. Owner/Admin)
         // from the board's invite tokens instead of showing the member's own name.
         let (invited_by, inviter_id) = match (member, is_owner) {
-            (_, true) => ("N/A (Forum Owner)".to_string(), None),
+            (_, true) => (t("N/A (Forum Owner)"), None),
             (Some(m), false) => {
                 let resolved_inviter_id = if m.member.invited_by == member_id {
                     if let (Some(proof), Some(owner_vk)) =
@@ -251,14 +252,14 @@ pub fn MemberInfoModal() -> Element {
                                 .current_owner(&ChatBoardParametersV1 { owner: *k })
                                 == resolved_inviter_id
                         }) {
-                            "Forum Owner".to_string()
+                            t("Forum Owner")
                         } else {
-                            "Unknown".to_string()
+                            t("Unknown")
                         }
                     });
                 (nickname, Some(resolved_inviter_id))
             }
-            _ => ("Unknown".to_string(), None),
+            _ => (t("Unknown"), None),
         };
 
         // Get the member ID string to display
@@ -303,7 +304,7 @@ pub fn MemberInfoModal() -> Element {
                     board_state,
                     &entry.entry.title,
                 )
-                .unwrap_or_else(|| "Untitled".to_string());
+                .unwrap_or_else(|| t("Untitled"));
                 (id, title, entry.entry.created_at)
             })
             .collect();
@@ -345,7 +346,7 @@ pub fn MemberInfoModal() -> Element {
                     class: "relative z-10 w-full max-w-md mx-4 max-h-[90vh] overflow-y-auto bg-panel rounded-xl shadow-xl border border-border",
                     div {
                         class: "p-6",
-                        h1 { class: "text-xl font-semibold text-text mb-4", "Member Info" }
+                        h1 { class: "text-xl font-semibold text-text mb-4", {t("Member Info")} }
 
                         // Show tags for owner, self, and relationships
                         div { class: "flex flex-wrap gap-2 mb-4",
@@ -353,27 +354,27 @@ pub fn MemberInfoModal() -> Element {
                                 span {
                                     class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-sm font-medium bg-accent-soft text-accent",
                                     Ld { icon: LdCrown, size: 14, class: "text-icon-warn" }
-                                    span { "Forum Owner" }
+                                    span { {t("Forum Owner")} }
                                 }
                             } else if is_admin {
                                 span {
                                     class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-sm font-medium bg-accent-soft text-accent",
                                     Ld { icon: LdCrown, size: 14, class: "text-accent" }
-                                    span { "Admin" }
+                                    span { {t("Admin")} }
                                 }
                             }
                             if member_id == viewer_id {
                                 span {
                                     class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-sm font-medium bg-accent-soft text-accent",
                                     Ld { icon: LdUserCheck, size: 14, class: "text-accent" }
-                                    span { "You" }
+                                    span { {t("You")} }
                                 }
                             }
                             if is_downstream {
                                 span {
                                     class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-sm font-medium bg-surface border border-border text-text",
                                     Ld { icon: LdKeyRound, size: 14, class: "text-icon-success" }
-                                    span { "Invited by You" }
+                                    span { {t("Invited by You")} }
                                 }
                             }
                             // Check if this member invited the current user
@@ -382,7 +383,7 @@ pub fn MemberInfoModal() -> Element {
                                     span {
                                         class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-sm font-medium bg-surface border border-border text-text",
                                         Ld { icon: LdAward, size: 14, class: "text-icon-warn" }
-                                        span { "Invited You" }
+                                        span { {t("Invited You")} }
                                     }
                                 }
                             }
@@ -411,7 +412,7 @@ pub fn MemberInfoModal() -> Element {
                                         });
                                     },
                                     Ld { icon: LdMessageSquare, size: 15 }
-                                    span { "Send DM" }
+                                    span { {t("Send DM")} }
                                 }
                             }
                         }
@@ -434,9 +435,9 @@ pub fn MemberInfoModal() -> Element {
                                         },
                                     }
                                     div {
-                                        span { class: "block font-medium", "Load images automatically" }
+                                        span { class: "block font-medium", {t("Load images automatically")} }
                                         span { class: "block text-xs text-text-muted",
-                                            "Every discussion shows its images without a click. Off by default; NSFW images always need one."
+                                            {t("Every discussion shows its images without a click. Off by default; NSFW images always need one.")}
                                         }
                                     }
                                 }
@@ -445,7 +446,7 @@ pub fn MemberInfoModal() -> Element {
 
                         div {
                             class: "mb-4",
-                            label { class: "block text-sm font-medium text-text-muted mb-2", "Member ID" }
+                            label { class: "block text-sm font-medium text-text-muted mb-2", {t("Member ID")} }
                             div { class: "flex items-center gap-2",
                                 input {
                                     class: "flex-1 min-w-0 px-3 py-2 bg-surface border border-border rounded-lg text-text font-mono text-sm",
@@ -457,9 +458,9 @@ pub fn MemberInfoModal() -> Element {
                                     class: "px-3 py-2 bg-surface hover:bg-surface-hover border border-border text-text text-xs rounded-lg transition-colors flex-shrink-0",
                                     onclick: move |_| {
                                         crate::util::copy_to_clipboard(&member_id_copy);
-                                        crate::components::app::toasts::show("Member ID copied.");
+                                        crate::components::app::toasts::show(t("Member ID copied."));
                                     },
-                                    "Copy"
+                                    {t("Copy")}
                                 }
                             }
                         }
@@ -478,20 +479,20 @@ pub fn MemberInfoModal() -> Element {
                                         target: "_blank",
                                         rel: "noopener noreferrer",
                                         class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-sm rounded-lg transition-colors",
-                                        "Open Mail"
+                                        {t("Open Mail")}
                                     }
                                     button {
                                         r#type: "button",
                                         class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-sm rounded-lg transition-colors",
                                         onclick: move |_| {
                                             crate::util::copy_to_clipboard(&mail_address);
-                                            crate::components::app::toasts::show("Mail address copied.");
+                                            crate::components::app::toasts::show(t("Mail address copied."));
                                         },
-                                        "Copy"
+                                        {t("Copy")}
                                     }
                                 }
                                 p { class: "text-[11px] text-text-muted mt-1",
-                                    "Published by this member on this forum. Freenet Mail is a separate app."
+                                    {t("Published by this member on this forum. Freenet Mail is a separate app.")}
                                 }
                             }
                         }
@@ -515,10 +516,10 @@ pub fn MemberInfoModal() -> Element {
                                     div { class: "mb-4 bg-surface border border-border/70 rounded-lg p-3 space-y-1.5",
                                         details {
                                             summary { class: "cursor-pointer text-xs font-medium text-text flex items-center justify-between gap-2",
-                                                span { "Invited {total_invited} member(s)" }
+                                                span { {tf("Invited {count} member(s)", &[("count", &total_invited.to_string())])} }
                                                 if banned_invited > 0 || suspended_invited > 0 {
                                                     span { class: "text-[11px] text-amber-400",
-                                                        "{banned_invited} banned · {suspended_invited} suspended"
+                                                        {tf("{banned} banned · {suspended} suspended", &[("banned", &banned_invited.to_string()), ("suspended", &suspended_invited.to_string())])}
                                                     }
                                                 }
                                             }
@@ -527,9 +528,9 @@ pub fn MemberInfoModal() -> Element {
                                                     div { key: "{cid}", class: "flex items-center justify-between gap-2 text-text-muted",
                                                         span { class: "truncate text-text", "{cname}" }
                                                         if *cbanned {
-                                                            span { class: "px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 text-[10px]", "banned" }
+                                                            span { class: "px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 text-[10px]", {t("banned")} }
                                                         } else if *csuspended {
-                                                            span { class: "px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 text-[10px]", "suspended" }
+                                                            span { class: "px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 text-[10px]", {t("suspended")} }
                                                         }
                                                     }
                                                 }
@@ -543,7 +544,7 @@ pub fn MemberInfoModal() -> Element {
                         if can_edit_target_roles {
                             div { class: "mb-4 bg-surface border border-border/70 rounded-lg p-3 space-y-2",
                                 label { class: "block text-xs font-semibold text-text-muted uppercase tracking-wide",
-                                    "Roles"
+                                    {t("Roles")}
                                 }
                                 div { class: "max-h-36 overflow-y-auto space-y-1.5",
                                     for role in board_roles.iter() {
@@ -569,7 +570,7 @@ pub fn MemberInfoModal() -> Element {
                                                                     member_id,
                                                                     evt.checked(),
                                                                 ),
-                                                                "Role updated",
+                                                                &t("Role updated"),
                                                             );
                                                         },
                                                     }
@@ -586,11 +587,11 @@ pub fn MemberInfoModal() -> Element {
                         div { class: "mb-4 bg-surface border border-border/70 rounded-lg p-3",
                             details {
                                 summary { class: "cursor-pointer text-xs font-semibold text-text flex items-center justify-between gap-2",
-                                    span { "Recent topics" }
-                                    span { class: "text-text-muted font-normal", "{topic_count} topic(s)" }
+                                    span { {t("Recent topics")} }
+                                    span { class: "text-text-muted font-normal", {tf("{count} topic(s)", &[("count", &topic_count.to_string())])} }
                                 }
                                 if authored_topics.is_empty() {
-                                    p { class: "mt-2 text-xs text-text-muted", "No topics yet." }
+                                    p { class: "mt-2 text-xs text-text-muted", {t("No topics yet.")} }
                                 } else {
                                     div { class: "mt-2 max-h-48 overflow-y-auto space-y-1.5",
                                         for (topic_id, title, created_at) in authored_topics.iter() {
@@ -650,6 +651,16 @@ pub fn MemberInfoModal() -> Element {
     modal_content
 }
 
+fn report_reason_label(reason: ReportReason) -> String {
+    match reason {
+        ReportReason::Spam => t("Spam"),
+        ReportReason::Abuse => t("Abuse"),
+        ReportReason::OffTopic => t("Off topic"),
+        ReportReason::Illegal => t("Illegal content"),
+        ReportReason::Other => t("Other"),
+    }
+}
+
 #[component]
 fn MemberModerationPanel(member_id: MemberId, is_owner: bool) -> Element {
     let board = use_memo(move || {
@@ -686,7 +697,7 @@ fn MemberModerationPanel(member_id: MemberId, is_owner: bool) -> Element {
     rsx! {
         div { class: "mt-3 border-t border-border pt-3 space-y-2",
             div { class: "flex flex-wrap items-center gap-2 text-xs",
-                span { class: "text-text-muted", "Reason" }
+                span { class: "text-text-muted", {t("Reason")} }
                 select {
                     class: "px-2 py-1 bg-panel border border-border rounded text-text",
                     value: "{*reason_index.read()}",
@@ -696,7 +707,7 @@ fn MemberModerationPanel(member_id: MemberId, is_owner: bool) -> Element {
                         }
                     },
                     for (index, reason) in reasons.iter().enumerate() {
-                        option { value: "{index}", "{reason.label()}" }
+                        option { value: "{index}", "{report_reason_label(*reason)}" }
                     }
                 }
                 button {
@@ -714,11 +725,11 @@ fn MemberModerationPanel(member_id: MemberId, is_owner: bool) -> Element {
                             }
                         }
                     },
-                    "Warn"
+                    {t("Warn")}
                 }
                 if let Some(until) = active_until {
                     span { class: "text-amber-400",
-                        "Suspended until {format_utc_as_local_time(until)}"
+                        {tf("Suspended until {time}", &[("time", &format_utc_as_local_time(until))])}
                     }
                     button {
                         r#type: "button",
@@ -731,7 +742,7 @@ fn MemberModerationPanel(member_id: MemberId, is_owner: bool) -> Element {
                                 }
                             }
                         },
-                        "Lift"
+                        {t("Lift")}
                     }
                 } else {
                     for days in [1i64, 7, 30] {
@@ -750,7 +761,7 @@ fn MemberModerationPanel(member_id: MemberId, is_owner: bool) -> Element {
                                     }
                                 }
                             },
-                            "Suspend {days}d"
+                            {tf("Suspend {days}d", &[("days", &days.to_string())])}
                         }
                     }
                 }
@@ -760,16 +771,16 @@ fn MemberModerationPanel(member_id: MemberId, is_owner: bool) -> Element {
             }
             if active_until.is_none() {
                 p { class: "text-xs text-text-muted",
-                    "Suspending also removes this member's roles. Assign them again after lifting the suspension."
+                    {t("Suspending also removes this member's roles. Assign them again after lifting the suspension.")}
                 }
             }
             if warnings.is_empty() {
-                p { class: "text-xs text-text-muted", "No warnings." }
+                p { class: "text-xs text-text-muted", {t("No warnings.")} }
             } else {
                 div { class: "space-y-1",
                     for warning in warnings.iter() {
                         p { class: "text-xs text-text-muted",
-                            "{warning.warning.reason.label()} · {format_utc_as_local_time(warning.warning.created_at)}"
+                            "{report_reason_label(warning.warning.reason)} · {format_utc_as_local_time(warning.warning.created_at)}"
                         }
                     }
                 }

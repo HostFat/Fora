@@ -12,6 +12,7 @@ use fora_core::board_state::ownership::{
 use fora_core::board_state::rate_limit::system_time_ms;
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 use fora_core::util::sign_struct;
+use crate::i18n::{t, tf};
 use crate::util::get_current_system_time;
 use crate::util::message_actions::{apply_state_delta, ActionContext};
 use std::time::Duration;
@@ -38,7 +39,7 @@ fn start_transfer(
         return;
     }
     if !confirmed {
-        error.set(Some("Tick the confirmation to hand the forum over".to_string()));
+        error.set(Some(t("Tick the confirmation to hand the forum over")));
         return;
     }
 
@@ -52,7 +53,7 @@ fn start_transfer(
         // target's membership arrived, and the contract verifies the transfer
         // against the state it is given.
         let Some(ctx) = ActionContext::from_current_board() else {
-            error.set(Some("The forum context is not available".to_string()));
+            error.set(Some(t("The forum context is not available")));
             busy.set(false);
             return;
         };
@@ -75,7 +76,7 @@ fn start_transfer(
                     .map(|member| member.member.member_vk)
             })
         else {
-            error.set(Some("The chosen member is not on this forum".to_string()));
+            error.set(Some(t("The chosen member is not on this forum")));
             busy.set(false);
             return;
         };
@@ -116,13 +117,16 @@ fn start_transfer(
                 ..Default::default()
             };
             if let Err(e) = apply_state_delta(&ctx, delta) {
-                error.set(Some(format!("Could not promote the target to admin: {e}")));
+                error.set(Some(tf(
+                    "Could not promote the target to admin: {error}",
+                    &[("error", &e.to_string())],
+                )));
                 busy.set(false);
                 return;
             }
         }
         let Some(ctx) = ActionContext::from_current_board() else {
-            error.set(Some("The forum context is gone after the promotion".to_string()));
+            error.set(Some(t("The forum context is gone after the promotion")));
             busy.set(false);
             return;
         };
@@ -260,7 +264,7 @@ fn start_transfer(
                 confirmed_signal.set(false);
                 revision.set(revision() + 1);
                 crate::components::app::toasts::show(
-                    "Ownership transferred. Syncing with the network…",
+                    t("Ownership transferred. Syncing with the network…"),
                 );
                 // A handover to the outgoing identity makes that identity the
                 // owner; its admin record is now redundant. The contract drops
@@ -307,10 +311,9 @@ fn start_transfer(
                 }
             }
             Err(e) => {
-                crate::components::app::toasts::show_error(format!(
-                    "Transfer failed: {e}"
-                ));
-                error.set(Some(format!("Transfer failed: {e}")));
+                let msg = tf("Transfer failed: {error}", &[("error", &e.to_string())]);
+                crate::components::app::toasts::show_error(msg.clone());
+                error.set(Some(msg));
             }
         }
         busy.set(false);
@@ -331,7 +334,7 @@ fn save_succession_timelock(
     error.set(None);
     wasm_bindgen_futures::spawn_local(async move {
         let Some(ctx) = ActionContext::from_current_board() else {
-            error.set(Some("The forum context is not available".to_string()));
+            error.set(Some(t("The forum context is not available")));
             busy.set(false);
             return;
         };
@@ -347,13 +350,15 @@ fn save_succession_timelock(
             Ok(()) => {
                 error.set(None);
                 revision.set(revision() + 1);
-                crate::components::app::toasts::show("Succession grace period updated.");
+                crate::components::app::toasts::show(t("Succession grace period updated."));
             }
             Err(e) => {
-                crate::components::app::toasts::show_error(format!(
-                    "Could not update succession grace period: {e}"
-                ));
-                error.set(Some(format!("Could not update succession grace period: {e}")));
+                let msg = tf(
+                    "Could not update succession grace period: {error}",
+                    &[("error", &e.to_string())],
+                );
+                crate::components::app::toasts::show_error(msg.clone());
+                error.set(Some(msg));
             }
         }
         busy.set(false);
@@ -362,23 +367,23 @@ fn save_succession_timelock(
 
 fn format_timelock(secs: u64) -> String {
     if secs == 0 {
-        "None (immediate once quorum is reached)".to_string()
+        t("None (immediate once quorum is reached)")
     } else if secs % 86_400 == 0 {
         let days = secs / 86_400;
         if days == 1 {
-            "1 day".to_string()
+            t("1 day")
         } else {
-            format!("{days} days")
+            tf("{days} days", &[("days", &days.to_string())])
         }
     } else if secs % 3_600 == 0 {
         let hours = secs / 3_600;
         if hours == 1 {
-            "1 hour".to_string()
+            t("1 hour")
         } else {
-            format!("{hours} hours")
+            tf("{hours} hours", &[("hours", &hours.to_string())])
         }
     } else {
-        format!("{secs} seconds")
+        tf("{secs} seconds", &[("secs", &secs.to_string())])
     }
 }
 
@@ -401,7 +406,7 @@ fn cast_succession_vote(
     }
     if !confirmed {
         error.set(Some(
-            "Tick the confirmation before casting a succession vote".to_string(),
+            t("Tick the confirmation before casting a succession vote"),
         ));
         return;
     }
@@ -409,7 +414,7 @@ fn cast_succession_vote(
     error.set(None);
     wasm_bindgen_futures::spawn_local(async move {
         let Some(ctx) = ActionContext::from_current_board() else {
-            error.set(Some("The forum context is not available".to_string()));
+            error.set(Some(t("The forum context is not available")));
             busy.set(false);
             return;
         };
@@ -419,7 +424,7 @@ fn cast_succession_vote(
             .current_active_admins(&ctx.board_state, &parameters);
         let Some(quorum) = required_succession_quorum(active_admins.len()) else {
             error.set(Some(
-                "Emergency succession requires at least 2 active admins".to_string(),
+                t("Emergency succession requires at least 2 active admins"),
             ));
             busy.set(false);
             return;
@@ -428,7 +433,7 @@ fn cast_succession_vote(
         let voter_vk = voter_sk.verifying_key();
         let voter_id = MemberId::from(&voter_vk);
         if !active_admins.contains(&voter_id) {
-            error.set(Some("Only active admins can vote for succession".to_string()));
+            error.set(Some(t("Only active admins can vote for succession")));
             busy.set(false);
             return;
         }
@@ -444,7 +449,7 @@ fn cast_succession_vote(
             })
             .or_else(|| ctx.board_state.ownership.owner_key_of(&target))
         else {
-            error.set(Some("The chosen admin key is not available on this forum".to_string()));
+            error.set(Some(t("The chosen admin key is not available on this forum")));
             busy.set(false);
             return;
         };
@@ -544,24 +549,23 @@ fn cast_succession_vote(
                 revision.set(revision() + 1);
                 if finalized {
                     crate::components::app::toasts::show(
-                        "Quorum reached: ownership transferred to the successor. Syncing…",
+                        t("Quorum reached: ownership transferred to the successor. Syncing…"),
                     );
                 } else if timelock_ms > 0 {
                     crate::components::app::toasts::show(
-                        "Succession vote recorded. Finalization unlocks after the grace period elapses.",
+                        t("Succession vote recorded. Finalization unlocks after the grace period elapses."),
                     );
                 } else {
                     crate::components::app::toasts::show(
-                        "Succession vote recorded. Waiting for remaining admin quorum…",
+                        t("Succession vote recorded. Waiting for remaining admin quorum…"),
                     );
                 }
                 let _ = crate::components::app::chat_delegate::save_boards_and_wait().await;
             }
             Err(e) => {
-                crate::components::app::toasts::show_error(format!(
-                    "Succession vote failed: {e}"
-                ));
-                error.set(Some(format!("Succession vote failed: {e}")));
+                let msg = tf("Succession vote failed: {error}", &[("error", &e.to_string())]);
+                crate::components::app::toasts::show_error(msg.clone());
+                error.set(Some(msg));
             }
         }
         busy.set(false);
@@ -593,7 +597,7 @@ pub fn OwnershipView() -> Element {
     let board = ActionContext::from_current_board();
     let Some(ctx) = board else {
         return rsx! {
-            div { class: "bg-surface rounded-lg p-4 text-text-muted", "No forum selected." }
+            div { class: "bg-surface rounded-lg p-4 text-text-muted", {t("No forum selected.")} }
         };
     };
 
@@ -686,7 +690,7 @@ pub fn OwnershipView() -> Element {
     let founding_owner = parameters.owner_id();
     let name_of = |id: MemberId| -> String {
         if id == founding_owner {
-            return "Owner (founding key)".to_string();
+            return t("Owner (founding key)");
         }
         names
             .get(&id)
@@ -697,12 +701,12 @@ pub fn OwnershipView() -> Element {
     rsx! {
         div { class: "space-y-4",
             div { class: "bg-surface rounded-lg p-4",
-                h2 { class: "text-lg font-semibold text-text mb-1", "Ownership" }
+                h2 { class: "text-lg font-semibold text-text mb-1", {t("Ownership")} }
                 p { class: "text-text-muted text-sm",
-                    "The owner can hand the forum to an administrator. The forum, its messages and its settings stay in place; the new owner gets every owner power and can transfer again."
+                    {t("The owner can hand the forum to an administrator. The forum, its messages and its settings stay in place; the new owner gets every owner power and can transfer again.")}
                 }
                 p { class: "text-text-muted text-sm mt-2",
-                    "Current owner: "
+                    {t("Current owner: ")}
                     span { class: "text-text font-medium", "{name_of(owner_id)}" }
                 }
             }
@@ -715,14 +719,14 @@ pub fn OwnershipView() -> Element {
 
             if is_owner {
                 div { class: "bg-surface rounded-lg p-4 space-y-3",
-                    h3 { class: "text-text font-medium", "Transfer this forum" }
+                    h3 { class: "text-text font-medium", {t("Transfer this forum")} }
                     if candidates.is_empty() {
                         p { class: "text-text-muted text-sm",
-                            "No member can receive the forum: the only member with a key is the current owner."
+                            {t("No member can receive the forum: the only member with a key is the current owner.")}
                         }
                     } else {
                         p { class: "text-text-muted text-xs",
-                            "A plain member is promoted to admin in the same transfer."
+                            {t("A plain member is promoted to admin in the same transfer.")}
                         }
                         div { class: "space-y-2 text-sm text-text-muted",
                             label { class: "flex items-center gap-2",
@@ -732,7 +736,7 @@ pub fn OwnershipView() -> Element {
                                     checked: *outcome.read() == OutgoingOwnerAction::KeepAdmin,
                                     onchange: move |_| outcome.set(OutgoingOwnerAction::KeepAdmin),
                                 }
-                                "I stay as an admin"
+                                {t("I stay as an admin")}
                             }
                             label { class: "flex items-center gap-2",
                                 input {
@@ -741,7 +745,7 @@ pub fn OwnershipView() -> Element {
                                     checked: *outcome.read() == OutgoingOwnerAction::Member,
                                     onchange: move |_| outcome.set(OutgoingOwnerAction::Member),
                                 }
-                                "I become a plain member"
+                                {t("I become a plain member")}
                             }
                             label { class: "flex items-center gap-2",
                                 input {
@@ -750,7 +754,7 @@ pub fn OwnershipView() -> Element {
                                     checked: *outcome.read() == OutgoingOwnerAction::Deactivate,
                                     onchange: move |_| outcome.set(OutgoingOwnerAction::Deactivate),
                                 }
-                                "I deactivate my key on this forum (shown as a deactivated user)"
+                                {t("I deactivate my key on this forum (shown as a deactivated user)")}
                             }
                         }
                         label { class: "flex items-center gap-2 text-sm text-text",
@@ -759,7 +763,7 @@ pub fn OwnershipView() -> Element {
                                 checked: *confirmed.read(),
                                 onchange: move |event| confirmed.set(event.checked()),
                             }
-                            "I understand the new owner can transfer the forum again and can remove me."
+                            {t("I understand the new owner can transfer the forum again and can remove me.")}
                         }
                         div { class: "flex flex-col gap-2",
                             for (id, name, is_admin) in candidates.iter() {
@@ -788,12 +792,16 @@ pub fn OwnershipView() -> Element {
                                                         busy,
                                                         revision,
                                                     ),
-                                                    if *is_admin { "Transfer to {name} (admin)" } else { "Transfer to {name}" }
+                                                    {if *is_admin {
+                                                        tf("Transfer to {name} (admin)", &[("name", name)])
+                                                    } else {
+                                                        tf("Transfer to {name}", &[("name", name)])
+                                                    }}
                                                 }
                                                 button {
                                                     r#type: "button",
                                                     class: "px-2 py-1 text-xs rounded-md bg-panel border border-border text-text-muted hover:text-text transition-colors",
-                                                    title: "Show or hide full member ID",
+                                                    title: t("Show or hide full member ID"),
                                                     onclick: move |_| {
                                                         let next = if *revealed_candidate_id.peek() == Some(member) {
                                                             None
@@ -802,7 +810,7 @@ pub fn OwnershipView() -> Element {
                                                         };
                                                         revealed_candidate_id.set(next);
                                                     },
-                                                    if is_revealed { "Hide ID" } else { "ID" }
+                                                    {if is_revealed { t("Hide ID") } else { t("ID") }}
                                                 }
                                             }
                                             if is_revealed {
@@ -815,10 +823,10 @@ pub fn OwnershipView() -> Element {
                                                             let copy_id = member_id_str.clone();
                                                             move |_| {
                                                                 crate::util::copy_to_clipboard(&copy_id);
-                                                                crate::components::app::toasts::show("Member ID copied.");
+                                                                crate::components::app::toasts::show(t("Member ID copied."));
                                                             }
                                                         },
-                                                        "Copy"
+                                                        {t("Copy")}
                                                     }
                                                 }
                                             }
@@ -833,16 +841,19 @@ pub fn OwnershipView() -> Element {
 
             if is_owner {
                 div { class: "bg-surface rounded-lg p-4 space-y-3",
-                    h3 { class: "text-text font-medium", "Emergency succession grace period" }
+                    h3 { class: "text-text font-medium", {t("Emergency succession grace period")} }
                     p { class: "text-text-muted text-xs",
-                        "Set a waiting period before an admin-quorum succession can be finalized. Gives you time to revoke compromised admins if they vote while you are still active. Current: {format_timelock(timelock_secs)}."
+                        {tf(
+                            "Set a waiting period before an admin-quorum succession can be finalized. Gives you time to revoke compromised admins if they vote while you are still active. Current: {timelock}.",
+                            &[("timelock", &format_timelock(timelock_secs))],
+                        )}
                     }
                     div { class: "flex flex-wrap gap-2",
                         for (label, secs) in [
-                            ("None", 0u64),
-                            ("24 hours", 86_400u64),
-                            ("7 days", 604_800u64),
-                            ("30 days", 2_592_000u64),
+                            (t("None"), 0u64),
+                            (t("24 hours"), 86_400u64),
+                            (t("7 days"), 604_800u64),
+                            (t("30 days"), 2_592_000u64),
                         ] {
                             {
                                 let active = timelock_secs == secs;
@@ -867,43 +878,69 @@ pub fn OwnershipView() -> Element {
 
             if is_active_admin || !pending_votes.is_empty() {
                 div { class: "bg-surface rounded-lg p-4 space-y-3",
-                    h3 { class: "text-text font-medium", "Emergency succession (admin quorum)" }
+                    h3 { class: "text-text font-medium", {t("Emergency succession (admin quorum)")} }
                     p { class: "text-text-muted text-sm",
-                        "If the current owner becomes permanently unreachable, a strict majority of active admins (at least 2) can elect one of the active admins as the new owner."
+                        {t("If the current owner becomes permanently unreachable, a strict majority of active admins (at least 2) can elect one of the active admins as the new owner.")}
                     }
                     if let Some(quorum) = succession_quorum {
                         p { class: "text-text-muted text-xs",
-                            "Active admins: {active_admins.len()} — Votes required for quorum: {quorum} — Grace period: {format_timelock(timelock_secs)}"
+                            {tf(
+                                "Active admins: {count} — Votes required for quorum: {quorum} — Grace period: {timelock}",
+                                &[
+                                    ("count", &active_admins.len().to_string()),
+                                    ("quorum", &quorum.to_string()),
+                                    ("timelock", &format_timelock(timelock_secs)),
+                                ],
+                            )}
                         }
                     } else {
                         p { class: "text-amber-300 text-xs",
-                            "At least 2 active admins are required to enable emergency succession (currently {active_admins.len()})."
+                            {tf(
+                                "At least 2 active admins are required to enable emergency succession (currently {count}).",
+                                &[("count", &active_admins.len().to_string())],
+                            )}
                         }
                     }
                     if !pending_votes.is_empty() {
                         div { class: "space-y-1 text-xs text-text-muted",
-                            p { class: "text-text font-medium", "Pending succession votes:" }
+                            p { class: "text-text font-medium", {t("Pending succession votes:")} }
                             for vote in pending_votes.iter() {
                                 {
                                     let matured = timelock_ms == 0
                                         || now_ms
                                             >= system_time_ms(vote.vote.signed_at)
                                                 .saturating_add(timelock_ms);
-                                    let status = if timelock_ms == 0 {
-                                        String::new()
+                                    let voter_name = name_of(vote.vote.voter);
+                                    let target_name = name_of(vote.vote.to);
+                                    let line_text = if timelock_ms == 0 {
+                                        tf(
+                                            "{voter} voted for {target}",
+                                            &[("voter", &voter_name), ("target", &target_name)],
+                                        )
                                     } else if matured {
-                                        " (matured)".to_string()
+                                        tf(
+                                            "{voter} voted for {target} (matured)",
+                                            &[("voter", &voter_name), ("target", &target_name)],
+                                        )
                                     } else {
                                         let rem_secs = (system_time_ms(vote.vote.signed_at)
                                             .saturating_add(timelock_ms)
                                             .saturating_sub(now_ms)
                                             / 1_000)
                                             .max(1);
-                                        format!(" (unlocks in ~{}m)", (rem_secs + 59) / 60)
+                                        let mins = ((rem_secs + 59) / 60).to_string();
+                                        tf(
+                                            "{voter} voted for {target} (unlocks in ~{mins}m)",
+                                            &[
+                                                ("voter", &voter_name),
+                                                ("target", &target_name),
+                                                ("mins", &mins),
+                                            ],
+                                        )
                                     };
                                     rsx! {
                                         p {
-                                            "{name_of(vote.vote.voter)} voted for {name_of(vote.vote.to)}{status}"
+                                            "{line_text}"
                                         }
                                     }
                                 }
@@ -918,7 +955,7 @@ pub fn OwnershipView() -> Element {
                                     checked: *succession_confirmed.read(),
                                     onchange: move |event| succession_confirmed.set(event.checked()),
                                 }
-                                "I confirm the current owner is unreachable and I vote to transfer ownership by admin quorum."
+                                {t("I confirm the current owner is unreachable and I vote to transfer ownership by admin quorum.")}
                             }
                             div { class: "flex flex-wrap gap-2",
                                 for admin_id in active_admins.iter() {
@@ -971,15 +1008,43 @@ pub fn OwnershipView() -> Element {
                                                     busy,
                                                     revision,
                                                 ),
-                                                if will_finalize && my_existing.is_some() {
-                                                    "Finalize succession for {target_name} ({total_with_me}/{quorum})"
+                                                {if will_finalize && my_existing.is_some() {
+                                                    tf(
+                                                        "Finalize succession for {name} ({count}/{quorum})",
+                                                        &[
+                                                            ("name", &target_name),
+                                                            ("count", &total_with_me.to_string()),
+                                                            ("quorum", &quorum.to_string()),
+                                                        ],
+                                                    )
                                                 } else if will_finalize {
-                                                    "Vote & finalize for {target_name} ({total_with_me}/{quorum})"
+                                                    tf(
+                                                        "Vote & finalize for {name} ({count}/{quorum})",
+                                                        &[
+                                                            ("name", &target_name),
+                                                            ("count", &total_with_me.to_string()),
+                                                            ("quorum", &quorum.to_string()),
+                                                        ],
+                                                    )
                                                 } else if my_existing.is_some() {
-                                                    "Voted for {target_name} ({total_with_me}/{quorum})"
+                                                    tf(
+                                                        "Voted for {name} ({count}/{quorum})",
+                                                        &[
+                                                            ("name", &target_name),
+                                                            ("count", &total_with_me.to_string()),
+                                                            ("quorum", &quorum.to_string()),
+                                                        ],
+                                                    )
                                                 } else {
-                                                    "Vote for {target_name} ({other_for_target.len()}/{quorum})"
-                                                }
+                                                    tf(
+                                                        "Vote for {name} ({count}/{quorum})",
+                                                        &[
+                                                            ("name", &target_name),
+                                                            ("count", &other_for_target.len().to_string()),
+                                                            ("quorum", &quorum.to_string()),
+                                                        ],
+                                                    )
+                                                }}
                                             }
                                         }
                                     }
@@ -991,9 +1056,9 @@ pub fn OwnershipView() -> Element {
             }
 
             div { class: "bg-surface rounded-lg p-4",
-                h3 { class: "text-text font-medium mb-2", "History" }
+                h3 { class: "text-text font-medium mb-2", {t("History")} }
                 if history.is_empty() {
-                    p { class: "text-text-muted text-sm", "The founding owner still holds the forum." }
+                    p { class: "text-text-muted text-sm", {t("The founding owner still holds the forum.")} }
                 } else {
                     div { class: "space-y-2 text-sm",
                         for entry in history.iter() {
@@ -1003,14 +1068,14 @@ pub fn OwnershipView() -> Element {
                                     .format("%Y-%m-%d %H:%M UTC")
                                     .to_string();
                                 let outgoing = match change.outgoing {
-                                    OutgoingOwnerAction::KeepAdmin => "kept as admin",
-                                    OutgoingOwnerAction::Member => "became a member",
-                                    OutgoingOwnerAction::Deactivate => "deactivated",
+                                    OutgoingOwnerAction::KeepAdmin => t("kept as admin"),
+                                    OutgoingOwnerAction::Member => t("became a member"),
+                                    OutgoingOwnerAction::Deactivate => t("deactivated"),
                                 };
                                 let method = if entry.is_succession() {
-                                    format!(
-                                        " - via admin quorum ({} admins)",
-                                        entry.succession_approvals.len()
+                                    tf(
+                                        " - via admin quorum ({count} admins)",
+                                        &[("count", &entry.succession_approvals.len().to_string())],
                                     )
                                 } else {
                                     String::new()
@@ -1029,10 +1094,24 @@ pub fn OwnershipView() -> Element {
                                             "{name_of(change.from)} -> {name_of(change.to)}"
                                         }
                                         p { class: "text-text-muted text-xs",
-                                            "generation {change.generation} - {when} - outgoing owner {outgoing}{method}"
+                                            {tf(
+                                                "generation {generation} - {when} - outgoing owner {outgoing}{method}",
+                                                &[
+                                                    ("generation", &change.generation.to_string()),
+                                                    ("when", &when),
+                                                    ("outgoing", &outgoing),
+                                                    ("method", &method),
+                                                ],
+                                            )}
                                         }
                                         p { class: "text-text-muted text-xs font-mono",
-                                            "digest {digest:016x} - signature {signature}..."
+                                            {tf(
+                                                "digest {digest} - signature {signature}...",
+                                                &[
+                                                    ("digest", &format!("{digest:016x}")),
+                                                    ("signature", &signature),
+                                                ],
+                                            )}
                                         }
                                     }
                                 }
@@ -1042,7 +1121,7 @@ pub fn OwnershipView() -> Element {
                 }
                 if !deactivations.is_empty() {
                     div { class: "mt-3 text-sm text-text-muted",
-                        "Deactivated identities: "
+                        {t("Deactivated identities: ")}
                         for entry in deactivations.iter() {
                             span { class: "text-text", "{name_of(entry.deactivation.member)} " }
                         }

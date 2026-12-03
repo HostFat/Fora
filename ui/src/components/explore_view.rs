@@ -15,6 +15,7 @@ use crate::components::app::{
     SHARE_DIRECTORY_ACTIVITY,
 };
 use crate::components::icons::{BackHomeIcons, Ld};
+use crate::i18n::{t, tf};
 use crate::util::format_dm_message_time;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
@@ -107,7 +108,7 @@ fn DirectoryBoardCard(
                             r#type: "button",
                             class: "block w-full text-left text-base sm:text-lg font-bold leading-snug text-text hover:text-accent hover:underline transition-colors",
                             title: "{entry.listing.name}",
-                            aria_label: "Open forum {entry.listing.name}",
+                            aria_label: tf("Open forum {name}", &[("name", &entry.listing.name)]),
                             onclick: move |_| open_public_board(owner_bytes),
                             span { class: "line-clamp-2 break-words",
                                 "{entry.listing.name}"
@@ -122,12 +123,12 @@ fn DirectoryBoardCard(
                                 }
                                 if is_new {
                                     span { class: "px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold uppercase tracking-wide",
-                                        "New"
+                                        {t("New")}
                                     }
                                 }
                                 if already_joined {
                                     span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-accent/40 text-accent text-[10px] font-medium",
-                                        "Joined"
+                                        {t("Joined")}
                                     }
                                 }
                             }
@@ -143,17 +144,17 @@ fn DirectoryBoardCard(
                     button {
                         r#type: "button",
                         class: "inline-flex items-center justify-center p-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors",
-                        title: "Copy public preview link",
-                        aria_label: "Copy public preview link",
+                        title: t("Copy public preview link"),
+                        aria_label: t("Copy public preview link"),
                         onclick: {
                             let board_id_b58 = bs58::encode(owner_bytes).into_string();
                             move |_| {
                                 let url =
                                     crate::util::freenet_open_url(&format!("/view/{board_id_b58}"));
                                 crate::util::copy_to_clipboard(&url);
-                                crate::components::app::toasts::show(
+                                crate::components::app::toasts::show(t(
                                     "Public preview link copied.",
-                                );
+                                ));
                             }
                         },
                         Ld { icon: LdLink, size: 14 }
@@ -161,14 +162,14 @@ fn DirectoryBoardCard(
                     button {
                         r#type: "button",
                         class: "inline-flex items-center justify-center p-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors",
-                        title: "Hide forum from Explore",
-                        aria_label: "Hide forum from Explore",
+                        title: t("Hide forum from Explore"),
+                        aria_label: t("Hide forum from Explore"),
                         onclick: {
                             let board_id_b58 = bs58::encode(owner_bytes).into_string();
                             let board_label = entry.listing.name.clone();
                             move |_| {
                                 hide_directory_board(board_id_b58.clone(), board_label.clone());
-                                crate::components::app::toasts::show("Forum hidden from Explore.");
+                                crate::components::app::toasts::show(t("Forum hidden from Explore."));
                             }
                         },
                         Ld { icon: LdEyeOff, size: 14 }
@@ -177,7 +178,7 @@ fn DirectoryBoardCard(
                         r#type: "button",
                         class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors",
                         onclick: move |_| open_public_board(owner_bytes),
-                        if already_joined { "Open" } else { "View" }
+                        {if already_joined { t("Open") } else { t("View") }}
                     }
                 }
             }
@@ -186,23 +187,29 @@ fn DirectoryBoardCard(
                 div { class: "flex items-center gap-3 flex-wrap",
                     span {
                         class: "inline-flex items-center gap-1",
-                        title: "Unique daily contributors in the last 7 / 30 days",
+                        title: t("Unique daily contributors in the last 7 / 30 days"),
                         Ld { icon: LdUsers, size: 12, class: "text-accent" }
-                        if score_30d == 0 {
-                            "New listing"
+                        {if score_30d == 0 {
+                            t("New listing")
                         } else {
-                            "{score_7d} (7d) · {score_30d} (30d)"
-                        }
+                            tf(
+                                "{score_7d} (7d) · {score_30d} (30d)",
+                                &[
+                                    ("score_7d", &score_7d.to_string()),
+                                    ("score_30d", &score_30d.to_string()),
+                                ],
+                            )
+                        }}
                     }
                     span {
                         class: "inline-flex items-center gap-1",
-                        title: "Latest activity",
+                        title: t("Latest activity"),
                         Ld { icon: LdClock, size: 12 }
                         "{last_act_label}"
                     }
                 }
-                span { title: "First listed in directory",
-                    "Listed {listed_label}"
+                span { title: t("First listed in directory"),
+                    {tf("Listed {date}", &[("date", &listed_label)])}
                 }
             }
         }
@@ -316,7 +323,7 @@ pub fn ExploreView() -> Element {
                     hide_directory_board(canonical_id, known_name);
                     blacklist_input.set(String::new());
                     blacklist_error.set(None);
-                    crate::components::app::toasts::show("Forum added to blacklist.");
+                    crate::components::app::toasts::show(t("Forum added to blacklist."));
                 }
                 Err(err) => {
                     blacklist_error.set(Some(err));
@@ -336,7 +343,7 @@ pub fn ExploreView() -> Element {
                     button {
                         r#type: "button",
                         class: "md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
-                        title: "Back",
+                        title: t("Back"),
                         onclick: move |_| {
                             if let Some(win) = window() {
                                 let _ = win.location().set_hash(&back_target);
@@ -346,7 +353,7 @@ pub fn ExploreView() -> Element {
                     }
                     h2 { class: "text-base sm:text-lg font-semibold text-text flex items-center gap-2 truncate",
                         Ld { icon: LdGlobe, size: 18, class: "text-accent flex-shrink-0" }
-                        span { class: "truncate", "Explore Public Forums" }
+                        span { class: "truncate", {t("Explore Public Forums")} }
                     }
                     if total_listed > 0 {
                         span { class: "hidden sm:inline-flex px-2 py-0.5 rounded-full bg-surface border border-border text-xs text-text-muted",
@@ -358,18 +365,18 @@ pub fn ExploreView() -> Element {
                     button {
                         r#type: "button",
                         class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors flex-shrink-0",
-                        title: "Directory settings & hidden forums",
-                        aria_label: "Directory settings",
+                        title: t("Directory settings & hidden forums"),
+                        aria_label: t("Directory settings"),
                         onclick: move |_| {
                             blacklist_error.set(None);
                             blacklist_modal_open.set(true);
                         },
                         Ld { icon: LdSettings, size: 14, class: "text-text-muted" }
-                        span { class: "hidden sm:inline", "Settings" }
+                        span { class: "hidden sm:inline", {t("Settings")} }
                         if hidden_count > 0 {
                             span {
                                 class: "px-1.5 py-0.5 rounded-full bg-panel border border-border text-[11px] text-text-muted",
-                                title: "{hidden_count} hidden forum(s)",
+                                title: tf("{count} hidden forum(s)", &[("count", &hidden_count.to_string())]),
                                 "{hidden_count}"
                             }
                         }
@@ -377,7 +384,7 @@ pub fn ExploreView() -> Element {
                     button {
                         r#type: "button",
                         class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors flex-shrink-0",
-                        title: "Refresh directory from Freenet",
+                        title: t("Refresh directory from Freenet"),
                         disabled: loading,
                         onclick: move |_| {
                             spawn(async {
@@ -389,7 +396,7 @@ pub fn ExploreView() -> Element {
                             size: 14,
                             class: if loading { "animate-spin text-accent" } else { "text-accent" },
                         }
-                        span { class: "hidden sm:inline", "Refresh" }
+                        span { class: "hidden sm:inline", {t("Refresh")} }
                     }
                 }
             }
@@ -407,7 +414,7 @@ pub fn ExploreView() -> Element {
                                 input {
                                     r#type: "text",
                                     class: "w-full pl-9 pr-8 py-1.5 rounded-lg bg-surface border border-border text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
-                                    placeholder: "Search public forums by name, description, or tag…",
+                                    placeholder: t("Search public forums by name, description, or tag…"),
                                     value: "{search_query}",
                                     oninput: move |evt| search_query.set(evt.value()),
                                 }
@@ -415,7 +422,7 @@ pub fn ExploreView() -> Element {
                                     button {
                                         r#type: "button",
                                         class: "absolute right-2 top-1/2 -translate-y-1/2 p-1 text-text-muted hover:text-text",
-                                        aria_label: "Clear search",
+                                        aria_label: t("Clear search"),
                                         onclick: move |_| search_query.set(String::new()),
                                         Ld { icon: LdX, size: 14 }
                                     }
@@ -433,7 +440,7 @@ pub fn ExploreView() -> Element {
                                     only_new.set(next);
                                 },
                                 Ld { icon: LdSparkles, size: 14 }
-                                span { "New" }
+                                span { {t("New")} }
                                 if recent_new_count > 0 {
                                     span { class: if show_new_only {
                                         "px-1.5 py-0.5 rounded-full bg-white/20 text-[11px]"
@@ -456,7 +463,7 @@ pub fn ExploreView() -> Element {
                                         "px-2.5 py-1 rounded-full bg-surface border border-border text-text-muted hover:text-text text-xs"
                                     },
                                     onclick: move |_| selected_tag.set(String::new()),
-                                    "All tags"
+                                    {t("All tags")}
                                 }
                                 for tag in all_tags.iter() {
                                     {
@@ -490,26 +497,26 @@ pub fn ExploreView() -> Element {
                     // Empty / loading states
                     if !synced && loading && total_raw == 0 {
                         div { class: "rounded-xl border border-border bg-panel p-8 text-center text-sm text-text-muted",
-                            "Loading public forums from Freenet…"
+                            {t("Loading public forums from Freenet…")}
                         }
                     } else if total_raw == 0 {
                         div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-2",
-                            p { class: "text-base font-medium text-text", "No public forums listed yet" }
+                            p { class: "text-base font-medium text-text", {t("No public forums listed yet")} }
                             p { class: "text-xs sm:text-sm text-text-muted max-w-md mx-auto",
-                                "Forum owners can opt-in when creating a public forum or anytime under Forum Settings → Public Directory."
+                                {t("Forum owners can opt-in when creating a public forum or anytime under Forum Settings → Public Directory.")}
                             }
                         }
                     } else if total_listed == 0 {
                         div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-3",
-                            p { class: "text-base font-medium text-text", "All listed forums are currently hidden" }
+                            p { class: "text-base font-medium text-text", {t("All listed forums are currently hidden")} }
                             p { class: "text-xs sm:text-sm text-text-muted max-w-md mx-auto",
-                                "You have {hidden_count} forum(s) in your local blacklist."
+                                {tf("You have {count} forum(s) in your local blacklist.", &[("count", &hidden_count.to_string())])}
                             }
                             button {
                                 r#type: "button",
                                 class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-accent transition-colors",
                                 onclick: move |_| blacklist_modal_open.set(true),
-                                "Manage hidden forums"
+                                {t("Manage hidden forums")}
                             }
                         }
                     } else if show_new_only {
@@ -518,15 +525,15 @@ pub fn ExploreView() -> Element {
                             div { class: "flex items-center justify-between gap-2",
                                 h3 { class: "text-sm font-semibold text-text flex items-center gap-1.5",
                                     Ld { icon: LdSparkles, size: 15, class: "text-accent" }
-                                    span { "Newest Listed Forums" }
+                                    span { {t("Newest Listed Forums")} }
                                 }
                                 span { class: "text-xs text-text-muted",
-                                    "{newest_boards.len()} forum(s)"
+                                    {tf("{count} forum(s)", &[("count", &newest_boards.len().to_string())])}
                                 }
                             }
                             if newest_boards.is_empty() {
                                 p { class: "text-sm text-text-muted py-6 text-center",
-                                    "No forums match your current filter."
+                                    {t("No forums match your current filter.")}
                                 }
                             } else {
                                 div { class: "grid grid-cols-1 lg:grid-cols-2 gap-3",
@@ -558,7 +565,7 @@ pub fn ExploreView() -> Element {
                                 },
                                 onclick: move |_| mobile_tab.set(MobileBucketTab::ActiveNow),
                                 Ld { icon: LdClock, size: 14 }
-                                span { "Active Now ({active_now.len()})" }
+                                span { {tf("Active Now ({count})", &[("count", &active_now.len().to_string())])} }
                             }
                             button {
                                 r#type: "button",
@@ -569,7 +576,7 @@ pub fn ExploreView() -> Element {
                                 },
                                 onclick: move |_| mobile_tab.set(MobileBucketTab::Top30d),
                                 Ld { icon: LdFlame, size: 14 }
-                                span { "Top 30d ({top_30d.len()})" }
+                                span { {tf("Top 30d ({count})", &[("count", &top_30d.len().to_string())])} }
                             }
                         }
 
@@ -586,17 +593,17 @@ pub fn ExploreView() -> Element {
                                     div {
                                         h3 { class: "text-sm font-semibold text-text flex items-center gap-1.5",
                                             Ld { icon: LdClock, size: 15, class: "text-accent" }
-                                            span { "Active Now" }
+                                            span { {t("Active Now")} }
                                         }
                                         p { class: "text-[11px] text-text-muted",
-                                            "Latest activity across listed public forums (up to 50)"
+                                            {t("Latest activity across listed public forums (up to 50)")}
                                         }
                                     }
                                     span { class: "text-xs text-text-muted", "{active_now.len()}" }
                                 }
                                 if active_now.is_empty() {
                                     p { class: "text-xs text-text-muted py-4 text-center",
-                                        "No forums match your filter."
+                                        {t("No forums match your filter.")}
                                     }
                                 } else {
                                     div { class: "space-y-2.5",
@@ -628,17 +635,17 @@ pub fn ExploreView() -> Element {
                                     div {
                                         h3 { class: "text-sm font-semibold text-text flex items-center gap-1.5",
                                             Ld { icon: LdFlame, size: 15, class: "text-accent" }
-                                            span { "Top (30d)" }
+                                            span { {t("Top (30d)")} }
                                         }
                                         p { class: "text-[11px] text-text-muted",
-                                            "Most active by unique daily contributors in the last 30 days (up to 50)"
+                                            {t("Most active by unique daily contributors in the last 30 days (up to 50)")}
                                         }
                                     }
                                     span { class: "text-xs text-text-muted", "{top_30d.len()}" }
                                 }
                                 if top_30d.is_empty() {
                                     p { class: "text-xs text-text-muted py-4 text-center",
-                                        "No forums match your filter."
+                                        {t("No forums match your filter.")}
                                     }
                                 } else {
                                     div { class: "space-y-2.5",
@@ -689,12 +696,12 @@ pub fn ExploreView() -> Element {
                     div { class: "px-5 py-4 border-b border-border flex items-center justify-between flex-shrink-0",
                         h3 { class: "text-base font-semibold text-text inline-flex items-center gap-2",
                             Ld { icon: LdSettings, size: 16, class: "text-accent" }
-                            span { "Directory Settings" }
+                            span { {t("Directory Settings")} }
                         }
                         button {
                             r#type: "button",
                             class: "p-1 text-text-muted hover:text-text transition-colors",
-                            aria_label: "Close",
+                            aria_label: t("Close"),
                             onclick: move |_| blacklist_modal_open.set(false),
                             Ld { icon: LdX, size: 16 }
                         }
@@ -713,10 +720,10 @@ pub fn ExploreView() -> Element {
                                 }
                                 div { class: "min-w-0",
                                     p { class: "text-xs sm:text-sm font-medium text-text",
-                                        "Share activity on public forums by default"
+                                        {t("Share activity on public forums by default")}
                                     }
                                     p { class: "text-xs text-text-muted mt-0.5",
-                                        "Applies unless overridden per forum in Forum Settings or the post composer. Sends at most one anonymous daily PoW ping; message text and your identity are never shared."
+                                        {t("Applies unless overridden per forum in Forum Settings or the post composer. Sends at most one anonymous daily PoW ping; message text and your identity are never shared.")}
                                     }
                                 }
                             }
@@ -727,7 +734,7 @@ pub fn ExploreView() -> Element {
                             div { class: "flex items-center justify-between gap-2",
                                 h4 { class: "text-sm font-semibold text-text inline-flex items-center gap-1.5",
                                     Ld { icon: LdEyeOff, size: 15, class: "text-accent" }
-                                    span { "Hidden forums (Blacklist)" }
+                                    span { {t("Hidden forums (Blacklist)")} }
                                 }
                                 if hidden_count > 0 {
                                     span { class: "px-2 py-0.5 rounded-full bg-surface border border-border text-[11px] text-text-muted",
@@ -737,13 +744,13 @@ pub fn ExploreView() -> Element {
                             }
                             div { class: "space-y-2",
                                 label { class: "block text-xs font-medium text-text-muted",
-                                    "Add a forum to hide by ID or link"
+                                    {t("Add a forum to hide by ID or link")}
                                 }
                                 div { class: "flex items-center gap-2",
                                     input {
                                         r#type: "text",
                                         class: "flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-surface border border-border text-xs sm:text-sm text-text placeholder:text-text-muted font-mono focus:outline-none focus:border-accent",
-                                        placeholder: "Forum ID (base58) or /forum/… link",
+                                        placeholder: t("Forum ID (base58) or /forum/… link"),
                                         value: "{blacklist_input}",
                                         oninput: move |evt| {
                                             blacklist_input.set(evt.value());
@@ -763,7 +770,7 @@ pub fn ExploreView() -> Element {
                                         r#type: "button",
                                         class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
                                         onclick: move |_| add_blacklist_entry(),
-                                        "Add"
+                                        {t("Add")}
                                     }
                                 }
                                 if let Some(err) = blacklist_error.read().as_ref() {
@@ -774,7 +781,7 @@ pub fn ExploreView() -> Element {
                             div { class: "space-y-2",
                                 if hidden_boards.is_empty() {
                                     p { class: "text-xs sm:text-sm text-text-muted",
-                                        "No hidden forums. Click the eye-off icon on any forum in Explore or paste its ID above."
+                                        {t("No hidden forums. Click the eye-off icon on any forum in Explore or paste its ID above.")}
                                     }
                                 } else {
                                     for (bid, saved_label) in hidden_boards.iter() {
@@ -788,7 +795,7 @@ pub fn ExploreView() -> Element {
                                             let display_label = live_name
                                                 .filter(|s| !s.is_empty())
                                                 .or_else(|| (!saved_label.is_empty()).then(|| saved_label.clone()))
-                                                .unwrap_or_else(|| "Hidden forum".to_string());
+                                                .unwrap_or_else(|| t("Hidden forum"));
                                             let short_id = format_short_board_id(bid);
                                             rsx! {
                                                 div {
@@ -807,9 +814,9 @@ pub fn ExploreView() -> Element {
                                                         class: "px-2.5 py-1 rounded-lg bg-panel hover:bg-surface-hover border border-border text-xs font-medium text-accent transition-colors flex-shrink-0",
                                                         onclick: move |_| {
                                                             unhide_directory_board(&bid_remove);
-                                                            crate::components::app::toasts::show("Forum restored to Explore.");
+                                                            crate::components::app::toasts::show(t("Forum restored to Explore."));
                                                         },
-                                                        "Remove"
+                                                        {t("Remove")}
                                                     }
                                                 }
                                             }
@@ -824,7 +831,7 @@ pub fn ExploreView() -> Element {
                             r#type: "button",
                             class: "px-4 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-sm text-text transition-colors",
                             onclick: move |_| blacklist_modal_open.set(false),
-                            "Close"
+                            {t("Close")}
                         }
                     }
                 }

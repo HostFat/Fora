@@ -2,6 +2,7 @@
 //! and `topic_contract` moderation APIs.
 
 use crate::components::app::topic_contract::{self, SectionUpdate};
+use crate::i18n::{t, tf};
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
 use fora_core::board_state::message::MessageId;
@@ -19,6 +20,22 @@ pub const COLOR_PRESETS: &[(&str, &str)] = &[
     ("#0ea5e9", "Sky"),
     ("#6b7280", "Gray"),
 ];
+
+fn color_preset_label(hex: &str) -> String {
+    match hex {
+        "#6366f1" => t("Indigo"),
+        "#8b5cf6" => t("Violet"),
+        "#ec4899" => t("Pink"),
+        "#ef4444" => t("Red"),
+        "#f97316" => t("Orange"),
+        "#eab308" => t("Yellow"),
+        "#22c55e" => t("Green"),
+        "#14b8a6" => t("Teal"),
+        "#0ea5e9" => t("Sky"),
+        "#6b7280" => t("Gray"),
+        _ => hex.to_string(),
+    }
+}
 
 #[component]
 pub fn CategoryCard(
@@ -169,7 +186,7 @@ pub fn CategoryCard(
                                     button {
                                         r#type: "button",
                                         class: "w-5 h-5 flex items-center justify-center rounded text-text-muted hover:text-text hover:bg-surface transition-colors flex-shrink-0",
-                                        title: if collapsed { "Expand group" } else { "Collapse group" },
+                                        title: if collapsed { t("Expand group") } else { t("Collapse group") },
                                         onclick: {
                                             let handler = handler.clone();
                                             move |evt| {
@@ -204,26 +221,26 @@ pub fn CategoryCard(
                                 if is_restricted {
                                     span {
                                         class: "flex-shrink-0 inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-surface border border-border text-text-muted",
-                                        title: "Visible only to members of the selected roles",
+                                        title: t("Visible only to members of the selected roles"),
                                         crate::components::icons::Ld {
                                             icon: dioxus_free_icons::icons::ld_icons::LdLock,
                                             size: 11,
                                             class: "text-icon-warn",
                                         }
-                                        span { "Restricted" }
+                                        span { {t("Restricted")} }
                                     }
                                 }
                                 if !is_group && !images_allowed {
                                     span {
                                         class: "flex-shrink-0 text-xs px-2 py-0.5 rounded-full bg-surface border border-border text-text-muted",
-                                        title: "Images are disabled in this section",
-                                        "no images"
+                                        title: t("Images are disabled in this section"),
+                                        {t("no images")}
                                     }
                                 }
                                 if unread_count > 0 {
                                     span {
                                         class: "flex-shrink-0 text-xs px-2 py-0.5 rounded-full bg-accent/20 text-accent",
-                                        "{unread_count} new"
+                                        {tf("{count} new", &[("count", &unread_count.to_string())])}
                                     }
                                 }
                                 if let Some(desc) = description.as_ref() {
@@ -236,14 +253,14 @@ pub fn CategoryCard(
                                 if !is_group {
                                     div {
                                         p {
-                                            if post_count == 1 {
-                                                "1 topic"
+                                            {if post_count == 1 {
+                                                t("1 topic")
                                             } else {
-                                                "{post_count} topics"
-                                            }
+                                                tf("{count} topics", &[("count", &post_count.to_string())])
+                                            }}
                                         }
                                         if let Some((author, time)) = last_activity.clone() {
-                                            p { class: "mt-0.5", "{time} by {author}" }
+                                            p { class: "mt-0.5", {tf("{time} by {author}", &[("time", &time), ("author", &author)])} }
                                         }
                                     }
                                 }
@@ -259,8 +276,8 @@ pub fn CategoryCard(
                                             } else {
                                                 "px-2 py-1 text-sm leading-none rounded-md text-text-muted hover:text-text hover:bg-surface transition-colors"
                                             },
-                                            title: if is_group { "Group options" } else { "Section options" },
-                                            aria_label: if is_group { "Group options" } else { "Section options" },
+                                            title: if is_group { t("Group options") } else { t("Section options") },
+                                            aria_label: if is_group { t("Group options") } else { t("Section options") },
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 let next = !*menu_open.peek();
@@ -294,7 +311,7 @@ pub fn CategoryCard(
                                                         size: 13,
                                                         class: "text-accent",
                                                     }
-                                                    span { "Edit" }
+                                                    span { {t("Edit")} }
                                                 }
                                                 {
                                                     let delete_name = display_name.clone();
@@ -308,19 +325,15 @@ pub fn CategoryCard(
                                                                 let item_name = delete_name.clone();
                                                                 let (title, message, confirm_label) = if is_group {
                                                                     (
-                                                                        "Delete group?",
-                                                                        format!(
-                                                                            "Delete the group \"{item_name}\"? This change will sync to the network."
-                                                                        ),
-                                                                        "Delete group",
+                                                                        t("Delete group?"),
+                                                                        tf("Delete the group \"{name}\"? This change will sync to the network.", &[("name", &item_name)]),
+                                                                        t("Delete group"),
                                                                     )
                                                                 } else {
                                                                     (
-                                                                        "Delete section?",
-                                                                        format!(
-                                                                            "Delete the section \"{item_name}\"? This change will sync to the network."
-                                                                        ),
-                                                                        "Delete section",
+                                                                        t("Delete section?"),
+                                                                        tf("Delete the section \"{name}\"? This change will sync to the network.", &[("name", &item_name)]),
+                                                                        t("Delete section"),
                                                                     )
                                                                 };
                                                                 crate::components::confirm_modal::ask_confirm(
@@ -341,7 +354,7 @@ pub fn CategoryCard(
                                                                 size: 13,
                                                                 class: "text-icon-danger",
                                                             }
-                                                            span { "Delete" }
+                                                            span { {t("Delete")} }
                                                         }
                                                     }
                                                 }
@@ -363,15 +376,15 @@ pub fn CategoryCard(
                             class: "w-full px-2 py-1 bg-surface border border-border rounded text-sm text-text resize-none",
                             rows: 2,
                             value: "{edit_description}",
-                            placeholder: "Description (optional)",
+                            placeholder: t("Description (optional)"),
                             oninput: move |e| edit_description.set(e.value()),
                         }
 
                         if !is_group {
                             div {
-                                label { class: "block text-xs font-medium text-text-muted mb-1", "Color" }
+                                label { class: "block text-xs font-medium text-text-muted mb-1", {t("Color")} }
                                 div { class: "flex flex-wrap gap-2",
-                                    for (hex, label) in COLOR_PRESETS.iter() {
+                                    for (hex, _label) in COLOR_PRESETS.iter() {
                                         {
                                             let hex = *hex;
                                             let is_selected = edit_color.read().eq_ignore_ascii_case(hex);
@@ -385,7 +398,7 @@ pub fn CategoryCard(
                                                         "w-7 h-7 rounded-full hover:scale-110 transition-transform"
                                                     },
                                                     style: "background-color: {hex};",
-                                                    title: "{label}",
+                                                    title: color_preset_label(hex),
                                                     onclick: move |_| edit_color.set(hex.to_string()),
                                                 }
                                             }
@@ -397,7 +410,7 @@ pub fn CategoryCard(
 
                         if !is_group && allow_group_change {
                             div {
-                                label { class: "block text-xs font-medium text-text-muted mb-1", "Group" }
+                                label { class: "block text-xs font-medium text-text-muted mb-1", {t("Group")} }
                                 select {
                                     class: "w-full px-2 py-1 bg-surface border border-border rounded text-sm text-text",
                                     value: "{(*edit_group.read()).map(|id| bs58::encode(id.as_bytes()).into_string()).unwrap_or_default()}",
@@ -414,7 +427,7 @@ pub fn CategoryCard(
                                         };
                                         edit_group.set(parsed);
                                     },
-                                    option { value: "", "Ungrouped" }
+                                    option { value: "", {t("Ungrouped")} }
                                     for (gid, gname) in groups.iter() {
                                         option {
                                             key: "{gid}",
@@ -428,14 +441,14 @@ pub fn CategoryCard(
 
                         if !is_group {
                             div {
-                                label { class: "block text-xs font-medium text-text-muted mb-1", "Auto-moderated topics" }
+                                label { class: "block text-xs font-medium text-text-muted mb-1", {t("Auto-moderated topics")} }
                                 select {
                                     class: "w-full px-2 py-1 bg-surface border border-border rounded text-sm text-text",
                                     value: "{edit_auto_mode}",
                                     onchange: move |e| edit_auto_mode.set(e.value()),
-                                    option { value: "inherit", "Inherit forum" }
-                                    option { value: "on", "On" }
-                                    option { value: "off", "Off" }
+                                    option { value: "inherit", {t("Inherit forum")} }
+                                    option { value: "on", {t("On")} }
+                                    option { value: "off", {t("Off")} }
                                 }
                             }
                             label { class: "flex items-center gap-2 text-xs text-text cursor-pointer",
@@ -444,7 +457,7 @@ pub fn CategoryCard(
                                     checked: *edit_images_allowed.read(),
                                     onchange: move |e| edit_images_allowed.set(e.checked()),
                                 }
-                                "Images allowed in this section"
+                                {t("Images allowed in this section")}
                             }
                         }
 
@@ -459,7 +472,7 @@ pub fn CategoryCard(
                                     }
                                     let name_val = edit_name.read().trim().to_string();
                                     if name_val.is_empty() {
-                                        error_msg.set(Some("Name cannot be empty".to_string()));
+                                        error_msg.set(Some(t("Name cannot be empty")));
                                         return;
                                     }
                                     let desc_val = edit_description.read().trim().to_string();
@@ -506,7 +519,7 @@ pub fn CategoryCard(
                                         busy.set(false);
                                     });
                                 },
-                                if *busy.read() { "Saving…" } else { "Save" }
+                                {if *busy.read() { t("Saving…") } else { t("Save") }}
                             }
                             button {
                                 r#type: "button",
@@ -515,7 +528,7 @@ pub fn CategoryCard(
                                     error_msg.set(None);
                                     is_editing.set(false);
                                 },
-                                "Cancel"
+                                {t("Cancel")}
                             }
                         }
                     }
@@ -525,7 +538,7 @@ pub fn CategoryCard(
             // Child boards inside the section card (home page)
             if !is_group && !child_boards.is_empty() {
                 div { class: "px-4 pb-3 flex flex-wrap items-center gap-2 text-xs text-text-muted",
-                    span { "Subsections:" }
+                    span { {t("Subsections:")} }
                     for (child_id, child_name) in child_boards.iter() {
                         if let Some(handler) = on_child_click.as_ref() {
                             button {

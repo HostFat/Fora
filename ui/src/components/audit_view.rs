@@ -1,6 +1,7 @@
 //! Public moderation history assembled from the state records.
 
 use crate::components::app::{BOARDS, CURRENT_BOARD};
+use crate::i18n::{t, tf};
 use crate::util::ecies::unseal_bytes_with_secrets;
 use crate::util::format_utc_as_local_time;
 use dioxus::prelude::*;
@@ -55,45 +56,57 @@ pub fn AuditView() -> Element {
     for ban in &board.board_state.bans.0 {
         entries.push((
             millis(ban.ban.banned_at),
-            format!(
-                "Banned {} (by {})",
-                name(&ban.ban.banned_user),
-                name(&ban.banned_by)
+            tf(
+                "Banned {user} (by {by})",
+                &[
+                    ("user", &name(&ban.ban.banned_user)),
+                    ("by", &name(&ban.banned_by)),
+                ],
             ),
         ));
     }
     for revocation in &board.board_state.ban_revocations.revocations {
         entries.push((
             millis(revocation.revocation.revoked_at),
-            format!(
-                "Lifted the ban on {}",
-                name(&revocation.revocation.banned_user)
+            tf(
+                "Lifted the ban on {user}",
+                &[("user", &name(&revocation.revocation.banned_user))],
             ),
         ));
     }
     for warning in &board.board_state.warnings.warnings {
         entries.push((
             warning.warning.created_at,
-            format!(
-                "Warned {} for {} (by {})",
-                name(&warning.warning.target),
-                warning.warning.reason.label(),
-                name(
-                    &warning.signer_id(&fora_core::board_state::ChatBoardParametersV1 {
-                        owner: board.owner_vk,
-                    })
-                )
+            tf(
+                "Warned {user} for {reason} (by {by})",
+                &[
+                    ("user", &name(&warning.warning.target)),
+                    ("reason", warning.warning.reason.label()),
+                    (
+                        "by",
+                        &name(
+                            &warning.signer_id(&fora_core::board_state::ChatBoardParametersV1 {
+                                owner: board.owner_vk,
+                            }),
+                        ),
+                    ),
+                ],
             ),
         ));
     }
     for suspension in &board.board_state.suspensions.suspensions {
         entries.push((
             suspension.suspension.created_at,
-            format!(
-                "Suspended {} until {} for {}",
-                name(&suspension.suspension.target),
-                format_utc_as_local_time(suspension.suspension.until),
-                suspension.suspension.reason.label()
+            tf(
+                "Suspended {user} until {until} for {reason}",
+                &[
+                    ("user", &name(&suspension.suspension.target)),
+                    (
+                        "until",
+                        &format_utc_as_local_time(suspension.suspension.until),
+                    ),
+                    ("reason", suspension.suspension.reason.label()),
+                ],
             ),
         ));
     }
@@ -120,12 +133,17 @@ pub fn AuditView() -> Element {
                     .cloned()
                     .unwrap_or_else(|| format!("{:?}", id))
             })
-            .unwrap_or_else(|| "the owner".to_string());
+            .unwrap_or_else(|| t("the owner"));
         entries.push((
             retirement.retirement.created_at,
-            format!(
-                "Retired image {instance} (hash {hash}) · {} · by {signer}",
-                retirement.retirement.reason
+            tf(
+                "Retired image {instance} (hash {hash}) · {reason} · by {signer}",
+                &[
+                    ("instance", &instance),
+                    ("hash", &hash),
+                    ("reason", &retirement.retirement.reason.to_string()),
+                    ("signer", &signer),
+                ],
             ),
         ));
     }
@@ -136,7 +154,10 @@ pub fn AuditView() -> Element {
         .iter()
         .filter(|role| !role.role.deleted)
     {
-        entries.push((0, format!("Role {} defined", role.role.name)));
+        entries.push((
+            0,
+            tf("Role {role} defined", &[("role", &role.role.name)]),
+        ));
     }
 
     entries.sort_by_key(|(timestamp, _)| std::cmp::Reverse(*timestamp));
@@ -144,12 +165,12 @@ pub fn AuditView() -> Element {
 
     rsx! {
         div { class: "bg-surface rounded-lg p-4",
-            h2 { class: "text-lg font-semibold text-text mb-3", "Moderation history" }
+            h2 { class: "text-lg font-semibold text-text mb-3", {t("Moderation history")} }
             p { class: "text-text-muted text-xs mb-3",
-                "Built from the signed records in forum state. Records without a timestamp appear at the end."
+                {t("Built from the signed records in forum state. Records without a timestamp appear at the end.")}
             }
             if entries.is_empty() {
-                p { class: "text-text-muted text-sm", "Nothing yet." }
+                p { class: "text-text-muted text-sm", {t("Nothing yet.")} }
             } else {
                 div { class: "space-y-1",
                     for (timestamp, text) in entries.iter() {
@@ -184,12 +205,12 @@ pub fn LocalDeviceMediaSection() -> Element {
 
     rsx! {
         div { class: "rounded-xl border border-border bg-panel p-4 space-y-2",
-            h3 { class: "text-sm font-semibold text-text", "Blocked images on this device" }
+            h3 { class: "text-sm font-semibold text-text", {t("Blocked images on this device")} }
             p { class: "text-text-muted text-xs mb-3",
-                "Hashes this device refuses to download or show, independent of any forum."
+                {t("Hashes this device refuses to download or show, independent of any forum.")}
             }
             if blocked_hashes.is_empty() {
-                p { class: "text-text-muted text-sm", "No blocked images." }
+                p { class: "text-text-muted text-sm", {t("No blocked images.")} }
             } else {
                 div { class: "space-y-1",
                     for hash in blocked_hashes.iter() {
@@ -211,7 +232,7 @@ pub fn LocalDeviceMediaSection() -> Element {
                                     let hash = *hash;
                                     move |_| unblock(hash)
                                 },
-                                "Unblock"
+                                {t("Unblock")}
                             }
                         }
                     }
@@ -219,7 +240,7 @@ pub fn LocalDeviceMediaSection() -> Element {
             }
         }
         div { class: "bg-surface rounded-lg p-4 mt-4",
-            h2 { class: "text-lg font-semibold text-text mb-3", "Your uploaded images" }
+            h2 { class: "text-lg font-semibold text-text mb-3", {t("Your uploaded images")} }
             div { class: "flex flex-wrap items-center justify-between gap-3 mb-3",
                 label { class: "flex items-center gap-2 text-sm text-text",
                     input {
@@ -237,8 +258,9 @@ pub fn LocalDeviceMediaSection() -> Element {
                                     crate::components::app::chat_delegate::save_boards_to_delegate()
                                         .await
                                 {
-                                    crate::components::app::toasts::show_error(format!(
-                                        "Could not save the renewal setting: {error}"
+                                    crate::components::app::toasts::show_error(tf(
+                                        "Could not save the renewal setting: {error}",
+                                        &[("error", &error.to_string())],
                                     ));
                                 }
                             });
@@ -246,41 +268,41 @@ pub fn LocalDeviceMediaSection() -> Element {
                                 crate::util::owned_images::renew_if_due();
                             }
                             crate::components::app::toasts::show(if enabled {
-                                "Automatic renewal on: up to 10 images a day."
+                                t("Automatic renewal on: up to 10 images a day.")
                             } else {
-                                "Automatic renewal off."
+                                t("Automatic renewal off.")
                             });
                         },
                     }
-                    span { "Auto-renew old images" }
+                    span { {t("Auto-renew old images")} }
                 }
                 span { class: "text-xs text-text-muted",
-                    "Off by default; at most 10 images per day."
+                    {t("Off by default; at most 10 images per day.")}
                 }
             }
             {
                 let unused = crate::util::owned_images::unreferenced(60 * 60 * 1000).len();
                 rsx! {
                     p { class: "text-text-muted text-xs mb-3",
-                        "Images this device uploaded that no forum references anymore."
+                        {t("Images this device uploaded that no forum references anymore.")}
                     }
                     if unused == 0 {
-                        p { class: "text-text-muted text-sm", "Nothing to clean up." }
+                        p { class: "text-text-muted text-sm", {t("Nothing to clean up.")} }
                     } else {
                         div { class: "flex items-center justify-between gap-3",
-                            span { class: "text-sm text-text", "{unused} unused" }
+                            span { class: "text-sm text-text", {tf("{count} unused", &[("count", &unused.to_string())])} }
                             button {
                                 r#type: "button",
                                 class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-xs text-red-300",
                                 onclick: move |_| crate::util::owned_images::retire_unused(true),
-                                "Retire unused"
+                                {t("Retire unused")}
                             }
                         }
                     }
                     details { class: "mt-3",
-                        summary { class: "text-xs text-text-muted cursor-pointer", "Developer" }
+                        summary { class: "text-xs text-text-muted cursor-pointer", {t("Developer")} }
                         p { class: "text-xs text-text-muted mt-1 mb-2",
-                            "Test hook: backdates the newest uploaded image by two hours so Retire unused can be exercised."
+                            {t("Test hook: backdates the newest uploaded image by two hours so Retire unused can be exercised.")}
                         }
                         button {
                             r#type: "button",
@@ -288,38 +310,50 @@ pub fn LocalDeviceMediaSection() -> Element {
                             onclick: move |_| {
                                 if crate::util::owned_images::backdate_newest_image() {
                                     crate::components::app::toasts::show(
-                                        "Newest image backdated by two hours.",
+                                        t("Newest image backdated by two hours."),
                                     );
                                 } else {
                                     crate::components::app::toasts::show_error(
-                                        "No uploaded images to backdate.",
+                                        t("No uploaded images to backdate."),
                                     );
                                 }
                             },
-                            "Backdate newest image"
+                            {t("Backdate newest image")}
                         }
                     }
                 }
             }
         }
         div { class: "bg-surface rounded-lg p-4 mt-4",
-            h2 { class: "text-lg font-semibold text-text mb-1", "Storage on this device" }
+            h2 { class: "text-lg font-semibold text-text mb-1", {t("Storage on this device")} }
             p { class: "text-text-muted text-xs mb-3",
-                "Estimated from the local copy. The network keeps its own copy of the forums."
+                {t("Estimated from the local copy. The network keeps its own copy of the forums.")}
             }
             {
                 let sizes = crate::util::storage::sizes();
                 rsx! {
                     dl { class: "grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm",
-                        dt { class: "text-text-muted", "Forum map" }
+                        dt { class: "text-text-muted", {t("Forum map")} }
                         dd { class: "text-text text-right", "{crate::util::storage::format_bytes(sizes.boards)}" }
-                        dt { class: "text-text-muted", "Image index" }
+                        dt { class: "text-text-muted", {t("Image index")} }
                         dd { class: "text-text text-right",
-                            "{crate::util::storage::format_bytes(sizes.images)} · {sizes.image_count} image(s)"
+                            {tf(
+                                "{size} · {count} image(s)",
+                                &[
+                                    ("size", &crate::util::storage::format_bytes(sizes.images)),
+                                    ("count", &sizes.image_count.to_string()),
+                                ],
+                            )}
                         }
-                        dt { class: "text-text-muted", "Composer queues" }
+                        dt { class: "text-text-muted", {t("Composer queues")} }
                         dd { class: "text-text text-right",
-                            "{crate::util::storage::format_bytes(sizes.queues)} · {sizes.queued_count} upload(s)"
+                            {tf(
+                                "{size} · {count} upload(s)",
+                                &[
+                                    ("size", &crate::util::storage::format_bytes(sizes.queues)),
+                                    ("count", &sizes.queued_count.to_string()),
+                                ],
+                            )}
                         }
                     }
                 }

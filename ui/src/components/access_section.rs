@@ -2,6 +2,7 @@
 
 use crate::board_data::BoardData;
 use crate::components::app::{BOARDS, CURRENT_BOARD};
+use crate::i18n::{t, tf};
 use crate::util::access;
 use dioxus::prelude::*;
 use fora_core::board_state::member::MemberId;
@@ -108,7 +109,7 @@ pub fn RolesSection() -> Element {
         return rsx! {
             div { class: "bg-surface rounded-lg p-4",
                 p { class: "text-text-muted text-sm",
-                    "Only the forum owner and members with the access-management role can manage roles."
+                    {t("Only the forum owner and members with the access-management role can manage roles.")}
                 }
             }
         };
@@ -142,7 +143,7 @@ pub fn RolesSection() -> Element {
             let name = crate::components::app::topic_contract::section_name(&data, &entry.section.id)
                 .unwrap_or_else(|| entry.section.name.clone());
             let label = if entry.section.is_group {
-                format!("{name} (group)")
+                tf("{name} (group)", &[("name", &name)])
             } else {
                 name
             };
@@ -161,63 +162,63 @@ pub fn RolesSection() -> Element {
             div { class: "bg-surface rounded-lg p-3 mb-3 flex flex-wrap items-center gap-2",
                 input {
                     class: "flex-1 min-w-40 px-3 py-2 bg-panel border border-border rounded-lg text-text placeholder-text-muted",
-                    placeholder: "New role name",
+                    placeholder: t("New role name"),
                     value: "{role_name}",
                     oninput: move |evt| role_name.set(evt.value()),
                 }
                 div { class: "flex items-center gap-1.5 flex-wrap",
                     label {
                         class: "flex items-center gap-2 text-sm text-text-muted cursor-pointer",
-                        title: "Members with this role can create/revoke invite links and assign roles to other members.",
+                        title: t("Members with this role can create/revoke invite links and assign roles to other members."),
                         input {
                             r#type: "checkbox",
                             checked: *role_manages.read(),
                             onchange: move |evt| role_manages.set(evt.checked()),
                         }
                         span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium",
-                            "invites & roles"
+                            {t("invites & roles")}
                         }
-                        span { "Can create invite links & assign roles" }
+                        span { {t("Can create invite links & assign roles")} }
                     }
                     InfoHint {
-                        text: "Members with this role can create/revoke invite links and assign roles to other members (only the owner can define or delete roles).".to_string(),
+                        text: t("Members with this role can create/revoke invite links and assign roles to other members (only the owner can define or delete roles)."),
                     }
                 }
                 div { class: "flex items-center gap-1.5 flex-wrap",
                     label {
                         class: "flex items-center gap-2 text-sm text-text-muted cursor-pointer",
-                        title: "Members with this role automatically share restricted-section decryption keys with authorized members even when the owner is offline.",
+                        title: t("Members with this role automatically share restricted-section decryption keys with authorized members even when the owner is offline."),
                         input {
                             r#type: "checkbox",
                             checked: *role_distributes.read(),
                             onchange: move |evt| role_distributes.set(evt.checked()),
                         }
                         span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium",
-                            "shares section keys"
+                            {t("shares section keys")}
                         }
-                        span { "Can share restricted-section keys (when owner is offline)" }
+                        span { {t("Can share restricted-section keys (when owner is offline)")} }
                     }
                     InfoHint {
-                        text: "Members with this role automatically share restricted-section decryption keys with authorized members even when the owner is offline.".to_string(),
+                        text: t("Members with this role automatically share restricted-section decryption keys with authorized members even when the owner is offline."),
                     }
                 }
                 div { class: "w-full flex flex-wrap items-center gap-3 text-sm text-text-muted",
                     label { class: "flex items-center gap-1.5 cursor-pointer",
                         input { r#type: "checkbox", checked: *role_delete.read(), onchange: move |e| role_delete.set(e.checked()) }
-                        span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium", "delete" }
-                        span { class: "text-xs", "Delete & approve posts" }
+                        span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium", {t("delete")} }
+                        span { class: "text-xs", {t("Delete & approve posts")} }
                     }
                     span { class: "text-[11px] text-text-muted",
-                        "Edit, close, pin, and move are currently owner-only. Trash and image permissions can be configured under Edit permissions after creating the role."
+                        {t("Edit, close, pin, and move are currently owner-only. Trash and image permissions can be configured under Edit permissions after creating the role.")}
                     }
                 }
                 div { class: "w-full",
                     p { class: "text-xs text-text-muted mb-1",
-                        "Powers apply to these sections and their subsections. No selection = whole forum."
+                        {t("Powers apply to these sections and their subsections. No selection = whole forum.")}
                     }
                     div { class: "max-h-32 overflow-y-auto border border-border rounded p-2 space-y-1",
                         if scope_options.is_empty() {
-                            p { class: "text-xs text-text-muted", "No sections yet." }
+                            p { class: "text-xs text-text-muted", {t("No sections yet.")} }
                         }
                         for (scope_id, scope_name) in scope_options.iter() {
                             {
@@ -269,13 +270,13 @@ pub fn RolesSection() -> Element {
                             Err(e) => error.set(Some(e)),
                         }
                     },
-                    "Create"
+                    {t("Create")}
                 }
             }
         }
 
         if roles.is_empty() {
-            p { class: "text-text-muted text-sm", "No roles yet." }
+            p { class: "text-text-muted text-sm", {t("No roles yet.")} }
         } else {
             div { class: "space-y-2",
                 for role in roles.iter() {
@@ -291,7 +292,7 @@ pub fn RolesSection() -> Element {
                         let can_move_posts = role.role.can_move_posts;
                         let role_scope_ids = role.role.scope.clone();
                         let scope_label = if role_scope_ids.is_empty() {
-                            "whole forum".to_string()
+                            t("whole forum")
                         } else {
                             role_scope_ids
                                 .iter()
@@ -312,22 +313,22 @@ pub fn RolesSection() -> Element {
                                     if manages {
                                         span {
                                             class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium",
-                                            title: "Can create invite links & assign roles",
-                                            "invites & roles"
+                                            title: t("Can create invite links & assign roles"),
+                                            {t("invites & roles")}
                                         }
                                     }
                                     if distributes {
                                         span {
                                             class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium",
-                                            title: "Can share restricted-section keys (when owner is offline)",
-                                            "shares section keys"
+                                            title: t("Can share restricted-section keys (when owner is offline)"),
+                                            {t("shares section keys")}
                                         }
                                     }
                                     for (enabled, label, tooltip) in [
-                                        (can_delete_posts, "delete", "Can delete and approve posts"),
-                                        (role.role.can_manage_trash, "trash", "Can view and restore trashed items"),
-                                        (role.role.can_attach_images, "images", "Can attach images to posts"),
-                                        (role.role.can_retire_images, "retire", "Can retire images forum-wide"),
+                                        (can_delete_posts, t("delete"), t("Can delete and approve posts")),
+                                        (role.role.can_manage_trash, t("trash"), t("Can view and restore trashed items")),
+                                        (role.role.can_attach_images, t("images"), t("Can attach images to posts")),
+                                        (role.role.can_retire_images, t("retire"), t("Can retire images forum-wide")),
                                     ] {
                                         if enabled {
                                             span {
@@ -338,7 +339,7 @@ pub fn RolesSection() -> Element {
                                         }
                                     }
                                     span { class: "text-xs text-text-muted",
-                                        "{assigned.len()} members · Scope: {scope_label}"
+                                        {tf("{count} members · Scope: {scope}", &[("count", &assigned.len().to_string()), ("scope", &scope_label)])}
                                     }
                                     if can_define_roles {
                                         {
@@ -350,17 +351,18 @@ pub fn RolesSection() -> Element {
                                                     onclick: move |_| {
                                                         let name = role_name_for_delete.clone();
                                                         crate::components::confirm_modal::ask_confirm(
-                                                            "Delete role?",
-                                                            format!(
-                                                                "Delete the role \"{name}\"? Members assigned to this role will lose its permissions and section access."
+                                                            t("Delete role?"),
+                                                            tf(
+                                                                "Delete the role \"{name}\"? Members assigned to this role will lose its permissions and section access.",
+                                                                &[("name", &name)],
                                                             ),
-                                                            "Delete role",
+                                                            t("Delete role"),
                                                             move || {
-                                                                crate::util::feedback::submit(access::remove_role(role_id), "Role removed");
+                                                                crate::util::feedback::submit(access::remove_role(role_id), &t("Role removed"));
                                                             },
                                                         );
                                                     },
-                                                    "Delete role"
+                                                    {t("Delete role")}
                                                 }
                                             }
                                         }
@@ -376,7 +378,7 @@ pub fn RolesSection() -> Element {
                                                     button {
                                                         r#type: "button",
                                                         class: "text-red-400",
-                                                        onclick: move |_| { crate::util::feedback::submit(access::set_role_member(role_id, mid, false), "Member updated"); },
+                                                        onclick: move |_| { crate::util::feedback::submit(access::set_role_member(role_id, mid, false), &t("Member updated")); },
                                                         "×"
                                                     }
                                                 }
@@ -387,7 +389,7 @@ pub fn RolesSection() -> Element {
                                 if can_define_roles {
                                     details { class: "mt-2 rounded-lg border border-border/60 bg-panel/50 px-3 py-2 text-xs text-text-muted",
                                         summary { class: "cursor-pointer select-none font-medium text-text hover:text-accent",
-                                            "Edit permissions"
+                                            {t("Edit permissions")}
                                         }
                                         div { class: "mt-2.5 space-y-3",
                                             div { class: "flex flex-wrap items-center gap-x-3 gap-y-2",
@@ -396,7 +398,7 @@ pub fn RolesSection() -> Element {
                                                     rsx! {
                                                         label {
                                                             class: "flex items-center gap-1.5 cursor-pointer",
-                                                            title: "Can delete posts and approve/reject pending posts in scoped sections.",
+                                                            title: t("Can delete posts and approve/reject pending posts in scoped sections."),
                                                             input {
                                                                 r#type: "checkbox",
                                                                 checked: can_delete_posts,
@@ -409,17 +411,17 @@ pub fn RolesSection() -> Element {
                                                                         can_pin_posts,
                                                                         can_move_posts,
                                                                         scope_for_del.clone(),
-                                                                    ), "Role updated");
+                                                                    ), &t("Role updated"));
                                                                 },
                                                             }
-                                                            "delete"
+                                                            {t("delete")}
                                                         }
                                                     }
                                                 }
                                                 div { class: "inline-flex items-center gap-1",
                                                     label {
                                                         class: "flex items-center gap-1.5 cursor-pointer",
-                                                        title: "Allow this role's members to distribute the keys of restricted sections to new members. The owner can always do it.",
+                                                        title: t("Allow this role's members to distribute the keys of restricted sections to new members. The owner can always do it."),
                                                         input {
                                                             r#type: "checkbox",
                                                             checked: distributes,
@@ -427,19 +429,19 @@ pub fn RolesSection() -> Element {
                                                                 crate::util::feedback::submit(access::set_role_can_distribute_keys(
                                                                     role_id,
                                                                     evt.checked(),
-                                                                ), "Role updated");
+                                                                ), &t("Role updated"));
                                                             },
                                                         }
-                                                        "shares section keys"
+                                                        {t("shares section keys")}
                                                     }
                                                     InfoHint {
-                                                        text: "Allow this role's members to distribute the keys of restricted sections to new members. The owner can always do it.".to_string(),
+                                                        text: t("Allow this role's members to distribute the keys of restricted sections to new members. The owner can always do it."),
                                                     }
                                                 }
                                                 div { class: "inline-flex items-center gap-1",
                                                     label {
                                                         class: "flex items-center gap-1.5 cursor-pointer",
-                                                        title: "Members with this role can see and restore trashed items. Permanent purge stays with the owner and admins.",
+                                                        title: t("Members with this role can see and restore trashed items. Permanent purge stays with the owner and admins."),
                                                         input {
                                                             r#type: "checkbox",
                                                             checked: role.role.can_manage_trash,
@@ -447,19 +449,19 @@ pub fn RolesSection() -> Element {
                                                                 crate::util::feedback::submit(access::set_role_can_manage_trash(
                                                                     role_id,
                                                                     evt.checked(),
-                                                                ), "Role updated");
+                                                                ), &t("Role updated"));
                                                             },
                                                         }
-                                                        "trash"
+                                                        {t("trash")}
                                                     }
                                                     InfoHint {
-                                                        text: "Members with this role can see and restore trashed items. Permanent purge stays with the owner and admins.".to_string(),
+                                                        text: t("Members with this role can see and restore trashed items. Permanent purge stays with the owner and admins."),
                                                     }
                                                 }
                                                 div { class: "inline-flex items-center gap-1",
                                                     label {
                                                         class: "flex items-center gap-1.5 cursor-pointer",
-                                                        title: "Members with this role can attach images to posts. A section that forbids images still wins.",
+                                                        title: t("Members with this role can attach images to posts. A section that forbids images still wins."),
                                                         input {
                                                             r#type: "checkbox",
                                                             checked: role.role.can_attach_images,
@@ -467,19 +469,19 @@ pub fn RolesSection() -> Element {
                                                                 crate::util::feedback::submit(access::set_role_can_attach_images(
                                                                     role_id,
                                                                     evt.checked(),
-                                                                ), "Role updated");
+                                                                ), &t("Role updated"));
                                                             },
                                                         }
-                                                        "images"
+                                                        {t("images")}
                                                     }
                                                     InfoHint {
-                                                        text: "Members with this role can attach images to posts. A section that forbids images still wins.".to_string(),
+                                                        text: t("Members with this role can attach images to posts. A section that forbids images still wins."),
                                                     }
                                                 }
                                                 div { class: "inline-flex items-center gap-1",
                                                     label {
                                                         class: "flex items-center gap-1.5 cursor-pointer",
-                                                        title: "Members with this role can retire an image for the whole forum, including images uploaded by others.",
+                                                        title: t("Members with this role can retire an image for the whole forum, including images uploaded by others."),
                                                         input {
                                                             r#type: "checkbox",
                                                             checked: role.role.can_retire_images,
@@ -487,23 +489,23 @@ pub fn RolesSection() -> Element {
                                                                 crate::util::feedback::submit(access::set_role_can_retire_images(
                                                                     role_id,
                                                                     evt.checked(),
-                                                                ), "Role updated");
+                                                                ), &t("Role updated"));
                                                             },
                                                         }
-                                                        "retire"
+                                                        {t("retire")}
                                                     }
                                                     InfoHint {
-                                                        text: "Members with this role can retire an image for the whole forum, including images uploaded by others.".to_string(),
+                                                        text: t("Members with this role can retire an image for the whole forum, including images uploaded by others."),
                                                     }
                                                 }
                                             }
                                             p { class: "text-[11px] text-text-muted",
-                                                "Editing others' posts and closing, pinning, or moving topics are currently owner-only."
+                                                {t("Editing others' posts and closing, pinning, or moving topics are currently owner-only.")}
                                             }
                                             div { class: "space-y-1",
-                                                p { class: "text-xs font-medium text-text", "Scope: {scope_label}" }
+                                                p { class: "text-xs font-medium text-text", {tf("Scope: {scope}", &[("scope", &scope_label)])} }
                                                 div { class: "max-h-40 overflow-y-auto border border-border rounded p-2 space-y-1 bg-surface/50",
-                                                    p { class: "text-[11px] text-text-muted", "No selection = whole forum." }
+                                                    p { class: "text-[11px] text-text-muted", {t("No selection = whole forum.")} }
                                                     for (scope_id, scope_name) in scope_options.iter() {
                                                         {
                                                             let id = *scope_id;
@@ -529,7 +531,7 @@ pub fn RolesSection() -> Element {
                                                                                 can_pin_posts,
                                                                                 can_move_posts,
                                                                                 selected,
-                                                                            ), "Role updated");
+                                                                            ), &t("Role updated"));
                                                                         },
                                                                     }
                                                                     "{scope_name}"
@@ -585,14 +587,14 @@ pub fn RolesSection() -> Element {
                                     rsx! {
                                         if assignable.is_empty() {
                                             p { class: "text-xs text-text-muted mt-2",
-                                                "No unassigned members available to add to this role."
+                                                {t("No unassigned members available to add to this role.")}
                                             }
                                         } else {
                                             div { class: "mt-2 space-y-1.5",
                                                 input {
                                                     r#type: "text",
                                                     class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded text-sm text-text placeholder-text-muted",
-                                                    placeholder: "Assign member: search by name or ID…",
+                                                    placeholder: t("Assign member: search by name or ID…"),
                                                     value: "{query_raw}",
                                                     oninput: move |evt| {
                                                         let val = evt.value();
@@ -608,7 +610,7 @@ pub fn RolesSection() -> Element {
                                                 if !query.is_empty() {
                                                     if matches.is_empty() {
                                                         p { class: "text-xs text-text-muted px-1",
-                                                            "No matching unassigned members."
+                                                            {t("No matching unassigned members.")}
                                                         }
                                                     } else {
                                                         div { class: "max-h-40 overflow-y-auto border border-border rounded bg-panel divide-y divide-border/50",
@@ -644,7 +646,7 @@ pub fn RolesSection() -> Element {
                                                                                         Err(e) => error.set(Some(e)),
                                                                                     }
                                                                                 },
-                                                                                "Add"
+                                                                                {t("Add")}
                                                                             }
                                                                         }
                                                                     }
@@ -689,7 +691,7 @@ pub fn InviteLinksSection() -> Element {
         return rsx! {
             div { class: "bg-surface rounded-lg p-4",
                 p { class: "text-text-muted text-sm",
-                    "Only the forum owner and members with the access-management role can create invite links."
+                    {t("Only the forum owner and members with the access-management role can create invite links.")}
                 }
             }
         };
@@ -726,10 +728,10 @@ pub fn InviteLinksSection() -> Element {
         if roles.is_empty() {
             div { class: "bg-surface border border-border rounded-lg p-4 mb-3 space-y-2.5",
                 p { class: "text-sm font-medium text-text",
-                    "Create at least one role first"
+                    {t("Create at least one role first")}
                 }
                 p { class: "text-xs sm:text-sm text-text-muted",
-                    "Every invite link assigns a role to people who join with it. You need to define at least one role before generating invite links."
+                    {t("Every invite link assigns a role to people who join with it. You need to define at least one role before generating invite links.")}
                 }
                 button {
                     r#type: "button",
@@ -739,7 +741,7 @@ pub fn InviteLinksSection() -> Element {
                             let _ = win.location().set_hash(&roles_url);
                         }
                     },
-                    "Go to Roles →"
+                    {t("Go to Roles →")}
                 }
             }
         } else {
@@ -748,7 +750,7 @@ pub fn InviteLinksSection() -> Element {
                 class: "flex-1 min-w-40 px-3 py-2 bg-panel border border-border rounded-lg text-text text-sm",
                 value: "{link_role}",
                 onchange: move |evt| link_role.set(evt.value()),
-                option { value: "", "Choose a role" }
+                option { value: "", {t("Choose a role")} }
                 for role in roles.iter() {
                     option {
                         value: "{bs58::encode(role.role.id).into_string()}",
@@ -758,13 +760,13 @@ pub fn InviteLinksSection() -> Element {
             }
             input {
                 class: "w-32 px-3 py-2 bg-panel border border-border rounded-lg text-text text-sm",
-                placeholder: "Max uses (blank = ∞)",
+                placeholder: t("Max uses (blank = ∞)"),
                 value: "{link_max}",
                 oninput: move |evt| link_max.set(evt.value()),
             }
             input {
                 class: "flex-1 min-w-40 px-3 py-2 bg-panel border border-border rounded-lg text-text text-sm",
-                placeholder: "Label (e.g. Twitter, forum, October)",
+                placeholder: t("Label (e.g. Twitter, forum, October)"),
                 maxlength: "80",
                 value: "{link_label}",
                 oninput: move |evt| link_label.set(evt.value()),
@@ -778,10 +780,10 @@ pub fn InviteLinksSection() -> Element {
                             checked: *link_includes_keys.read(),
                             onchange: move |evt| link_includes_keys.set(evt.checked()),
                         }
-                        "Embed restricted-section decryption keys in the link (works while key holders are offline)"
+                        {t("Embed restricted-section decryption keys in the link (works while key holders are offline)")}
                     }
                     InfoHint {
-                        text: "Includes the decryption keys of restricted sections this role can read directly inside the invite link. New members can read them immediately even if no key holder is online, but anyone who gets this link can read those sections.".to_string(),
+                        text: t("Includes the decryption keys of restricted sections this role can read directly inside the invite link. New members can read them immediately even if no key holder is online, but anyone who gets this link can read those sections."),
                     }
                 }
             }
@@ -791,7 +793,7 @@ pub fn InviteLinksSection() -> Element {
                 onclick: move |_| {
                     let role_text = link_role.read().clone();
                     let Some(role_id) = role_id_of(&role_text) else {
-                        error.set(Some("Choose a role for the link".to_string()));
+                        error.set(Some(t("Choose a role for the link")));
                         return;
                     };
                     let max = link_max.read().trim().parse::<u32>().ok();
@@ -811,7 +813,7 @@ pub fn InviteLinksSection() -> Element {
                         Err(e) => error.set(Some(e)),
                     }
                 },
-                "Create link"
+                {t("Create link")}
             }
         }
         }
@@ -819,11 +821,11 @@ pub fn InviteLinksSection() -> Element {
         if let Some((_link, url, includes_keys, key_count)) = created_link.read().as_ref() {
             div { class: "bg-panel border border-accent/40 rounded-lg p-3 mb-3",
                 p { class: "text-sm text-text mb-1",
-                    "New link. Copy it now: the forum stores the token, not the link."
+                    {t("New link. Copy it now: the forum stores the token, not the link.")}
                 }
                 if *includes_keys {
                     p { class: "text-xs text-yellow-400 mb-2",
-                        "This link carries {key_count} restricted-section key(s). Treat it as a stronger secret than a link without keys."
+                        {tf("This link carries {count} restricted-section key(s). Treat it as a stronger secret than a link without keys.", &[("count", &key_count.to_string())])}
                     }
                 }
                 div { class: "flex items-center gap-2",
@@ -842,18 +844,18 @@ pub fn InviteLinksSection() -> Element {
                                 copied.set(true);
                             }
                         },
-                        if *copied.read() { "Copied!" } else { "Copy" }
+                        {if *copied.read() { t("Copied!") } else { t("Copy") }}
                     }
                 }
             }
         }
 
         p { class: "text-text-muted text-xs mb-2",
-            "The full link is shown only right after you create it. The forum stores the token, not the link: if you lose a link, revoke it and create a new one."
+            {t("The full link is shown only right after you create it. The forum stores the token, not the link: if you lose a link, revoke it and create a new one.")}
         }
 
         if tokens.is_empty() {
-            p { class: "text-text-muted text-sm", "No invite links yet." }
+            p { class: "text-text-muted text-sm", {t("No invite links yet.")} }
         } else {
             div { class: "space-y-2",
                 for token in tokens.iter() {
@@ -863,7 +865,7 @@ pub fn InviteLinksSection() -> Element {
                         let short_id = token_code.chars().take(8).collect::<String>();
                         let role_name = data.board_state.roles.role(&token.role_id)
                             .map(|r| r.name.clone())
-                            .unwrap_or_else(|| "(role deleted)".to_string());
+                            .unwrap_or_else(|| t("(role deleted)"));
                         let mut merged_members = data.board_state.members.clone();
                         crate::components::app::member_contract::apply_to_members(
                             data.owner_vk,
@@ -878,7 +880,7 @@ pub fn InviteLinksSection() -> Element {
                             .map(|m| m.to_string())
                             .unwrap_or_else(|| "∞".to_string());
                         let label = if token.label.is_empty() {
-                            "No label".to_string()
+                            t("No label")
                         } else {
                             token.label.clone()
                         };
@@ -889,7 +891,7 @@ pub fn InviteLinksSection() -> Element {
                         rsx! {
                             div {
                                 class: "bg-surface rounded-lg p-3",
-                                title: "Link {token_code}: the forum stores only this token, not the URL with its signing key.",
+                                title: tf("Link {code}: the forum stores only this token, not the URL with its signing key.", &[("code", &token_code)]),
                                 div { class: "flex items-start gap-3",
                                     div { class: "flex-1 min-w-0",
                                         div { class: "flex items-center gap-2 flex-wrap",
@@ -897,19 +899,19 @@ pub fn InviteLinksSection() -> Element {
                                             if includes_keys {
                                                 span {
                                                     class: "text-[10px] px-2 py-0.5 rounded-full bg-yellow-500/10 text-yellow-400 border border-yellow-500/30",
-                                                    title: "This link carried restricted-section keys when it was created.",
-                                                    "with keys"
+                                                    title: t("This link carried restricted-section keys when it was created."),
+                                                    {t("with keys")}
                                                 }
                                             }
                                         }
                                         p { class: "text-text-muted text-xs",
-                                            "Role: {role_name}"
+                                            {tf("Role: {role}", &[("role", &role_name)])}
                                             if let Some(date) = created {
-                                                span { " · created {date}" }
+                                                span { {tf(" · created {date}", &[("date", &date)])} }
                                             }
                                         }
                                         p { class: "text-text-muted text-xs",
-                                            "Link #{short_id} · {uses} / {max_text} uses"
+                                            {tf("Link #{id} · {uses} / {max} uses", &[("id", &short_id), ("uses", &uses.to_string()), ("max", &max_text)])}
                                         }
                                         if editing_this {
                                             div { class: "flex items-center gap-2 mt-2",
@@ -926,16 +928,16 @@ pub fn InviteLinksSection() -> Element {
                                                         crate::util::feedback::submit(access::rename_invite_link(
                                                             token_id,
                                                             label_edit.read().clone(),
-                                                        ), "Invite link renamed");
+                                                        ), &t("Invite link renamed"));
                                                         editing_label.set(None);
                                                     },
-                                                    "Save"
+                                                    {t("Save")}
                                                 }
                                                 button {
                                                     r#type: "button",
                                                     class: "px-2 py-1 bg-panel text-text-muted text-xs rounded",
                                                     onclick: move |_| editing_label.set(None),
-                                                    "Cancel"
+                                                    {t("Cancel")}
                                                 }
                                             }
                                         }
@@ -948,7 +950,7 @@ pub fn InviteLinksSection() -> Element {
                                                 label_edit.set(label_for_edit.clone());
                                                 editing_label.set(Some(token_id));
                                             },
-                                            "Rename"
+                                            {t("Rename")}
                                         }
                                         {
                                             let invite_label = label.clone();
@@ -959,17 +961,18 @@ pub fn InviteLinksSection() -> Element {
                                                     onclick: move |_| {
                                                         let name = invite_label.clone();
                                                         crate::components::confirm_modal::ask_confirm(
-                                                            "Revoke invite link?",
-                                                            format!(
-                                                                "Revoke the invite link \"{name}\"? Anyone who tries to use this link afterward will no longer be able to join."
+                                                            t("Revoke invite link?"),
+                                                            tf(
+                                                                "Revoke the invite link \"{name}\"? Anyone who tries to use this link afterward will no longer be able to join.",
+                                                                &[("name", &name)],
                                                             ),
-                                                            "Revoke link",
+                                                            t("Revoke link"),
                                                             move || {
-                                                                crate::util::feedback::submit(access::revoke_invite_link(token_id), "Invite link revoked");
+                                                                crate::util::feedback::submit(access::revoke_invite_link(token_id), &t("Invite link revoked"));
                                                             },
                                                         );
                                                     },
-                                                    "Revoke"
+                                                    {t("Revoke")}
                                                 }
                                             }
                                         }

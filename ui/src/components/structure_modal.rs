@@ -3,6 +3,7 @@
 
 use crate::components::app::topic_contract::{self, NewSection};
 use crate::components::app::BOARDS;
+use crate::i18n::{t, tf};
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
 use fora_core::board_state::message::MessageId;
@@ -20,6 +21,22 @@ const COLORS: &[(&str, &str)] = &[
     ("#0ea5e9", "Sky"),
     ("#6b7280", "Gray"),
 ];
+
+fn color_label(hex: &str) -> String {
+    match hex {
+        "#6366f1" => t("Indigo"),
+        "#8b5cf6" => t("Violet"),
+        "#ec4899" => t("Pink"),
+        "#ef4444" => t("Red"),
+        "#f97316" => t("Orange"),
+        "#eab308" => t("Yellow"),
+        "#22c55e" => t("Green"),
+        "#14b8a6" => t("Teal"),
+        "#0ea5e9" => t("Sky"),
+        "#6b7280" => t("Gray"),
+        _ => hex.to_string(),
+    }
+}
 
 /// What the pen and the structure buttons ask the modal to create.
 #[derive(Clone, PartialEq)]
@@ -98,11 +115,11 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKe
         .collect();
     let parent_label = request.parent.and_then(|id| topic_contract::section_name(&board, &id));
     let title = if request.is_group {
-        "Create Group"
+        t("Create Group")
     } else if request.lock_parent && request.parent.is_some() && !request.parent_is_group {
-        "Create Subsection"
+        t("Create Subsection")
     } else {
-        "Create Section"
+        t("Create Section")
     };
 
     rsx! {
@@ -118,47 +135,47 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKe
                 div { class: "px-6 py-4 space-y-4 overflow-y-auto",
                     if let Some(parent_name) = parent_label.as_ref().filter(|_| request.lock_parent) {
                         div { class: "flex items-center gap-2 px-3 py-2 bg-surface border-l-2 border-accent rounded text-sm text-text-muted",
-                            span { class: "font-medium", "Creating in: {parent_name}" }
+                            span { class: "font-medium", {tf("Creating in: {parent}", &[("parent", parent_name)])} }
                         }
                     }
                     div {
-                        label { class: "block text-sm font-medium text-text mb-1", "Name *" }
+                        label { class: "block text-sm font-medium text-text mb-1", {t("Name *")} }
                         input {
                             class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
                             dir: "auto",
-                            placeholder: "Category name",
+                            placeholder: t("Category name"),
                             maxlength: 200,
                             value: "{name}",
                             oninput: move |event| name.set(event.value()),
                         }
                     }
                     div {
-                        label { class: "block text-sm font-medium text-text mb-1", "Description" }
+                        label { class: "block text-sm font-medium text-text mb-1", {t("Description")} }
                         textarea {
                             class: "w-full min-h-16 px-3 py-2 bg-surface border border-border rounded-lg text-text",
                             dir: "auto",
-                            placeholder: "Optional description",
+                            placeholder: t("Optional description"),
                             value: "{description}",
                             oninput: move |event| description.set(event.value()),
                         }
                     }
                     div {
-                        label { class: "block text-sm font-medium text-text mb-1", "Icon (emoji)" }
+                        label { class: "block text-sm font-medium text-text mb-1", {t("Icon (emoji)")} }
                         input {
                             class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
-                            placeholder: "Type an emoji (optional)",
+                            placeholder: t("Type an emoji (optional)"),
                             value: "{icon}",
                             oninput: move |event| icon.set(event.value()),
                         }
                     }
                     if !request.is_group && !request.lock_parent {
                         div {
-                            label { class: "block text-sm font-medium text-text mb-1", "Group" }
+                            label { class: "block text-sm font-medium text-text mb-1", {t("Group")} }
                             select {
                                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
                                 value: "{group_choice}",
                                 onchange: move |event| group_choice.set(event.value()),
-                                option { value: "", "Ungrouped" }
+                                option { value: "", {t("Ungrouped")} }
                                 for (id, label) in groups.iter() {
                                     option {
                                         key: "{id}",
@@ -171,17 +188,17 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKe
                     }
                     if !request.is_group {
                         div {
-                            label { class: "block text-sm font-medium text-text mb-1", "Auto-moderated topics" }
+                            label { class: "block text-sm font-medium text-text mb-1", {t("Auto-moderated topics")} }
                             select {
                                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
                                 value: "{auto_mode}",
                                 onchange: move |event| auto_mode.set(event.value()),
-                                option { value: "inherit", "Inherit forum" }
-                                option { value: "on", "On" }
-                                option { value: "off", "Off" }
+                                option { value: "inherit", {t("Inherit forum")} }
+                                option { value: "on", {t("On")} }
+                                option { value: "off", {t("Off")} }
                             }
                             p { class: "mt-1 text-xs text-text-muted",
-                                "On lets a topic author delete replies in that topic. Off refuses the flag."
+                                {t("On lets a topic author delete replies in that topic. Off refuses the flag.")}
                             }
                         }
                         label { class: "flex items-center gap-2 text-sm text-text cursor-pointer",
@@ -190,17 +207,17 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKe
                                 checked: *images_allowed.read(),
                                 onchange: move |event| images_allowed.set(event.checked()),
                             }
-                            "Images allowed in this section"
+                            {t("Images allowed in this section")}
                         }
                     }
                     div {
-                        label { class: "block text-sm font-medium text-text mb-2", "Color *" }
+                        label { class: "block text-sm font-medium text-text mb-2", {t("Color *")} }
                         div { class: "flex flex-wrap gap-2",
-                            for (hex, color_name) in COLORS.iter() {
+                            for (hex, _color_name) in COLORS.iter() {
                                 button {
                                     key: "{hex}",
                                     r#type: "button",
-                                    title: "{color_name}",
+                                    title: color_label(hex),
                                     class: if color.read().eq_ignore_ascii_case(hex) {
                                         "w-8 h-8 rounded-full ring-2 ring-offset-2 ring-accent ring-offset-panel"
                                     } else {
@@ -214,9 +231,9 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKe
                     }
                     if !request.is_group && !roles.is_empty() {
                         div {
-                            label { class: "block text-sm font-medium text-text mb-2", "Visible to" }
+                            label { class: "block text-sm font-medium text-text mb-2", {t("Visible to")} }
                             p { class: "text-xs text-text-muted mb-2",
-                                "Leave this empty so everyone on the forum can read and post."
+                                {t("Leave this empty so everyone on the forum can read and post.")}
                             }
                             div { class: "flex flex-wrap gap-2",
                                 for (id, role_name) in roles.clone() {
@@ -247,13 +264,13 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKe
                                     checked: *hidden.read(),
                                     onchange: move |event| hidden.set(event.checked()),
                                 }
-                                "Hide from members without access"
+                                {t("Hide from members without access")}
                             }
                         }
                     }
                     if private_board {
                         p { class: "text-xs text-text-muted",
-                            "On a private forum the name is sealed. Description and icon are not written into the public record."
+                            {t("On a private forum the name is sealed. Description and icon are not written into the public record.")}
                         }
                     }
                     if let Some(message) = error.read().as_ref() {
@@ -265,7 +282,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKe
                         r#type: "button",
                         class: "px-4 py-2 rounded-lg border border-border text-sm text-text",
                         onclick: move |_| open.set(None),
-                        "Cancel"
+                        {t("Cancel")}
                     }
                     button {
                         r#type: "button",
@@ -320,7 +337,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKe
                                 busy.set(false);
                             });
                         },
-                        if *busy.read() { "Creating..." } else { "Create" }
+                        {if *busy.read() { t("Creating...") } else { t("Create") }}
                     }
                 }
             }

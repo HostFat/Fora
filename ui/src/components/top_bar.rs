@@ -7,6 +7,7 @@ use crate::components::app::{
 use crate::components::board_sync_chip::BoardSyncChip;
 use crate::components::device_drawer::{open as open_device, DeviceTab};
 use crate::components::icons::Ld;
+use crate::i18n::{t, tf};
 use crate::util::avatar::get_avatar;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
@@ -99,11 +100,11 @@ pub fn TopBar() -> Element {
                     button {
                         r#type: "button",
                         class: "inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors",
-                        title: "Identities and backup",
-                        aria_label: "Open identities",
+                        title: t("Identities and backup"),
+                        aria_label: t("Open identities"),
                         onclick: move |_| open_device(DeviceTab::Identities),
                         Ld { icon: LdKeyRound, size: 15, class: "text-accent" }
-                        span { "This device" }
+                        span { {t("This device")} }
                         span { class: "text-text-muted text-sm", "›" }
                     }
                     div { class: "flex items-center gap-1.5",
@@ -111,8 +112,8 @@ pub fn TopBar() -> Element {
                             button {
                                 r#type: "button",
                                 class: "flex items-center gap-1.5 px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs sm:text-sm font-medium rounded-lg transition-colors",
-                                title: "Home",
-                                aria_label: "Home",
+                                title: t("Home"),
+                                aria_label: t("Home"),
                                 onclick: move |ev: MouseEvent| {
                                     ev.prevent_default();
                                     if let Some(win) = web_sys::window() {
@@ -120,14 +121,14 @@ pub fn TopBar() -> Element {
                                     }
                                 },
                                 Ld { icon: LdHome, size: 15, class: "text-accent" }
-                                span { class: "hidden lg:inline", "Home" }
+                                span { class: "hidden lg:inline", {t("Home")} }
                             }
                         } else {
                             button {
                                 r#type: "button",
                                 class: "flex items-center gap-1.5 px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs sm:text-sm font-medium rounded-lg transition-colors",
-                                title: "Explore Public Forums",
-                                aria_label: "Explore Public Forums",
+                                title: t("Explore Public Forums"),
+                                aria_label: t("Explore Public Forums"),
                                 onclick: move |ev: MouseEvent| {
                                     ev.prevent_default();
                                     if let Some(win) = web_sys::window() {
@@ -135,7 +136,7 @@ pub fn TopBar() -> Element {
                                     }
                                 },
                                 Ld { icon: LdGlobe, size: 15, class: "text-accent" }
-                                span { class: "hidden lg:inline", "Explore" }
+                                span { class: "hidden lg:inline", {t("Explore")} }
                             }
                         }
                     }
@@ -160,11 +161,11 @@ pub fn TopBar() -> Element {
     let can_open_manage = is_owner || is_admin;
 
     let self_nickname = if board_data.spectator {
-        "Spectator".to_string()
+        t("Spectator")
     } else {
         board_data
             .display_nickname(self_member_id)
-            .unwrap_or_else(|| "You".to_string())
+            .unwrap_or_else(|| t("You"))
     };
 
     let self_avatar = get_avatar(&self_member_id);
@@ -222,23 +223,23 @@ pub fn TopBar() -> Element {
                 button {
                     r#type: "button",
                     class: "flex items-center gap-2 px-3 sm:px-4 py-1.5 cursor-pointer hover:bg-surface/50 transition-colors text-left min-w-0",
-                    title: "Identities and backup",
-                    aria_label: "Open identities",
+                    title: t("Identities and backup"),
+                    aria_label: t("Open identities"),
                     onclick: move |_| open_device(DeviceTab::Identities),
                     img {
                         src: "{self_avatar}",
-                        alt: "Your avatar",
+                        alt: t("Your avatar"),
                         class: "w-8 h-8 sm:w-9 sm:h-9 rounded-full flex-shrink-0"
                     }
                     span { class: "text-base sm:text-lg font-medium text-text truncate",
                         "{self_nickname}"
                     }
                     if is_owner {
-                        span { class: "flex-shrink-0 inline-flex items-center", title: "Forum Owner",
+                        span { class: "flex-shrink-0 inline-flex items-center", title: t("Forum Owner"),
                             Ld { icon: LdCrown, size: 15, class: "text-icon-warn" }
                         }
                     } else if is_admin {
-                        span { class: "flex-shrink-0 inline-flex items-center", title: "Admin",
+                        span { class: "flex-shrink-0 inline-flex items-center", title: t("Admin"),
                             Ld { icon: LdCrown, size: 15, class: "text-accent" }
                         }
                     }
@@ -253,8 +254,8 @@ pub fn TopBar() -> Element {
                         button {
                             r#type: "button",
                             class: tab_class(board_active),
-                            title: "View Forum",
-                            aria_label: "Forum",
+                            title: t("View Forum"),
+                            aria_label: t("Forum"),
                             onclick: move |ev: MouseEvent| {
                                 ev.prevent_default();
                                 if let Some(win) = web_sys::window() {
@@ -262,13 +263,13 @@ pub fn TopBar() -> Element {
                                 }
                             },
                             Ld { icon: LdHome, size: 15, class: tab_icon_class(board_active) }
-                            span { class: "hidden lg:inline", "Forum" }
+                            span { class: "hidden lg:inline", {t("Forum")} }
                         }
                         // Direct messages
                         button {
                             r#type: "button",
-                            title: "Messages",
-                            aria_label: "Messages",
+                            title: t("Messages"),
+                            aria_label: t("Messages"),
                             class: tab_class(messages_active),
                             onclick: move |ev: MouseEvent| {
                                 ev.prevent_default();
@@ -285,13 +286,13 @@ pub fn TopBar() -> Element {
                                     }
                                 }
                             }
-                            span { class: "hidden lg:inline", "Messages" }
+                            span { class: "hidden lg:inline", {t("Messages")} }
                         }
                         // Notifications button
                         button {
                             r#type: "button",
-                            title: "Notifications",
-                            aria_label: "Notifications",
+                            title: t("Notifications"),
+                            aria_label: t("Notifications"),
                             class: tab_class(notifications_active),
                             onclick: move |ev: MouseEvent| {
                                 ev.prevent_default();
@@ -308,13 +309,13 @@ pub fn TopBar() -> Element {
                                     }
                                 }
                             }
-                            span { class: "hidden lg:inline", "Notifications" }
+                            span { class: "hidden lg:inline", {t("Notifications")} }
                         }
                         // Search button
                         button {
                             r#type: "button",
-                            title: "Search this forum",
-                            aria_label: "Search",
+                            title: t("Search this forum"),
+                            aria_label: t("Search"),
                             class: tab_class(search_active),
                             onclick: move |ev: MouseEvent| {
                                 ev.prevent_default();
@@ -323,13 +324,13 @@ pub fn TopBar() -> Element {
                                 }
                             },
                             Ld { icon: LdSearch, size: 15, class: tab_icon_class(search_active) }
-                            span { class: "hidden lg:inline", "Search" }
+                            span { class: "hidden lg:inline", {t("Search")} }
                         }
                         // Members button
                         button {
                             r#type: "button",
-                            title: "View Members",
-                            aria_label: "Members",
+                            title: t("View Members"),
+                            aria_label: t("Members"),
                             class: tab_class(members_active),
                             onclick: move |ev: MouseEvent| {
                                 ev.prevent_default();
@@ -338,14 +339,14 @@ pub fn TopBar() -> Element {
                                 }
                             },
                             Ld { icon: LdUsers, size: 15, class: tab_icon_class(members_active) }
-                            span { class: "hidden lg:inline", "Members" }
+                            span { class: "hidden lg:inline", {t("Members")} }
                         }
                         // Manage button for owners, admins and trash managers.
                         if can_open_manage {
                             button {
                                 r#type: "button",
-                                title: "Manage",
-                                aria_label: "Manage",
+                                title: t("Manage"),
+                                aria_label: t("Manage"),
                                 class: tab_class(admin_active),
                                 onclick: move |ev: MouseEvent| {
                                     ev.prevent_default();
@@ -354,7 +355,7 @@ pub fn TopBar() -> Element {
                                     }
                                 },
                                 Ld { icon: LdSettings, size: 15, class: tab_icon_class(admin_active) }
-                                span { class: "hidden lg:inline", "Manage" }
+                                span { class: "hidden lg:inline", {t("Manage")} }
                             }
                         }
                     }
@@ -375,27 +376,30 @@ pub fn TopBar() -> Element {
                 let owner_vk = board_data.owner_vk;
                 let req_summary = if gk_only {
                     let usd = gk_usd.unwrap_or(1).max(1);
-                    format!("GhostKey required ≥ ${usd}")
+                    tf("GhostKey required ≥ ${usd}", &[("usd", &usd.to_string())])
                 } else if min_pow == 0 {
-                    "Open public join".to_string()
+                    t("Open public join")
                 } else if let Some(usd) = gk_usd {
-                    format!("{min_pow}-bit PoW or GhostKey ≥ ${usd}")
+                    tf(
+                        "{min_pow}-bit PoW or GhostKey ≥ ${usd}",
+                        &[("min_pow", &min_pow.to_string()), ("usd", &usd.to_string())],
+                    )
                 } else {
-                    format!("{min_pow}-bit identity PoW")
+                    tf("{min_pow}-bit identity PoW", &[("min_pow", &min_pow.to_string())])
                 };
                 rsx! {
                     div { class: "px-3 sm:px-4 py-2 bg-panel border-b border-accent/30 flex items-center justify-between gap-2 flex-wrap text-xs sm:text-sm",
                         div { class: "flex items-center gap-2 min-w-0 flex-wrap",
                             span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-semibold",
-                                "Read-only preview"
+                                {t("Read-only preview")}
                             }
                             if open_join {
                                 span { class: "text-text-muted text-xs",
-                                    "Join this forum to post ({req_summary})."
+                                    {tf("Join this forum to post ({req_summary}).", &[("req_summary", &req_summary)])}
                                 }
                             } else {
                                 span { class: "text-text-muted text-xs",
-                                    "An invite link from the owner or a member is required to join and post."
+                                    {t("An invite link from the owner or a member is required to join and post.")}
                                 }
                             }
                         }
@@ -406,7 +410,7 @@ pub fn TopBar() -> Element {
                                 onclick: move |_| {
                                     crate::components::open_join_modal::open(owner_vk);
                                 },
-                                "Join Forum"
+                                {t("Join Forum")}
                             }
                         }
                     }
@@ -418,17 +422,17 @@ pub fn TopBar() -> Element {
         {
             let banner = match can_participate {
                 Ok(()) => suspended_until.map(|until| {
-                    format!(
-                        "You are suspended until {} and cannot post.",
-                        crate::util::format_utc_as_local_time(until)
+                    tf(
+                        "You are suspended until {until} and cannot post.",
+                        &[("until", &crate::util::format_utc_as_local_time(until))],
                     )
                 }),
                 Err(SendMessageError::UserNotMember) => None,
                 Err(SendMessageError::UserSuspended) => {
-                    Some("You are suspended and cannot post.".to_string())
+                    Some(t("You are suspended and cannot post."))
                 }
                 Err(SendMessageError::UserBanned) => {
-                    Some("You have been banned from this forum.".to_string())
+                    Some(t("You have been banned from this forum."))
                 }
             };
             banner.map(|msg| rsx! {
@@ -444,15 +448,15 @@ pub fn TopBar() -> Element {
                 let in_topic =
                     active_hash.contains("/topic/") || active_hash.contains("/post/");
                 let quote_cta = if in_topic {
-                    "Quote in reply"
+                    t("Quote in reply")
                 } else {
-                    "Quote in new topic"
+                    t("Quote in new topic")
                 };
                 rsx! {
                     div { class: "fixed bottom-14 right-3 z-40 flex items-center gap-3 bg-panel border border-border shadow-xl rounded-xl px-4 py-3",
                         span { class: "inline-flex items-center gap-1.5 text-sm text-text",
                             Ld { icon: LdQuote, size: 15, class: "text-accent" }
-                            span { "{count} quoted" }
+                            span { {tf("{count} quoted", &[("count", &count.to_string())])} }
                         }
                         button {
                             r#type: "button",
@@ -468,7 +472,7 @@ pub fn TopBar() -> Element {
                             onclick: move |_| {
                                 QUOTE_COLLECTION.write().clear();
                             },
-                            "Clear"
+                            {t("Clear")}
                         }
                     }
                 }

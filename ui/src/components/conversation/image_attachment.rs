@@ -5,6 +5,7 @@
 //! download. The bytes are verified against the hash before being shown.
 
 use crate::components::app::{BOARDS, CURRENT_BOARD};
+use crate::i18n::{t, tf};
 use crate::util::images::{image_object_url, request_image, ImageStatus, IMAGES};
 use dioxus::prelude::*;
 use fora_core::board_state::images::ImageRef;
@@ -38,7 +39,7 @@ pub fn ImageAttachment(
     let height = image.height;
     let bytes = image.bytes;
     let alt = if image.alt.trim().is_empty() {
-        "Attached image".to_string()
+        t("Attached image")
     } else {
         image.alt.clone()
     };
@@ -93,9 +94,9 @@ pub fn ImageAttachment(
     });
     let retire_contract = move |_| {
         crate::components::confirm_modal::ask_confirm(
-            "Retire image contract?",
-            "Retire this image contract? Nodes that apply the update drop the bytes. Copies already on other nodes can persist.",
-            "Retire contract",
+            t("Retire image contract?"),
+            t("Retire this image contract? Nodes that apply the update drop the bytes. Copies already on other nodes can persist."),
+            t("Retire contract"),
             move || {
                 spawn_local(async move {
                     match crate::util::images::retire_in_contract(instance).await {
@@ -103,12 +104,13 @@ pub fn ImageAttachment(
                             // Do not offer a retired blob again under "Your images".
                             crate::util::owned_images::forget(instance);
                             crate::components::app::toasts::show(
-                                "Contract retirement sent to the network.",
+                                t("Contract retirement sent to the network."),
                             );
                         }
                         Err(error) => {
-                            crate::components::app::toasts::show_error(format!(
-                                "Could not retire the contract: {error}"
+                            crate::components::app::toasts::show_error(tf(
+                                "Could not retire the contract: {error}",
+                                &[("error", &error)],
                             ));
                         }
                     }
@@ -118,18 +120,18 @@ pub fn ImageAttachment(
     };
     let block = move |_| {
         crate::util::images::block_image(instance, expected);
-        crate::components::app::toasts::show("Image blocked on this device.");
+        crate::components::app::toasts::show(t("Image blocked on this device."));
     };
     let retire = move |_| {
         let Some(ctx) = crate::util::message_actions::ActionContext::from_current_board() else {
             return;
         };
         crate::components::confirm_modal::ask_confirm_with_input(
-            "Retire image for forum?",
-            "This hides the image for everyone on this forum and syncs the moderation decision to the network.",
-            "Retire image",
-            "Reason (optional)",
-            "Retired by a moderator",
+            t("Retire image for forum?"),
+            t("This hides the image for everyone on this forum and syncs the moderation decision to the network."),
+            t("Retire image"),
+            t("Reason (optional)"),
+            t("Retired by a moderator"),
             move |reason| {
                 let reason = if reason.trim().is_empty() {
                     "Retired by a moderator".to_string()
@@ -141,12 +143,13 @@ pub fn ImageAttachment(
                         crate::util::image_retire::retire_image(&ctx, instance, expected, reason)
                     {
                         dioxus::logger::tracing::warn!("Could not retire the image: {error}");
-                        crate::components::app::toasts::show_error(format!(
-                            "Could not retire the image: {error}"
+                        crate::components::app::toasts::show_error(tf(
+                            "Could not retire the image: {error}",
+                            &[("error", &error)],
                         ));
                     } else {
                         crate::components::app::toasts::show(
-                            "Image retired. Syncing with the network…",
+                            t("Image retired. Syncing with the network…"),
                         );
                     }
                 });
@@ -187,9 +190,9 @@ pub fn ImageAttachment(
             if blocked() {
                 div { class: "flex items-center justify-between gap-3 text-xs text-text-muted",
                     div {
-                        div { "Blocked on this device" }
+                        div { {t("Blocked on this device")} }
                         div { class: "text-[10px] text-text-muted/80",
-                            "This device will not download or show this image."
+                            {t("This device will not download or show this image.")}
                         }
                     }
                     span { class: "text-text-muted", "{width}x{height} · {kilobytes(bytes)}" }
@@ -197,9 +200,9 @@ pub fn ImageAttachment(
             } else if retired() {
                 div { class: "flex items-center justify-between gap-3 text-xs text-text-muted",
                     div {
-                        div { "Image retired by moderation" }
+                        div { {t("Image retired by moderation")} }
                         div { class: "text-[10px] text-text-muted/80",
-                            "This forum stops serving it. Copies already on other nodes can persist."
+                            {t("This forum stops serving it. Copies already on other nodes can persist.")}
                         }
                     }
                     span { class: "text-text-muted", "{width}x{height} · {kilobytes(bytes)}" }
@@ -236,19 +239,19 @@ pub fn ImageAttachment(
                     } else {
                         div { class: "flex items-center gap-2 text-xs text-text-muted",
                             div { class: "animate-spin w-3 h-3 border-2 border-text-muted border-t-transparent rounded-full" }
-                            "Preparing image..."
+                            {t("Preparing image...")}
                         }
                     }
                 },
                 Some(ImageStatus::Loading) if opened() => rsx! {
                     div { class: "flex items-center gap-2 text-xs text-text-muted",
                         div { class: "animate-spin w-3 h-3 border-2 border-text-muted border-t-transparent rounded-full" }
-                        "Downloading image..."
+                        {t("Downloading image...")}
                     }
                 },
                 Some(ImageStatus::Failed(reason)) => rsx! {
                     div { class: "text-xs text-red-400",
-                        "Image unavailable"
+                        {t("Image unavailable")}
                         if !reason.is_empty() { " ({reason})" }
                     }
                 },
@@ -258,7 +261,7 @@ pub fn ImageAttachment(
                             span { class: "text-text", "{alt}" }
                             span { class: "ml-2", "{width}x{height} · {kilobytes(bytes)} · {mime}" }
                             if animated {
-                                span { class: "ml-2 px-1.5 py-0.5 rounded bg-accent/20 text-accent uppercase text-[10px]", "animated" }
+                                span { class: "ml-2 px-1.5 py-0.5 rounded bg-accent/20 text-accent uppercase text-[10px]", {t("animated")} }
                             }
                             if nsfw {
                                 span { class: "ml-2 px-1.5 py-0.5 rounded bg-red-500/20 text-icon-danger uppercase text-[10px]", "NSFW" }
@@ -273,32 +276,32 @@ pub fn ImageAttachment(
                                     request_image(instance, expected);
                                 }
                             },
-                            if nsfw { "Show NSFW image" } else { "Open image" }
+                            if nsfw { {t("Show NSFW image")} } else { {t("Open image")} }
                         }
                         if can_retire() {
                             button {
                                 r#type: "button",
                                 class: "px-2 py-1.5 text-xs text-red-400 hover:bg-red-500/10 border border-border rounded-lg",
-                                title: "Hide this image for everyone on the forum and block its hash",
+                                title: t("Hide this image for everyone on the forum and block its hash"),
                                 onclick: retire,
-                                "Retire"
+                                {t("Retire")}
                             }
                         }
                         if is_board_owner() {
                             button {
                                 r#type: "button",
                                 class: "px-2 py-1.5 text-xs text-red-400 hover:bg-red-500/10 border border-border rounded-lg",
-                                title: "Empty the image contract itself (uploader and forum owners)",
+                                title: t("Empty the image contract itself (uploader and forum owners)"),
                                 onclick: retire_contract,
-                                "Retire blob"
+                                {t("Retire blob")}
                             }
                         }
                         button {
                             r#type: "button",
                             class: "px-2 py-1.5 text-xs text-text-muted hover:bg-surface-hover border border-border rounded-lg",
-                            title: "Never download or show this hash on this device",
+                            title: t("Never download or show this hash on this device"),
                             onclick: block,
-                            "Block"
+                            {t("Block")}
                         }
                     }
                 },

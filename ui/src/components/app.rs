@@ -35,6 +35,7 @@ use crate::components::messages_view::{MessagesView, DM_SELECTED};
 use crate::components::notifications_view::NotificationsView;
 use crate::components::profile_view::ProfileView;
 use crate::components::search_view::SearchView;
+use crate::i18n::{t, tf};
 use crate::invites::PendingInvites;
 use dioxus::document::{Link, Stylesheet};
 use dioxus::logger::tracing::{debug, error, info};
@@ -405,6 +406,7 @@ const UI_PREF_DIRTY_DIRECTORY_HIDDEN_BOARDS: u16 = 1 << 6;
 const UI_PREF_DIRTY_VISO_SITE_ID: u16 = 1 << 7;
 const UI_PREF_DIRTY_BOARD_ALIASES: u16 = 1 << 8;
 const UI_PREF_DIRTY_BOARD_SWITCHER: u16 = 1 << 9;
+const UI_PREF_DIRTY_LANGUAGE: u16 = 1 << 10;
 
 /// Desktop board-switcher presentation mode (mobile always uses the compact top dropdown).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -758,6 +760,8 @@ struct PersistedUiPrefs {
     board_aliases: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     board_switcher_layout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -772,6 +776,7 @@ struct UiPrefsSnapshot {
     viso_site_contract_id: String,
     board_aliases: std::collections::BTreeMap<String, String>,
     board_switcher_layout: BoardSwitcherLayout,
+    language: crate::i18n::LanguagePref,
 }
 
 impl UiPrefsSnapshot {
@@ -786,6 +791,7 @@ impl UiPrefsSnapshot {
             && self.viso_site_contract_id == crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID
             && self.board_aliases.is_empty()
             && self.board_switcher_layout == BoardSwitcherLayout::Dropdown
+            && self.language == crate::i18n::LanguagePref::Auto
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -802,6 +808,7 @@ impl UiPrefsSnapshot {
             viso_site_contract_id: Some(self.viso_site_contract_id.clone()),
             board_aliases: Some(self.board_aliases.clone()),
             board_switcher_layout: Some(self.board_switcher_layout.storage_value().to_string()),
+            language: Some(self.language.storage_value().to_string()),
         }
     }
 }
@@ -867,6 +874,11 @@ fn merge_ui_prefs(
                 merged.board_switcher_layout = BoardSwitcherLayout::from_storage_value(layout);
             }
         }
+        if dirty_mask & UI_PREF_DIRTY_LANGUAGE == 0 {
+            if let Some(lang) = prefs.language.as_deref() {
+                merged.language = crate::i18n::LanguagePref::from_storage_value(lang);
+            }
+        }
     }
     let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
     (merged, should_persist)
@@ -917,6 +929,13 @@ pub fn set_viso_site_contract_id(id: String) {
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_VISO_SITE_ID);
 }
 
+pub fn set_language_pref(pref: crate::i18n::LanguagePref) {
+    *crate::i18n::LANGUAGE_PREF.write() = pref;
+    crate::i18n::save_language_pref_to_local_storage(pref);
+    crate::i18n::activate_locale(pref.resolve());
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_LANGUAGE);
+}
+
 fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
     UiPrefsSnapshot {
         theme: *APP_THEME.peek(),
@@ -929,6 +948,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         viso_site_contract_id: VISO_SITE_CONTRACT_ID.peek().clone(),
         board_aliases: BOARD_ALIASES.peek().clone(),
         board_switcher_layout: *BOARD_SWITCHER_LAYOUT.peek(),
+        language: *crate::i18n::LANGUAGE_PREF.peek(),
     }
 }
 
@@ -1009,6 +1029,11 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
     if merged.board_switcher_layout != current.board_switcher_layout {
         *BOARD_SWITCHER_LAYOUT.write() = merged.board_switcher_layout;
         save_board_switcher_layout_to_local_storage(merged.board_switcher_layout);
+    }
+    if merged.language != current.language {
+        *crate::i18n::LANGUAGE_PREF.write() = merged.language;
+        crate::i18n::save_language_pref_to_local_storage(merged.language);
+        crate::i18n::activate_locale(merged.language.resolve());
     }
 
     if should_persist {
@@ -1258,6 +1283,12 @@ pub fn App() -> Element {
     // links point at the same page.
     use_effect(move || {
         crate::util::install_shell_hash_bridge_once();
+    });
+
+    // Apply DOM lang/dir and lazily fetch the active locale's JSON catalog on startup.
+    use_effect(move || {
+        let locale = crate::i18n::LANGUAGE_PREF.read().resolve();
+        crate::i18n::activate_locale(locale);
     });
 
     // Get auth token from window global and start the Freenet synchronizer once on mount.
@@ -1564,24 +1595,24 @@ pub fn App() -> Element {
                 crate::components::system_notifications::SystemNotificationsBridge {}
                 if *TEST_VIEW_MEMBER.read() {
                     div { class: "flex-shrink-0 flex flex-wrap items-center justify-center gap-3 bg-sky-500/10 border-y border-sky-500/30 px-4 py-1 text-center text-xs text-sky-200",
-                        span { "Member preview: owner and admin controls are hidden in this tab." }
+                        span { {t("Member preview: owner and admin controls are hidden in this tab.")} }
                         button {
                             r#type: "button",
                             class: "underline hover:text-white",
                             onclick: move |_| *TEST_VIEW_MEMBER.write() = false,
-                            "Exit preview"
+                            {t("Exit preview")}
                         }
                     }
                 }
                 // Development warning, dismissible to maximize reading height.
                 if !*WIP_BANNER_DISMISSED.read() {
                     div { class: "flex-shrink-0 flex items-center justify-center gap-2 bg-amber-500/10 border-y border-amber-500/30 px-3 py-0.5 text-center text-[11px] text-amber-200",
-                        span { "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term." }
+                        span { {t("Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term.")} }
                         button {
                             r#type: "button",
                             class: "px-1.5 text-amber-200/80 hover:text-amber-100 rounded",
-                            title: "Dismiss notice",
-                            aria_label: "Dismiss notice",
+                            title: t("Dismiss notice"),
+                            aria_label: t("Dismiss notice"),
                             onclick: move |_| *WIP_BANNER_DISMISSED.write() = true,
                             "×"
                         }
@@ -1613,7 +1644,10 @@ pub fn App() -> Element {
 #[component]
 pub fn AppFooter() -> Element {
     let mut open = use_signal(|| false);
+    let mut lang_open = use_signal(|| false);
     let current = *APP_THEME.read();
+    let current_lang_pref = *crate::i18n::LANGUAGE_PREF.read();
+    let resolved_locale = current_lang_pref.resolve();
 
     rsx! {
         footer { class: "mt-auto w-full border-t border-border/60 bg-bg/60 px-4 py-3 text-xs text-text-muted",
@@ -1631,7 +1665,7 @@ pub fn AppFooter() -> Element {
                     r#type: "button",
                     class: "hover:text-text hover:underline transition-colors",
                     onclick: move |_| *ABOUT_MODAL.write() = true,
-                    "About"
+                    {t("About")}
                 }
                 span { class: "text-border", "–" }
                 div { class: "relative inline-block",
@@ -1645,7 +1679,7 @@ pub fn AppFooter() -> Element {
                             onclick: move |evt| evt.stop_propagation(),
                             div { class: "space-y-1",
                                 div { class: "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-text-muted",
-                                    "Dark Hacker"
+                                    {t("Dark Hacker")}
                                 }
                                 for theme in AppTheme::DARK {
                                     {
@@ -1682,7 +1716,7 @@ pub fn AppFooter() -> Element {
                             }
                             div { class: "border-t border-border pt-2 space-y-1",
                                 div { class: "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-text-muted",
-                                    "Light Themes"
+                                    {t("Light Themes")}
                                 }
                                 for theme in AppTheme::LIGHT {
                                     {
@@ -1722,10 +1756,13 @@ pub fn AppFooter() -> Element {
                     button {
                         r#type: "button",
                         class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
-                        title: "Choose theme",
+                        title: t("Choose theme"),
                         onclick: move |_| {
                             let next = !*open.peek();
                             open.set(next);
+                            if next {
+                                lang_open.set(false);
+                            }
                         },
                         if current.is_dark() {
                             crate::components::icons::Ld {
@@ -1741,6 +1778,80 @@ pub fn AppFooter() -> Element {
                             }
                         }
                         span { "{current.short_label()}" }
+                    }
+                }
+                span { class: "text-border", "–" }
+                div { class: "relative inline-block",
+                    if *lang_open.read() {
+                        div {
+                            class: "fixed inset-0 z-30",
+                            onclick: move |_| lang_open.set(false),
+                        }
+                        div {
+                            class: "absolute right-0 sm:left-1/2 sm:-translate-x-1/2 bottom-full mb-2 z-40 w-56 max-h-72 overflow-y-auto rounded-xl border border-border bg-panel shadow-2xl p-2 space-y-1 text-xs text-left",
+                            onclick: move |evt| evt.stop_propagation(),
+                            div { class: "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-text-muted",
+                                {t("Language")}
+                            }
+                            button {
+                                r#type: "button",
+                                class: if current_lang_pref == crate::i18n::LanguagePref::Auto {
+                                    "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-accent-soft border border-accent text-text font-semibold text-left"
+                                } else {
+                                    "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-surface text-text text-left transition-colors"
+                                },
+                                onclick: move |_| {
+                                    set_language_pref(crate::i18n::LanguagePref::Auto);
+                                    lang_open.set(false);
+                                },
+                                span { class: "truncate", {t("Auto (Browser)")} }
+                                span { class: "text-[10px] text-text-muted font-mono flex-shrink-0",
+                                    "{crate::i18n::detect_browser_locale().code()}"
+                                }
+                            }
+                            div { class: "border-t border-border my-1" }
+                            for loc in crate::i18n::Locale::ALL {
+                                {
+                                    let selected = current_lang_pref == crate::i18n::LanguagePref::Explicit(loc);
+                                    rsx! {
+                                        button {
+                                            key: "{loc.code()}",
+                                            r#type: "button",
+                                            class: if selected {
+                                                "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-accent-soft border border-accent text-text font-semibold text-left"
+                                            } else {
+                                                "w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-surface text-text text-left transition-colors"
+                                            },
+                                            onclick: move |_| {
+                                                set_language_pref(crate::i18n::LanguagePref::Explicit(loc));
+                                                lang_open.set(false);
+                                            },
+                                            span { class: "truncate", "{loc.native_name()}" }
+                                            span { class: "text-[10px] text-text-muted font-mono flex-shrink-0", "{loc.code()}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
+                        title: t("Choose language"),
+                        aria_label: t("Choose language"),
+                        onclick: move |_| {
+                            let next = !*lang_open.peek();
+                            lang_open.set(next);
+                            if next {
+                                open.set(false);
+                            }
+                        },
+                        crate::components::icons::Ld {
+                            icon: dioxus_free_icons::icons::ld_icons::LdGlobe,
+                            size: 13,
+                            class: "text-accent",
+                        }
+                        span { "{resolved_locale.native_name()}" }
                     }
                 }
             }
@@ -1762,9 +1873,9 @@ fn Home() -> Element {
                     }
                     h1 { class: "text-3xl font-semibold text-text", "Fora" }
                 }
-                p { class: "text-sm mt-1 mb-4", "Forums on Freenet" }
-                p { class: "text-xl", "Select a forum above or create one" }
-                p { class: "text-sm mt-2", "Topics will appear here" }
+                p { class: "text-sm mt-1 mb-4", {t("Forums on Freenet")} }
+                p { class: "text-xl", {t("Select a forum above or create one")} }
+                p { class: "text-sm mt-2", {t("Topics will appear here")} }
                 button {
                     r#type: "button",
                     class: "mt-6 inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-sm font-medium transition-colors",
@@ -1777,7 +1888,7 @@ fn Home() -> Element {
                         icon: dioxus_free_icons::icons::ld_icons::LdGlobe,
                         size: 16,
                     }
-                    span { "Explore Public Forums" }
+                    span { {t("Explore Public Forums")} }
                 }
             }
             AppFooter {}
@@ -1973,14 +2084,17 @@ fn DmJoin(
                             dm_inbox_contract::navigate_to_messages_page();
                         }
                         Err(err) => {
-                            toasts::show_error(format!("Could not open direct message: {err}"));
+                            toasts::show_error(tf(
+                                "Could not open direct message: {err}",
+                                &[("err", &err)],
+                            ));
                             join_error.set(Some(err));
                         }
                     }
                 });
             }
             Err(err) => {
-                toasts::show_error(format!("Invalid direct message link: {err}"));
+                toasts::show_error(tf("Invalid direct message link: {err}", &[("err", &err)]));
                 join_error.set(Some(err));
             }
         }
@@ -1990,17 +2104,19 @@ fn DmJoin(
     rsx! {
         div { class: "flex-1 flex flex-col items-center justify-center px-6 py-10 text-text-muted gap-4 text-center",
             if let Some(error) = err_msg {
-                p { class: "text-sm text-red-400 max-w-md", "Could not open direct message: {error}" }
+                p { class: "text-sm text-red-400 max-w-md",
+                    {tf("Could not open direct message: {error}", &[("error", &error)])}
+                }
                 button {
                     r#type: "button",
                     class: "px-4 py-2 rounded-lg bg-surface hover:bg-surface-hover text-text text-sm transition-colors",
                     onclick: move |_| {
                         navigator().replace(Route::Home);
                     },
-                    "Back"
+                    {t("Back")}
                 }
             } else {
-                p { class: "text-sm", "Opening Messages…" }
+                p { class: "text-sm", {t("Opening Messages…")} }
             }
         }
     }
@@ -2022,15 +2138,15 @@ fn ViewOnly(board_id: ReadSignal<String>) -> Element {
         problem.set(None);
         opened.set(false);
         let Ok(bytes) = bs58::decode(&current_id).into_vec() else {
-            problem.set(Some("This forum link is not valid.".to_string()));
+            problem.set(Some(t("This forum link is not valid.")));
             return;
         };
         let Ok(raw) = <[u8; 32]>::try_from(bytes.as_slice()) else {
-            problem.set(Some("This forum link is not valid.".to_string()));
+            problem.set(Some(t("This forum link is not valid.")));
             return;
         };
         let Ok(owner_key) = ed25519_dalek::VerifyingKey::from_bytes(&raw) else {
-            problem.set(Some("This forum link is not valid.".to_string()));
+            problem.set(Some(t("This forum link is not valid.")));
             return;
         };
         match crate::util::spectator::open_spectator_board(owner_key) {
@@ -2051,7 +2167,7 @@ fn ViewOnly(board_id: ReadSignal<String>) -> Element {
             BoardGate { board_id: current_board_id.clone(), BoardPosts { board_id: current_board_id } }
         } else {
             div { class: "flex items-center justify-center min-h-screen p-6",
-                p { class: "text-text-muted", "Opening the forum in read-only mode..." }
+                p { class: "text-text-muted", {t("Opening the forum in read-only mode...")} }
             }
         }
     }
@@ -2074,15 +2190,15 @@ fn ViewOnlyTopic(board_id: ReadSignal<String>, topic_id: String) -> Element {
         problem.set(None);
         opened.set(false);
         let Ok(bytes) = bs58::decode(&current_id).into_vec() else {
-            problem.set(Some("This forum link is not valid.".to_string()));
+            problem.set(Some(t("This forum link is not valid.")));
             return;
         };
         let Ok(raw) = <[u8; 32]>::try_from(bytes.as_slice()) else {
-            problem.set(Some("This forum link is not valid.".to_string()));
+            problem.set(Some(t("This forum link is not valid.")));
             return;
         };
         let Ok(owner_key) = ed25519_dalek::VerifyingKey::from_bytes(&raw) else {
-            problem.set(Some("This forum link is not valid.".to_string()));
+            problem.set(Some(t("This forum link is not valid.")));
             return;
         };
         match crate::util::spectator::open_spectator_board(owner_key) {
@@ -2104,7 +2220,7 @@ fn ViewOnlyTopic(board_id: ReadSignal<String>, topic_id: String) -> Element {
             }
         } else {
             div { class: "flex items-center justify-center min-h-screen p-6",
-                p { class: "text-text-muted", "Opening discussion in read-only mode..." }
+                p { class: "text-text-muted", {t("Opening discussion in read-only mode...")} }
             }
         }
     }
@@ -2121,8 +2237,8 @@ fn Invite(invite_code: ReadSignal<String>) -> Element {
         },
         None => rsx! {
             div { class: "flex-1 flex flex-col items-center justify-center p-8 text-center",
-                h1 { class: "text-2xl font-bold text-text mb-4", "Invalid Invitation" }
-                p { class: "text-text-muted mb-6", "The invitation link appears to be invalid or corrupted." }
+                h1 { class: "text-2xl font-bold text-text mb-4", {t("Invalid Invitation")} }
+                p { class: "text-text-muted mb-6", {t("The invitation link appears to be invalid or corrupted.")} }
                 button {
                     r#type: "button",
                     class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg transition-colors inline-block",
@@ -2131,7 +2247,7 @@ fn Invite(invite_code: ReadSignal<String>) -> Element {
                             let _ = win.location().set_hash("/");
                         }
                     },
-                    "Go to Home"
+                    {t("Go to Home")}
                 }
             }
         },
@@ -2200,9 +2316,9 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
         if key_missing() {
             return rsx! {
                 div { class: "flex-1 flex flex-col items-center justify-center p-8 text-center",
-                    p { class: "text-xl text-text-muted mb-2", "Forum key missing" }
+                    p { class: "text-xl text-text-muted mb-2", {t("Forum key missing")} }
                     p { class: "text-text-muted mb-6 text-sm max-w-md",
-                        "This private forum is stored on this device, but the active profile cannot open it. Switch to a profile that joined this forum, or ask a key holder to share the key."
+                        {t("This private forum is stored on this device, but the active profile cannot open it. Switch to a profile that joined this forum, or ask a key holder to share the key.")}
                     }
                     div { class: "flex gap-2",
                         button {
@@ -2211,7 +2327,7 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
                             onclick: move |_| {
                                 *ABOUT_MODAL.write() = true;
                             },
-                            "Open About"
+                            {t("Open About")}
                         }
                         button {
                             r#type: "button",
@@ -2221,7 +2337,7 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
                                     let _ = window.location().set_hash("/");
                                 }
                             },
-                            "Go to Home"
+                            {t("Go to Home")}
                         }
                     }
                 }
@@ -2233,14 +2349,14 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
     rsx! {
         div { class: "flex-1 flex flex-col items-center justify-center p-8 text-center",
             if boards_loaded {
-                p { class: "text-xl text-text-muted mb-2", "Forum not found" }
+                p { class: "text-xl text-text-muted mb-2", {t("Forum not found")} }
                 p { class: "text-text-muted mb-6 text-sm",
-                    "This forum is not stored on this device. If you were invited, open the invitation link again."
+                    {t("This forum is not stored on this device. If you were invited, open the invitation link again.")}
                 }
             } else {
-                p { class: "text-xl text-text-muted mb-2", "Loading forum…" }
+                p { class: "text-xl text-text-muted mb-2", {t("Loading forum…")} }
                 p { class: "text-text-muted mb-6 text-sm",
-                    "Waiting for the forum state. It appears in the list above as soon as it is loaded."
+                    {t("Waiting for the forum state. It appears in the list above as soon as it is loaded.")}
                 }
 
             }
@@ -2250,7 +2366,7 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
                 onclick: move |_| {
                     crate::util::reload_app(None);
                 },
-                "Reload"
+                {t("Reload")}
             }
             button {
                 r#type: "button",
@@ -2260,16 +2376,16 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
                         let _ = win.location().set_hash("/");
                     }
                 },
-                "Go to Home"
+                {t("Go to Home")}
             }
             button {
                 r#type: "button",
                 class: "mt-2 px-4 py-2 border border-red-500/50 text-red-400 hover:bg-red-500/10 rounded-lg transition-colors text-sm",
                 onclick: move |_| crate::util::reset::confirm_and_reset(false),
-                "Reset local data"
+                {t("Reset local data")}
             }
             p { class: "text-xs text-text-muted mt-3 max-w-md",
-                "Clears the forums and image data stored on this device. The forums stay online; you need their identity token to come back."
+                {t("Clears the forums and image data stored on this device. The forums stay online; you need their identity token to come back.")}
             }
         }
     }
@@ -2473,8 +2589,8 @@ fn NotFound(route: Vec<String>) -> Element {
     rsx! {
         div { class: "flex-1 flex flex-col items-center justify-center p-8 text-center",
             h1 { class: "text-6xl font-bold text-text-muted mb-4", "404" }
-            p { class: "text-xl text-text mb-2", "Page not found" }
-            p { class: "text-text-muted mb-6", "The path \"{path}\" does not exist." }
+            p { class: "text-xl text-text mb-2", {t("Page not found")} }
+            p { class: "text-text-muted mb-6", {tf("The path \"{path}\" does not exist.", &[("path", &path)])} }
             button {
                 r#type: "button",
                 class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg transition-colors inline-block",
@@ -2483,7 +2599,7 @@ fn NotFound(route: Vec<String>) -> Element {
                         let _ = win.location().set_hash("/");
                     }
                 },
-                "Go to Home"
+                {t("Go to Home")}
             }
         }
     }
@@ -2633,6 +2749,7 @@ mod ui_prefs_tests {
             viso_site_contract_id: crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID.to_string(),
             board_aliases: std::collections::BTreeMap::new(),
             board_switcher_layout: BoardSwitcherLayout::Dropdown,
+            language: crate::i18n::LanguagePref::Auto,
         }
     }
 
@@ -2656,6 +2773,7 @@ mod ui_prefs_tests {
             viso_site_contract_id: "CustomVisoId123".to_string(),
             board_aliases: aliases,
             board_switcher_layout: BoardSwitcherLayout::Sidebar,
+            language: crate::i18n::LanguagePref::Explicit(crate::i18n::Locale::It),
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -2678,6 +2796,7 @@ mod ui_prefs_tests {
             viso_site_contract_id: crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID.to_string(),
             board_aliases: std::collections::BTreeMap::new(),
             board_switcher_layout: BoardSwitcherLayout::Dropdown,
+            language: crate::i18n::LanguagePref::Auto,
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -2690,6 +2809,7 @@ mod ui_prefs_tests {
             viso_site_contract_id: None,
             board_aliases: None,
             board_switcher_layout: None,
+            language: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -2714,6 +2834,7 @@ mod ui_prefs_tests {
             viso_site_contract_id: None,
             board_aliases: None,
             board_switcher_layout: None,
+            language: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -2738,6 +2859,7 @@ mod ui_prefs_tests {
             viso_site_contract_id: crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID.to_string(),
             board_aliases: std::collections::BTreeMap::new(),
             board_switcher_layout: BoardSwitcherLayout::Dropdown,
+            language: crate::i18n::LanguagePref::Auto,
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);

@@ -1,6 +1,7 @@
 //! Screen for opening a reusable invite link.
 
 use crate::components::app::{Route, BOARDS};
+use crate::i18n::{t, tf};
 use crate::util::access::JoinLink;
 use dioxus::prelude::*;
 use wasm_bindgen::JsCast;
@@ -47,10 +48,10 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
             rsx! {
                 div { class: "flex-1 flex items-center justify-center p-4 overflow-y-auto",
                     div { class: "bg-panel border border-border rounded-xl p-6 max-w-md w-full",
-                        h1 { class: "text-xl font-semibold text-text mb-1", "This invite link did not work" }
+                        h1 { class: "text-xl font-semibold text-text mb-1", {t("This invite link did not work")} }
                         p { class: "text-sm text-text-muted mb-4", "{e}" }
                         label { class: "block text-sm font-medium text-text mb-1",
-                            "Paste the invite link again"
+                            {t("Paste the invite link again")}
                         }
                         textarea {
                             id: "invite-recovery-input",
@@ -87,13 +88,13 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                     // reload the frame through the Freenet shell.
                                     crate::util::reload_app(Some(&format!("/join/{token}")));
                                 },
-                                "Open link"
+                                {t("Open link")}
                             }
                             button {
                                 r#type: "button",
                                 class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text rounded-lg",
                                 onclick: move |_| { navigator().push(Route::Home); },
-                                "Home"
+                                {t("Home")}
                             }
                         }
                     }
@@ -105,9 +106,9 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
             rsx! {
                 div { class: "flex-1 flex items-center justify-center p-4 overflow-y-auto",
                     div { class: "bg-panel border border-border rounded-xl p-6 max-w-md w-full",
-                        h1 { class: "text-xl font-semibold text-text mb-1", "Join this forum" }
+                        h1 { class: "text-xl font-semibold text-text mb-1", {t("Join this forum")} }
                         p { class: "text-sm text-text-muted mb-4",
-                            "Choose the nickname other members will see."
+                            {t("Choose the nickname other members will see.")}
                         }
                         if let Some(err) = error.read().as_ref() {
                             div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 mb-3 text-icon-danger text-sm",
@@ -115,7 +116,7 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                             }
                         }
                         if !profiles.read().is_empty() {
-                            label { class: "block text-sm font-medium text-text mb-1", "Identity" }
+                            label { class: "block text-sm font-medium text-text mb-1", {t("Identity")} }
                             select {
                                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text text-sm mb-1",
                                 value: "{selected_profile}",
@@ -128,7 +129,7 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                         }
                                     }
                                 },
-                                option { value: "0", "New identity (unlinkable)" }
+                                option { value: "0", {t("New identity (unlinkable)")} }
                                 for (index, profile) in profiles.read().iter().enumerate() {
                                     option { value: "{index + 1}", "{profile.name}" }
                                 }
@@ -143,22 +144,22 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                     }
                                     div { class: "flex flex-col",
                                         span { class: "text-sm text-text",
-                                            "Use a separate identity on this forum (recommended for private forums)"
+                                            {t("Use a separate identity on this forum (recommended for private forums)")}
                                         }
                                         span { class: "text-xs text-text-muted",
-                                            "A key derived from the profile signs here, so this forum's member id cannot be linked to your other forums. Uncheck only when this is a public forum where you want the same identity."
+                                            {t("A key derived from the profile signs here, so this forum's member id cannot be linked to your other forums. Uncheck only when this is a public forum where you want the same identity.")}
                                         }
                                     }
                                 }
                             }
                             p { class: "text-xs text-text-muted mb-3",
-                                "The forum's privacy is not known before you join, so the separate identity is the safe default. A new identity is unlinkable. Note that the same nickname on a public forum can still link you, and your node, IP address, timing and device can correlate activity."
+                                {t("The forum's privacy is not known before you join, so the separate identity is the safe default. A new identity is unlinkable. Note that the same nickname on a public forum can still link you, and your node, IP address, timing and device can correlate activity.")}
                             }
                         }
                         input {
                             class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text placeholder-text-muted mb-3",
                             dir: "auto",
-                            placeholder: "Your nickname",
+                            placeholder: t("Your nickname"),
                             value: "{nickname}",
                             oninput: move |evt| nickname.set(evt.value()),
                         }
@@ -197,17 +198,17 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                     Err(e) => error.set(Some(e)),
                                 }
                             },
-                            if *joining.read() { "Joining..." } else { "Join" }
+                            {if *joining.read() { t("Joining...") } else { t("Join") }}
                         }
                         if *joining.read() && !*timed_out.read() {
                             p { class: "text-xs text-text-muted mt-3",
-                                "Fetching the forum state. You will be taken there as soon as it arrives."
+                                {t("Fetching the forum state. You will be taken there as soon as it arrives.")}
                             }
                         }
                         if *timed_out.read() {
                             div { class: "mt-3 space-y-2",
                                 p { class: "text-sm text-amber-400",
-                                    "The forum did not arrive from your Freenet node. Check that the node has peers, then retry."
+                                    {t("The forum did not arrive from your Freenet node. Check that the node has peers, then retry.")}
                                 }
                                 p { class: "text-xs text-text-muted",
                                     {
@@ -215,7 +216,7 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                             .and_then(|w| w.location().host().ok())
                                             .filter(|h| !h.is_empty())
                                             .unwrap_or_else(|| "127.0.0.1:7509".to_string());
-                                        format!("Node dashboard: {host} · version and peer count are on the home page.")
+                                        tf("Node dashboard: {host} · version and peer count are on the home page.", &[("host", &host)])
                                     }
                                 }
                                 button {
@@ -224,9 +225,9 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                     onclick: move |_| {
                                         joining.set(false);
                                         timed_out.set(false);
-                                        error.set(Some("Retry: enter the nickname and press Join again.".to_string()));
+                                        error.set(Some(t("Retry: enter the nickname and press Join again.")));
                                     },
-                                    "Retry"
+                                    {t("Retry")}
                                 }
                             }
                         }

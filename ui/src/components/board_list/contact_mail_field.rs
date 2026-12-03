@@ -1,4 +1,5 @@
 use crate::components::app::{mark_needs_sync, BOARDS};
+use crate::i18n::t;
 use crate::util::ecies::{seal_bytes, unseal_bytes_with_secrets};
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
@@ -67,7 +68,7 @@ pub fn ContactMailField(
             })
         });
         let Some((owner_sk, board_state_clone, is_private, secret)) = signing else {
-            crate::components::app::toasts::show_error("Forum state not available.");
+            crate::components::app::toasts::show_error(t("Forum state not available."));
             return;
         };
 
@@ -75,9 +76,9 @@ pub fn ContactMailField(
             Some(value) if is_private => match secret {
                 Some((secret, version)) => Some(seal_bytes(value.as_bytes(), &secret, version)),
                 None => {
-                    crate::components::app::toasts::show_error(
+                    crate::components::app::toasts::show_error(t(
                         "Cannot save contact mail on a private forum without the encryption key.",
-                    );
+                    ));
                     return;
                 }
             },
@@ -107,24 +108,24 @@ pub fn ContactMailField(
             }
         });
         if applied {
-            crate::components::app::toasts::show(
+            crate::components::app::toasts::show(t(
                 "Forum Mail contact saved. Syncing with the network…",
-            );
+            ));
         } else {
-            crate::components::app::toasts::show_error("Could not save the forum Mail contact.");
+            crate::components::app::toasts::show_error(t("Could not save the forum Mail contact."));
         }
     };
 
     rsx! {
         div { class: "mb-4",
             label { class: "block text-sm font-medium text-text-muted mb-2",
-                "Freenet Mail contact"
+                {t("Freenet Mail contact")}
             }
             input {
                 id: "board-contact-mail",
                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text font-mono text-sm disabled:opacity-50",
                 dir: "auto",
-                placeholder: "name@address",
+                placeholder: t("name@address"),
                 value: "{contact}",
                 readonly: !is_owner,
                 disabled: !is_owner,
@@ -139,15 +140,15 @@ pub fn ContactMailField(
                         r#type: "button",
                         class: "px-3 py-1.5 bg-accent hover:bg-accent-hover text-white text-xs rounded-lg transition-colors",
                         onclick: save,
-                        "Save contact"
+                        {t("Save contact")}
                     }
                     p { class: "text-[11px] text-text-muted",
-                        "For reports and appeals. This is not a Fora DM."
+                        {t("For reports and appeals. This is not a Fora DM.")}
                     }
                 }
             } else {
                 p { class: "text-[11px] text-text-muted mt-1",
-                    "Set by the forum owner. This is not a Fora DM."
+                    {t("Set by the forum owner. This is not a Fora DM.")}
                 }
             }
         }

@@ -2,6 +2,7 @@
 //! backup. About stays informational; these are actions on device data.
 
 use crate::components::app::{BOARDS, CURRENT_BOARD};
+use crate::i18n::{t, tf};
 use crate::util::ecies::unseal_bytes_with_secrets;
 use crate::util::mail::{self, MailVisibility};
 use crate::util::message_actions::ActionContext;
@@ -39,8 +40,9 @@ pub fn close() {
 fn persist_profiles() {
     crate::util::safe_spawn_local(async {
         if let Err(error) = crate::components::app::chat_delegate::save_boards_and_wait().await {
-            crate::components::app::toasts::show_error(format!(
-                "Could not save the profile: {error}"
+            crate::components::app::toasts::show_error(tf(
+                "Could not save the profile: {error}",
+                &[("error", &error.to_string())],
             ));
         }
     });
@@ -134,7 +136,7 @@ async fn restore_file(
     input_id: &str,
 ) -> Result<(), String> {
     let Ok(buffer) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await else {
-        return Err("Could not read the backup file.".to_string());
+        return Err(t("Could not read the backup file."));
     };
     let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
     use std::sync::atomic::Ordering;
@@ -142,7 +144,10 @@ async fn restore_file(
     match crate::util::backup::import_bytes(&bytes, &passphrase).await {
         Ok(count) => {
             crate::util::backup::clear_selected_file(input_id);
-            crate::components::app::toasts::show(format!("Restored {count} forum(s). Reloading…"));
+            crate::components::app::toasts::show(tf(
+                "Restored {count} forum(s). Reloading…",
+                &[("count", &count.to_string())],
+            ));
             crate::util::sleep(std::time::Duration::from_millis(800)).await;
             crate::util::reload_app(None);
             Ok(())
@@ -158,8 +163,9 @@ async fn restore_file(
 fn persist_and_reload() {
     crate::util::safe_spawn_local(async {
         if let Err(error) = crate::components::app::chat_delegate::save_boards_and_wait().await {
-            crate::components::app::toasts::show_error(format!(
-                "Could not save the new identity: {error}"
+            crate::components::app::toasts::show_error(tf(
+                "Could not save the new identity: {error}",
+                &[("error", &error.to_string())],
             ));
             return;
         }
@@ -173,7 +179,7 @@ fn persist_and_reload() {
         {
             warn!("Could not initialize the DM identity for the new profile: {error}");
         }
-        crate::components::app::toasts::show("Identity switched.");
+        crate::components::app::toasts::show(t("Identity switched."));
         close();
     });
 }
@@ -203,7 +209,7 @@ pub fn DeviceDrawer() -> Element {
             class: "device-drawer fixed inset-0 md:inset-y-0 md:left-auto md:right-0 z-50 w-full md:max-w-xl bg-bg md:shadow-2xl md:border-l md:border-border flex flex-col",
             role: "dialog",
             aria_modal: "true",
-            aria_label: "This device",
+            aria_label: t("This device"),
             tabindex: "0",
             onkeydown: move |evt: KeyboardEvent| {
                 if evt.key() == Key::Escape {
@@ -218,24 +224,24 @@ pub fn DeviceDrawer() -> Element {
                     button {
                         r#type: "button",
                         class: "md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs font-medium transition-colors flex-shrink-0",
-                        title: "Back to forum",
-                        aria_label: "Back to forum",
+                        title: t("Back to forum"),
+                        aria_label: t("Back to forum"),
                         onclick: move |_| dismiss(),
                         crate::components::icons::BackHomeIcons { size: 14 }
                     }
                     div { class: "min-w-0",
-                        h2 { class: "text-lg font-semibold text-text", "This device" }
+                        h2 { class: "text-lg font-semibold text-text", {t("This device")} }
                         p { class: "hidden md:block text-xs text-text-muted mt-0.5",
-                            "Identities, preferences and backups stored by this browser."
+                            {t("Identities, preferences and backups stored by this browser.")}
                         }
                     }
                 }
                 button {
                     r#type: "button",
                     class: "hidden md:inline-flex px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg transition-colors flex-shrink-0",
-                    aria_label: "Close",
+                    aria_label: t("Close"),
                     onclick: move |_| dismiss(),
-                    "Close"
+                    {t("Close")}
                 }
             }
             DeviceDrawerBody { active }
@@ -284,7 +290,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                     aria_selected: if on_identities { "true" } else { "false" },
                     class: tab_class(on_identities),
                     onclick: move |_| open(DeviceTab::Identities),
-                    "Identities"
+                    {t("Identities")}
                 }
                 button {
                     r#type: "button",
@@ -292,7 +298,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                     aria_selected: if !on_identities { "true" } else { "false" },
                     class: tab_class(!on_identities),
                     onclick: move |_| open(DeviceTab::Backup),
-                    "Backup"
+                    {t("Backup")}
                 }
             }
 
@@ -302,12 +308,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                         section { class: "space-y-4",
                             div { class: "flex items-center justify-between gap-2",
                                 div { class: "flex items-center gap-1.5",
-                                    h3 { class: "text-sm font-semibold text-text", "Your identities" }
+                                    h3 { class: "text-sm font-semibold text-text", {t("Your identities")} }
                                     button {
                                         r#type: "button",
                                         class: "p-1 rounded-md text-accent hover:bg-surface transition-colors inline-flex items-center justify-center",
-                                        title: "How identities work",
-                                        aria_label: "How identities work",
+                                        title: t("How identities work"),
+                                        aria_label: t("How identities work"),
                                         onclick: move |_| {
                                             let next = !*identities_info_open.peek();
                                             identities_info_open.set(next);
@@ -323,10 +329,10 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                             if *identities_info_open.read() {
                                 div { class: "rounded-xl border border-border bg-panel p-3.5 text-xs text-text-muted space-y-2",
                                     p {
-                                        "A profile is a local key. Reusing it on several forums shows the same member on each; a separate profile keeps the forums unlinked."
+                                        {t("A profile is a local key. Reusing it on several forums shows the same member on each; a separate profile keeps the forums unlinked.")}
                                     }
                                     p {
-                                        "Two different profiles cannot be merged. Keys and nicknames are separate: using the same nickname on two forums can still link you even when keys differ. On a private forum a derived key keeps the key link hidden."
+                                        {t("Two different profiles cannot be merged. Keys and nicknames are separate: using the same nickname on two forums can still link you even when keys differ. On a private forum a derived key keeps the key link hidden.")}
                                     }
                                 }
                             }
@@ -343,7 +349,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                     "{profile.id.chars().take(8).collect::<String>()}"
                                                 }
                                                 if switch_state(&profile).1 {
-                                                    span { class: "text-[10px] text-accent", "current here" }
+                                                    span { class: "text-[10px] text-accent", {t("current here")} }
                                                 }
                                                 if profile.native_pow_bits() > 0 {
                                                     span { class: "px-1.5 py-0.5 rounded bg-surface border border-border text-[10px] text-text-muted font-mono",
@@ -353,7 +359,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 if let Some(usd) = profile.ghostkey_amount_usd {
                                                     span {
                                                         class: "px-1.5 py-0.5 rounded bg-accent/15 border border-accent/30 text-[10px] text-accent font-medium",
-                                                        title: "GhostKey fingerprint: {profile.ghostkey_fingerprint.as_deref().unwrap_or(\"\")}",
+                                                        title: tf("GhostKey fingerprint: {fp}", &[("fp", profile.ghostkey_fingerprint.as_deref().unwrap_or(""))]),
                                                         "GhostKey ${usd}"
                                                     }
                                                 }
@@ -382,23 +388,26 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 {
                                                     let rows = profile_boards(&profile);
                                                     if rows.is_empty() {
-                                                        "Not used by any forum on this device.".to_string()
+                                                        t("Not used by any forum on this device.")
                                                     } else {
                                                         let boards = rows
                                                             .iter()
                                                             .map(|(name, private, derived)| {
-                                                                let kind =
-                                                                    if *private { "private" } else { "public" };
-                                                                let mode = if *derived {
-                                                                    ", derived here"
+                                                                let kind = if *private {
+                                                                    t("private")
                                                                 } else {
-                                                                    ", same identity here"
+                                                                    t("public")
                                                                 };
-                                                                format!("{name} ({kind}{mode})")
+                                                                let mode = if *derived {
+                                                                    t("derived here")
+                                                                } else {
+                                                                    t("same identity here")
+                                                                };
+                                                                format!("{name} ({kind}, {mode})")
                                                             })
                                                             .collect::<Vec<_>>()
                                                             .join(", ");
-                                                        format!("Used by: {boards}")
+                                                        tf("Used by: {boards}", &[("boards", &boards)])
                                                     }
                                                 }
                                             }
@@ -407,14 +416,14 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
 
                                     if BOARDS.read().profile_linkability(&profile).linked_across {
                                         p { class: "text-[11px] text-amber-300",
-                                            "This profile links public and private forums."
+                                            {t("This profile links public and private forums.")}
                                         }
                                     }
                                     if forget_confirm.read().as_deref()
                                         == Some(profile.id.as_str())
                                     {
                                         p { class: "text-[11px] text-amber-300",
-                                            "Forums that used this profile keep working, but no new derivation from it is possible. Press Forget again to confirm."
+                                            {t("Forums that used this profile keep working, but no new derivation from it is possible. Press Forget again to confirm.")}
                                         }
                                     }
 
@@ -442,13 +451,13 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                         renaming.set(None);
                                                     }
                                                 },
-                                                "Save"
+                                                {t("Save")}
                                             }
                                             button {
                                                 r#type: "button",
                                                 class: "px-3 py-1.5 bg-surface text-text text-xs rounded-lg",
                                                 onclick: move |_| renaming.set(None),
-                                                "Cancel"
+                                                {t("Cancel")}
                                             }
                                         }
                                     } else {
@@ -503,12 +512,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                 persist_and_reload();
                                                             } else {
                                                                 crate::components::app::toasts::show_error(
-                                                                    "Could not switch to that profile on this forum.",
+                                                                    t("Could not switch to that profile on this forum."),
                                                                 );
                                                             }
                                                         }
                                                     },
-                                                    "Use on this forum"
+                                                    {t("Use on this forum")}
                                                 }
                                             }
                                             button {
@@ -522,7 +531,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                         renaming.set(Some(id.clone()));
                                                     }
                                                 },
-                                                "Rename"
+                                                {t("Rename")}
                                             }
                                         }
                                         {
@@ -537,7 +546,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                     class: "pt-1 border-t border-border/50",
                                                     open: is_raising || is_forgetting,
                                                     summary { class: "text-xs text-text-muted hover:text-text cursor-pointer select-none",
-                                                        "Manage"
+                                                        {t("Manage")}
                                                     }
                                                     div { class: "mt-2 flex flex-wrap items-center gap-2",
                                                         if let Some(next_target) = next_pow_opt {
@@ -557,13 +566,13 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                         }
                                                                     }
                                                                 },
-                                                                if cur_bits > 0 { "Raise PoW" } else { "Add PoW" }
+                                                                {if cur_bits > 0 { t("Raise PoW") } else { t("Add PoW") }}
                                                             }
                                                         } else {
                                                             span {
                                                                 class: "px-2.5 py-1.5 bg-surface text-text-muted text-xs rounded-lg border border-border/60 opacity-75",
-                                                                title: "This identity already has maximum supported PoW (26+ bits)",
-                                                                "Max PoW"
+                                                                title: t("This identity already has maximum supported PoW (26+ bits)"),
+                                                                {t("Max PoW")}
                                                             }
                                                         }
                                                         button {
@@ -576,7 +585,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                 move |_| {
                                                                     let id = id.clone();
                                                                     identity_action_error.set(None);
-                                                                    identity_action_busy.set(Some("Waiting for GhostKey delegate approval…".to_string()));
+                                                                    identity_action_busy.set(Some(t("Waiting for GhostKey delegate approval…")));
                                                                     wasm_bindgen_futures::spawn_local(async move {
                                                                         match crate::components::app::ghostkey::bind_ghostkey_for_member(&vk).await {
                                                                             Ok((proof, verified)) => {
@@ -588,9 +597,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                                     }
                                                                                 });
                                                                                 persist_profiles();
-                                                                                crate::components::app::toasts::show(format!(
-                                                                                    "GhostKey linked (${}, fp {}).",
-                                                                                    verified.amount_usd, verified.fingerprint_b58
+                                                                                crate::components::app::toasts::show(tf(
+                                                                                    "GhostKey linked (${amount}, fp {fp}).",
+                                                                                    &[
+                                                                                        ("amount", &verified.amount_usd.to_string()),
+                                                                                        ("fp", &verified.fingerprint_b58),
+                                                                                    ],
                                                                                 ));
                                                                             }
                                                                             Err(e) => identity_action_error.set(Some(e)),
@@ -599,7 +611,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                     });
                                                                 }
                                                             },
-                                                            if profile.ghostkey_proof.is_some() { "Re-link GhostKey" } else { "Link GhostKey" }
+                                                            {if profile.ghostkey_proof.is_some() { t("Re-link GhostKey") } else { t("Link GhostKey") }}
                                                         }
                                                         if let Some(vpk) = profile.viso_pk {
                                                             if profile.viso_proof.is_none() {
@@ -620,7 +632,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                             });
                                                                         }
                                                                     },
-                                                                    "Bind Viso cert"
+                                                                    {t("Bind Viso cert")}
                                                                 }
                                                             } else {
                                                                 button {
@@ -632,12 +644,18 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                         move |_| {
                                                                             let id = id.clone();
                                                                             identity_action_error.set(None);
-                                                                            identity_action_busy.set(Some("Refreshing Viso persona…".to_string()));
+                                                                            identity_action_busy.set(Some(t("Refreshing Viso persona…")));
                                                                             wasm_bindgen_futures::spawn_local(async move {
                                                                                 match crate::components::app::viso_client::refresh_viso_persona_for_profile(&id, vpk).await {
                                                                                     Ok(pers) => {
-                                                                                        let bits = pers.ante_bits.map(|b| format!(" (ante {b}b)")).unwrap_or_default();
-                                                                                        crate::components::app::toasts::show(format!("Viso persona refreshed{bits}."));
+                                                                                        if let Some(b) = pers.ante_bits {
+                                                                                            crate::components::app::toasts::show(tf(
+                                                                                                "Viso persona refreshed (ante {bits}b).",
+                                                                                                &[("bits", &b.to_string())],
+                                                                                            ));
+                                                                                        } else {
+                                                                                            crate::components::app::toasts::show(t("Viso persona refreshed."));
+                                                                                        }
                                                                                     }
                                                                                     Err(e) => identity_action_error.set(Some(e)),
                                                                                 }
@@ -645,7 +663,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                             });
                                                                         }
                                                                     },
-                                                                    "Refresh Viso"
+                                                                    {t("Refresh Viso")}
                                                                 }
                                                             }
                                                         }
@@ -667,7 +685,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                     persist_profiles();
                                                                 }
                                                             },
-                                                            "Forget"
+                                                            {t("Forget")}
                                                         }
                                                     }
                                                     if is_raising {
@@ -686,7 +704,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                         option { value: "{preset.bits}", "{preset.label} · {preset.estimate}" }
                                                                     }
                                                                     if cur_bits < 26 {
-                                                                        option { value: "26", "Extreme (26 bits) · ~2–5m" }
+                                                                        option { value: "26", {t("Extreme (26 bits) · ~2–5m")} }
                                                                     }
                                                                 }
                                                                 button {
@@ -720,9 +738,15 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                                         raising_pow_profile.set(None);
                                                                                         if upgraded {
                                                                                             persist_profiles();
-                                                                                            crate::components::app::toasts::show(format!("Identity PoW raised to {bits} bits."));
+                                                                                            crate::components::app::toasts::show(tf(
+                                                                                                "Identity PoW raised to {bits} bits.",
+                                                                                                &[("bits", &bits.to_string())],
+                                                                                            ));
                                                                                         } else {
-                                                                                            crate::components::app::toasts::show(format!("Identity already has {bits}-bit or higher PoW."));
+                                                                                            crate::components::app::toasts::show(tf(
+                                                                                                "Identity already has {bits}-bit or higher PoW.",
+                                                                                                &[("bits", &bits.to_string())],
+                                                                                            ));
                                                                                         }
                                                                                     }
                                                                                     Err(e) => identity_action_error.set(Some(e)),
@@ -731,7 +755,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                             });
                                                                         }
                                                                     },
-                                                                    "Mine PoW"
+                                                                    {t("Mine PoW")}
                                                                 }
                                                             }
                                                         }
@@ -752,13 +776,13 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         div { class: "rounded-xl border border-accent/40 bg-panel p-3 space-y-2",
                                             div { class: "flex items-center justify-between text-xs",
                                                 span { class: "text-text font-medium",
-                                                    "Mining {prog.target_bits}-bit identity PoW… ({prog.hashes_done} hashes)"
+                                                    {tf("Mining {bits}-bit identity PoW… ({hashes} hashes)", &[("bits", &prog.target_bits.to_string()), ("hashes", &prog.hashes_done.to_string())])}
                                                 }
                                                 button {
                                                     r#type: "button",
                                                     class: "text-text-muted hover:text-text underline",
                                                     onclick: move |_| pow_cancel.read().set(true),
-                                                    "Cancel"
+                                                    {t("Cancel")}
                                                 }
                                             }
                                             div { class: "w-full h-1.5 rounded-full bg-surface overflow-hidden",
@@ -780,7 +804,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                             target: "_blank",
                                             rel: "noopener noreferrer",
                                             class: "inline-block text-accent underline",
-                                            "Get a Freenet GhostKey →"
+                                            {t("Get a Freenet GhostKey →")}
                                         }
                                     }
                                 }
@@ -789,13 +813,13 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                             // Create new identity (Local + optional PoW, or Viso deterministic key=v1)
                             div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
                                 h4 { class: "text-xs font-semibold uppercase tracking-wide text-text-muted",
-                                    "Generate or connect identity"
+                                    {t("Generate or connect identity")}
                                 }
                                 div { class: "flex flex-col sm:flex-row gap-2",
                                     input {
                                         r#type: "text",
                                         class: "flex-1 min-w-0 px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
-                                        placeholder: "New identity name",
+                                        placeholder: t("New identity name"),
                                         disabled: *pow_mining.read(),
                                         value: "{new_id_name}",
                                         oninput: move |evt| new_id_name.set(evt.value()),
@@ -810,7 +834,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                             }
                                         },
                                         for preset in crate::util::pow_miner::IDENTITY_POW_PRESETS.iter() {
-                                            option { value: "{preset.bits}", "PoW: {preset.label}" }
+                                            option { value: "{preset.bits}", {tf("PoW: {label}", &[("label", preset.label)])} }
                                         }
                                     }
                                     button {
@@ -831,7 +855,10 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 BOARDS.with_mut(|b| b.remember_profile(profile));
                                                 persist_profiles();
                                                 new_id_name.set(String::new());
-                                                crate::components::app::toasts::show(format!("Identity \"{name}\" generated."));
+                                                crate::components::app::toasts::show(tf(
+                                                    "Identity \"{name}\" generated.",
+                                                    &[("name", &name)],
+                                                ));
                                             } else {
                                                 let flag = std::rc::Rc::new(std::cell::Cell::new(false));
                                                 pow_cancel.set(flag.clone());
@@ -846,7 +873,10 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                             BOARDS.with_mut(|b| b.remember_profile(profile));
                                                             persist_profiles();
                                                             new_id_name.set(String::new());
-                                                            crate::components::app::toasts::show(format!("Identity \"{name}\" generated with {bits}-bit PoW."));
+                                                            crate::components::app::toasts::show(tf(
+                                                                "Identity \"{name}\" generated with {bits}-bit PoW.",
+                                                                &[("name", &name), ("bits", &bits.to_string())],
+                                                            ));
                                                         }
                                                         Err(e) => identity_action_error.set(Some(e)),
                                                     }
@@ -854,7 +884,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 });
                                             }
                                         },
-                                        "Generate"
+                                        {t("Generate")}
                                     }
                                 }
                                 div { class: "flex flex-wrap items-center gap-2 pt-1 border-t border-border/60",
@@ -870,19 +900,19 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 }
                                             });
                                         },
-                                        "Sign in / Generate with Viso"
+                                        {t("Sign in / Generate with Viso")}
                                     }
                                     a {
                                         href: "{crate::components::app::ghostkey::ghostkey_create_url(\"/#/\")}",
                                         target: "_blank",
                                         rel: "noopener noreferrer",
                                         class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs rounded-lg transition-colors",
-                                        "Get a GhostKey ↗"
+                                        {t("Get a GhostKey ↗")}
                                     }
                                 }
                                 details { class: "pt-1",
                                     summary { class: "text-[11px] text-text-muted cursor-pointer hover:text-text",
-                                        "Viso site contract ID"
+                                        {t("Viso site contract ID")}
                                     }
                                     div { class: "mt-2 flex items-center gap-2",
                                         input {
@@ -896,9 +926,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                             class: "px-2.5 py-1 bg-surface hover:bg-surface-hover border border-border rounded-lg text-[11px] text-accent",
                                             onclick: move |_| {
                                                 crate::components::app::set_viso_site_contract_id(viso_id_draft.read().clone());
-                                                crate::components::app::toasts::show("Viso site contract ID saved.");
+                                                crate::components::app::toasts::show(t("Viso site contract ID saved."));
                                             },
-                                            "Save"
+                                            {t("Save")}
                                         }
                                     }
                                 }
@@ -906,7 +936,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
 
                             if BOARDS.read().profiles.is_empty() {
                                 p { class: "text-xs text-text-muted",
-                                    "No profiles yet. Create one with a forum or an invite."
+                                    {t("No profiles yet. Create one with a forum or an invite.")}
                                 }
                             }
 
@@ -919,7 +949,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                             size: 15,
                                             class: "text-accent",
                                         }
-                                        span { "Freenet Mail (active profile)" }
+                                        span { {t("Freenet Mail (active profile)")} }
                                     }
                                     div { class: "mt-3",
                                         MailTab { key: "{id_prefix}-{profile_id}", profile_id, id_prefix }
@@ -929,13 +959,13 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
 
                             // Global display preferences (pagination across all forums on this device)
                             div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
-                                h3 { class: "text-sm font-semibold text-text", "Display preferences" }
+                                h3 { class: "text-sm font-semibold text-text", {t("Display preferences")} }
                                 div { class: "grid grid-cols-2 gap-3",
                                     div {
                                         label {
                                             class: "block text-xs font-medium text-text-muted mb-1",
                                             r#for: "device-topics-per-page",
-                                            "Topics per page"
+                                            {t("Topics per page")}
                                         }
                                         select {
                                             id: "device-topics-per-page",
@@ -955,7 +985,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         label {
                                             class: "block text-xs font-medium text-text-muted mb-1",
                                             r#for: "device-replies-per-page",
-                                            "Replies per page"
+                                            {t("Replies per page")}
                                         }
                                         select {
                                             id: "device-replies-per-page",
@@ -975,7 +1005,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                             }
 
                             details { class: "rounded-xl border border-border bg-panel p-4",
-                                summary { class: "text-xs text-text-muted cursor-pointer hover:text-text", "Developer" }
+                                summary { class: "text-xs text-text-muted cursor-pointer hover:text-text", {t("Developer")} }
                                 div { class: "mt-3 space-y-3",
                                     div { class: "flex flex-wrap gap-2",
                                         button {
@@ -985,34 +1015,34 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 *crate::components::app::TEST_VIEW_MEMBER.write() = true;
                                                 close();
                                                 crate::components::app::toasts::show(
-                                                    "Member preview enabled. Use Exit preview in the banner to return.",
+                                                    t("Member preview enabled. Use Exit preview in the banner to return."),
                                                 );
                                             },
-                                            "Preview member view"
+                                            {t("Preview member view")}
                                         }
                                         button {
                                             r#type: "button",
                                             class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg transition-colors",
                                             onclick: move |_| {
                                                 crate::components::confirm_modal::ask_confirm(
-                                                    "Reset DM delegate?",
-                                                    "Reset the DM delegate identity, devices and conversation keys on this device?",
-                                                    "Reset DM delegate",
+                                                    t("Reset DM delegate?"),
+                                                    t("Reset the DM delegate identity, devices and conversation keys on this device?"),
+                                                    t("Reset DM delegate"),
                                                     || {
                                                         wasm_bindgen_futures::spawn_local(async {
                                                             match crate::components::app::dm_delegate::reset().await {
                                                                 Ok(()) => crate::components::app::toasts::show(
-                                                                    "DM delegate reset. Select a forum to initialize the active profile.",
+                                                                    t("DM delegate reset. Select a forum to initialize the active profile."),
                                                                 ),
                                                                 Err(error) => crate::components::app::toasts::show_error(
-                                                                    format!("Could not reset the DM delegate: {error}"),
+                                                                    tf("Could not reset the DM delegate: {error}", &[("error", &error.to_string())]),
                                                                 ),
                                                             }
                                                         });
                                                     },
                                                 );
                                             },
-                                            "Reset DM delegate"
+                                            {t("Reset DM delegate")}
                                         }
                                     }
                                 }
@@ -1021,12 +1051,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                     } else {
                         section { class: "space-y-4",
                             div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
-                                h3 { class: "text-sm font-semibold text-text", "Save a copy" }
+                                h3 { class: "text-sm font-semibold text-text", {t("Save a copy")} }
                                 p { class: "text-xs text-text-muted",
-                                    "Downloads an encrypted file containing identities, private-forum keys, DM keys, drafts and local settings. Forum content stays on Freenet; uploaded images and composer queues are not included. Without the passphrase below, the keys inside cannot be read."
+                                    {t("Downloads an encrypted file containing identities, private-forum keys, DM keys, drafts and local settings. Forum content stays on Freenet; uploaded images and composer queues are not included. Without the passphrase below, the keys inside cannot be read.")}
                                 }
                                 label { class: "flex flex-col gap-1 text-xs text-text-muted",
-                                    span { "Backup passphrase" }
+                                    span { {t("Backup passphrase")} }
                                     input {
                                         r#type: "password",
                                         autocomplete: "new-password",
@@ -1036,7 +1066,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                     }
                                 }
                                 label { class: "flex flex-col gap-1 text-xs text-text-muted",
-                                    span { "Confirm passphrase" }
+                                    span { {t("Confirm passphrase")} }
                                     input {
                                         r#type: "password",
                                         autocomplete: "new-password",
@@ -1054,7 +1084,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         wasm_bindgen_futures::spawn_local(async move {
                                             if passphrase != confirm {
                                                 crate::components::app::toasts::show_error(
-                                                    "The two passphrases do not match.",
+                                                    t("The two passphrases do not match."),
                                                 );
                                                 return;
                                             }
@@ -1063,26 +1093,27 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                     backup_passphrase.set(String::new());
                                                     backup_confirm.set(String::new());
                                                     crate::components::app::toasts::show(
-                                                        "Backup downloaded.",
+                                                        t("Backup downloaded."),
                                                     );
                                                 }
-                                                Err(error) => crate::components::app::toasts::show_error(format!(
-                                                    "Could not create the backup: {error}"
+                                                Err(error) => crate::components::app::toasts::show_error(tf(
+                                                    "Could not create the backup: {error}",
+                                                    &[("error", &error.to_string())],
                                                 )),
                                             }
                                         });
                                     },
-                                    "Download backup"
+                                    {t("Download backup")}
                                 }
                             }
 
                             div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
-                                h3 { class: "text-sm font-semibold text-text", "Restore from a file" }
+                                h3 { class: "text-sm font-semibold text-text", {t("Restore from a file")} }
                                 p { class: "text-xs text-text-muted",
-                                    "Forums and DM identities in the file are merged into this device. Existing forums with the same key are replaced by the copy in the backup."
+                                    {t("Forums and DM identities in the file are merged into this device. Existing forums with the same key are replaced by the copy in the backup.")}
                                 }
                                 label { class: "flex flex-col gap-1 text-xs text-text-muted",
-                                    span { "Backup file" }
+                                    span { {t("Backup file")} }
                                     input {
                                         id: "{id_prefix}-fora-backup-file",
                                         r#type: "file",
@@ -1098,13 +1129,13 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                     }
                                 }
                                 if let Some(name) = backup_name.read().as_ref() {
-                                    p { class: "text-xs text-text", "Selected: {name}" }
+                                    p { class: "text-xs text-text", {tf("Selected: {name}", &[("name", name)])} }
                                 }
                                 if let Some(error) = backup_error.read().as_ref() {
                                     p { class: "text-xs text-red-400", "{error}" }
                                 }
                                 label { class: "flex flex-col gap-1 text-xs text-text-muted",
-                                    span { "Restore passphrase" }
+                                    span { {t("Restore passphrase")} }
                                     input {
                                         r#type: "password",
                                         autocomplete: "current-password",
@@ -1114,7 +1145,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                     }
                                 }
                                 p { class: "text-xs text-text-muted",
-                                    "Enter the passphrase used when this backup was created."
+                                    {t("Enter the passphrase used when this backup was created.")}
                                 }
                                 button {
                                     r#type: "button",
@@ -1134,28 +1165,28 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                     Err(error) => {
                                                         backup_error.set(Some(error.clone()));
                                                         crate::components::app::toasts::show_error(
-                                                            format!("Could not restore: {error}"),
+                                                            tf("Could not restore: {error}", &[("error", &error)]),
                                                         );
                                                     }
                                                 },
                                                 None => backup_error.set(Some(
-                                                    "Choose a backup file first.".to_string(),
+                                                    t("Choose a backup file first."),
                                                 )),
                                             }
                                         });
                                     },
-                                    "Restore now"
+                                    {t("Restore now")}
                                 }
                             }
 
                             if CURRENT_BOARD.read().owner_key.is_some() {
                                 details { class: "rounded-xl border border-border bg-panel p-4",
                                     summary { class: "text-sm font-medium text-text cursor-pointer",
-                                        "Export single-forum identity token"
+                                        {t("Export single-forum identity token")}
                                     }
                                     div { class: "mt-3 flex flex-wrap items-center justify-between gap-3",
                                         p { class: "text-xs text-text-muted flex-1 min-w-0",
-                                            "Copy a portable identity token for only the currently open forum to import it on another device."
+                                            {t("Copy a portable identity token for only the currently open forum to import it on another device.")}
                                         }
                                         button {
                                             r#type: "button",
@@ -1164,7 +1195,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 close();
                                                 *crate::components::app::EXPORT_ID_MODAL.write() = true;
                                             },
-                                            "Export ID"
+                                            {t("Export ID")}
                                         }
                                     }
                                 }
@@ -1174,17 +1205,17 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
 
                             details { class: "rounded-xl border border-red-500/30 bg-panel p-4",
                                 summary { class: "text-xs font-medium text-red-400 cursor-pointer",
-                                    "Danger zone"
+                                    {t("Danger zone")}
                                 }
                                 div { class: "mt-3 space-y-2",
                                     p { class: "text-xs text-text-muted",
-                                        "Clear every forum, identity and cached image stored on this device. Forums stay online on Freenet."
+                                        {t("Clear every forum, identity and cached image stored on this device. Forums stay online on Freenet.")}
                                     }
                                     button {
                                         r#type: "button",
                                         class: "px-3.5 py-1.5 border border-red-500/50 text-red-400 hover:bg-red-500/10 rounded-lg transition-colors text-xs font-medium",
                                         onclick: move |_| crate::util::reset::confirm_and_reset(false),
-                                        "Reset all local data"
+                                        {t("Reset all local data")}
                                     }
                                 }
                             }
@@ -1203,7 +1234,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
 fn publish_mail_address(value: Option<String>) {
     let Some(ctx) = ActionContext::from_current_board() else {
         crate::components::app::toasts::show_error(
-            "Could not publish the mail address on this forum.",
+            t("Could not publish the mail address on this forum."),
         );
         return;
     };
@@ -1287,7 +1318,7 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
                     if board_key.is_some() && visibility != MailVisibility::Hidden {
                         publish_mail_address(Some(value));
                     } else {
-                        crate::components::app::toasts::show("Mail address saved.");
+                        crate::components::app::toasts::show(t("Mail address saved."));
                     }
                 }
                 Err(message) => error.set(Some(message.to_string())),
@@ -1302,27 +1333,27 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
             div { class: "rounded-xl border border-border bg-panel p-4 space-y-2",
                 h3 { class: "text-sm font-semibold text-text", "Freenet Mail" }
                 p { class: "text-xs text-text-muted",
-                    "Freenet Mail is a separate app on Freenet. It has its own identity, recovery key and inbox. Fora stores only the address; messages stay in Mail."
+                    {t("Freenet Mail is a separate app on Freenet. It has its own identity, recovery key and inbox. Fora stores only the address; messages stay in Mail.")}
                 }
                 a {
                     href: "{open}",
                     target: "_blank",
                     rel: "noopener noreferrer",
                     class: "inline-flex items-center gap-1 text-xs text-accent hover:underline",
-                    "Open Freenet Mail →"
+                    {t("Open Freenet Mail →")}
                 }
             }
 
             div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
-                label { class: "block text-sm font-medium text-text", "Address on this profile" }
+                label { class: "block text-sm font-medium text-text", {t("Address on this profile")} }
                 p { class: "text-xs text-text-muted",
-                    "Paste the address Mail shows in its share dialog: name@address, or the bare inbox address."
+                    {t("Paste the address Mail shows in its share dialog: name@address, or the bare inbox address.")}
                 }
                 input {
                     id: "{id_prefix}-mail-address",
                     class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text font-mono text-sm",
                     dir: "auto",
-                    placeholder: "name@address",
+                    placeholder: t("name@address"),
                     value: "{address}",
                     oninput: move |event| address.set(event.value()),
                 }
@@ -1334,7 +1365,7 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
                         r#type: "button",
                         class: "px-3 py-1.5 bg-accent hover:bg-accent-hover text-white text-xs rounded-lg transition-colors",
                         onclick: save,
-                        "Save address"
+                        {t("Save address")}
                     }
                     button {
                         r#type: "button",
@@ -1343,19 +1374,19 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
                             let value = address.read().clone();
                             if !value.trim().is_empty() {
                                 crate::util::copy_to_clipboard(&value);
-                                crate::components::app::toasts::show("Mail address copied.");
+                                crate::components::app::toasts::show(t("Mail address copied."));
                             }
                         },
-                        "Copy address"
+                        {t("Copy address")}
                     }
                 }
             }
 
             div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
-                h3 { class: "text-sm font-semibold text-text", "Show on this forum" }
+                h3 { class: "text-sm font-semibold text-text", {t("Show on this forum")} }
                 if let Some(board_key) = board_key {
                     p { class: "text-xs text-text-muted",
-                        "Forum: {board_name}"
+                        {tf("Forum: {name}", &[("name", &board_name)])}
                     }
                     div { class: "flex flex-wrap gap-2",
                         button {
@@ -1375,7 +1406,7 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
                                     address.read().clone(),
                                 )
                             },
-                            "Hidden"
+                            {t("Hidden")}
                         }
                         button {
                             r#type: "button",
@@ -1395,32 +1426,32 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
                                     address.read().clone(),
                                 )
                             },
-                            if is_private { "Forum members" } else { "Public" }
+                            {if is_private { t("Forum members") } else { t("Public") }}
                         }
                     }
                     p { class: "text-xs text-text-muted",
-                        if is_private {
-                            "Sealed with the forum key: only members of this forum can read it."
+                        {if is_private {
+                            t("Sealed with the forum key: only members of this forum can read it.")
                         } else {
-                            "Visible to anyone who can read this forum. Forum members only cannot be enforced on a public forum."
-                        }
+                            t("Visible to anyone who can read this forum. Forum members only cannot be enforced on a public forum.")
+                        }}
                     }
                     if let Some(published) = published {
                         p { class: "text-xs text-text",
-                            "Published on this forum: {published}"
+                            {tf("Published on this forum: {published}", &[("published", &published)])}
                         }
                     }
                 } else {
                     p { class: "text-xs text-text-muted",
-                        "Open a forum to publish the address. It stays on this device until you choose a visibility."
+                        {t("Open a forum to publish the address. It stays on this device until you choose a visibility.")}
                     }
                 }
             }
 
             div { class: "rounded-xl border border-border bg-panel p-4 space-y-2",
-                h3 { class: "text-sm font-semibold text-text", "What Fora keeps" }
+                h3 { class: "text-sm font-semibold text-text", {t("What Fora keeps")} }
                 p { class: "text-xs text-text-muted",
-                    "Only the address and the visibility choice. Fora never asks for the Mail recovery key and does not read the inbox."
+                    {t("Only the address and the visibility choice. Fora never asks for the Mail recovery key and does not read the inbox.")}
                 }
             }
         }

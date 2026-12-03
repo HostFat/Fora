@@ -6,6 +6,7 @@
 use crate::components::app::{dm_contract, dm_delegate, dm_inbox_contract, BOARDS, CURRENT_BOARD};
 use crate::components::conversation::emoji_picker::EmojiPicker;
 use crate::components::icons::{BackHomeIcons, Ld};
+use crate::i18n::{t, tf};
 use crate::util::avatar::get_avatar;
 use crate::util::{format_dm_list_time, format_dm_message_time, format_short_member_id};
 use dioxus::prelude::*;
@@ -303,15 +304,17 @@ async fn send_dm_reaction_with_limit(
         for old_emoji in my_active_ordered.into_iter().take(to_remove) {
             if let Err(err) = dm_contract::send_reaction(contract_id, msg_id, old_emoji, false).await
             {
-                crate::components::app::toasts::show_error(format!(
-                    "Could not update reaction: {err}"
-                ));
+                crate::components::app::toasts::show_error(
+                    tf("Could not update reaction: {err}", &[("err", &err)]),
+                );
                 return;
             }
         }
     }
     if let Err(err) = dm_contract::send_reaction(contract_id, msg_id, emoji, !mine).await {
-        crate::components::app::toasts::show_error(format!("Could not send reaction: {err}"));
+        crate::components::app::toasts::show_error(
+            tf("Could not send reaction: {err}", &[("err", &err)]),
+        );
     }
 }
 
@@ -492,7 +495,7 @@ pub fn MessagesView() -> Element {
             }
             let nickname = board
                 .display_nickname(id)
-                .unwrap_or_else(|| "Unknown".to_string());
+                .unwrap_or_else(|| t("Unknown"));
             let full_id = id.to_string();
             let short = format_short_member_id(&full_id);
             out.push(SearchableMember {
@@ -619,7 +622,7 @@ pub fn MessagesView() -> Element {
                     button {
                         r#type: "button",
                         class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
-                        title: "Back to forum",
+                        title: t("Back to forum"),
                         onclick: move |_| {
                             let target = format!("/forum/{back_board_id}");
                             if let Some(window) = web_sys::window() {
@@ -627,12 +630,12 @@ pub fn MessagesView() -> Element {
                             }
                         },
                         BackHomeIcons { size: 14 }
-                        span { class: "hidden md:inline", "Forum" }
+                        span { class: "hidden md:inline", {t("Forum")} }
                     }
                     h2 { class: "text-lg font-semibold text-text flex items-center gap-2",
                         Ld { icon: LdMessageSquare, size: 18, class: "text-accent" }
                         span {
-                            if in_archive_mode { "Archived Messages" } else { "Messages" }
+                            {if in_archive_mode { t("Archived Messages") } else { t("Messages") }}
                         }
                     }
                 }
@@ -654,7 +657,7 @@ pub fn MessagesView() -> Element {
                             input {
                                 r#type: "text",
                                 class: "flex-1 min-w-0 px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50",
-                                placeholder: "Search members or messages…",
+                                placeholder: t("Search members or messages…"),
                                 value: "{query_raw}",
                                 oninput: move |evt| search_query.set(evt.value()),
                             }
@@ -667,13 +670,13 @@ pub fn MessagesView() -> Element {
                                     "relative w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors"
                                 },
                                 title: if in_archive_mode {
-                                    "Showing archived chats (click to return)"
+                                    t("Showing archived chats (click to return)")
                                 } else if archived_count > 0 {
-                                    format!("Archived chats ({archived_count})")
+                                    tf("Archived chats ({count})", &[("count", &archived_count.to_string())])
                                 } else {
-                                    "Archived chats".to_string()
+                                    t("Archived chats")
                                 },
-                                aria_label: "Toggle archived chats",
+                                aria_label: t("Toggle archived chats"),
                                 onclick: move |_| {
                                     open_conv_menu.set(None);
                                     let next = !*show_archived.peek();
@@ -695,11 +698,11 @@ pub fn MessagesView() -> Element {
                                 r#type: "button",
                                 class: "relative w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors",
                                 title: if blocked_count > 0 {
-                                    format!("Blocked users ({blocked_count})")
+                                    tf("Blocked users ({count})", &[("count", &blocked_count.to_string())])
                                 } else {
-                                    "Blocked users".to_string()
+                                    t("Blocked users")
                                 },
-                                aria_label: "Blocked users",
+                                aria_label: t("Blocked users"),
                                 onclick: move |_| {
                                     open_conv_menu.set(None);
                                     blocked_modal_open.set(true);
@@ -725,11 +728,11 @@ pub fn MessagesView() -> Element {
                                     "relative w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors disabled:opacity-60"
                                 },
                                 title: if private_boards_only {
-                                    "Private forums only: ON (click to allow anyone)"
+                                    t("Private forums only: ON (click to allow anyone)")
                                 } else {
-                                    "Private forums only: OFF (click to restrict DMs to shared private forums)"
+                                    t("Private forums only: OFF (click to restrict DMs to shared private forums)")
                                 },
-                                aria_label: "Toggle private forums only DM inbox policy",
+                                aria_label: t("Toggle private forums only DM inbox policy"),
                                 onclick: move |_| {
                                     open_conv_menu.set(None);
                                     if *updating_policy.peek() {
@@ -742,18 +745,18 @@ pub fn MessagesView() -> Element {
                                             Ok(()) => {
                                                 if next {
                                                     crate::components::app::toasts::show(
-                                                        "DM inbox locked to private forums only",
+                                                        t("DM inbox locked to private forums only"),
                                                     );
                                                 } else {
                                                     crate::components::app::toasts::show(
-                                                        "DM inbox open to anyone",
+                                                        t("DM inbox open to anyone"),
                                                     );
                                                 }
                                             }
                                             Err(err) => {
-                                                crate::components::app::toasts::show_error(format!(
-                                                    "Could not update DM inbox privacy: {err}"
-                                                ));
+                                                crate::components::app::toasts::show_error(
+                                                    tf("Could not update DM inbox privacy: {err}", &[("err", &err)]),
+                                                );
                                             }
                                         }
                                         updating_policy.set(false);
@@ -780,12 +783,12 @@ pub fn MessagesView() -> Element {
                             div { class: "mt-2 max-h-72 overflow-y-auto rounded-lg border border-border bg-panel divide-y divide-border/50",
                                 if member_search_results.is_empty() && message_search_results.is_empty() {
                                     p { class: "px-3 py-2.5 text-xs text-text-muted",
-                                        "No matching members or messages."
+                                        {t("No matching members or messages.")}
                                     }
                                 } else {
                                     if !member_search_results.is_empty() {
                                         div { class: "px-3 py-1 bg-surface/50 text-[10px] font-semibold uppercase tracking-wide text-text-muted",
-                                            "Members"
+                                            {t("Members")}
                                         }
                                         for member in member_search_results.iter() {
                                             {
@@ -805,7 +808,7 @@ pub fn MessagesView() -> Element {
                                                         onclick: move |_| {
                                                             if blocked {
                                                                 crate::components::app::toasts::show_error(
-                                                                    "This user is blocked. Unblock them from the Blocked list first.",
+                                                                    t("This user is blocked. Unblock them from the Blocked list first."),
                                                                 );
                                                                 return;
                                                             }
@@ -827,9 +830,9 @@ pub fn MessagesView() -> Element {
                                                                         let _ = dm_contract::fetch_conversation(cid).await;
                                                                     }
                                                                     Err(err) => {
-                                                                        crate::components::app::toasts::show_error(format!(
-                                                                            "Could not start DM: {err}"
-                                                                        ));
+                                                                        crate::components::app::toasts::show_error(
+                                                                            tf("Could not start DM: {err}", &[("err", &err)]),
+                                                                        );
                                                                     }
                                                                 }
                                                                 starting_with.set(None);
@@ -847,9 +850,9 @@ pub fn MessagesView() -> Element {
                                                             }
                                                         }
                                                         if blocked {
-                                                            span { class: "text-[11px] text-icon-danger flex-shrink-0", "Blocked" }
+                                                            span { class: "text-[11px] text-icon-danger flex-shrink-0", {t("Blocked")} }
                                                         } else if busy {
-                                                            span { class: "text-[11px] text-accent flex-shrink-0", "Opening…" }
+                                                            span { class: "text-[11px] text-accent flex-shrink-0", {t("Opening…")} }
                                                         } else {
                                                             Ld { icon: LdMessageSquare, size: 14, class: "text-accent flex-shrink-0" }
                                                         }
@@ -860,7 +863,7 @@ pub fn MessagesView() -> Element {
                                     }
                                     if !message_search_results.is_empty() {
                                         div { class: "px-3 py-1 bg-surface/50 text-[10px] font-semibold uppercase tracking-wide text-text-muted",
-                                            "Messages"
+                                            {t("Messages")}
                                         }
                                         for hit in message_search_results.iter() {
                                             {
@@ -907,11 +910,11 @@ pub fn MessagesView() -> Element {
                         div { class: "flex-1 p-3 space-y-1.5",
                             if visible_conversations.is_empty() {
                                 p { class: "text-sm text-text-muted px-2 py-4",
-                                    if in_archive_mode {
-                                        "No archived conversations."
+                                    {if in_archive_mode {
+                                        t("No archived conversations.")
                                     } else {
-                                        "No conversations yet. Search for a member above to send a direct message."
-                                    }
+                                        t("No conversations yet. Search for a member above to send a direct message.")
+                                    }}
                                 }
                             }
                             for (id, conversation) in visible_conversations {
@@ -959,17 +962,17 @@ pub fn MessagesView() -> Element {
                                                     .collect::<Vec<_>>()
                                                     .join(" ");
                                                 if single_line.is_empty() {
-                                                    "No messages yet".to_string()
+                                                    t("No messages yet")
                                                 } else {
                                                     single_line
                                                 }
                                             } else if dm_contract::is_decrypt_failed(&mid) {
-                                                "Unable to decrypt".to_string()
+                                                t("Unable to decrypt")
                                             } else {
-                                                "Decrypting…".to_string()
+                                                t("Decrypting…")
                                             }
                                         }
-                                        None => "No messages yet".to_string(),
+                                        None => t("No messages yet"),
                                     };
                                     let last_ts = last_visible_msg
                                         .map(|m| m.message.created_at)
@@ -1016,21 +1019,21 @@ pub fn MessagesView() -> Element {
                                                             if is_muted {
                                                                 span {
                                                                     class: "inline-flex items-center flex-shrink-0",
-                                                                    title: "Notifications muted",
+                                                                    title: t("Notifications muted"),
                                                                     Ld { icon: LdMegaphoneOff, size: 13, class: "text-text-muted" }
                                                                 }
                                                             }
                                                             if is_blocked {
                                                                 span {
                                                                     class: "inline-flex items-center flex-shrink-0",
-                                                                    title: "Blocked user",
+                                                                    title: t("Blocked user"),
                                                                     Ld { icon: LdBan, size: 13, class: "text-icon-danger" }
                                                                 }
                                                             }
                                                         }
                                                         div { class: "flex items-center gap-1.5 flex-shrink-0",
                                                             if !conversation.synced {
-                                                                span { class: "text-[11px] text-amber-300", "Syncing…" }
+                                                                span { class: "text-[11px] text-amber-300", {t("Syncing…")} }
                                                             } else if last_ts > 0 {
                                                                 span { class: "text-[11px] text-text-muted whitespace-nowrap",
                                                                     "{format_dm_list_time(last_ts)}"
@@ -1061,8 +1064,8 @@ pub fn MessagesView() -> Element {
                                                 button {
                                                     r#type: "button",
                                                     class: "p-1.5 rounded-lg text-text-muted hover:text-text hover:bg-surface-hover transition-colors inline-flex items-center justify-center",
-                                                    title: "Conversation options",
-                                                    aria_label: "Conversation options",
+                                                    title: t("Conversation options"),
+                                                    aria_label: t("Conversation options"),
                                                     onclick: move |evt| {
                                                         evt.stop_propagation();
                                                         let next = if *open_conv_menu.peek() == Some(id) {
@@ -1089,10 +1092,10 @@ pub fn MessagesView() -> Element {
                                                                 onclick: move |_| {
                                                                     open_conv_menu.set(None);
                                                                     dm_inbox_contract::set_conversation_archived(id, false);
-                                                                    crate::components::app::toasts::show("Moved back to Messages.");
+                                                                    crate::components::app::toasts::show(t("Moved back to Messages."));
                                                                 },
                                                                 Ld { icon: LdArchiveRestore, size: 15, class: "text-accent" }
-                                                                span { "Unarchive" }
+                                                                span { {t("Unarchive")} }
                                                             }
                                                         } else {
                                                             button {
@@ -1102,17 +1105,17 @@ pub fn MessagesView() -> Element {
                                                                     open_conv_menu.set(None);
                                                                     let now_muted = dm_inbox_contract::toggle_conversation_muted(id);
                                                                     crate::components::app::toasts::show(if now_muted {
-                                                                        "Notifications muted for this chat."
+                                                                        t("Notifications muted for this chat.")
                                                                     } else {
-                                                                        "Notifications unmuted."
+                                                                        t("Notifications unmuted.")
                                                                     });
                                                                 },
                                                                 if is_muted {
                                                                     Ld { icon: LdBell, size: 15, class: "text-accent" }
-                                                                    span { "Unmute notifications" }
+                                                                    span { {t("Unmute notifications")} }
                                                                 } else {
                                                                     Ld { icon: LdMegaphoneOff, size: 15, class: "text-text-muted" }
-                                                                    span { "Mute notifications" }
+                                                                    span { {t("Mute notifications")} }
                                                                 }
                                                             }
                                                             button {
@@ -1121,10 +1124,10 @@ pub fn MessagesView() -> Element {
                                                                 onclick: move |_| {
                                                                     open_conv_menu.set(None);
                                                                     dm_inbox_contract::set_conversation_archived(id, true);
-                                                                    crate::components::app::toasts::show("Conversation archived.");
+                                                                    crate::components::app::toasts::show(t("Conversation archived."));
                                                                 },
                                                                 Ld { icon: LdArchive, size: 15, class: "text-accent" }
-                                                                span { "Archive" }
+                                                                span { {t("Archive")} }
                                                             }
                                                             if let Some(peer_mid) = peer_mid_opt.clone() {
                                                                 {
@@ -1137,27 +1140,25 @@ pub fn MessagesView() -> Element {
                                                                                 open_conv_menu.set(None);
                                                                                 if is_blocked {
                                                                                     dm_inbox_contract::unblock_member(&peer_mid);
-                                                                                    crate::components::app::toasts::show("User unblocked.");
+                                                                                    crate::components::app::toasts::show(t("User unblocked."));
                                                                                 } else {
                                                                                     let peer_mid = peer_mid.clone();
                                                                                     let peer_nick = peer_nick.clone();
                                                                                     crate::components::confirm_modal::ask_confirm(
-                                                                                        "Block user?",
-                                                                                        format!(
-                                                                                            "Block {peer_nick}? Their future direct messages and notifications will be hidden until you unblock them."
-                                                                                        ),
-                                                                                        "Block user",
+                                                                                        t("Block user?"),
+                                                                                        tf("Block {user}? Their future direct messages and notifications will be hidden until you unblock them.", &[("user", &peer_nick)]),
+                                                                                        t("Block user"),
                                                                                         move || {
                                                                                             dm_inbox_contract::block_member(peer_mid, peer_nick);
                                                                                             dm_inbox_contract::mark_conversation_read(id);
-                                                                                            crate::components::app::toasts::show("User blocked.");
+                                                                                            crate::components::app::toasts::show(t("User blocked."));
                                                                                         },
                                                                                     );
                                                                                 }
                                                                             },
                                                                             Ld { icon: LdBan, size: 15, class: "text-icon-danger" }
                                                                             span {
-                                                                                if is_blocked { "Unblock user" } else { "Block user" }
+                                                                                {if is_blocked { t("Unblock user") } else { t("Block user") }}
                                                                             }
                                                                         }
                                                                     }
@@ -1175,18 +1176,16 @@ pub fn MessagesView() -> Element {
                                                                         open_conv_menu.set(None);
                                                                         let peer_name = delete_peer_name.clone();
                                                                         crate::components::confirm_modal::ask_confirm(
-                                                                            "Delete conversation?",
-                                                                            format!(
-                                                                                "Delete your conversation with {peer_name} from this device? You will still have 5 seconds to undo."
-                                                                            ),
-                                                                            "Delete conversation",
+                                                                            t("Delete conversation?"),
+                                                                            tf("Delete your conversation with {user} from this device? You will still have 5 seconds to undo.", &[("user", &peer_name)]),
+                                                                            t("Delete conversation"),
                                                                             move || {
                                                                                 schedule_delete_conversation(id);
                                                                             },
                                                                         );
                                                                     },
                                                                     Ld { icon: LdTrash2, size: 15, class: "text-icon-danger" }
-                                                                    span { "Delete" }
+                                                                    span { {t("Delete")} }
                                                                 }
                                                             }
                                                         }
@@ -1216,7 +1215,7 @@ pub fn MessagesView() -> Element {
                         }
                     } else {
                         div { class: "flex-1 flex items-center justify-center p-6 text-center text-sm text-text-muted",
-                            "Select a conversation or search for a member to start a direct message."
+                            {t("Select a conversation or search for a member to start a direct message.")}
                         }
                     }
                 }
@@ -1242,12 +1241,12 @@ pub fn MessagesView() -> Element {
                     class: "relative z-10 w-full max-w-md bg-panel rounded-xl shadow-xl border border-border overflow-hidden",
                     role: "dialog",
                     aria_modal: "true",
-                    aria_label: "Blocked users",
+                    aria_label: t("Blocked users"),
                     onclick: move |evt| evt.stop_propagation(),
                     div { class: "px-5 py-4 border-b border-border flex items-center justify-between",
                         h3 { class: "text-base font-semibold text-text inline-flex items-center gap-2",
                             Ld { icon: LdBan, size: 16, class: "text-icon-danger" }
-                            span { "Blocked users" }
+                            span { {t("Blocked users")} }
                         }
                         button {
                             r#type: "button",
@@ -1258,7 +1257,7 @@ pub fn MessagesView() -> Element {
                     }
                     div { class: "px-5 py-4 max-h-80 overflow-y-auto space-y-2",
                         if blocked_members.is_empty() {
-                            p { class: "text-sm text-text-muted", "No blocked users." }
+                            p { class: "text-sm text-text-muted", {t("No blocked users.")} }
                         } else {
                             for rec in blocked_members.iter() {
                                 {
@@ -1290,9 +1289,9 @@ pub fn MessagesView() -> Element {
                                                 class: "px-2.5 py-1 rounded-lg bg-panel hover:bg-surface-hover border border-border text-xs font-medium text-accent transition-colors flex-shrink-0",
                                                 onclick: move |_| {
                                                     dm_inbox_contract::unblock_member(&mid);
-                                                    crate::components::app::toasts::show("User unblocked.");
+                                                    crate::components::app::toasts::show(t("User unblocked."));
                                                 },
-                                                "Unblock"
+                                                {t("Unblock")}
                                             }
                                         }
                                     }
@@ -1305,7 +1304,7 @@ pub fn MessagesView() -> Element {
                             r#type: "button",
                             class: "px-4 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-sm text-text transition-colors",
                             onclick: move |_| blocked_modal_open.set(false),
-                            "Close"
+                            {t("Close")}
                         }
                     }
                 }
@@ -1317,10 +1316,10 @@ pub fn MessagesView() -> Element {
             {
                 let (label, secs) = match pending {
                     PendingDmDelete::Conversation { seconds_left, .. } => {
-                        ("Conversation deleted", seconds_left)
+                        (t("Conversation deleted"), seconds_left)
                     }
                     PendingDmDelete::Message { seconds_left, .. } => {
-                        ("Message deleted", seconds_left)
+                        (t("Message deleted"), seconds_left)
                     }
                 };
                 rsx! {
@@ -1330,7 +1329,7 @@ pub fn MessagesView() -> Element {
                             r#type: "button",
                             class: "px-3 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors cursor-pointer flex-shrink-0",
                             onclick: move |_| cancel_pending_dm_delete(),
-                            "Undo"
+                            {t("Undo")}
                         }
                     }
                 }
@@ -1416,7 +1415,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
         .cloned();
     let Some(conversation) = conversation else {
         return rsx! {
-            div { class: "p-6 text-sm text-text-muted", "Conversation not found." }
+            div { class: "p-6 text-sm text-text-muted", {t("Conversation not found.")} }
         };
     };
 
@@ -1508,14 +1507,14 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                     "{peer_name}"
                 }
                 if is_muted {
-                    span { class: "inline-flex items-center flex-shrink-0", title: "Notifications muted",
+                    span { class: "inline-flex items-center flex-shrink-0", title: t("Notifications muted"),
                         Ld { icon: LdMegaphoneOff, size: 14, class: "text-text-muted" }
                     }
                 }
             }
             div { class: "flex items-center gap-2 flex-shrink-0",
                 if !conversation.synced {
-                    span { class: "text-xs text-amber-300 flex-shrink-0", "Syncing…" }
+                    span { class: "text-xs text-amber-300 flex-shrink-0", {t("Syncing…")} }
                 }
                 div { class: "relative flex-shrink-0",
                     button {
@@ -1525,8 +1524,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                         } else {
                             "p-1.5 rounded-lg text-text-muted hover:text-text hover:bg-surface-hover transition-colors"
                         },
-                        title: "Conversation options",
-                        aria_label: "Conversation options",
+                        title: t("Conversation options"),
+                        aria_label: t("Conversation options"),
                         onclick: move |evt| {
                             evt.stop_propagation();
                             let next = !*header_menu_open.peek();
@@ -1549,10 +1548,10 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                     onclick: move |_| {
                                         header_menu_open.set(false);
                                         dm_inbox_contract::set_conversation_archived(contract_id, false);
-                                        crate::components::app::toasts::show("Moved back to Messages.");
+                                        crate::components::app::toasts::show(t("Moved back to Messages."));
                                     },
                                     Ld { icon: LdArchiveRestore, size: 15, class: "text-accent" }
-                                    span { "Unarchive" }
+                                    span { {t("Unarchive")} }
                                 }
                             } else {
                                 button {
@@ -1562,17 +1561,17 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                         header_menu_open.set(false);
                                         let now_muted = dm_inbox_contract::toggle_conversation_muted(contract_id);
                                         crate::components::app::toasts::show(if now_muted {
-                                            "Notifications muted for this chat."
+                                            t("Notifications muted for this chat.")
                                         } else {
-                                            "Notifications unmuted."
+                                            t("Notifications unmuted.")
                                         });
                                     },
                                     if is_muted {
                                         Ld { icon: LdBell, size: 15, class: "text-accent" }
-                                        span { "Unmute notifications" }
+                                        span { {t("Unmute notifications")} }
                                     } else {
                                         Ld { icon: LdMegaphoneOff, size: 15, class: "text-text-muted" }
-                                        span { "Mute notifications" }
+                                        span { {t("Mute notifications")} }
                                     }
                                 }
                                 button {
@@ -1581,10 +1580,10 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                     onclick: move |_| {
                                         header_menu_open.set(false);
                                         dm_inbox_contract::set_conversation_archived(contract_id, true);
-                                        crate::components::app::toasts::show("Conversation archived.");
+                                        crate::components::app::toasts::show(t("Conversation archived."));
                                     },
                                     Ld { icon: LdArchive, size: 15, class: "text-accent" }
-                                    span { "Archive" }
+                                    span { {t("Archive")} }
                                 }
                                 if let Some(peer_mid) = peer_mid_for_menu.clone() {
                                     {
@@ -1597,27 +1596,25 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                     header_menu_open.set(false);
                                                     if is_blocked {
                                                         dm_inbox_contract::unblock_member(&peer_mid);
-                                                        crate::components::app::toasts::show("User unblocked.");
+                                                        crate::components::app::toasts::show(t("User unblocked."));
                                                     } else {
                                                         let peer_mid = peer_mid.clone();
                                                         let peer_nick = peer_nick.clone();
                                                         crate::components::confirm_modal::ask_confirm(
-                                                            "Block user?",
-                                                            format!(
-                                                                "Block {peer_nick}? Their future direct messages and notifications will be hidden until you unblock them."
-                                                            ),
-                                                            "Block user",
+                                                            t("Block user?"),
+                                                            tf("Block {user}? Their future direct messages and notifications will be hidden until you unblock them.", &[("user", &peer_nick)]),
+                                                            t("Block user"),
                                                             move || {
                                                                 dm_inbox_contract::block_member(peer_mid, peer_nick);
                                                                 dm_inbox_contract::mark_conversation_read(contract_id);
-                                                                crate::components::app::toasts::show("User blocked.");
+                                                                crate::components::app::toasts::show(t("User blocked."));
                                                             },
                                                         );
                                                     }
                                                 },
                                                 Ld { icon: LdBan, size: 15, class: "text-icon-danger" }
                                                 span {
-                                                    if is_blocked { "Unblock user" } else { "Block user" }
+                                                    {if is_blocked { t("Unblock user") } else { t("Block user") }}
                                                 }
                                             }
                                         }
@@ -1635,18 +1632,16 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                             header_menu_open.set(false);
                                             let peer_name = delete_peer_name.clone();
                                             crate::components::confirm_modal::ask_confirm(
-                                                "Delete conversation?",
-                                                format!(
-                                                    "Delete your conversation with {peer_name} from this device? You will still have 5 seconds to undo."
-                                                ),
-                                                "Delete conversation",
+                                                t("Delete conversation?"),
+                                                tf("Delete your conversation with {user} from this device? You will still have 5 seconds to undo.", &[("user", &peer_name)]),
+                                                t("Delete conversation"),
                                                 move || {
                                                     schedule_delete_conversation(contract_id);
                                                 },
                                             );
                                         },
                                         Ld { icon: LdTrash2, size: 15, class: "text-icon-danger" }
-                                        span { "Delete" }
+                                        span { {t("Delete")} }
                                     }
                                 }
                             }
@@ -1666,7 +1661,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                 header_menu_open.set(false);
             },
             if visible_messages.is_empty() {
-                p { class: "text-sm text-text-muted", "No messages yet. Say hello." }
+                p { class: "text-sm text-text-muted", {t("No messages yet. Say hello.")} }
             }
             for (idx, message) in visible_messages.iter().enumerate() {
                 {
@@ -1686,7 +1681,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                         "mt-3"
                     };
                     let author_label = if is_mine {
-                        "You".to_string()
+                        t("You")
                     } else {
                         peer_name.clone()
                     };
@@ -1725,27 +1720,27 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                             dm_inbox_contract::is_message_visible(contract_id, m, my_dm_id)
                         });
                         let (target_author, target_text, clickable) = if target_deleted {
-                            ("Message".to_string(), "Message deleted".to_string(), false)
+                            (t("Message"), t("Message deleted"), false)
                         } else if !target_visible {
-                            ("Message".to_string(), "Message unavailable".to_string(), false)
+                            (t("Message"), t("Message unavailable"), false)
                         } else {
                             let author = target_msg
                                 .map(|m| {
                                     if my_dm_id == Some(m.message.author) {
-                                        "You".to_string()
+                                        t("You")
                                     } else {
                                         peer_name.clone()
                                     }
                                 })
-                                .unwrap_or_else(|| "Message".to_string());
+                                .unwrap_or_else(|| t("Message"));
                             let text = if let Some(txt) =
                                 dm_contract::DM_PLAINTEXT_CACHE.read().get(&target_id)
                             {
                                 truncate_preview(txt, 80)
                             } else if dm_contract::is_decrypt_failed(&target_id) {
-                                "Unable to decrypt".to_string()
+                                t("Unable to decrypt")
                             } else {
-                                "Decrypting…".to_string()
+                                t("Decrypting…")
                             };
                             (author, text, true)
                         };
@@ -1787,8 +1782,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                     let reply_author = author_label.clone();
                     let reply_snippet = decrypted
                         .as_deref()
-                        .map(|t| truncate_preview(t, 72))
-                        .unwrap_or_else(|| "Message".to_string());
+                        .map(|txt| truncate_preview(txt, 72))
+                        .unwrap_or_else(|| t("Message"));
 
                     rsx! {
                         div {
@@ -1861,7 +1856,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "mb-1.5 w-full text-left border-l-2 border-accent bg-panel/70 hover:bg-panel rounded-r-md px-2.5 py-1 transition-colors",
-                                            title: "Jump to quoted message",
+                                            title: t("Jump to quoted message"),
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 active_msg_menu.set(None);
@@ -1884,9 +1879,9 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                         if let Some(ref text) = decrypted {
                                             "{text}"
                                         } else if decrypt_failed {
-                                            span { class: "italic text-text-muted", "Unable to decrypt message" }
+                                            span { class: "italic text-text-muted", {t("Unable to decrypt message")} }
                                         } else {
-                                            span { class: "italic text-text-muted", "Decrypting…" }
+                                            span { class: "italic text-text-muted", {t("Decrypting…")} }
                                         }
                                     }
                                     span { class: "text-[11px] leading-5 text-text-muted flex-shrink-0 whitespace-nowrap", "{time_label}" }
@@ -1988,7 +1983,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                                     } else {
                                                                         "inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-surface text-sm transition-colors cursor-pointer"
                                                                     },
-                                                                    title: if mine { format!("Remove {emoji}") } else { format!("React with {emoji}") },
+                                                                    title: if mine { tf("Remove {emoji}", &[("emoji", emoji)]) } else { tf("React with {emoji}", &[("emoji", emoji)]) },
                                                                     onclick: move |evt| {
                                                                         evt.stop_propagation();
                                                                         open_reaction_picker.set(None);
@@ -2015,8 +2010,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                         id: "{rx_btn_id}",
                                                         r#type: "button",
                                                         class: "inline-flex items-center justify-center w-7 h-7 rounded-md text-text-muted hover:text-text hover:bg-surface transition-colors cursor-pointer",
-                                                        title: "More reactions",
-                                                        aria_label: "More reactions",
+                                                        title: t("More reactions"),
+                                                        aria_label: t("More reactions"),
                                                         onclick: move |evt| {
                                                             evt.stop_propagation();
                                                             let next = if *open_reaction_picker.peek() == Some(msg_id) {
@@ -2043,8 +2038,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "inline-flex items-center justify-center w-7 h-7 rounded-md text-accent hover:bg-surface transition-colors cursor-pointer",
-                                            title: "Reply",
-                                            aria_label: "Reply",
+                                            title: t("Reply"),
+                                            aria_label: t("Reply"),
                                             onclick: move |_| {
                                                 open_reaction_picker.set(None);
                                                 active_msg_menu.set(None);
@@ -2059,14 +2054,14 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "inline-flex items-center justify-center w-7 h-7 rounded-md text-text-muted hover:text-text hover:bg-surface transition-colors cursor-pointer",
-                                            title: "Copy",
-                                            aria_label: "Copy",
+                                            title: t("Copy"),
+                                            aria_label: t("Copy"),
                                             onclick: move |_| {
                                                 open_reaction_picker.set(None);
                                                 active_msg_menu.set(None);
                                                 if let Some(ref text) = copy_text {
                                                     crate::util::copy_to_clipboard(text);
-                                                    crate::components::app::toasts::show("Message copied.");
+                                                    crate::components::app::toasts::show(t("Message copied."));
                                                 }
                                             },
                                             Ld { icon: LdCopy, size: 15 }
@@ -2074,15 +2069,15 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                         button {
                                             r#type: "button",
                                             class: "inline-flex items-center justify-center w-7 h-7 rounded-md text-icon-danger hover:bg-red-500/10 transition-colors cursor-pointer",
-                                            title: "Delete",
-                                            aria_label: "Delete",
+                                            title: t("Delete"),
+                                            aria_label: t("Delete"),
                                             onclick: move |_| {
                                                 open_reaction_picker.set(None);
                                                 active_msg_menu.set(None);
                                                 crate::components::confirm_modal::ask_confirm(
-                                                    "Delete message?",
-                                                    "Delete this private message from this device? You will still have 5 seconds to undo.",
-                                                    "Delete message",
+                                                    t("Delete message?"),
+                                                    t("Delete this private message from this device? You will still have 5 seconds to undo."),
+                                                    t("Delete message"),
                                                     move || {
                                                         if reply_target.peek().as_ref().is_some_and(|(id, _, _)| *id == msg_id) {
                                                             reply_target.set(None);
@@ -2145,7 +2140,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
             div { class: "px-4 py-3 border-t border-border bg-panel/40 flex items-center justify-between gap-2 flex-shrink-0",
                 div { class: "flex items-center gap-2 text-xs text-text-muted min-w-0",
                     Ld { icon: LdBan, size: 15, class: "text-icon-danger flex-shrink-0" }
-                    span { class: "truncate", "You blocked this user. Unblock to send or receive messages." }
+                    span { class: "truncate", {t("You blocked this user. Unblock to send or receive messages.")} }
                 }
                 if let Some(mid) = peer_mid_for_unblock {
                     button {
@@ -2153,9 +2148,9 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                         class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-accent flex-shrink-0 transition-colors",
                         onclick: move |_| {
                             dm_inbox_contract::unblock_member(&mid);
-                            crate::components::app::toasts::show("User unblocked.");
+                            crate::components::app::toasts::show(t("User unblocked."));
                         },
-                        "Unblock"
+                        {t("Unblock")}
                     }
                 }
             }
@@ -2167,14 +2162,14 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                         div { class: "min-w-0 flex-1 border-l-2 border-accent pl-2.5 py-0.5 bg-surface/60 rounded-r-md",
                             p { class: "text-[11px] font-semibold text-accent inline-flex items-center gap-1",
                                 Ld { icon: LdReply, size: 11, class: "text-accent" }
-                                span { "Replying to {r_author}" }
+                                span { {tf("Replying to {user}", &[("user", r_author)])} }
                             }
                             p { class: "text-xs text-text-muted truncate", "{r_snippet}" }
                         }
                         button {
                             r#type: "button",
                             class: "p-1 text-text-muted hover:text-text flex-shrink-0",
-                            title: "Cancel reply",
+                            title: t("Cancel reply"),
                             onclick: move |_| reply_target.set(None),
                             Ld { icon: LdX, size: 14 }
                         }
@@ -2191,8 +2186,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                             } else {
                                 "absolute left-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center w-7 h-7 rounded-md text-text-muted hover:text-text hover:bg-surface-hover transition-colors cursor-pointer"
                             },
-                            title: "Insert emoji",
-                            aria_label: "Insert emoji",
+                            title: t("Insert emoji"),
+                            aria_label: t("Insert emoji"),
                             onmousedown: move |evt| evt.prevent_default(),
                             onpointerdown: move |evt| evt.prevent_default(),
                             onclick: move |evt| {
@@ -2209,7 +2204,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                         input {
                             id: "dm-composer-input",
                             class: "w-full pl-9 pr-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50",
-                            placeholder: "Write a message…",
+                            placeholder: t("Write a message…"),
                             value: "{draft}",
                             onfocus: move |_| {
                                 crate::util::keep_conversation_pinned_on_keyboard(
@@ -2258,7 +2253,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                             composer_emoji_open.set(false);
                             send_on_click();
                         },
-                        if *sending.read() { "Sending…" } else { "Send" }
+                        {if *sending.read() { t("Sending…") } else { t("Send") }}
                     }
                 }
             }

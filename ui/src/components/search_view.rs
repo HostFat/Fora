@@ -2,6 +2,7 @@
 
 use crate::components::app::topic_contract;
 use crate::components::app::{Route, BOARDS, CURRENT_BOARD};
+use crate::i18n::{t, tf};
 use crate::util::format_utc_as_local_time;
 use dioxus::prelude::*;
 use fora_core::board_state::member::MemberId;
@@ -275,7 +276,7 @@ fn TopicSearchView() -> Element {
                 button {
                     r#type: "button",
                     class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
-                    title: "Back to forum",
+                    title: t("Back to forum"),
                     onclick: move |_| {
                         let target = format!("/forum/{board_id}");
                         if let Some(window) = web_sys::window() {
@@ -283,7 +284,7 @@ fn TopicSearchView() -> Element {
                         }
                     },
                     crate::components::icons::BackHomeIcons { size: 14 }
-                    span { class: "hidden md:inline", "Forum" }
+                    span { class: "hidden md:inline", {t("Forum")} }
                 }
                 h1 { class: "text-lg font-semibold text-text ml-1 md:ml-0 inline-flex items-center gap-2",
                     crate::components::icons::Ld {
@@ -291,7 +292,7 @@ fn TopicSearchView() -> Element {
                         size: 18,
                         class: "text-accent",
                     }
-                    span { "Search" }
+                    span { {t("Search")} }
                 }
             }
             div { class: "flex-1 overflow-y-auto flex flex-col",
@@ -299,13 +300,13 @@ fn TopicSearchView() -> Element {
                     div { class: "flex flex-wrap gap-2 mb-4",
                         input {
                             class: "flex-1 min-w-48 px-3 py-2 bg-panel border border-border rounded-lg text-text placeholder-text-muted",
-                            placeholder: "Search titles and previews",
+                            placeholder: t("Search titles and previews"),
                             value: "{query}",
                             oninput: move |evt| query.set(evt.value()),
                         }
                         input {
                             class: "w-44 px-3 py-2 bg-panel border border-border rounded-lg text-text placeholder-text-muted",
-                            placeholder: "Author",
+                            placeholder: t("Author"),
                             value: "{author}",
                             oninput: move |evt| author.set(evt.value()),
                         }
@@ -317,13 +318,13 @@ fn TopicSearchView() -> Element {
                             onchange: move |evt| {
                                 section_index.set(evt.value().parse::<usize>().unwrap_or(0));
                             },
-                            option { value: "0", "All sections" }
+                            option { value: "0", {t("All sections")} }
                             for (index, (_, name)) in sections.iter().enumerate() {
                                 option { value: "{index + 1}", "{name}" }
                             }
                         }
                         label { class: "flex items-center gap-1 text-text-muted",
-                            "From"
+                            {t("From")}
                             input {
                                 r#type: "date",
                                 class: "px-2 py-1.5 bg-panel border border-border rounded-lg text-text",
@@ -332,7 +333,7 @@ fn TopicSearchView() -> Element {
                             }
                         }
                         label { class: "flex items-center gap-1 text-text-muted",
-                            "To"
+                            {t("To")}
                             input {
                                 r#type: "date",
                                 class: "px-2 py-1.5 bg-panel border border-border rounded-lg text-text",
@@ -347,13 +348,13 @@ fn TopicSearchView() -> Element {
                                 let next = !*oldest_first.read();
                                 oldest_first.set(next);
                             },
-                            if oldest_first() { "Oldest first" } else { "Newest first" }
+                            if oldest_first() { {t("Oldest first")} } else { {t("Newest first")} }
                         }
                     }
 
                     div { class: "flex flex-wrap items-center gap-3 mb-3",
                         p { class: "text-[11px] text-text-muted",
-                            "Searches loaded topics and local archive ({archived_count} indexed). Open a topic to search its full text."
+                            {tf("Searches loaded topics and local archive ({archived_count} indexed). Open a topic to search its full text.", &[("archived_count", &archived_count.to_string())])}
                         }
                         if has_more_pages {
                             button {
@@ -378,9 +379,9 @@ fn TopicSearchView() -> Element {
                                     });
                                 },
                                 if *loading_pages.read() {
-                                    "Loading older pages…"
+                                    {t("Loading older pages…")}
                                 } else {
-                                    "Load older pages to expand search"
+                                    {t("Load older pages to expand search")}
                                 }
                             }
                             button {
@@ -398,20 +399,20 @@ fn TopicSearchView() -> Element {
                                     });
                                 },
                                 if *indexing_archive.read() {
-                                    "Indexing full archive…"
+                                    {t("Indexing full archive…")}
                                 } else {
-                                    "Index full archive locally"
+                                    {t("Index full archive locally")}
                                 }
                             }
                         }
                     }
 
                     if !has_active_filter {
-                        p { class: "text-text-muted text-sm", "Type a query or choose a filter to search the topic index." }
+                        p { class: "text-text-muted text-sm", {t("Type a query or choose a filter to search the topic index.")} }
                     } else if hits.is_empty() {
-                        p { class: "text-text-muted text-sm", "No results." }
+                        p { class: "text-text-muted text-sm", {t("No results.")} }
                     } else {
-                        p { class: "text-xs text-text-muted mb-2", "{hits.len()} result(s)" }
+                        p { class: "text-xs text-text-muted mb-2", {tf("{count} result(s)", &[("count", &hits.len().to_string())])} }
                         div { class: "space-y-2",
                             for (topic_id, title, preview, author_name, last_at, section_name, _) in hits {
                                 {
@@ -431,7 +432,7 @@ fn TopicSearchView() -> Element {
                                             },
                                             div { class: "flex items-baseline gap-2 flex-wrap",
                                                 span { class: "text-base font-semibold text-text", "{title}" }
-                                                span { class: "text-xs text-text-muted", "by {author_name}" }
+                                                span { class: "text-xs text-text-muted", {tf("by {author}", &[("author", &author_name)])} }
                                                 span { class: "text-xs text-text-muted", "· {format_utc_as_local_time(last_at)}" }
                                                 if let Some(section) = section_name {
                                                     span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted", "{section}" }

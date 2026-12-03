@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::components::conversation::emoji_picker::EmojiPicker;
+use crate::i18n::{t, tf};
 use dioxus_free_icons::icons::ld_icons::{
     LdChevronLeft, LdChevronRight, LdChevronsLeft, LdChevronsRight, LdSmilePlus,
 };
@@ -52,7 +53,7 @@ pub(super) fn TopicPaginationBar(
         div { class: "{bar_cls}",
             if compact {
                 span { class: "text-text-muted",
-                    "Replies page {current_page + 1} of {total_pages}"
+                    {tf("Replies page {current} of {total}", &[("current", &(current_page + 1).to_string()), ("total", &total_pages.to_string())])}
                 }
             }
             div { class: "flex items-center gap-1.5 flex-wrap",
@@ -60,8 +61,8 @@ pub(super) fn TopicPaginationBar(
                     button {
                         r#type: "button",
                         class: "{btn_cls}",
-                        title: "First page",
-                        aria_label: "First page",
+                        title: t("First page"),
+                        aria_label: t("First page"),
                         onclick: move |_| go_to_page(0),
                         Ld { icon: LdChevronsLeft, size: 13 }
                         span { "1" }
@@ -71,11 +72,11 @@ pub(super) fn TopicPaginationBar(
                     r#type: "button",
                     class: "{btn_cls}",
                     disabled: current_page == 0,
-                    title: "Previous page",
-                    aria_label: "Previous page",
+                    title: t("Previous page"),
+                    aria_label: t("Previous page"),
                     onclick: move |_| go_to_page(current_page.saturating_sub(1)),
                     Ld { icon: LdChevronLeft, size: 13 }
-                    span { class: "hidden sm:inline", "Prev" }
+                    span { class: "hidden sm:inline", {t("Prev")} }
                 }
                 if *jump_open.read() {
                     form {
@@ -105,37 +106,37 @@ pub(super) fn TopicPaginationBar(
                         button {
                             r#type: "submit",
                             class: "px-2 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium",
-                            "Go"
+                            {t("Go")}
                         }
                     }
                 } else {
                     button {
                         r#type: "button",
                         class: "px-2.5 py-1 rounded-lg border border-transparent hover:border-border hover:bg-surface text-text-muted hover:text-text transition-colors",
-                        title: "Click to jump to a specific page",
+                        title: t("Click to jump to a specific page"),
                         onclick: move |_| {
                             jump_input.set((current_page + 1).to_string());
                             jump_open.set(true);
                         },
-                        "Page {current_page + 1} / {total_pages}"
+                        {tf("Page {current} / {total}", &[("current", &(current_page + 1).to_string()), ("total", &total_pages.to_string())])}
                     }
                 }
                 button {
                     r#type: "button",
                     class: "{btn_cls}",
                     disabled: current_page + 1 >= total_pages,
-                    title: "Next page",
-                    aria_label: "Next page",
+                    title: t("Next page"),
+                    aria_label: t("Next page"),
                     onclick: move |_| go_to_page((current_page + 1).min(total_pages - 1)),
-                    span { class: "hidden sm:inline", "Next" }
+                    span { class: "hidden sm:inline", {t("Next")} }
                     Ld { icon: LdChevronRight, size: 13 }
                 }
                 if show_last {
                     button {
                         r#type: "button",
                         class: "{btn_cls}",
-                        title: "Last page",
-                        aria_label: "Last page",
+                        title: t("Last page"),
+                        aria_label: t("Last page"),
                         onclick: move |_| go_to_page(total_pages - 1),
                         span { "{total_pages}" }
                         Ld { icon: LdChevronsRight, size: 13 }
@@ -210,7 +211,7 @@ pub(super) fn ReactionBar(
                         .iter()
                         .map(|m| {
                             if *m == self_id {
-                                "You".to_string()
+                                t("You")
                             } else {
                                 member_names
                                     .get(m)
@@ -222,11 +223,11 @@ pub(super) fn ReactionBar(
                     let tooltip = if is_own_post {
                         names.join(", ")
                     } else if count == 0 {
-                        format!("React with {emoji}")
+                        tf("React with {emoji}", &[("emoji", &emoji)])
                     } else if mine {
-                        format!("{} (click to remove)", names.join(", "))
+                        tf("{names} (click to remove)", &[("names", &names.join(", "))])
                     } else {
-                        format!("{} (click to add)", names.join(", "))
+                        tf("{names} (click to add)", &[("names", &names.join(", "))])
                     };
                     let class = if is_own_post {
                         "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/40 cursor-pointer leading-none"
@@ -265,8 +266,8 @@ pub(super) fn ReactionBar(
                             if count > 0 {
                                 span {
                                     class: "reaction-count ml-1 px-0.5 hover:underline",
-                                    title: "Show who reacted",
-                                    aria_label: "Show who reacted",
+                                    title: t("Show who reacted"),
+                                    aria_label: t("Show who reacted"),
                                     onclick: move |event| {
                                         event.stop_propagation();
                                         open_owners.set(Some(emoji_for_owners.clone()));
@@ -288,8 +289,8 @@ pub(super) fn ReactionBar(
                                 id: "{rx_btn_id}",
                                 r#type: "button",
                                 class: "inline-flex items-center justify-center h-6 px-2 rounded-full border border-border bg-surface text-text-muted hover:border-accent/50 hover:text-text transition-colors",
-                                title: "Add reaction",
-                                aria_label: "Add reaction",
+                                title: t("Add reaction"),
+                                aria_label: t("Add reaction"),
                                 onclick: move |event| {
                                     event.stop_propagation();
                                     let next = !*open_picker.peek();
@@ -352,12 +353,12 @@ pub(super) fn ReactionBar(
                     div {
                         class: "reaction-owners-popover w-full max-w-xs rounded-xl border border-border bg-panel p-4 shadow-xl",
                         onclick: move |event| event.stop_propagation(),
-                        div { class: "mb-2 text-lg font-semibold text-text", "{emoji} reactions" }
+                        div { class: "mb-2 text-lg font-semibold text-text", {tf("{emoji} reactions", &[("emoji", &emoji)])} }
                         div { class: "space-y-1",
                             for reactor in reactors {
                                 div { class: "text-sm text-text",
                                     if *reactor == self_id {
-                                        "You"
+                                        {t("You")}
                                     } else {
                                         {member_names.get(reactor).cloned().unwrap_or_else(|| short_id(*reactor))}
                                     }
@@ -368,7 +369,7 @@ pub(super) fn ReactionBar(
                             r#type: "button",
                             class: "mt-3 w-full rounded-lg bg-surface px-3 py-1.5 text-sm text-text hover:bg-surface-hover",
                             onclick: move |_| open_owners.set(None),
-                            "Close"
+                            {t("Close")}
                         }
                     }
                 }
@@ -419,7 +420,7 @@ pub(super) fn PollBlock(
                 div { class: "flex flex-col gap-2",
                     input {
                         class: "w-full px-3 py-1.5 bg-panel border border-border rounded-lg text-sm text-text",
-                        placeholder: "Poll question",
+                        placeholder: t("Poll question"),
                         value: "{edit_question}",
                         oninput: move |event| edit_question.set(event.value()),
                     }
@@ -429,7 +430,7 @@ pub(super) fn PollBlock(
                             class: "flex items-center gap-2",
                             input {
                                 class: "flex-1 px-3 py-1.5 bg-panel border border-border rounded-lg text-sm text-text",
-                                placeholder: "Option {index + 1}",
+                                placeholder: tf("Option {n}", &[("n", &(index + 1).to_string())]),
                                 value: "{opt}",
                                 oninput: move |event| {
                                     let val = event.value();
@@ -466,7 +467,7 @@ pub(super) fn PollBlock(
                                 }
                             });
                         },
-                        "+ Add option"
+                        {t("+ Add option")}
                     }
                     if let Some(msg) = edit_error.read().as_ref() {
                         p { class: "text-xs text-red-400", "{msg}" }
@@ -476,7 +477,7 @@ pub(super) fn PollBlock(
                             r#type: "button",
                             class: "px-3 py-1 rounded-lg border border-border text-xs text-text",
                             onclick: move |_| editing.set(false),
-                            "Cancel"
+                            {t("Cancel")}
                         }
                         button {
                             r#type: "button",
@@ -510,7 +511,7 @@ pub(super) fn PollBlock(
                                     });
                                 }
                             },
-                            if *edit_busy.read() { "Saving…" } else { "Save poll" }
+                            {if *edit_busy.read() { t("Saving…") } else { t("Save poll") }}
                         }
                     }
                 }
@@ -531,7 +532,7 @@ pub(super) fn PollBlock(
                                     editing.set(true);
                                 }
                             },
-                            "Edit poll"
+                            {t("Edit poll")}
                         }
                     }
                 }
@@ -611,31 +612,31 @@ pub(super) fn PollBlock(
                     }
                 }
                 p { class: "mt-2 text-[11px] text-text-muted",
-                    if show_results {
-                        "{total} votes"
+                    {if show_results {
+                        tf("{count} votes", &[("count", &total.to_string())])
                     } else {
                         match poll.results_visibility {
                             fora_core::board_state::content::PollResultsVisibility::AfterVote => {
-                                "Results visible after voting"
+                                t("Results visible after voting")
                             }
                             fora_core::board_state::content::PollResultsVisibility::AfterClose => {
-                                "Results visible after poll closes"
+                                t("Results visible after poll closes")
                             }
                             fora_core::board_state::content::PollResultsVisibility::Always => {
-                                "0 votes"
+                                t("0 votes")
                             }
                         }
-                    }
-                    if !my_votes.is_empty() { " · Vote recorded." }
-                    if poll.multiselect { " · multiple choice" }
+                    }}
+                    if !my_votes.is_empty() { " · " {t("Vote recorded.")} }
+                    if poll.multiselect { " · " {t("multiple choice")} }
                     if let Some(closes) = poll.closes_at {
                         if closed {
-                            " · closed"
+                            " · " {t("closed")}
                         } else {
-                            {format!(" · closes {}", format_full_time(closes))}
+                            " · " {tf("closes {time}", &[("time", &format_full_time(closes))])}
                         }
                     }
-                    if edited { " · edited" }
+                    if edited { " · " {t("edited")} }
                 }
             }
         }

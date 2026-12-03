@@ -4,6 +4,7 @@
 use crate::board_data::IdentityProfile;
 use crate::components::app::{ghostkey, viso_client, BOARDS};
 use crate::components::icons::Ld;
+use crate::i18n::{t, tf};
 use crate::util::open_join::join_public_board_open;
 use crate::util::pow_miner::{mine_identity_pow, PowProgress};
 use dioxus::prelude::*;
@@ -69,10 +70,12 @@ pub fn OpenJoinModal() -> Element {
         let boards = BOARDS.read();
         boards.map.get(&owner_vk).map(|b| {
             let cfg = &b.board_state.configuration.configuration;
-            let name = String::from_utf8_lossy(
-                cfg.display.name.as_public_bytes().unwrap_or(b"Public forum"),
-            )
-            .to_string();
+            let name = cfg
+                .display
+                .name
+                .as_public_bytes()
+                .map(|b| String::from_utf8_lossy(b).to_string())
+                .unwrap_or_else(|| t("Public forum"));
             (
                 name,
                 cfg.min_identity_pow_bits,
@@ -149,23 +152,32 @@ pub fn OpenJoinModal() -> Element {
                 onclick: move |evt| evt.stop_propagation(),
                 div { class: "px-5 py-4 border-b border-border flex items-center justify-between gap-2",
                     div { class: "min-w-0",
-                        h3 { class: "text-base font-semibold text-text truncate", "Join {board_name}" }
+                        h3 { class: "text-base font-semibold text-text truncate", {tf("Join {name}", &[("name", &board_name)])} }
                         p { class: "text-xs text-text-muted mt-0.5",
-                            if ghostkey_only {
-                                "GhostKey-only forum — requires a valid GhostKey certificate ≥ ${required_gk_usd}."
+                            {if ghostkey_only {
+                                tf(
+                                    "GhostKey-only forum — requires a valid GhostKey certificate ≥ ${usd}.",
+                                    &[("usd", &required_gk_usd.to_string())],
+                                )
                             } else if min_pow == 0 {
-                                "Open public forum — no identity PoW required."
+                                t("Open public forum — no identity PoW required.")
                             } else if let Some(usd) = gk_min_usd {
-                                "Requires {min_pow}-bit identity PoW (or Viso ante ≥ {min_pow}b), or GhostKey ≥ ${usd}."
+                                tf(
+                                    "Requires {bits}-bit identity PoW (or Viso ante ≥ {bits}b), or GhostKey ≥ ${usd}.",
+                                    &[("bits", &min_pow.to_string()), ("usd", &usd.to_string())],
+                                )
                             } else {
-                                "Requires {min_pow}-bit identity PoW (native or Viso ante)."
-                            }
+                                tf(
+                                    "Requires {bits}-bit identity PoW (native or Viso ante).",
+                                    &[("bits", &min_pow.to_string())],
+                                )
+                            }}
                         }
                     }
                     button {
                         r#type: "button",
                         class: "p-1 text-text-muted hover:text-text transition-colors flex-shrink-0",
-                        aria_label: "Close",
+                        aria_label: t("Close"),
                         disabled: *mining.read(),
                         onclick: move |_| close(),
                         Ld { icon: LdX, size: 16 }
@@ -175,7 +187,7 @@ pub fn OpenJoinModal() -> Element {
                 div { class: "px-5 py-4 space-y-4 overflow-y-auto",
                     if min_post_pow > 0 {
                         div { class: "rounded-lg bg-surface border border-border/80 px-3 py-2 text-xs text-text-muted",
-                            "Note: this forum also requires a {min_post_pow}-bit PoW per topic/reply."
+                            {tf("Note: this forum also requires a {bits}-bit PoW per topic/reply.", &[("bits", &min_post_pow.to_string())])}
                         }
                     }
 
@@ -187,7 +199,7 @@ pub fn OpenJoinModal() -> Element {
 
                     // Identity selector or quick generate
                     div { class: "space-y-2",
-                        label { class: "block text-xs font-medium text-text-muted", "Identity" }
+                        label { class: "block text-xs font-medium text-text-muted", {t("Identity")} }
                         if !profiles.is_empty() {
                             select {
                                 class: "w-full px-3 py-2 rounded-lg bg-surface border border-border text-sm text-text",
@@ -213,10 +225,10 @@ pub fn OpenJoinModal() -> Element {
                                             let mut tags = Vec::new();
                                             let eb = p.effective_pow_bits();
                                             if eb > 0 {
-                                                tags.push(format!("{eb}b PoW"));
+                                                tags.push(tf("{bits}b PoW", &[("bits", &eb.to_string())]));
                                             }
                                             if let Some(usd) = p.ghostkey_amount_usd {
-                                                tags.push(format!("GK ${usd}"));
+                                                tags.push(tf("GK ${usd}", &[("usd", &usd.to_string())]));
                                             }
                                             if p.viso_pk.is_some() {
                                                 tags.push("Viso".to_string());
@@ -232,21 +244,21 @@ pub fn OpenJoinModal() -> Element {
                                 option {
                                     key: "__new__",
                                     value: "",
-                                    "New identity (unlinkable)"
+                                    {t("New identity (unlinkable)")}
                                 }
                             }
                         } else {
                             p { class: "text-xs text-text-muted",
-                                "No saved identity yet. Joining will generate a fresh local identity, or you can sign in with Viso."
+                                {t("No saved identity yet. Joining will generate a fresh local identity, or you can sign in with Viso.")}
                             }
                         }
 
                         // Nickname
-                        label { class: "block text-xs font-medium text-text-muted pt-1", "Display nickname" }
+                        label { class: "block text-xs font-medium text-text-muted pt-1", {t("Display nickname")} }
                         input {
                             r#type: "text",
                             class: "w-full px-3 py-2 rounded-lg bg-surface border border-border text-sm text-text focus:outline-none focus:border-accent",
-                            placeholder: "Choose a nickname",
+                            placeholder: t("Choose a nickname"),
                             disabled: is_busy,
                             value: "{nickname}",
                             oninput: move |evt| {
@@ -262,38 +274,38 @@ pub fn OpenJoinModal() -> Element {
                     if let Some(prof) = active_profile.clone() {
                         div { class: "rounded-lg bg-surface border border-border p-3 space-y-2.5",
                             div { class: "flex items-center justify-between gap-2",
-                                span { class: "text-xs font-medium text-text", "Identity eligibility" }
+                                span { class: "text-xs font-medium text-text", {t("Identity eligibility")} }
                                 if satisfies_policy {
                                     span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-medium",
                                         Ld { icon: LdShieldCheck, size: 12 }
-                                        "Ready to join"
+                                        {t("Ready to join")}
                                     }
                                 } else if ghostkey_only {
                                     span { class: "px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 text-[11px] font-medium",
-                                        "Needs GhostKey ≥ ${required_gk_usd}"
+                                        {tf("Needs GhostKey ≥ ${usd}", &[("usd", &required_gk_usd.to_string())])}
                                     }
                                 } else {
                                     span { class: "px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 text-[11px] font-medium",
-                                        "Needs {min_pow}-bit PoW"
+                                        {tf("Needs {bits}-bit PoW", &[("bits", &min_pow.to_string())])}
                                     }
                                 }
                             }
                             div { class: "flex flex-wrap gap-1.5 text-[11px]",
                                 span { class: "px-2 py-0.5 rounded bg-panel border border-border text-text-muted",
-                                    "Native PoW: {native_bits}b"
+                                    {tf("Native PoW: {bits}b", &[("bits", &native_bits.to_string())])}
                                 }
                                 if prof.viso_pk.is_some() {
                                     span { class: "px-2 py-0.5 rounded bg-panel border border-border text-text-muted",
-                                        if prof.viso_proof.is_some() {
-                                            "Viso ante: {viso_bits}b"
+                                        {if prof.viso_proof.is_some() {
+                                            tf("Viso ante: {bits}b", &[("bits", &viso_bits.to_string())])
                                         } else {
-                                            "Viso: not yet bound on-chain"
-                                        }
+                                            t("Viso: not yet bound on-chain")
+                                        }}
                                     }
                                 }
                                 if let Some(usd) = gk_usd {
                                     span { class: "px-2 py-0.5 rounded bg-panel border border-accent/40 text-accent",
-                                        "GhostKey: ${usd}"
+                                        {tf("GhostKey: ${usd}", &[("usd", &usd.to_string())])}
                                     }
                                 }
                             }
@@ -306,7 +318,7 @@ pub fn OpenJoinModal() -> Element {
                                         disabled: is_busy,
                                         onchange: move |evt| include_ghostkey.set(evt.checked()),
                                     }
-                                    span { "Attach GhostKey attestation (links this forum to your GhostKey fingerprint)" }
+                                    span { {t("Attach GhostKey attestation (links this forum to your GhostKey fingerprint)")} }
                                 }
                             }
                             if prof.viso_proof.is_some() {
@@ -317,7 +329,7 @@ pub fn OpenJoinModal() -> Element {
                                         disabled: is_busy,
                                         onchange: move |evt| include_viso.set(evt.checked()),
                                     }
-                                    span { "Attach Viso persona & ante proof" }
+                                    span { {t("Attach Viso persona & ante proof")} }
                                 }
                             }
 
@@ -349,7 +361,10 @@ pub fn OpenJoinModal() -> Element {
                                                                     }
                                                                 });
                                                                 let _ = crate::components::app::chat_delegate::save_boards_and_wait().await;
-                                                                crate::components::app::toasts::show(format!("Identity upgraded to {bits}-bit PoW."));
+                                                                crate::components::app::toasts::show(tf(
+                                                                    "Identity upgraded to {bits}-bit PoW.",
+                                                                    &[("bits", &bits.to_string())],
+                                                                ));
                                                             }
                                                             Err(e) => error.set(Some(e)),
                                                         }
@@ -358,7 +373,7 @@ pub fn OpenJoinModal() -> Element {
                                                 }
                                             },
                                             Ld { icon: LdCpu, size: 13 }
-                                            span { "Raise PoW to {min_pow}b" }
+                                            span { {tf("Raise PoW to {bits}b", &[("bits", &min_pow.to_string())])} }
                                         }
                                     }
                                     if ghostkey_only || (gk_min_usd.is_some() && prof.ghostkey_proof.is_none()) {
@@ -374,7 +389,7 @@ pub fn OpenJoinModal() -> Element {
                                                 let p_id = prof.id.clone();
                                                 let vk = prof.signing_key.verifying_key();
                                                 move |_| {
-                                                    busy_label.set(Some("Waiting for GhostKey approval…".to_string()));
+                                                    busy_label.set(Some(t("Waiting for GhostKey approval…")));
                                                     error.set(None);
                                                     let p_id = p_id.clone();
                                                     spawn(async move {
@@ -388,7 +403,10 @@ pub fn OpenJoinModal() -> Element {
                                                                     }
                                                                 });
                                                                 let _ = crate::components::app::chat_delegate::save_boards_and_wait().await;
-                                                                crate::components::app::toasts::show(format!("GhostKey linked (${}).", verified.amount_usd));
+                                                                crate::components::app::toasts::show(tf(
+                                                                    "GhostKey linked (${usd}).",
+                                                                    &[("usd", &verified.amount_usd.to_string())],
+                                                                ));
                                                             }
                                                             Err(e) => error.set(Some(e)),
                                                         }
@@ -398,11 +416,11 @@ pub fn OpenJoinModal() -> Element {
                                             },
                                             Ld { icon: LdKeyRound, size: 13 }
                                             span {
-                                                if prof.ghostkey_proof.is_some() {
-                                                    "Re-link GhostKey"
+                                                {if prof.ghostkey_proof.is_some() {
+                                                    t("Re-link GhostKey")
                                                 } else {
-                                                    "Link GhostKey"
-                                                }
+                                                    t("Link GhostKey")
+                                                }}
                                             }
                                         }
                                         a {
@@ -413,7 +431,7 @@ pub fn OpenJoinModal() -> Element {
                                             target: "_blank",
                                             rel: "noopener noreferrer",
                                             class: "text-xs text-accent hover:underline",
-                                            "Get a GhostKey ↗"
+                                            {t("Get a GhostKey ↗")}
                                         }
                                     }
                                     if !ghostkey_only && prof.viso_pk.is_some() && prof.viso_proof.is_none() {
@@ -434,7 +452,7 @@ pub fn OpenJoinModal() -> Element {
                                                 }
                                             },
                                             Ld { icon: LdSparkles, size: 13 }
-                                            span { "Bind Viso cert" }
+                                            span { {t("Bind Viso cert")} }
                                         }
                                     }
                                 }
@@ -450,12 +468,20 @@ pub fn OpenJoinModal() -> Element {
                             rsx! {
                                 div { class: "rounded-lg bg-surface border border-accent/40 p-3 space-y-2",
                                     div { class: "flex items-center justify-between text-xs",
-                                        span { class: "text-text font-medium", "Mining {prog.target_bits}-bit identity PoW… ({prog.hashes_done} hashes)" }
+                                        span { class: "text-text font-medium",
+                                            {tf(
+                                                "Mining {bits}-bit identity PoW… ({hashes} hashes)",
+                                                &[
+                                                    ("bits", &prog.target_bits.to_string()),
+                                                    ("hashes", &prog.hashes_done.to_string()),
+                                                ],
+                                            )}
+                                        }
                                         button {
                                             r#type: "button",
                                             class: "text-text-muted hover:text-text underline",
                                             onclick: move |_| cancel_flag.read().set(true),
-                                            "Cancel"
+                                            {t("Cancel")}
                                         }
                                     }
                                     div { class: "w-full h-1.5 rounded-full bg-panel overflow-hidden",
@@ -484,7 +510,7 @@ pub fn OpenJoinModal() -> Element {
                                 }
                             });
                         },
-                        "Sign in with Viso"
+                        {t("Sign in with Viso")}
                     }
                     div { class: "flex items-center gap-2",
                         button {
@@ -492,7 +518,7 @@ pub fn OpenJoinModal() -> Element {
                             class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs sm:text-sm text-text transition-colors",
                             disabled: *mining.read(),
                             onclick: move |_| close(),
-                            "Cancel"
+                            {t("Cancel")}
                         }
                         button {
                             r#type: "button",
@@ -503,7 +529,7 @@ pub fn OpenJoinModal() -> Element {
                                 move |_| {
                                     let nick = nickname.read().trim().to_string();
                                     if nick.is_empty() {
-                                        error.set(Some("Please enter a nickname.".to_string()));
+                                        error.set(Some(t("Please enter a nickname.")));
                                         return;
                                     }
                                     let use_gk_now = ghostkey_only || *include_ghostkey.peek();
@@ -517,7 +543,7 @@ pub fn OpenJoinModal() -> Element {
                                                 let sk = SigningKey::generate(&mut rand::thread_rng());
                                                 let mut p = IdentityProfile::new(nick.clone(), sk);
                                                 if ghostkey_only {
-                                                    busy_label.set(Some("Waiting for GhostKey approval…".to_string()));
+                                                    busy_label.set(Some(t("Waiting for GhostKey approval…")));
                                                     match ghostkey::bind_ghostkey_for_member(&p.signing_key.verifying_key()).await {
                                                         Ok((proof, verified)) => {
                                                             p.ghostkey_proof = Some(proof);
@@ -553,7 +579,7 @@ pub fn OpenJoinModal() -> Element {
                                                 p
                                             }
                                         };
-                                        busy_label.set(Some("Joining forum…".to_string()));
+                                        busy_label.set(Some(t("Joining forum…")));
                                         match join_public_board_open(
                                             owner_vk,
                                             profile,
@@ -564,7 +590,7 @@ pub fn OpenJoinModal() -> Element {
                                         .await
                                         {
                                             Ok(()) => {
-                                                crate::components::app::toasts::show("Joined forum! You can now post.");
+                                                crate::components::app::toasts::show(t("Joined forum! You can now post."));
                                                 close();
                                             }
                                             Err(e) => error.set(Some(e)),
@@ -573,13 +599,13 @@ pub fn OpenJoinModal() -> Element {
                                     });
                                 }
                             },
-                            if active_profile.is_none() && ghostkey_only {
-                                "Link GhostKey & Join"
+                            {if active_profile.is_none() && ghostkey_only {
+                                t("Link GhostKey & Join")
                             } else if active_profile.is_none() && min_pow > 0 {
-                                "Mine {min_pow}b & Join"
+                                tf("Mine {bits}b & Join", &[("bits", &min_pow.to_string())])
                             } else {
-                                "Join Forum"
-                            }
+                                t("Join Forum")
+                            }}
                         }
                     }
                 }

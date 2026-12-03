@@ -11,6 +11,7 @@ use crate::components::access_section::{InviteLinksSection, RolesSection};
 use crate::components::app::{BOARDS, CURRENT_BOARD};
 use crate::components::board_list::edit_board_modal::BoardSettingsContent;
 use crate::components::moderation_view::ModerationView;
+use crate::i18n::{t, tf};
 use crate::util::format_short_member_id;
 use dioxus::prelude::*;
 use fora_core::board_state::member::MemberId;
@@ -137,7 +138,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
     if current_board_data.read().is_none() {
         return rsx! {
             div { class: "flex-1 flex items-center justify-center p-4",
-                p { class: "text-text-muted", "Select a forum to manage" }
+                p { class: "text-text-muted", {t("Select a forum to manage")} }
             }
         };
     }
@@ -145,7 +146,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
     if !show_all() {
         return rsx! {
             div { class: "flex-1 flex items-center justify-center p-4",
-                p { class: "text-text-muted", "Only the forum owner and admins can open this page." }
+                p { class: "text-text-muted", {t("Only the forum owner and admins can open this page.")} }
             }
         };
     }
@@ -167,7 +168,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                 button {
                     r#type: "button",
                     class: "md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
-                    title: "Back to forum",
+                    title: t("Back to forum"),
                     onclick: move |_| {
                         let target = format!("/forum/{back_board_id}");
                         if let Some(window) = web_sys::window() {
@@ -182,7 +183,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                         size: 20,
                         class: "text-accent",
                     }
-                    span { "Manage" }
+                    span { {t("Manage")} }
                 }
             }
 
@@ -197,7 +198,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                             "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm text-text-muted hover:text-text"
                         },
                         onclick: move |_| navigate_admin_tab(&tab_board_moderation, "moderation"),
-                        "Moderation"
+                        {t("Moderation")}
                     }
                     button {
                         r#type: "button",
@@ -207,7 +208,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                             "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm text-text-muted hover:text-text"
                         },
                         onclick: move |_| navigate_admin_tab(&tab_board_roles, "roles"),
-                        "Roles & Admins"
+                        {t("Roles & Admins")}
                     }
                     button {
                         r#type: "button",
@@ -217,13 +218,13 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                             "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm text-text-muted hover:text-text"
                         },
                         onclick: move |_| navigate_admin_tab(&tab_board_links, "links"),
-                        "Invite links"
+                        {t("Invite links")}
                     }
                     if *is_owner.read() {
                         button {
                             r#type: "button",
-                            title: "Forum Settings",
-                            aria_label: "Forum Settings",
+                            title: t("Forum Settings"),
+                            aria_label: t("Forum Settings"),
                             class: if is_settings_tab {
                                 "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm bg-accent text-white font-medium inline-flex items-center gap-1.5 justify-center transition-colors"
                             } else {
@@ -234,7 +235,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                                 icon: dioxus_free_icons::icons::ld_icons::LdSettings,
                                 size: 15,
                             }
-                            span { "Settings" }
+                            span { {t("Settings")} }
                         }
                     }
                 }
@@ -253,14 +254,14 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                 // Unified Roles & Admins tab
                 div { class: "mb-6",
                     div { class: "flex items-center justify-between gap-3 mb-3 flex-wrap",
-                        h2 { class: "text-lg font-semibold text-text", "Admins" }
+                        h2 { class: "text-lg font-semibold text-text", {t("Admins")} }
                         if *is_owner.read() {
                             button {
                                 r#type: "button",
                                 class: "px-3.5 py-2 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors flex items-center gap-1.5",
                                 onclick: move |_| show_add_admin_modal.set(true),
                                 span { "+" }
-                                span { "Add Admin" }
+                                span { {t("Add Admin")} }
                             }
                         }
                     }
@@ -273,7 +274,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
 
                     if admins.read().is_empty() {
                         div { class: "bg-surface rounded-lg p-4 text-text-muted text-sm",
-                            "No admins have been added yet. The forum owner has full admin privileges by default."
+                            {t("No admins have been added yet. The forum owner has full admin privileges by default.")}
                         }
                     } else {
                         div { class: "space-y-2",
@@ -302,7 +303,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                                                     p { class: "text-text font-medium truncate", "{nickname}" }
                                                     if is_owner_row {
                                                         span { class: "px-1.5 py-0.5 text-[10px] uppercase tracking-wide rounded bg-accent/15 text-accent flex-shrink-0",
-                                                            "Owner"
+                                                            {t("Owner")}
                                                         }
                                                     }
                                                 }
@@ -315,15 +316,15 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                                                     button {
                                                         r#type: "button",
                                                         class: "px-1.5 py-0.5 text-[11px] rounded bg-panel hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors",
-                                                        title: "Copy member ID",
+                                                        title: t("Copy member ID"),
                                                         onclick: {
                                                             let copy_id = full_id.clone();
                                                             move |_| {
                                                                 crate::util::copy_to_clipboard(&copy_id);
-                                                                crate::components::app::toasts::show("Member ID copied.");
+                                                                crate::components::app::toasts::show(t("Member ID copied."));
                                                             }
                                                         },
-                                                        "Copy"
+                                                        {t("Copy")}
                                                     }
                                                 }
                                             }
@@ -337,22 +338,23 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                                                             onclick: move |_| {
                                                                 let target_name = target_name.clone();
                                                                 crate::components::confirm_modal::ask_confirm(
-                                                                    "Remove administrator?",
-                                                                    format!(
-                                                                        "Remove {target_name} from forum administrators? They will lose admin privileges across this forum."
+                                                                    t("Remove administrator?"),
+                                                                    tf(
+                                                                        "Remove {name} from forum administrators? They will lose admin privileges across this forum.",
+                                                                        &[("name", &target_name)],
                                                                     ),
-                                                                    "Remove admin",
+                                                                    t("Remove admin"),
                                                                     move || {
                                                                         match crate::util::messaging::revoke_admin(member_id) {
                                                                             Ok(()) => {
                                                                                 admin_error.set(None);
                                                                                 crate::components::app::toasts::show(
-                                                                                    "Admin removed. Syncing with the network…",
+                                                                                    t("Admin removed. Syncing with the network…"),
                                                                                 );
                                                                             }
                                                                             Err(e) => {
                                                                                 crate::components::app::toasts::show_error(
-                                                                                    format!("Could not remove the admin: {e}"),
+                                                                                    tf("Could not remove the admin: {error}", &[("error", &e)]),
                                                                                 );
                                                                                 admin_error.set(Some(e));
                                                                             }
@@ -360,7 +362,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                                                                     },
                                                                 );
                                                             },
-                                                            "Remove"
+                                                            {t("Remove")}
                                                         }
                                                     }
                                                 }

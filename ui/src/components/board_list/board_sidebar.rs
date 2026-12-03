@@ -13,6 +13,7 @@ use crate::components::app::{
     EDIT_BOARD_MODAL, IMPORT_IDENTITY_MODAL, REMOVE_BOARD_MODAL,
 };
 use crate::components::icons::Ld;
+use crate::i18n::{t, tf};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdChevronLeft, LdChevronRight, LdDownload, LdEllipsisVertical, LdGlobe, LdGripVertical,
@@ -56,8 +57,8 @@ pub fn BoardSidebar() -> Element {
                 button {
                     r#type: "button",
                     class: "w-10 h-10 rounded-lg hover:bg-surface flex items-center justify-center transition-colors",
-                    title: "Expand forums sidebar",
-                    aria_label: "Expand forums sidebar",
+                    title: t("Expand forums sidebar"),
+                    aria_label: t("Expand forums sidebar"),
                     onclick: move |_| collapsed.set(false),
                     img {
                         src: asset!("/assets/fora_logo.svg"),
@@ -68,8 +69,8 @@ pub fn BoardSidebar() -> Element {
                 button {
                     r#type: "button",
                     class: "w-8 h-7 rounded-md bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text flex items-center justify-center transition-colors",
-                    title: "Expand sidebar",
-                    aria_label: "Expand sidebar",
+                    title: t("Expand sidebar"),
+                    aria_label: t("Expand sidebar"),
                     onclick: move |_| collapsed.set(false),
                     Ld { icon: LdChevronRight, size: 14 }
                 }
@@ -119,8 +120,8 @@ pub fn BoardSidebar() -> Element {
                     button {
                         r#type: "button",
                         class: "w-9 h-9 rounded-lg hover:bg-surface text-accent flex items-center justify-center transition-colors",
-                        title: "Explore Public Forums",
-                        aria_label: "Explore Public Forums",
+                        title: t("Explore Public Forums"),
+                        aria_label: t("Explore Public Forums"),
                         onclick: move |_| {
                             crate::components::device_drawer::close();
                             if let Some(win) = window() {
@@ -132,16 +133,16 @@ pub fn BoardSidebar() -> Element {
                     button {
                         r#type: "button",
                         class: "w-9 h-9 rounded-lg hover:bg-surface text-accent flex items-center justify-center transition-colors",
-                        title: "Create Forum",
-                        aria_label: "Create Forum",
+                        title: t("Create Forum"),
+                        aria_label: t("Create Forum"),
                         onclick: move |_| CREATE_BOARD_MODAL.write().show = true,
                         Ld { icon: LdPlus, size: 17 }
                     }
                     button {
                         r#type: "button",
                         class: "w-9 h-9 rounded-lg hover:bg-surface text-text-muted hover:text-text flex items-center justify-center transition-colors",
-                        title: "Switch to top dropdown bar",
-                        aria_label: "Switch to top dropdown bar",
+                        title: t("Switch to top dropdown bar"),
+                        aria_label: t("Switch to top dropdown bar"),
                         onclick: move |_| set_board_switcher_layout(BoardSwitcherLayout::Dropdown),
                         Ld { icon: LdPanelTop, size: 16 }
                     }
@@ -181,7 +182,7 @@ pub fn BoardSidebar() -> Element {
                         class: "w-6 h-6 flex-shrink-0",
                         alt: "",
                     }
-                    span { class: "text-sm font-semibold text-text truncate", "Forums" }
+                    span { class: "text-sm font-semibold text-text truncate", {t("Forums")} }
                     if active_total > 0 {
                         span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] text-text-muted",
                             "{active_total}"
@@ -192,16 +193,16 @@ pub fn BoardSidebar() -> Element {
                     button {
                         r#type: "button",
                         class: "inline-flex items-center gap-1 px-2 py-1 rounded-md bg-surface hover:bg-surface-hover border border-border text-[11px] text-text-muted hover:text-text transition-colors",
-                        title: "Switch back to top dropdown bar",
+                        title: t("Switch back to top dropdown bar"),
                         onclick: move |_| set_board_switcher_layout(BoardSwitcherLayout::Dropdown),
                         Ld { icon: LdPanelTop, size: 12 }
-                        span { "Top bar" }
+                        span { {t("Top bar")} }
                     }
                     button {
                         r#type: "button",
                         class: "p-1 rounded-md text-text-muted hover:text-text hover:bg-surface transition-colors",
-                        title: "Collapse sidebar to icons",
-                        aria_label: "Collapse sidebar",
+                        title: t("Collapse sidebar to icons"),
+                        aria_label: t("Collapse sidebar"),
                         onclick: move |_| collapsed.set(true),
                         Ld { icon: LdChevronLeft, size: 15 }
                     }
@@ -212,7 +213,7 @@ pub fn BoardSidebar() -> Element {
             if active_total >= BOARD_FILTER_THRESHOLD {
                 BoardSearchInput {
                     search_query,
-                    placeholder: "Filter forums or ID…",
+                    placeholder: t("Filter forums or ID…"),
                     compact: true,
                 }
             }
@@ -252,7 +253,7 @@ pub fn BoardSidebar() -> Element {
                                     if can_drag {
                                         span {
                                             class: "pl-1.5 pr-0.5 py-2 text-text-muted/70 hover:text-text cursor-grab active:cursor-grabbing select-none touch-none flex-shrink-0",
-                                            title: "Drag to reorder",
+                                            title: t("Drag to reorder"),
                                             onpointerdown: move |event| {
                                                 event.stop_propagation();
                                                 bump_signal_u64(hold_seq);
@@ -334,8 +335,8 @@ pub fn BoardSidebar() -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "w-6 h-6 rounded bg-surface hover:bg-surface-hover border border-border text-text flex items-center justify-center",
-                                                title: "Local label (alias)",
-                                                aria_label: "Local label",
+                                                title: t("Local label (alias)"),
+                                                aria_label: t("Local label"),
                                                 onclick: {
                                                     let cur_alias = entry.local_alias.clone().unwrap_or_default();
                                                     move |evt| {
@@ -350,8 +351,8 @@ pub fn BoardSidebar() -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "w-6 h-6 rounded bg-surface hover:bg-surface-hover border border-border text-text flex items-center justify-center",
-                                                title: "Forum Settings",
-                                                aria_label: "Forum Settings",
+                                                title: t("Forum Settings"),
+                                                aria_label: t("Forum Settings"),
                                                 onclick: move |evt| {
                                                     evt.stop_propagation();
                                                     menu_board.set(None);
@@ -362,8 +363,8 @@ pub fn BoardSidebar() -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "w-6 h-6 rounded bg-surface hover:bg-surface-hover border border-border text-text flex items-center justify-center",
-                                                title: "Archive forum",
-                                                aria_label: "Archive forum",
+                                                title: t("Archive forum"),
+                                                aria_label: t("Archive forum"),
                                                 onclick: move |evt| {
                                                     evt.stop_propagation();
                                                     menu_board.set(None);
@@ -374,8 +375,8 @@ pub fn BoardSidebar() -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "w-6 h-6 rounded bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/30 flex items-center justify-center",
-                                                title: "Remove from this device",
-                                                aria_label: "Remove from this device",
+                                                title: t("Remove from this device"),
+                                                aria_label: t("Remove from this device"),
                                                 onclick: move |evt| {
                                                     evt.stop_propagation();
                                                     menu_board.set(None);
@@ -386,8 +387,8 @@ pub fn BoardSidebar() -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "p-0.5 text-text-muted hover:text-text",
-                                                title: "Close actions",
-                                                aria_label: "Close actions",
+                                                title: t("Close actions"),
+                                                aria_label: t("Close actions"),
                                                 onclick: move |evt| {
                                                     evt.stop_propagation();
                                                     menu_board.set(None);
@@ -399,8 +400,8 @@ pub fn BoardSidebar() -> Element {
                                         button {
                                             r#type: "button",
                                             class: "p-1 rounded text-text-muted hover:text-text hover:bg-surface flex-shrink-0",
-                                            title: "Forum options",
-                                            aria_label: "Forum options",
+                                            title: t("Forum options"),
+                                            aria_label: t("Forum options"),
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 editing_alias_board.set(None);
@@ -427,15 +428,15 @@ pub fn BoardSidebar() -> Element {
 
                 if active_filtered.is_empty() {
                     div { class: "px-3 py-6 text-xs text-text-muted text-center",
-                        if !*BOARDS_LOADED.read() {
-                            "Loading forums…"
+                        {if !*BOARDS_LOADED.read() {
+                            t("Loading forums…")
                         } else if !query.is_empty() {
-                            "No forums match \"{query}\"."
+                            tf("No forums match \"{query}\".", &[("query", &query)])
                         } else if archived_total > 0 {
-                            "No active forums."
+                            t("No active forums.")
                         } else {
-                            "No forums yet."
-                        }
+                            t("No forums yet.")
+                        }}
                     }
                 }
 
@@ -451,7 +452,7 @@ pub fn BoardSidebar() -> Element {
                             },
                             span { class: "flex items-center gap-1.5 font-medium",
                                 ArchiveBoxIcon {}
-                                span { "Archive ({archived_total})" }
+                                span { {tf("Archive ({count})", &[("count", &archived_total.to_string())])} }
                             }
                             span { class: "text-[10px]",
                                 if *show_archived.read() { "▾" } else { "▸" }
@@ -485,8 +486,8 @@ pub fn BoardSidebar() -> Element {
                                                         button {
                                                             r#type: "button",
                                                             class: "w-6 h-6 rounded bg-panel hover:bg-surface-hover border border-border text-text flex items-center justify-center",
-                                                            title: "Forum Settings",
-                                                            aria_label: "Forum Settings",
+                                                            title: t("Forum Settings"),
+                                                            aria_label: t("Forum Settings"),
                                                             onclick: move |evt| {
                                                                 evt.stop_propagation();
                                                                 menu_board.set(None);
@@ -497,8 +498,8 @@ pub fn BoardSidebar() -> Element {
                                                         button {
                                                             r#type: "button",
                                                             class: "w-6 h-6 rounded bg-panel hover:bg-surface-hover border border-border text-accent flex items-center justify-center",
-                                                            title: "Restore forum",
-                                                            aria_label: "Restore forum",
+                                                            title: t("Restore forum"),
+                                                            aria_label: t("Restore forum"),
                                                             onclick: move |evt| {
                                                                 evt.stop_propagation();
                                                                 menu_board.set(None);
@@ -509,8 +510,8 @@ pub fn BoardSidebar() -> Element {
                                                         button {
                                                             r#type: "button",
                                                             class: "w-6 h-6 rounded bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/30 flex items-center justify-center",
-                                                            title: "Remove from this device",
-                                                            aria_label: "Remove from this device",
+                                                            title: t("Remove from this device"),
+                                                            aria_label: t("Remove from this device"),
                                                             onclick: move |evt| {
                                                                 evt.stop_propagation();
                                                                 menu_board.set(None);
@@ -521,8 +522,8 @@ pub fn BoardSidebar() -> Element {
                                                         button {
                                                             r#type: "button",
                                                             class: "p-0.5 text-text-muted hover:text-text",
-                                                            title: "Close actions",
-                                                            aria_label: "Close actions",
+                                                            title: t("Close actions"),
+                                                            aria_label: t("Close actions"),
                                                             onclick: move |evt| {
                                                                 evt.stop_propagation();
                                                                 menu_board.set(None);
@@ -534,8 +535,8 @@ pub fn BoardSidebar() -> Element {
                                                     button {
                                                         r#type: "button",
                                                         class: "p-1 rounded text-text-muted hover:text-text hover:bg-panel flex-shrink-0",
-                                                        title: "Forum options",
-                                                        aria_label: "Forum options",
+                                                        title: t("Forum options"),
+                                                        aria_label: t("Forum options"),
                                                         onclick: move |evt| {
                                                             evt.stop_propagation();
                                                             editing_alias_board.set(None);
@@ -566,21 +567,21 @@ pub fn BoardSidebar() -> Element {
                         }
                     },
                     Ld { icon: LdGlobe, size: 15, class: "text-accent flex-shrink-0" }
-                    span { class: "truncate", "Explore Public Forums" }
+                    span { class: "truncate", {t("Explore Public Forums")} }
                 }
                 button {
                     r#type: "button",
                     class: "w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-text hover:text-accent hover:bg-surface transition-colors",
                     onclick: move |_| CREATE_BOARD_MODAL.write().show = true,
                     Ld { icon: LdPlus, size: 15, class: "text-accent flex-shrink-0" }
-                    span { class: "truncate", "Create Forum" }
+                    span { class: "truncate", {t("Create Forum")} }
                 }
                 button {
                     r#type: "button",
                     class: "w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-text-muted hover:text-text hover:bg-surface transition-colors",
                     onclick: move |_| *IMPORT_IDENTITY_MODAL.write() = true,
                     Ld { icon: LdDownload, size: 15, class: "text-accent flex-shrink-0" }
-                    span { class: "truncate", "Import identity or forum" }
+                    span { class: "truncate", {t("Import identity or forum")} }
                 }
             }
         }

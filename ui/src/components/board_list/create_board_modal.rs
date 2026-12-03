@@ -1,4 +1,5 @@
 use crate::components::app::{mark_needs_sync, BOARDS, CREATE_BOARD_MODAL};
+use crate::i18n::{t, tf};
 use dioxus::prelude::*;
 use ed25519_dalek::SigningKey;
 use web_sys::window;
@@ -23,27 +24,25 @@ pub fn CreateBoardModal() -> Element {
 
         let name = board_name.read().clone();
         if name.trim().is_empty() {
-            error_msg.set(Some("Forum name cannot be empty".to_string()));
+            error_msg.set(Some(t("Forum name cannot be empty")));
             return;
         }
         if name.len() > 100 {
-            error_msg.set(Some(
-                "The forum name must be at most 100 bytes; non-Latin text uses more bytes per character."
-                    .to_string(),
-            ));
+            error_msg.set(Some(t(
+                "The forum name must be at most 100 bytes; non-Latin text uses more bytes per character.",
+            )));
             return;
         }
 
         let nick = nickname.read().clone();
         if nick.trim().is_empty() {
-            error_msg.set(Some("Nickname cannot be empty".to_string()));
+            error_msg.set(Some(t("Nickname cannot be empty")));
             return;
         }
         if nick.len() > 50 {
-            error_msg.set(Some(
-                "The nickname must be at most 50 bytes; non-Latin text uses more bytes per character."
-                    .to_string(),
-            ));
+            error_msg.set(Some(t(
+                "The nickname must be at most 50 bytes; non-Latin text uses more bytes per character.",
+            )));
             return;
         }
 
@@ -74,16 +73,16 @@ pub fn CreateBoardModal() -> Element {
         let dir_desc = directory_description.read().trim().to_string();
         let dir_tag = directory_tag.read().trim().to_string();
         if should_list && dir_desc.len() > fora_directory_core::MAX_DESCRIPTION_BYTES {
-            error_msg.set(Some(format!(
-                "Directory description must be at most {} bytes.",
-                fora_directory_core::MAX_DESCRIPTION_BYTES
+            error_msg.set(Some(tf(
+                "Directory description must be at most {max} bytes.",
+                &[("max", &fora_directory_core::MAX_DESCRIPTION_BYTES.to_string())],
             )));
             return;
         }
         if should_list && dir_tag.len() > fora_directory_core::MAX_TAG_BYTES {
-            error_msg.set(Some(format!(
-                "Directory tag must be at most {} bytes.",
-                fora_directory_core::MAX_TAG_BYTES
+            error_msg.set(Some(tf(
+                "Directory tag must be at most {max} bytes.",
+                &[("max", &fora_directory_core::MAX_TAG_BYTES.to_string())],
             )));
             return;
         }
@@ -130,9 +129,9 @@ pub fn CreateBoardModal() -> Element {
         mark_needs_sync(new_board_key);
         info!("🔵 Board marked for sync");
         if should_list {
-            crate::components::app::toasts::show(
+            crate::components::app::toasts::show(t(
                 "Forum created. Publishing forum & public directory listing…",
-            );
+            ));
             crate::util::safe_spawn_local(async move {
                 match crate::components::app::directory_contract::publish_board_listing(
                     owner_sk_for_dir,
@@ -143,19 +142,20 @@ pub fn CreateBoardModal() -> Element {
                 .await
                 {
                     Ok(()) => {
-                        crate::components::app::toasts::show(
+                        crate::components::app::toasts::show(t(
                             "Forum listed in Public Directory (Explore).",
-                        );
+                        ));
                     }
                     Err(err) => {
-                        crate::components::app::toasts::show_error(format!(
-                            "Could not list forum in Public Directory: {err}"
+                        crate::components::app::toasts::show_error(tf(
+                            "Could not list forum in Public Directory: {error}",
+                            &[("error", &err.to_string())],
                         ));
                     }
                 }
             });
         } else {
-            crate::components::app::toasts::show("Forum created. Publishing it now…");
+            crate::components::app::toasts::show(t("Forum created. Publishing it now…"));
         }
 
         // Reset and close modal
@@ -209,7 +209,7 @@ pub fn CreateBoardModal() -> Element {
 
                 // Header
                 div { class: "px-6 py-4 border-b border-border flex-shrink-0",
-                    h2 { class: "text-lg font-semibold text-text", "Create New Forum" }
+                    h2 { class: "text-lg font-semibold text-text", {t("Create New Forum")} }
                 }
 
                 // Body
@@ -223,24 +223,24 @@ pub fn CreateBoardModal() -> Element {
 
                     div {
                         div { class: "flex items-center justify-between mb-1",
-                            label { class: "block text-sm font-medium text-text", "Forum Name" }
+                            label { class: "block text-sm font-medium text-text", {t("Forum Name")} }
                             span {
                                 class: if board_name.read().len() > 100 { "text-xs text-red-400" } else { "text-xs text-text-muted" },
-                                "{board_name.read().len()}/100 bytes"
+                                {tf("{used}/100 bytes", &[("used", &board_name.read().len().to_string())])}
                             }
                         }
                         input {
                             class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent",
                             dir: "auto",
                             value: "{board_name}",
-                            placeholder: "Enter forum name",
+                            placeholder: t("Enter forum name"),
                             oninput: move |evt| board_name.set(evt.value().to_string())
                         }
                     }
 
                     if !profiles.is_empty() {
                         div {
-                            label { class: "block text-sm font-medium text-text mb-1", "Identity" }
+                            label { class: "block text-sm font-medium text-text mb-1", {t("Identity")} }
                             select {
                                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text text-sm focus:outline-none focus:ring-2 focus:ring-accent/50",
                                 value: "{selected_profile}",
@@ -253,7 +253,7 @@ pub fn CreateBoardModal() -> Element {
                                         }
                                     }
                                 },
-                                option { value: "0", "New identity (unlinkable)" }
+                                option { value: "0", {t("New identity (unlinkable)")} }
                                 for (index, profile) in profiles.iter().enumerate() {
                                     option { value: "{index + 1}", "{profile.name}" }
                                 }
@@ -269,9 +269,9 @@ pub fn CreateBoardModal() -> Element {
                                             onchange: move |_| same_identity.set(false),
                                         }
                                         div { class: "flex flex-col",
-                                            span { class: "text-sm text-text", "Unlinkable identity here" }
+                                            span { class: "text-sm text-text", {t("Unlinkable identity here")} }
                                             span { class: "text-xs text-text-muted",
-                                                "A key derived from the profile signs on this forum. The key link to your other forums is hidden."
+                                                {t("A key derived from the profile signs on this forum. The key link to your other forums is hidden.")}
                                             }
                                         }
                                     }
@@ -284,15 +284,15 @@ pub fn CreateBoardModal() -> Element {
                                             onchange: move |_| same_identity.set(true),
                                         }
                                         div { class: "flex flex-col",
-                                            span { class: "text-sm text-text", "Same identity here (linkable)" }
+                                            span { class: "text-sm text-text", {t("Same identity here (linkable)")} }
                                             span { class: "text-xs text-amber-300",
-                                                "The profile's root key signs here, so anyone who sees it on a public forum can link this private forum to you."
+                                                {t("The profile's root key signs here, so anyone who sees it on a public forum can link this private forum to you.")}
                                             }
                                         }
                                     }
                                 }
                                 p { class: "text-xs text-text-muted mt-1",
-                                    "A derived identity hides the key link, but the same nickname on a public forum can still link you. Your node, IP address, timing and device can also correlate activity."
+                                    {t("A derived identity hides the key link, but the same nickname on a public forum can still link you. Your node, IP address, timing and device can also correlate activity.")}
                                 }
                             }
                         }
@@ -300,17 +300,17 @@ pub fn CreateBoardModal() -> Element {
 
                     div {
                         div { class: "flex items-center justify-between mb-1",
-                            label { class: "block text-sm font-medium text-text", "Your Nickname" }
+                            label { class: "block text-sm font-medium text-text", {t("Your Nickname")} }
                             span {
                                 class: if nickname.read().len() > 50 { "text-xs text-red-400" } else { "text-xs text-text-muted" },
-                                "{nickname.read().len()}/50 bytes"
+                                {tf("{used}/50 bytes", &[("used", &nickname.read().len().to_string())])}
                             }
                         }
                         input {
                             class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent",
                             dir: "auto",
                             value: "{nickname}",
-                            placeholder: "Enter your nickname",
+                            placeholder: t("Enter your nickname"),
                             oninput: move |evt| nickname.set(evt.value().to_string())
                         }
                     }
@@ -329,9 +329,9 @@ pub fn CreateBoardModal() -> Element {
                             },
                         }
                         div { class: "flex flex-col",
-                            span { class: "text-sm text-text", "Private forum" }
+                            span { class: "text-sm text-text", {t("Private forum")} }
                             span { class: "text-xs text-text-muted",
-                                "The forum name and posts are encrypted: only invited members can read them."
+                                {t("The forum name and posts are encrypted: only invited members can read them.")}
                             }
                         }
                     }
@@ -346,9 +346,9 @@ pub fn CreateBoardModal() -> Element {
                                     onchange: move |evt| list_in_directory.set(evt.checked()),
                                 }
                                 div { class: "flex flex-col",
-                                    span { class: "text-sm text-text", "List in Public Directory (Explore)" }
+                                    span { class: "text-sm text-text", {t("List in Public Directory (Explore)")} }
                                     span { class: "text-xs text-text-muted",
-                                        "Optional. Publishes only the forum name, description, and tag so others can discover it. You can remove it anytime in Forum Settings."
+                                        {t("Optional. Publishes only the forum name, description, and tag so others can discover it. You can remove it anytime in Forum Settings.")}
                                     }
                                 }
                             }
@@ -356,7 +356,7 @@ pub fn CreateBoardModal() -> Element {
                                 div { class: "space-y-2.5 pl-7",
                                     div {
                                         div { class: "flex items-center justify-between mb-1",
-                                            label { class: "block text-xs font-medium text-text-muted", "Short description (optional)" }
+                                            label { class: "block text-xs font-medium text-text-muted", {t("Short description (optional)")} }
                                             span {
                                                 class: if directory_description.read().len() > fora_directory_core::MAX_DESCRIPTION_BYTES {
                                                     "text-[11px] text-red-400"
@@ -370,13 +370,13 @@ pub fn CreateBoardModal() -> Element {
                                             class: "w-full px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder-text-muted focus:outline-none focus:border-accent",
                                             dir: "auto",
                                             value: "{directory_description}",
-                                            placeholder: "What is this forum about?",
+                                            placeholder: t("What is this forum about?"),
                                             oninput: move |evt| directory_description.set(evt.value()),
                                         }
                                     }
                                     div {
                                         div { class: "flex items-center justify-between mb-1",
-                                            label { class: "block text-xs font-medium text-text-muted", "Language or topic tag (optional)" }
+                                            label { class: "block text-xs font-medium text-text-muted", {t("Language or topic tag (optional)")} }
                                             span {
                                                 class: if directory_tag.read().len() > fora_directory_core::MAX_TAG_BYTES {
                                                     "text-[11px] text-red-400"
@@ -389,7 +389,7 @@ pub fn CreateBoardModal() -> Element {
                                         input {
                                             class: "w-full px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder-text-muted focus:outline-none focus:border-accent",
                                             value: "{directory_tag}",
-                                            placeholder: "e.g. en, it, tech, privacy",
+                                            placeholder: t("e.g. en, it, tech, privacy"),
                                             oninput: move |evt| directory_tag.set(evt.value()),
                                         }
                                     }
@@ -408,12 +408,12 @@ pub fn CreateBoardModal() -> Element {
                                 modal.show = false;
                             });
                         },
-                        "Cancel"
+                        {t("Cancel")}
                     }
                     button {
                         class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors",
                         onclick: create_board,
-                        "Create Forum"
+                        {t("Create Forum")}
                     }
                 }
             }

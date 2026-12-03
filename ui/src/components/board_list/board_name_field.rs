@@ -1,4 +1,5 @@
 use crate::components::app::{mark_needs_sync, BOARDS};
+use crate::i18n::{t, tf};
 use crate::util::ecies::{seal_bytes, unseal_bytes_with_secrets};
 use dioxus::logger::tracing::*;
 use dioxus::prelude::*;
@@ -36,10 +37,12 @@ pub fn BoardNameField(board_vk: VerifyingKey, config: Configuration, is_owner: b
         info!("Updating board name");
         let new_name = evt.value().to_string();
         if new_name.len() > max_board_name {
-            crate::components::app::toasts::show_error(format!(
-                "The forum name is too long: {}/{} bytes",
-                new_name.len(),
-                max_board_name
+            crate::components::app::toasts::show_error(tf(
+                "The forum name is too long: {used}/{max} bytes",
+                &[
+                    ("used", &new_name.len().to_string()),
+                    ("max", &max_board_name.to_string()),
+                ],
             ));
             return;
         }
@@ -71,9 +74,9 @@ pub fn BoardNameField(board_vk: VerifyingKey, config: Configuration, is_owner: b
             // Encrypt name if board is private; never fall back to plaintext on a private board.
             let sealed_name = if is_private {
                 let Some((secret, version)) = board_secret_opt else {
-                    crate::components::app::toasts::show_error(
+                    crate::components::app::toasts::show_error(t(
                         "Cannot update a private forum name without the forum encryption key.",
-                    );
+                    ));
                     return;
                 };
                 seal_bytes(new_name.as_bytes(), &secret, version)
@@ -112,14 +115,15 @@ pub fn BoardNameField(board_vk: VerifyingKey, config: Configuration, is_owner: b
                                 info!("Delta applied successfully");
                                 // Mark board as needing sync after name change (deferred)
                                 mark_needs_sync(owner_key);
-                                crate::components::app::toasts::show(
+                                crate::components::app::toasts::show(t(
                                     "Forum name saved. Syncing with the network…",
-                                );
+                                ));
                             }
                             Err(e) => {
                                 error!("Failed to apply delta: {:?}", e);
-                                crate::components::app::toasts::show_error(format!(
-                                    "Forum name: {e}"
+                                crate::components::app::toasts::show_error(tf(
+                                    "Forum name: {error}",
+                                    &[("error", &e.to_string())],
                                 ));
                             }
                         }
@@ -128,17 +132,17 @@ pub fn BoardNameField(board_vk: VerifyingKey, config: Configuration, is_owner: b
             });
         } else {
             error!("Board name is empty");
-            crate::components::app::toasts::show_error("A forum name is required");
+            crate::components::app::toasts::show_error(t("A forum name is required"));
         }
     };
 
     rsx! {
         div { class: "mb-4",
             div { class: "flex items-center justify-between mb-2",
-                label { class: "block text-sm font-medium text-text-muted", "Forum Name" }
+                label { class: "block text-sm font-medium text-text-muted", {t("Forum Name")} }
                 span {
                     class: if board_name.read().len() > max_board_name { "text-xs text-red-400" } else { "text-xs text-text-muted" },
-                    "{board_name.read().len()}/{max_board_name} bytes"
+                    {tf("{used}/{max} bytes", &[("used", &board_name.read().len().to_string()), ("max", &max_board_name.to_string())])}
                 }
             }
             input {

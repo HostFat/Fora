@@ -2,6 +2,7 @@
 
 use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::{Route, BOARDS, CURRENT_BOARD};
+use crate::i18n::{t, tf};
 use crate::util::format_utc_as_local_time;
 use dioxus::prelude::*;
 use fora_core::board_state::member::MemberId;
@@ -19,34 +20,56 @@ fn notifications_api_available() -> bool {
         .unwrap_or(false)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PermissionState {
+    UnavailableBrowser,
+    Unavailable,
+    Granted,
+    Denied,
+    NotEnabled,
+}
+
+impl PermissionState {
+    fn label(self) -> String {
+        match self {
+            Self::UnavailableBrowser => t("System notifications unavailable in this browser"),
+            Self::Unavailable => t("System notifications unavailable"),
+            Self::Granted => t("System notifications allowed"),
+            Self::Denied => t("System notifications blocked by the browser"),
+            Self::NotEnabled => t("System notifications not enabled"),
+        }
+    }
+}
+
 #[component]
 fn NotificationPermissionStatus() -> Element {
-    let mut label = use_signal(current_permission_label);
+    let mut state = use_signal(current_permission_state);
     let request = move |_| {
         #[cfg(target_arch = "wasm32")]
         {
             if !notifications_api_available() {
-                label.set("System notifications unavailable in this browser".to_string());
+                state.set(PermissionState::UnavailableBrowser);
                 return;
             }
             if let Ok(promise) = web_sys::Notification::request_permission() {
                 spawn(async move {
                     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-                    label.set(current_permission_label());
+                    state.set(current_permission_state());
                 });
             }
         }
     };
 
+    let current = state();
     rsx! {
         div { class: "flex items-center gap-2",
-            span { class: "text-[11px] text-text-muted", "{label}" }
-            if label() == "System notifications not enabled" {
+            span { class: "text-[11px] text-text-muted", "{current.label()}" }
+            if current == PermissionState::NotEnabled {
                 button {
                     r#type: "button",
                     class: "px-2 py-1 text-[11px] rounded-md bg-accent/10 text-accent hover:bg-accent/20",
                     onclick: request,
-                    "Enable"
+                    {t("Enable")}
                 }
             }
         }
@@ -54,24 +77,20 @@ fn NotificationPermissionStatus() -> Element {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn current_permission_label() -> String {
+fn current_permission_state() -> PermissionState {
     if !notifications_api_available() {
-        return "System notifications unavailable in this browser".to_string();
+        return PermissionState::UnavailableBrowser;
     }
     match web_sys::Notification::permission() {
-        web_sys::NotificationPermission::Granted => {
-            "System notifications allowed".to_string()
-        }
-        web_sys::NotificationPermission::Denied => {
-            "System notifications blocked by the browser".to_string()
-        }
-        _ => "System notifications not enabled".to_string(),
+        web_sys::NotificationPermission::Granted => PermissionState::Granted,
+        web_sys::NotificationPermission::Denied => PermissionState::Denied,
+        _ => PermissionState::NotEnabled,
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn current_permission_label() -> String {
-    "System notifications unavailable".to_string()
+fn current_permission_state() -> PermissionState {
+    PermissionState::Unavailable
 }
 
 #[component]
@@ -178,7 +197,7 @@ fn TopicNotificationsView() -> Element {
                     &board_data,
                     &entry.entry.title,
                 )
-                .unwrap_or_else(|| "Untitled".to_string());
+                .unwrap_or_else(|| t("Untitled"));
                 let author = board_data
                     .display_nickname(entry.entry.author)
                     .unwrap_or_else(|| entry.entry.author.to_string());
@@ -231,7 +250,7 @@ fn TopicNotificationsView() -> Element {
                 button {
                     r#type: "button",
                     class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
-                    title: "Back to forum",
+                    title: t("Back to forum"),
                     onclick: move |_| {
                         let target = format!("/forum/{board_id}");
                         if let Some(window) = web_sys::window() {
@@ -239,7 +258,7 @@ fn TopicNotificationsView() -> Element {
                         }
                     },
                     crate::components::icons::BackHomeIcons { size: 14 }
-                    span { class: "hidden md:inline", "Forum" }
+                    span { class: "hidden md:inline", {t("Forum")} }
                 }
                 h1 { class: "text-lg font-semibold text-text ml-1 md:ml-0 inline-flex items-center gap-2",
                     crate::components::icons::Ld {
@@ -247,11 +266,11 @@ fn TopicNotificationsView() -> Element {
                         size: 18,
                         class: "text-accent",
                     }
-                    span { "Notifications" }
+                    span { {t("Notifications")} }
                 }
                 div { class: "ml-auto flex flex-wrap items-center gap-2",
                     label { class: "text-xs text-text-muted", r#for: "notification-mode",
-                        "Notify"
+                        {t("Notify")}
                     }
                     select {
                         id: "notification-mode",
@@ -268,9 +287,9 @@ fn TopicNotificationsView() -> Element {
                                 let _ = save_boards_to_delegate().await;
                             });
                         },
-                        option { value: "all", "All activity" }
-                        option { value: "mentions", "Mentions & replies" }
-                        option { value: "muted", "Muted" }
+                        option { value: "all", {t("All activity")} }
+                        option { value: "mentions", {t("Mentions & replies")} }
+                        option { value: "muted", {t("Muted")} }
                     }
                     NotificationPermissionStatus {}
                     if has_more_pages {
@@ -288,11 +307,11 @@ fn TopicNotificationsView() -> Element {
                                     loading_pages.set(false);
                                 });
                             },
-                            if *loading_pages.read() {
-                                "Loading older pages…"
+                            {if *loading_pages.read() {
+                                t("Loading older pages…")
                             } else {
-                                "Check older pages"
-                            }
+                                t("Check older pages")
+                            }}
                         }
                     }
                     if !unread.is_empty() {
@@ -300,7 +319,7 @@ fn TopicNotificationsView() -> Element {
                             r#type: "button",
                             class: "px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-text",
                             onclick: mark_all,
-                            "Mark all read"
+                            {t("Mark all read")}
                         }
                     }
                 }
@@ -308,11 +327,11 @@ fn TopicNotificationsView() -> Element {
             div { class: "flex-1 overflow-y-auto flex flex-col",
                 div { class: "{crate::components::app::READING_WIDTH.read().container_class()} py-4 sm:py-6 flex-1",
                     if mode == crate::board_data::NotificationMode::Muted {
-                        p { class: "text-text-muted text-sm", "Notifications are muted for this forum." }
+                        p { class: "text-text-muted text-sm", {t("Notifications are muted for this forum.")} }
                     } else if unread.is_empty() {
-                        p { class: "text-text-muted text-sm", "No unread topics." }
+                        p { class: "text-text-muted text-sm", {t("No unread topics.")} }
                     } else {
-                        p { class: "text-xs text-text-muted mb-2", "{unread.len()} unread topic(s)" }
+                        p { class: "text-xs text-text-muted mb-2", {tf("{count} unread topic(s)", &[("count", &unread.len().to_string())])} }
                         div { class: "space-y-2",
                             for (topic_id, title, author, last_at, section, _) in unread {
                                 {
@@ -332,7 +351,7 @@ fn TopicNotificationsView() -> Element {
                                             },
                                             div { class: "flex items-baseline gap-2 flex-wrap",
                                                 span { class: "text-base font-semibold text-text", "{title}" }
-                                                span { class: "text-xs text-text-muted", "by {author}" }
+                                                span { class: "text-xs text-text-muted", {tf("by {author}", &[("author", &author)])} }
                                                 span { class: "text-xs text-text-muted", "· {format_utc_as_local_time(last_at)}" }
                                                 if let Some(section) = section {
                                                     span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted", "{section}" }

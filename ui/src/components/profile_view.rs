@@ -2,6 +2,7 @@
 //! No avatar for now.
 
 use crate::components::app::{Route, BOARDS, CURRENT_BOARD};
+use crate::i18n::{t, tf};
 use crate::util::format_utc_as_local_time;
 use dioxus::prelude::*;
 use fora_core::board_state::member::MemberId;
@@ -53,7 +54,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                             &board,
                             &entry.entry.title,
                         )
-                        .unwrap_or_else(|| "Untitled".to_string());
+                        .unwrap_or_else(|| t("Untitled"));
                         (id, title, entry.entry.created_at)
                     })
                     .collect();
@@ -212,7 +213,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                 button {
                     r#type: "button",
                     class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
-                    title: "Back to forum",
+                    title: t("Back to forum"),
                     onclick: move |_| {
                         let target = format!("/forum/{board_id}");
                         if let Some(window) = web_sys::window() {
@@ -220,14 +221,14 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                         }
                     },
                     crate::components::icons::BackHomeIcons { size: 14 }
-                    span { class: "hidden md:inline", "Forum" }
+                    span { class: "hidden md:inline", {t("Forum")} }
                 }
                 h1 { class: "text-lg font-semibold text-text ml-1 md:ml-0", "{nickname}" }
             }
             div { class: "flex-1 overflow-y-auto flex flex-col",
                 div { class: "{crate::components::app::READING_WIDTH.read().container_class()} py-4 sm:py-6 flex-1",
                     div { class: "bg-panel border border-border rounded-lg p-4 mb-6",
-                        p { class: "text-sm text-text", "Member {target}" }
+                        p { class: "text-sm text-text", {tf("Member {member}", &[("member", &target.to_string())])} }
                         if !roles.is_empty() {
                             div { class: "flex flex-wrap gap-2 mt-2",
                                 for role in roles.iter() {
@@ -236,7 +237,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                             }
                         }
                         p { class: "text-xs text-text-muted mt-2",
-                            "{topic_count} topic(s)"
+                            {tf("{count} topic(s)", &[("count", &topic_count.to_string())])}
                         }
                         if let Some(ref origin) = how_joined {
                             p { class: "text-xs text-text-muted mt-1.5", "{origin}" }
@@ -250,10 +251,10 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                                     div { class: "mt-3 bg-surface border border-border/70 rounded-lg p-3",
                                         details {
                                             summary { class: "cursor-pointer text-xs font-medium text-text flex items-center justify-between gap-2",
-                                                span { "Invited {total_invited} member(s)" }
+                                                span { {tf("Invited {count} member(s)", &[("count", &total_invited.to_string())])} }
                                                 if banned_invited > 0 || suspended_invited > 0 {
                                                     span { class: "text-[11px] text-amber-400",
-                                                        "{banned_invited} banned · {suspended_invited} suspended"
+                                                        {tf("{banned} banned · {suspended} suspended", &[("banned", &banned_invited.to_string()), ("suspended", &suspended_invited.to_string())])}
                                                     }
                                                 }
                                             }
@@ -262,9 +263,9 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                                                     div { key: "{cid}", class: "flex items-center justify-between gap-2 text-text-muted",
                                                         span { class: "truncate text-text", "{cname}" }
                                                         if *cbanned {
-                                                            span { class: "px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 text-[10px]", "banned" }
+                                                            span { class: "px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 text-[10px]", {t("banned")} }
                                                         } else if *csuspended {
-                                                            span { class: "px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 text-[10px]", "suspended" }
+                                                            span { class: "px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 text-[10px]", {t("suspended")} }
                                                         }
                                                     }
                                                 }
@@ -277,7 +278,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                         if can_assign_roles {
                             div { class: "mt-3 bg-surface border border-border/70 rounded-lg p-3 space-y-2",
                                 p { class: "text-xs font-semibold text-text-muted uppercase tracking-wide",
-                                    "Assign roles"
+                                    {t("Assign roles")}
                                 }
                                 div { class: "max-h-40 overflow-y-auto space-y-1.5",
                                     for (rid, rname) in board_roles.iter() {
@@ -298,7 +299,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                                                                     target,
                                                                     evt.checked(),
                                                                 ),
-                                                                "Role updated",
+                                                                &t("Role updated"),
                                                             );
                                                         },
                                                     }
@@ -319,16 +320,16 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                                     target: "_blank",
                                     rel: "noopener noreferrer",
                                     class: "px-2 py-1 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg transition-colors",
-                                    "Open Mail"
+                                    {t("Open Mail")}
                                 }
                                 button {
                                     r#type: "button",
                                     class: "px-2 py-1 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg transition-colors",
                                     onclick: move |_| {
                                         crate::util::copy_to_clipboard(&address);
-                                        crate::components::app::toasts::show("Mail address copied.");
+                                        crate::components::app::toasts::show(t("Mail address copied."));
                                     },
-                                    "Copy"
+                                    {t("Copy")}
                                 }
                             }
                         }
@@ -337,11 +338,11 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                         div { class: "bg-panel border border-border rounded-lg p-4 mb-6 space-y-2",
                             if let Some(until) = suspension {
                                 p { class: "text-sm text-amber-400",
-                                    "Suspended until {format_utc_as_local_time(until)}"
+                                    {tf("Suspended until {time}", &[("time", &format_utc_as_local_time(until))])}
                                 }
                             }
                             if !warnings.is_empty() {
-                                h2 { class: "text-sm font-semibold text-text", "Warnings" }
+                                h2 { class: "text-sm font-semibold text-text", {t("Warnings")} }
                                 for (reason, created_at) in warnings.iter() {
                                     p { class: "text-xs text-text-muted",
                                         "{reason} · {format_utc_as_local_time(*created_at)}"
@@ -350,9 +351,9 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                             }
                         }
                     }
-                    h2 { class: "text-lg font-semibold text-text-muted mb-3", "Recent topics" }
+                    h2 { class: "text-lg font-semibold text-text-muted mb-3", {t("Recent topics")} }
                     if topics.is_empty() {
-                        p { class: "text-text-muted text-sm", "No topics yet." }
+                        p { class: "text-text-muted text-sm", {t("No topics yet.")} }
                     } else {
                         div { class: "space-y-2",
                             for (topic_id, title, timestamp) in topics.iter() {

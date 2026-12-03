@@ -1,6 +1,7 @@
 //! Owner fields for the image limits.
 
 use crate::components::app::{mark_needs_sync, BOARDS};
+use crate::i18n::{t, tf};
 use dioxus::logger::tracing::{error, info};
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
@@ -35,7 +36,7 @@ pub fn ImageLimitsField(
                 .map(|board| (board.owner_key().clone(), board.board_state.clone()))
         });
         let Some((self_sk, parent_state)) = signing_data else {
-            error_message.set(Some("Forum state not found".to_string()));
+            error_message.set(Some(t("Forum state not found")));
             return;
         };
 
@@ -57,7 +58,7 @@ pub fn ImageLimitsField(
             };
             let result = BOARDS.with_mut(|boards| {
                 let Some(board_data) = boards.map.get_mut(&owner_key) else {
-                    return Err("Forum state not found".to_string());
+                    return Err(t("Forum state not found"));
                 };
                 ComposableState::apply_delta(
                     &mut board_data.board_state,
@@ -69,15 +70,16 @@ pub fn ImageLimitsField(
             match result {
                 Ok(()) => {
                     info!("Image limits updated");
-                    crate::components::app::toasts::show(
+                    crate::components::app::toasts::show(t(
                         "Image limits saved. Syncing with the network…",
-                    );
+                    ));
                     mark_needs_sync(owner_key);
                 }
                 Err(error) => {
                     error!("Failed to change the image limits: {error}");
-                    crate::components::app::toasts::show_error(format!(
-                        "Image limits: {error}"
+                    crate::components::app::toasts::show_error(tf(
+                        "Image limits: {error}",
+                        &[("error", &error)],
                     ));
                     error_message.set(Some(error));
                 }
@@ -88,13 +90,13 @@ pub fn ImageLimitsField(
 
     rsx! {
         div { class: "mt-4 border-t border-border pt-4",
-            p { class: "text-sm font-medium text-text", "Image limits" }
+            p { class: "text-sm font-medium text-text", {t("Image limits")} }
             p { class: "text-xs text-text-muted mb-2",
-                "Applies to new posts. The contract refuses anything above these values."
+                {t("Applies to new posts. The contract refuses anything above these values.")}
             }
             div { class: "grid grid-cols-3 gap-2",
                 label { class: "text-xs text-text-muted",
-                    "Per post"
+                    {t("Per post")}
                     input {
                         r#type: "number",
                         min: "1",
@@ -110,7 +112,7 @@ pub fn ImageLimitsField(
                     }
                 }
                 label { class: "text-xs text-text-muted",
-                    "Static MiB"
+                    {t("Static MiB")}
                     input {
                         r#type: "number",
                         min: "1",
@@ -126,7 +128,7 @@ pub fn ImageLimitsField(
                     }
                 }
                 label { class: "text-xs text-text-muted",
-                    "Animated MiB"
+                    {t("Animated MiB")}
                     input {
                         r#type: "number",
                         min: "1",
@@ -150,7 +152,7 @@ pub fn ImageLimitsField(
                 class: "mt-2 px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-xs text-text disabled:opacity-50",
                 disabled: !is_owner || busy(),
                 onclick: save,
-                if busy() { "Saving..." } else { "Save limits" }
+                {if busy() { t("Saving...") } else { t("Save limits") }}
             }
         }
     }

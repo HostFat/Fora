@@ -9,6 +9,7 @@
 use crate::board_data::PendingUpload;
 use crate::components::app::{BOARDS, CURRENT_BOARD, UPLOAD_PROGRESS};
 use crate::components::conversation::image_attachment::ImageAttachment;
+use crate::i18n::{t, tf};
 use crate::util::image_processing::{prepare_image, transform, ImageMode, Transform};
 use crate::util::images::{request_image, ImageStatus, IMAGES};
 use dioxus::html::HasFileData;
@@ -147,49 +148,49 @@ pub fn MarkdownToolbar(textarea_id: String, mut text: Signal<String>) -> Element
             button {
                 r#type: "button",
                 class: "px-2 py-1 text-xs font-bold bg-surface hover:bg-surface-hover rounded text-text",
-                title: "Bold",
+                title: t("Bold"),
                 onclick: wrap("**", "**"),
                 "B"
             }
             button {
                 r#type: "button",
                 class: "px-2 py-1 text-xs italic bg-surface hover:bg-surface-hover rounded text-text",
-                title: "Italic",
+                title: t("Italic"),
                 onclick: wrap("*", "*"),
                 "I"
             }
             button {
                 r#type: "button",
                 class: "px-2 py-1 text-xs bg-surface hover:bg-surface-hover rounded font-mono text-text",
-                title: "Inline code",
+                title: t("Inline code"),
                 onclick: wrap("`", "`"),
                 "</>"
             }
             button {
                 r#type: "button",
                 class: "px-2 py-1 text-xs bg-surface hover:bg-surface-hover rounded text-text",
-                title: "Link",
+                title: t("Link"),
                 onclick: wrap("[", "](https://)"),
-                "Link"
+                {t("Link")}
             }
             button {
                 r#type: "button",
                 class: "px-2 py-1 text-xs bg-surface hover:bg-surface-hover rounded text-text",
-                title: "Quote",
+                title: t("Quote"),
                 onclick: wrap("> ", ""),
-                "Quote"
+                {t("Quote")}
             }
             button {
                 r#type: "button",
                 class: "px-2 py-1 text-xs bg-surface hover:bg-surface-hover rounded text-text",
-                title: "Bullet list",
+                title: t("Bullet list"),
                 onclick: wrap("- ", ""),
-                "List"
+                {t("List")}
             }
             button {
                 r#type: "button",
                 class: "px-2 py-1 text-xs font-semibold bg-surface hover:bg-surface-hover rounded text-text",
-                title: "Heading",
+                title: t("Heading"),
                 onclick: wrap("## ", ""),
                 "H"
             }
@@ -363,7 +364,7 @@ pub fn run_upload_record(
         let id = record.id.clone();
         attachments.with_mut(|list| {
             if let Some(slot) = list.iter_mut().find(|item| item.id == id) {
-                slot.state = ComposerAttachmentState::Failed("Forum is not loaded.".to_string());
+                slot.state = ComposerAttachmentState::Failed(t("Forum is not loaded."));
             }
         });
         return;
@@ -696,11 +697,11 @@ pub fn ImageComposerPanel(
             },
 
             div { class: "flex items-center justify-between gap-2 flex-wrap",
-                span { class: "text-sm font-medium text-text", "Images" }
+                span { class: "text-sm font-medium text-text", {t("Images")} }
                 div { class: "flex items-center gap-2 flex-wrap",
                     select {
                         class: "px-2 py-1 bg-surface border border-border rounded text-xs text-text",
-                        title: "Image processing mode",
+                        title: t("Image processing mode"),
                         value: "{image_mode.read().label()}",
                         onchange: move |evt| {
                             let label = evt.value();
@@ -722,7 +723,15 @@ pub fn ImageComposerPanel(
                             ImageMode::Webp1280,
                             ImageMode::KeepOriginal,
                         ] {
-                            option { value: "{candidate.label()}", "{candidate.label()}" }
+                            option {
+                                value: "{candidate.label()}",
+                                {match candidate {
+                                    ImageMode::StripMetadata => t("Original, metadata removed"),
+                                    ImageMode::Webp2048 => t("Resize to 2048 px (WebP)"),
+                                    ImageMode::Webp1280 => t("Resize to 1280 px (WebP)"),
+                                    ImageMode::KeepOriginal => t("Keep the original (metadata included)"),
+                                }}
+                            }
                         }
                     }
                     if !owned.is_empty() {
@@ -733,7 +742,7 @@ pub fn ImageComposerPanel(
                                 let next = !*show_owned.peek();
                                 show_owned.set(next);
                             },
-                            "Your images ({owned.len()})"
+                            {tf("Your images ({count})", &[("count", &owned.len().to_string())])}
                         }
                     }
                     button {
@@ -741,7 +750,7 @@ pub fn ImageComposerPanel(
                         class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-xs text-text transition-colors disabled:opacity-50",
                         disabled: at_limit,
                         onclick: move |_| open_file_input(&input_id_btn),
-                        "Attach image"
+                        {t("Attach image")}
                     }
                 }
             }
@@ -767,18 +776,18 @@ pub fn ImageComposerPanel(
             }
 
             div { class: "border border-dashed border-border rounded-lg px-3 py-2 text-center text-xs text-text-muted",
-                "Drag images here, or paste them with Ctrl+V. Up to {MAX_IMAGES_PER_POST} images."
+                {tf("Drag images here, or paste them with Ctrl+V. Up to {max} images.", &[("max", &MAX_IMAGES_PER_POST.to_string())])}
             }
 
             if *show_owned.read() && !owned.is_empty() {
                 div { class: "p-2 bg-surface border border-border rounded-lg space-y-2",
                     div { class: "flex items-center justify-between text-xs text-text-muted",
-                        span { "Reuse an uploaded image" }
+                        span { {t("Reuse an uploaded image")} }
                         button {
                             r#type: "button",
                             class: "hover:text-text",
                             onclick: move |_| show_owned.set(false),
-                            "Close"
+                            {t("Close")}
                         }
                     }
                     div { class: "flex flex-wrap gap-2 max-h-40 overflow-y-auto",
@@ -787,7 +796,7 @@ pub fn ImageComposerPanel(
                                 let img = item.image.clone();
                                 let instance = item.image.instance;
                                 let label = if img.alt.trim().is_empty() {
-                                    "Saved image".to_string()
+                                    t("Saved image")
                                 } else {
                                     img.alt.clone()
                                 };
@@ -820,13 +829,13 @@ pub fn ImageComposerPanel(
                                                         });
                                                     });
                                                 },
-                                                "Use"
+                                                {t("Use")}
                                             }
                                             button {
                                                 r#type: "button",
                                                 class: "text-[11px] text-text-muted hover:text-text text-left",
                                                 onclick: move |_| crate::util::owned_images::renew_now(instance),
-                                                "Renew"
+                                                {t("Renew")}
                                             }
                                         }
                                     }
@@ -897,12 +906,12 @@ pub fn ImageComposerPanel(
                                                 div { class: "animate-spin w-3 h-3 border-2 border-text-muted border-t-transparent rounded-full" }
                                                 if let Some((done, total)) = UPLOAD_PROGRESS.read().get(&att_id).copied() {
                                                     if total > 0 {
-                                                        {format!("Uploading {}%…", (done * 100 / total).min(100))}
+                                                        {tf("Uploading {percent}%…", &[("percent", &(done * 100 / total).min(100).to_string())])}
                                                     } else {
-                                                        "Uploading…"
+                                                        {t("Uploading…")}
                                                     }
                                                 } else {
-                                                    "Uploading…"
+                                                    {t("Uploading…")}
                                                 }
                                             }
                                         },
@@ -912,7 +921,7 @@ pub fn ImageComposerPanel(
                                             }
                                         },
                                         ComposerAttachmentState::Failed(err) => rsx! {
-                                            span { class: "text-red-400", "Failed: {err}" }
+                                            span { class: "text-red-400", {tf("Failed: {err}", &[("err", err.as_str())])} }
                                             if crate::util::pending_uploads::list_for(owner)
                                                 .iter()
                                                 .any(|p| p.id == att_id_retry)
@@ -958,7 +967,7 @@ pub fn ImageComposerPanel(
                                                         });
                                                         run_upload_record(owner, record, attachments, None);
                                                     },
-                                                    "Retry"
+                                                    {t("Retry")}
                                                 }
                                             }
                                         },
@@ -966,7 +975,7 @@ pub fn ImageComposerPanel(
                                     button {
                                         r#type: "button",
                                         class: "px-1.5 py-0.5 text-text-muted hover:text-red-400",
-                                        title: "Remove image",
+                                        title: t("Remove image"),
                                         onclick: move |_| {
                                             crate::util::pending_uploads::remove(owner, &att_id_rm);
                                             attachments.with_mut(|list| {
@@ -994,7 +1003,7 @@ pub fn ImageComposerPanel(
                                         div { class: "flex flex-wrap items-center gap-2",
                                             select {
                                                 class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text",
-                                                title: "Width in post",
+                                                title: t("Width in post"),
                                                 value: "{display_val}",
                                                 onchange: move |evt| {
                                                     let v = evt.value().parse::<u16>().unwrap_or(0);
@@ -1007,7 +1016,7 @@ pub fn ImageComposerPanel(
                                                         }
                                                     });
                                                 },
-                                                option { value: "0", "Full width" }
+                                                option { value: "0", {t("Full width")} }
                                                 option { value: "25", "25%" }
                                                 option { value: "50", "50%" }
                                                 option { value: "75", "75%" }
@@ -1015,7 +1024,7 @@ pub fn ImageComposerPanel(
                                             }
                                             select {
                                                 class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text",
-                                                title: "Placement",
+                                                title: t("Placement"),
                                                 value: "{place_val}",
                                                 onchange: move |evt| {
                                                     let p = if evt.value() == "before" {
@@ -1031,12 +1040,12 @@ pub fn ImageComposerPanel(
                                                         }
                                                     });
                                                 },
-                                                option { value: "after", "After text" }
-                                                option { value: "before", "Before text" }
+                                                option { value: "after", {t("After text")} }
+                                                option { value: "before", {t("Before text")} }
                                             }
                                             select {
                                                 class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text",
-                                                title: "Alignment",
+                                                title: t("Alignment"),
                                                 value: "{align_val}",
                                                 onchange: move |evt| {
                                                     let a = match evt.value().as_str() {
@@ -1052,15 +1061,15 @@ pub fn ImageComposerPanel(
                                                         }
                                                     });
                                                 },
-                                                option { value: "center", "Center" }
-                                                option { value: "left", "Left" }
-                                                option { value: "right", "Right" }
+                                                option { value: "center", {t("Center")} }
+                                                option { value: "left", {t("Left")} }
+                                                option { value: "right", {t("Right")} }
                                             }
                                             if can_edit_pixels {
                                                 button {
                                                     r#type: "button",
                                                     class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text hover:bg-surface-hover",
-                                                    title: "Rotate left 90°",
+                                                    title: t("Rotate left 90°"),
                                                     onclick: move |_| {
                                                         if let Some((bytes, mime)) = source_for_l.clone() {
                                                             transform_attachment(
@@ -1080,7 +1089,7 @@ pub fn ImageComposerPanel(
                                                 button {
                                                     r#type: "button",
                                                     class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text hover:bg-surface-hover",
-                                                    title: "Rotate right 90°",
+                                                    title: t("Rotate right 90°"),
                                                     onclick: move |_| {
                                                         if let Some((bytes, mime)) = source_for_r.clone() {
                                                             transform_attachment(
@@ -1100,7 +1109,7 @@ pub fn ImageComposerPanel(
                                                 button {
                                                     r#type: "button",
                                                     class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text hover:bg-surface-hover",
-                                                    title: "Crop to a square (1:1)",
+                                                    title: t("Crop to a square (1:1)"),
                                                     onclick: move |_| {
                                                         if let Some((bytes, mime)) = source_for_sq.clone() {
                                                             transform_attachment(
@@ -1120,7 +1129,7 @@ pub fn ImageComposerPanel(
                                                 button {
                                                     r#type: "button",
                                                     class: "px-1.5 py-1 bg-panel border border-border rounded text-[11px] text-text hover:bg-surface-hover",
-                                                    title: "Crop to 16:9",
+                                                    title: t("Crop to 16:9"),
                                                     onclick: move |_| {
                                                         if let Some((bytes, mime)) = source_for_wide.clone() {
                                                             transform_attachment(
@@ -1140,7 +1149,7 @@ pub fn ImageComposerPanel(
                                                 button {
                                                     r#type: "button",
                                                     class: "px-1.5 py-1 bg-panel border border-border rounded text-[11px] text-text hover:bg-surface-hover",
-                                                    title: "Crop to 4:3",
+                                                    title: t("Crop to 4:3"),
                                                     onclick: move |_| {
                                                         if let Some((bytes, mime)) = source_for_classic.clone() {
                                                             transform_attachment(
@@ -1160,7 +1169,7 @@ pub fn ImageComposerPanel(
                                                 button {
                                                     r#type: "button",
                                                     class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-text hover:bg-surface-hover",
-                                                    title: "Free crop: select region on the image",
+                                                    title: t("Free crop: select region on the image"),
                                                     onclick: {
                                                         let img_w = image.width;
                                                         let img_h = image.height;
@@ -1202,7 +1211,7 @@ pub fn ImageComposerPanel(
                                             button {
                                                 r#type: "button",
                                                 class: "px-1.5 py-1 bg-panel border border-border rounded text-xs text-accent hover:bg-surface-hover font-mono",
-                                                title: "Insert inline image tag at end of text",
+                                                title: t("Insert inline image tag at end of text"),
                                                 onclick: move |_| {
                                                     body_text.with_mut(|txt| {
                                                         if !txt.is_empty() && !txt.ends_with('\n') && !txt.ends_with(' ') {
@@ -1226,12 +1235,12 @@ pub fn ImageComposerPanel(
                                                         });
                                                     },
                                                 }
-                                                "NSFW"
+                                                {t("NSFW")}
                                             }
                                         }
                                         input {
                                             class: "w-full px-2 py-1 bg-panel border border-border rounded text-xs text-text placeholder-text-muted",
-                                            placeholder: "Alt text (description)",
+                                            placeholder: t("Alt text (description)"),
                                             value: "{attachment.alt}",
                                             oninput: move |evt| {
                                                 let v = evt.value();
@@ -1263,9 +1272,9 @@ pub fn ImageComposerPanel(
                     div {
                         class: "bg-panel border border-border rounded-xl p-4 w-full max-w-3xl",
                         onclick: move |evt| evt.stop_propagation(),
-                        h3 { class: "text-lg font-semibold text-text mb-1", "Crop image" }
+                        h3 { class: "text-lg font-semibold text-text mb-1", {t("Crop image")} }
                         p { class: "text-xs text-text-muted mb-3",
-                            "Click the starting corner, move the mouse, then click again to set the crop area."
+                            {t("Click the starting corner, move the mouse, then click again to set the crop area.")}
                         }
                         div { class: "flex justify-center",
                             div { class: "relative inline-block max-w-full",
@@ -1368,7 +1377,7 @@ pub fn ImageComposerPanel(
                                     "px-2.5 py-1 text-xs rounded border border-border text-text hover:bg-surface"
                                 },
                                 onclick: move |_| crop_ratio.set(0.0),
-                                "Free"
+                                {t("Free")}
                             }
                             button {
                                 r#type: "button",
@@ -1449,7 +1458,7 @@ pub fn ImageComposerPanel(
                                     crop_url.set(None);
                                     crop_selecting.set(false);
                                 },
-                                "Cancel"
+                                {t("Cancel")}
                             }
                             button {
                                 r#type: "button",
@@ -1478,7 +1487,7 @@ pub fn ImageComposerPanel(
                                     crop_url.set(None);
                                     crop_selecting.set(false);
                                 },
-                                "Apply crop"
+                                {t("Apply crop")}
                             }
                         }
                     }
