@@ -9,6 +9,7 @@ pub mod activity_contract;
 pub mod moderation_contract;
 pub mod profile_contract;
 pub mod member_contract;
+pub mod secret_contract;
 pub mod section_contract;
 pub mod search_index;
 pub mod topic_contract;

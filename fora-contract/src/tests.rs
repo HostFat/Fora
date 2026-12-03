@@ -39,7 +39,7 @@ mod tests {
         SigningKey::from_bytes(&[seed; 32])
     }
 
-    /// A board whose member list is not in canonical order would be rewritten
+    /// A board whose admin list is not in canonical order would be rewritten
     /// by `post_apply_cleanup`, so it is not a fixpoint and must be rejected.
     #[test]
     fn validate_state_rejects_a_state_cleanup_would_change() {
@@ -47,25 +47,20 @@ mod tests {
         let owner_params = ChatBoardParametersV1 {
             owner: owner.verifying_key(),
         };
-        let owner_id = owner_params.owner_id();
 
-        let member_a = AuthorizedMember::new(
-            Member {
-                owner_member_id: owner_id,
-                invited_by: owner_id,
-                member_vk: key(2).verifying_key(),
-                join_proof: None,
-                open_join: None,
+        let admin_a = fora_core::board_state::admin::AuthorizedAdmin::new(
+            fora_core::board_state::admin::Admin {
+                member_id: fora_core::board_state::member::MemberId::from(&key(2).verifying_key()),
+                generation: 1,
+                signed_at: std::time::SystemTime::UNIX_EPOCH,
             },
             &owner,
         );
-        let member_b = AuthorizedMember::new(
-            Member {
-                owner_member_id: owner_id,
-                invited_by: owner_id,
-                member_vk: key(3).verifying_key(),
-                join_proof: None,
-                open_join: None,
+        let admin_b = fora_core::board_state::admin::AuthorizedAdmin::new(
+            fora_core::board_state::admin::Admin {
+                member_id: fora_core::board_state::member::MemberId::from(&key(3).verifying_key()),
+                generation: 1,
+                signed_at: std::time::SystemTime::UNIX_EPOCH,
             },
             &owner,
         );
@@ -73,13 +68,13 @@ mod tests {
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner),
             ..Default::default()
         };
-        // Push members in deliberately descending (non-canonical) order.
-        if member_a.member.id() < member_b.member.id() {
-            state.members.members.push(member_b);
-            state.members.members.push(member_a);
+        // Push admins in deliberately descending (non-canonical) order.
+        if admin_a.admin.id() < admin_b.admin.id() {
+            state.admin.admins.push(admin_b);
+            state.admin.admins.push(admin_a);
         } else {
-            state.members.members.push(member_a);
-            state.members.members.push(member_b);
+            state.admin.admins.push(admin_a);
+            state.admin.admins.push(admin_b);
         }
 
         let params = parameters(&owner);
@@ -97,12 +92,34 @@ mod tests {
         normalized.normalize(&owner_params).unwrap();
         assert!(
             <Contract as ContractInterface>::validate_state(
-                params,
+                params.clone(),
                 state_bytes(&normalized),
                 RelatedContracts::default(),
             )
             .is_ok(),
-            "the normalized state must be accepted"
+            "the normalized slim root state must be accepted"
+        );
+
+        // Inline members must be rejected by the slim root contract.
+        let mut with_inline_member = normalized;
+        with_inline_member.members.members.push(AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_params.owner_id(),
+                invited_by: owner_params.owner_id(),
+                member_vk: key(4).verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &owner,
+        ));
+        assert!(
+            <Contract as ContractInterface>::validate_state(
+                params,
+                state_bytes(&with_inline_member),
+                RelatedContracts::default(),
+            )
+            .is_err(),
+            "inline members must be rejected on slim root contract"
         );
     }
 }

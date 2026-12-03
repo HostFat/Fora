@@ -84,6 +84,11 @@ impl ContractInterface for ModerationContract {
                         &ReportFeedDeltaV1 {
                             reports: next.reports,
                             resolutions: next.resolutions,
+                            ownership_transfers: next.ownership_transfers,
+                            transfer_admins: next.transfer_admins,
+                            image_retirements: next.image_retirements,
+                            warnings: next.warnings,
+                            suspensions: next.suspensions,
                         },
                     )
                     .map_err(|error| ContractError::InvalidUpdateWithInfo {
@@ -120,6 +125,11 @@ impl ContractInterface for ModerationContract {
                             &ReportFeedDeltaV1 {
                                 reports: next.reports,
                                 resolutions: next.resolutions,
+                                ownership_transfers: next.ownership_transfers,
+                                transfer_admins: next.transfer_admins,
+                                image_retirements: next.image_retirements,
+                                warnings: next.warnings,
+                                suspensions: next.suspensions,
                             },
                         )
                         .map_err(|error| ContractError::InvalidUpdateWithInfo {
@@ -252,6 +262,8 @@ mod tests {
                             invited_by: owner_id,
                             member_vk: reporter.verifying_key(),
                             join_proof: None,
+
+                            open_join: None,
                         },
                         owner,
                     ),
@@ -259,6 +271,8 @@ mod tests {
                     invite_token: None,
                     ownership_transfers: Vec::new(),
                     transfer_admins: Vec::new(),
+
+                    board_config: None,
                 })),
             }))
         };
@@ -310,7 +324,8 @@ mod tests {
                 cbor!(&ReportFeedDeltaV1 {
                     reports: vec![make_report(&resolver, 1, &reporter, 1)],
                     resolutions: Vec::new(),
-                })
+                ..Default::default()
+            })
                 .into(),
             )],
         )
@@ -325,7 +340,8 @@ mod tests {
                 cbor!(&ReportFeedDeltaV1 {
                     reports: vec![make_report(&resolver, 2, &reporter, 1)],
                     resolutions: vec![make_resolution(1, &reporter, &resolver, 1)],
-                })
+                ..Default::default()
+            })
                 .into(),
             )],
         )

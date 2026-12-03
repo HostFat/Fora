@@ -237,6 +237,7 @@ fn slo_sharded_members_and_profiles_budgets() {
         .with_proof(proof);
         let p_delta = ProfileDeltaV1 {
             entries: vec![p_entry],
+            ..Default::default()
         };
         if i + 1 == total_members {
             last_rename_delta = cbor_len(&p_delta);
@@ -365,6 +366,7 @@ fn slo_sharded_activity_and_moderation_feeds() {
         let r_delta = ReportFeedDeltaV1 {
             reports: vec![rep],
             resolutions: vec![res],
+            ..Default::default()
         };
         if i + 1 == MAX_ACTIVITY_ENTRIES as u64 {
             one_rep_delta = cbor_len(&r_delta);

@@ -233,6 +233,7 @@ fn generate_wasm_hashes() {
         ("MODERATION_CONTRACT_CODE_HASH", "fora_moderation_contract.wasm"),
         ("PROFILE_CONTRACT_CODE_HASH", "fora_profile_contract.wasm"),
         ("MEMBER_CONTRACT_CODE_HASH", "fora_member_contract.wasm"),
+        ("SECRET_CONTRACT_CODE_HASH", "fora_secret_contract.wasm"),
         ("DIRECTORY_CONTRACT_CODE_HASH", "fora_directory_contract.wasm"),
         ("CHAT_DELEGATE_CODE_HASH", "fora_delegate.wasm"),
         ("DM_DELEGATE_CODE_HASH", "fora_dm_delegate.wasm"),

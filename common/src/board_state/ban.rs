@@ -1025,6 +1025,9 @@ impl AuthorizedBanRevocation {
     }
 }
 
+/// Hard cap on retained ban revocation tombstones so the root board contract stays bounded.
+pub const MAX_BAN_REVOCATIONS: usize = 1_000;
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct BanRevocationsV1 {
     pub revocations: Vec<AuthorizedBanRevocation>,
@@ -1072,6 +1075,18 @@ impl BanRevocationsV1 {
         });
         self.revocations
             .dedup_by_key(|entry| entry.revocation.ban_id.clone());
+        if self.revocations.len() > MAX_BAN_REVOCATIONS {
+            // Retain the newest revocations deterministically by (revoked_at desc, ban_id asc).
+            self.revocations.sort_by(|a, b| {
+                b.revocation
+                    .revoked_at
+                    .cmp(&a.revocation.revoked_at)
+                    .then_with(|| a.revocation.ban_id.0 .0.cmp(&b.revocation.ban_id.0 .0))
+            });
+            self.revocations.truncate(MAX_BAN_REVOCATIONS);
+            self.revocations
+                .sort_by_key(|entry| entry.revocation.ban_id.0 .0);
+        }
     }
 }
 
@@ -1086,6 +1101,13 @@ impl ComposableState for BanRevocationsV1 {
         parent_state: &Self::ParentState,
         parameters: &Self::Parameters,
     ) -> Result<(), String> {
+        if self.revocations.len() > MAX_BAN_REVOCATIONS {
+            return Err(format!(
+                "Ban revocations {} exceed limit {}",
+                self.revocations.len(),
+                MAX_BAN_REVOCATIONS
+            ));
+        }
         let mut ids = HashSet::new();
         for entry in &self.revocations {
             if !ids.insert(entry.revocation.ban_id.clone()) {
@@ -1140,6 +1162,15 @@ impl ComposableState for BanRevocationsV1 {
             if !self.revoked(&entry.revocation.ban_id) {
                 self.revocations.push(entry.clone());
             }
+        }
+        if self.revocations.len() > MAX_BAN_REVOCATIONS {
+            self.revocations.sort_by(|a, b| {
+                b.revocation
+                    .revoked_at
+                    .cmp(&a.revocation.revoked_at)
+                    .then_with(|| a.revocation.ban_id.0 .0.cmp(&b.revocation.ban_id.0 .0))
+            });
+            self.revocations.truncate(MAX_BAN_REVOCATIONS);
         }
         self.revocations
             .sort_by_key(|entry| entry.revocation.ban_id.0 .0);

@@ -27,6 +27,7 @@ pub mod report_feed;
 pub mod reports;
 pub mod roles;
 pub mod secret;
+pub mod secret_shards;
 pub mod section_pages;
 pub mod sections;
 pub mod topics;
@@ -223,6 +224,75 @@ pub struct ChatBoardStateV1 {
 }
 
 impl ChatBoardStateV1 {
+    /// Strip all sharded/externalized fields so only lightweight root board
+    /// governance (`configuration`, `admin`, `ownership`, `bans`, `ban_revocations`,
+    /// `roles`, `invites`, `sections`, `upgrade`, `version`, `mode`, `authority_root`)
+    /// is sent to and stored on the root `fora-contract`.
+    pub fn slim_root_projection(&self) -> Self {
+        let mut slim = self.clone();
+        slim.members.members.clear();
+        slim.member_info.member_info.clear();
+        slim.secrets = BoardSecretsV1::default();
+        slim.category_secrets = CategorySecretsV1::default();
+        slim.pq_secrets = crate::board_state::pq_secrets::PqSecretsV1::default();
+        slim.mail_addresses = MailAddressesV1::default();
+        slim.warnings = crate::board_state::member_moderation::WarningsV1::default();
+        slim.suspensions = crate::board_state::member_moderation::SuspensionsV1::default();
+        slim.image_retirements =
+            crate::board_state::image_retirements::ImageRetirementsV1::default();
+        slim.topics = TopicIndexV1::default();
+        slim.topic_pages = crate::board_state::pages::TopicPageListV1::default();
+        slim
+    }
+
+    /// Enforce that a root `fora-contract` state contains no inline sharded
+    /// fields (members, profiles, secrets, mail addresses, moderation records,
+    /// or section topics).
+    pub fn verify_slim_root(&self) -> Result<(), String> {
+        if !self.members.members.is_empty() {
+            return Err("root board state must not store inline members (use member-contract)".into());
+        }
+        if !self.member_info.member_info.is_empty() {
+            return Err("root board state must not store inline member_info (use profile-contract)".into());
+        }
+        if self.secrets.current_version != 0
+            || !self.secrets.versions.is_empty()
+            || !self.secrets.encrypted_secrets.is_empty()
+        {
+            return Err("root board state must not store inline board secrets (use secret-contract)".into());
+        }
+        if !self.category_secrets.categories.is_empty() {
+            return Err("root board state must not store inline category secrets (use secret-contract)".into());
+        }
+        if !self.pq_secrets.keys.is_empty() || !self.pq_secrets.sets.is_empty() {
+            return Err("root board state must not store inline PQ secrets (use secret-contract)".into());
+        }
+        if !self.mail_addresses.records.is_empty() {
+            return Err("root board state must not store inline mail addresses (use profile-contract)".into());
+        }
+        if !self.warnings.warnings.is_empty() {
+            return Err("root board state must not store inline warnings (use moderation-contract)".into());
+        }
+        if !self.suspensions.suspensions.is_empty() {
+            return Err("root board state must not store inline suspensions (use moderation-contract)".into());
+        }
+        if !self.image_retirements.retirements.is_empty() {
+            return Err("root board state must not store inline image retirements (use moderation-contract)".into());
+        }
+        if !self.topics.entries.is_empty()
+            || !self.topics.flags.is_empty()
+            || !self.topics.activity.is_empty()
+            || !self.topics.reports.is_empty()
+            || !self.topics.report_resolutions.is_empty()
+        {
+            return Err("root board state must not store inline topics (use section-contract)".into());
+        }
+        if self.topic_pages.0.is_some() {
+            return Err("root board state must not store inline topic_pages (use section-contract)".into());
+        }
+        Ok(())
+    }
+
     /// Apply a delta that only changes the topic index. Members, authority,
     /// sections and messages are unchanged, so the full cleanup (which
     /// re-verifies every entry and report) can be skipped. The topic part

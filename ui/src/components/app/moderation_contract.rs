@@ -231,6 +231,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             network
                 .verify(&params)
                 .map_err(|error| format!("moderation state does not verify: {error}"))?;
+            let mut hydrate_board: Option<(VerifyingKey, ReportFeedStateV1)> = None;
             MODERATION_BOARDS.with_mut(|boards| {
                 if let Some(board) = boards.get_mut(key.id()) {
                     // A Get can still carry the state from before our delta.
@@ -240,6 +241,11 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         let delta = ReportFeedDeltaV1 {
                             reports: network.reports.clone(),
                             resolutions: network.resolutions.clone(),
+                            ownership_transfers: network.ownership_transfers.clone(),
+                            transfer_admins: network.transfer_admins.clone(),
+                            image_retirements: network.image_retirements.clone(),
+                            warnings: network.warnings.clone(),
+                            suspensions: network.suspensions.clone(),
                         };
                         if merged.apply_delta(&params, &delta).is_ok() {
                             merged
@@ -250,8 +256,18 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         network
                     };
                     board.synced = true;
+                    if params.section.is_none() {
+                        hydrate_board = Some((params.owner, board.state.clone()));
+                    }
                 }
             });
+            if let Some((owner, feed_state)) = hydrate_board {
+                crate::components::app::BOARDS.with_mut(|boards| {
+                    if let Some(board_data) = boards.map.get_mut(&owner) {
+                        feed_state.merge_into_board_moderation(&mut board_data.board_state);
+                    }
+                });
+            }
         }
         ContractResponse::PutResponse { key }
         | ContractResponse::UpdateResponse { key, .. } => {
@@ -280,6 +296,11 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         let delta = ReportFeedDeltaV1 {
                             reports: network.reports,
                             resolutions: network.resolutions,
+                            ownership_transfers: network.ownership_transfers,
+                            transfer_admins: network.transfer_admins,
+                            image_retirements: network.image_retirements,
+                            warnings: network.warnings,
+                            suspensions: network.suspensions,
                         };
                         state
                             .apply_delta(&params, &delta)
@@ -316,6 +337,11 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         let delta = ReportFeedDeltaV1 {
                             reports: network.reports,
                             resolutions: network.resolutions,
+                            ownership_transfers: network.ownership_transfers,
+                            transfer_admins: network.transfer_admins,
+                            image_retirements: network.image_retirements,
+                            warnings: network.warnings,
+                            suspensions: network.suspensions,
                         };
                         state
                             .apply_delta(&params, &delta)
@@ -324,12 +350,20 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 }
                 _ => {}
             }
+            let hydrate_state = (params.section.is_none()).then(|| state.clone());
             MODERATION_BOARDS.with_mut(|boards| {
                 if let Some(board) = boards.get_mut(key.id()) {
                     board.state = state;
                     board.synced = true;
                 }
             });
+            if let Some(feed_state) = hydrate_state {
+                crate::components::app::BOARDS.with_mut(|boards| {
+                    if let Some(board_data) = boards.map.get_mut(&params.owner) {
+                        feed_state.merge_into_board_moderation(&mut board_data.board_state);
+                    }
+                });
+            }
         }
         _ => {}
     }
@@ -534,7 +568,8 @@ pub async fn record_report(
         ReportFeedDeltaV1 {
             reports: vec![report],
             resolutions: Vec::new(),
-        },
+                ..Default::default()
+            },
     )
     .await
 }
@@ -550,6 +585,83 @@ pub async fn record_resolution(
         ReportFeedDeltaV1 {
             reports: Vec::new(),
             resolutions: vec![resolution],
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+fn ownership_snapshot_for_board(
+    owner: VerifyingKey,
+) -> (
+    Vec<fora_core::board_state::ownership::AuthorizedOwnerTransfer>,
+    Vec<fora_core::board_state::admin::AuthorizedAdmin>,
+) {
+    crate::components::app::BOARDS
+        .peek()
+        .map
+        .get(&owner)
+        .map(|b| {
+            (
+                b.board_state.ownership.transfers.clone(),
+                b.board_state.admin.admins.clone(),
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// Publish a board-wide image retirement into `moderation-contract` (`section: None`).
+pub async fn record_image_retirement(
+    owner: VerifyingKey,
+    entry: fora_core::board_state::image_retirements::AuthorizedImageRetirement,
+) -> Result<(), String> {
+    let (ownership_transfers, transfer_admins) = ownership_snapshot_for_board(owner);
+    send_delta(
+        owner,
+        None,
+        ReportFeedDeltaV1 {
+            ownership_transfers,
+            transfer_admins,
+            image_retirements: vec![entry],
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Publish a member warning into `moderation-contract` (`section: None`).
+pub async fn record_warning(
+    owner: VerifyingKey,
+    entry: fora_core::board_state::member_moderation::AuthorizedWarning,
+) -> Result<(), String> {
+    let (ownership_transfers, transfer_admins) = ownership_snapshot_for_board(owner);
+    send_delta(
+        owner,
+        None,
+        ReportFeedDeltaV1 {
+            ownership_transfers,
+            transfer_admins,
+            warnings: vec![entry],
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Publish a member suspension (or lift) into `moderation-contract` (`section: None`).
+pub async fn record_suspension(
+    owner: VerifyingKey,
+    entry: fora_core::board_state::member_moderation::AuthorizedSuspension,
+) -> Result<(), String> {
+    let (ownership_transfers, transfer_admins) = ownership_snapshot_for_board(owner);
+    send_delta(
+        owner,
+        None,
+        ReportFeedDeltaV1 {
+            ownership_transfers,
+            transfer_admins,
+            suspensions: vec![entry],
+            ..Default::default()
         },
     )
     .await

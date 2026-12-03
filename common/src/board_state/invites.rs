@@ -151,6 +151,9 @@ impl JoinProof {
     }
 }
 
+/// Hard cap on invite tokens retained in the root board contract.
+pub const MAX_INVITE_TOKENS: usize = 200;
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct InviteTokensV1 {
     pub tokens: Vec<AuthorizedInviteToken>,
@@ -167,6 +170,13 @@ impl ComposableState for InviteTokensV1 {
         parent_state: &Self::ParentState,
         parameters: &Self::Parameters,
     ) -> Result<(), String> {
+        if self.tokens.len() > MAX_INVITE_TOKENS {
+            return Err(format!(
+                "Invite token count {} exceeds limit {}",
+                self.tokens.len(),
+                MAX_INVITE_TOKENS
+            ));
+        }
         let mut ids = std::collections::HashSet::new();
         for token in &self.tokens {
             let signer = token.signer_id(parameters);
@@ -335,6 +345,28 @@ impl ComposableState for InviteTokensV1 {
                 }
             }
 
+            if combined.tokens.len() > MAX_INVITE_TOKENS {
+                // Keep active (non-deleted) tokens first, then newest by created_at, tie-break by id.
+                combined.tokens.sort_by(|a, b| {
+                    let a_active = !a.token.deleted;
+                    let b_active = !b.token.deleted;
+                    let a_ts = a
+                        .token
+                        .created_at
+                        .map(crate::board_state::rate_limit::system_time_ms)
+                        .unwrap_or(0);
+                    let b_ts = b
+                        .token
+                        .created_at
+                        .map(crate::board_state::rate_limit::system_time_ms)
+                        .unwrap_or(0);
+                    b_active
+                        .cmp(&a_active)
+                        .then_with(|| b_ts.cmp(&a_ts))
+                        .then_with(|| a.token.id.cmp(&b.token.id))
+                });
+                combined.tokens.truncate(MAX_INVITE_TOKENS);
+            }
             combined.tokens.sort_by_key(|t| t.token.id);
             *self = combined;
         }

@@ -37,11 +37,26 @@ pub fn retire_image(
     };
     let entry = AuthorizedImageRetirement::new(retirement, &signing_key)
         .with_optional_authority(proof);
+    let owner = ctx.current_board;
+    let entry_for_net = entry.clone();
     let delta = ChatBoardStateV1Delta {
         image_retirements: Some(ImageRetirementsDelta {
             retirements: vec![entry],
         }),
         ..Default::default()
     };
-    apply_state_delta(ctx, delta)
+    let result = apply_state_delta(ctx, delta);
+    if result.is_ok() {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(e) = crate::components::app::moderation_contract::record_image_retirement(
+                owner,
+                entry_for_net,
+            )
+            .await
+            {
+                dioxus::logger::tracing::warn!("Publish image retirement to moderation-contract failed: {e}");
+            }
+        });
+    }
+    result
 }

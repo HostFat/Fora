@@ -286,8 +286,106 @@ pub fn verify_moderation_proof_standalone_at(
     transfer_admins: &[AuthorizedAdmin],
     at_ms: Option<i64>,
 ) -> Result<(), String> {
+    verify_role_proof_standalone_at(
+        board_owner,
+        signer,
+        signer_key,
+        proof,
+        ownership_transfers,
+        transfer_admins,
+        at_ms,
+        |role| role.can_delete_posts || role.can_manage_trash,
+        "report resolution",
+    )
+}
+
+/// Standalone verification that `signer` / `signer_key` can retire images
+/// (owner, admin, or role with `can_delete_posts`, `can_manage_trash`, or `can_ban_members`).
+pub fn verify_image_retire_proof_standalone_at(
+    board_owner: &VerifyingKey,
+    signer: &MemberId,
+    signer_key: &VerifyingKey,
+    proof: Option<&AuthorityProof>,
+    ownership_transfers: &[AuthorizedOwnerTransfer],
+    transfer_admins: &[AuthorizedAdmin],
+    at_ms: Option<i64>,
+) -> Result<(), String> {
+    verify_role_proof_standalone_at(
+        board_owner,
+        signer,
+        signer_key,
+        proof,
+        ownership_transfers,
+        transfer_admins,
+        at_ms,
+        |role| role.can_retire_images,
+        "image retirement",
+    )
+}
+
+/// Standalone verification that `signer` / `signer_key` can issue member warnings
+/// or temporary suspensions (owner, admin, or role with `can_delete_posts` or `can_manage_trash`).
+pub fn verify_member_moderation_proof_standalone_at(
+    board_owner: &VerifyingKey,
+    signer: &MemberId,
+    signer_key: &VerifyingKey,
+    proof: Option<&AuthorityProof>,
+    ownership_transfers: &[AuthorizedOwnerTransfer],
+    transfer_admins: &[AuthorizedAdmin],
+    at_ms: Option<i64>,
+) -> Result<(), String> {
+    verify_role_proof_standalone_at(
+        board_owner,
+        signer,
+        signer_key,
+        proof,
+        ownership_transfers,
+        transfer_admins,
+        at_ms,
+        |role| role.can_delete_posts || role.can_manage_trash,
+        "member moderation",
+    )
+}
+
+/// Standalone verification that `signer` / `signer_key` can distribute private
+/// board/category/trash secrets (owner, admin, or role with `can_distribute_keys`
+/// or `can_manage_trash`).
+pub fn verify_distributor_proof_standalone_at(
+    board_owner: &VerifyingKey,
+    signer: &MemberId,
+    signer_key: &VerifyingKey,
+    proof: Option<&AuthorityProof>,
+    ownership_transfers: &[AuthorizedOwnerTransfer],
+    transfer_admins: &[AuthorizedAdmin],
+    at_ms: Option<i64>,
+) -> Result<(), String> {
+    verify_role_proof_standalone_at(
+        board_owner,
+        signer,
+        signer_key,
+        proof,
+        ownership_transfers,
+        transfer_admins,
+        at_ms,
+        |role| role.can_distribute_keys || role.can_manage_trash,
+        "secret distribution",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_role_proof_standalone_at(
+    board_owner: &VerifyingKey,
+    signer: &MemberId,
+    signer_key: &VerifyingKey,
+    proof: Option<&AuthorityProof>,
+    ownership_transfers: &[AuthorizedOwnerTransfer],
+    transfer_admins: &[AuthorizedAdmin],
+    at_ms: Option<i64>,
+    role_allows: impl Fn(&crate::board_state::roles::Role) -> bool,
+    action_label: &str,
+) -> Result<(), String> {
     if MemberId::from(signer_key) != *signer {
-        return Err("moderation signer key does not match signer id".to_string());
+        return Err(format!("{action_label} signer key does not match signer id"));
     }
     let owner_epochs = verify_ownership_epochs(board_owner, ownership_transfers, transfer_admins)?;
     let valid_owner_key = match at_ms {
@@ -311,16 +409,14 @@ pub fn verify_moderation_proof_standalone_at(
     {
         return Ok(());
     }
-    let proof = proof
-        .ok_or_else(|| "non-owner resolution requires a moderation authority proof".to_string())?;
-    let grant = proof
-        .grant
-        .as_ref()
-        .ok_or_else(|| "resolution authority proof has neither admin nor role grant".to_string())?;
-    if grant.role.role.deleted
-        || !(grant.role.role.can_delete_posts || grant.role.role.can_manage_trash)
-    {
-        return Err("resolution proof role does not grant report resolution".to_string());
+    let proof = proof.ok_or_else(|| {
+        format!("non-owner {action_label} requires an authority proof")
+    })?;
+    let grant = proof.grant.as_ref().ok_or_else(|| {
+        format!("{action_label} authority proof has neither admin nor role grant")
+    })?;
+    if grant.role.role.deleted || !role_allows(&grant.role.role) {
+        return Err(format!("{action_label} proof role does not grant {action_label}"));
     }
     if grant.assignment.assignment.role_id != grant.role.role.id
         || grant.assignment.assignment.member_id != *signer

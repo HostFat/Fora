@@ -163,7 +163,7 @@ if ($SkipIfUnchanged) {
             'topic-core\src', 'topic-contract\src',
             'section-contract\src', 'activity-contract\src',
             'moderation-contract\src', 'profile-contract\src',
-            'member-contract\src', 'directory-core\src', 'directory-contract\src'
+            'member-contract\src', 'secret-contract\src', 'directory-core\src', 'directory-contract\src'
         ) |
             ForEach-Object { Join-Path $repoRoot $_ } |
             Where-Object { Test-Path $_ }
@@ -230,6 +230,7 @@ if (-not $SkipContractBuild) {
         'fora_moderation_contract.wasm' = @('moderation-contract\src', 'common\src')
         'fora_profile_contract.wasm' = @('profile-contract\src', 'common\src')
         'fora_member_contract.wasm' = @('member-contract\src', 'common\src')
+        'fora_secret_contract.wasm' = @('secret-contract\src', 'common\src')
         'fora_blob.wasm' = @('fora-blob-core\src', 'fora-blob\src')
         'fora_directory_contract.wasm' = @('directory-contract\src', 'directory-core\src')
     }
@@ -245,6 +246,7 @@ if (-not $SkipContractBuild) {
         @{ File = 'fora_moderation_contract.wasm'; Dest = 'fora_moderation_contract.wasm'; Package = 'fora-moderation-contract'; Profile = 'release'; IsDelegate = $false },
         @{ File = 'fora_profile_contract.wasm'; Dest = 'fora_profile_contract.wasm'; Package = 'fora-profile-contract'; Profile = 'release'; IsDelegate = $false },
         @{ File = 'fora_member_contract.wasm'; Dest = 'fora_member_contract.wasm'; Package = 'fora-member-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'fora_secret_contract.wasm'; Dest = 'fora_secret_contract.wasm'; Package = 'fora-secret-contract'; Profile = 'release'; IsDelegate = $false },
         @{ File = 'fora_blob.wasm'; Dest = 'fora_blob.wasm'; Package = 'fora-blob'; Profile = 'release'; IsDelegate = $false },
         @{ File = 'fora_directory_contract.wasm'; Dest = 'fora_directory_contract.wasm'; Package = 'fora-directory-contract'; Profile = 'release'; IsDelegate = $false }
     )

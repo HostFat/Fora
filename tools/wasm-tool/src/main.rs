@@ -241,6 +241,13 @@ const WASM_TARGETS: &[WasmTarget] = &[
         watch_paths: &["member-contract", "common"],
     },
     WasmTarget {
+        package: "fora-secret-contract",
+        manifest_dir: "secret-contract",
+        wasm_file: "fora_secret_contract.wasm",
+        destinations: &["ui/public/contracts/fora_secret_contract.wasm"],
+        watch_paths: &["secret-contract", "common"],
+    },
+    WasmTarget {
         package: "fora-blob",
         manifest_dir: "fora-blob",
         wasm_file: "fora_blob.wasm",

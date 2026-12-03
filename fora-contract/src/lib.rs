@@ -12,7 +12,9 @@ use fora_core::ChatBoardStateV1;
 // They are retained under examples/docs to avoid accidental inclusion.
 
 const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
-const MAX_STATE_BYTES: usize = 8 * 1024 * 1024;
+/// Root board governance state cap (1 MiB). Members, profiles, mail addresses,
+/// secrets, moderation feeds, and topics live in dedicated sharded contracts.
+const MAX_STATE_BYTES: usize = 1 * 1024 * 1024;
 
 fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError> {
     if bytes.len() > max {
@@ -47,6 +49,11 @@ impl ContractInterface for Contract {
         let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
 
+        chat_state
+            .verify_slim_root()
+            .map_err(|e| ContractError::InvalidUpdateWithInfo {
+                reason: format!("Slim root invariant failed: {}", e),
+            })?;
         chat_state
             .verify_with_section(&parameters, None)
             .map(|_| ValidateResult::Valid)
@@ -197,6 +204,11 @@ impl ContractInterface for Contract {
         // can invalidate cross-part invariants; only a topic-index delta on an
         // index board can skip the full verification. The topic part already
         // validated every record it applied.
+        chat_state
+            .verify_slim_root()
+            .map_err(|e| ContractError::InvalidUpdateWithInfo {
+                reason: format!("Slim root invariant failed: {}", e),
+            })?;
         if full_verify {
             chat_state
                 .verify_with_section(&parameters, None)

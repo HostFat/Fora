@@ -20,6 +20,7 @@ exclude = [
     "moderation-contract",
     "profile-contract",
     "member-contract",
+    "secret-contract",
     "directory-contract",
     "tools/wasm-tool",
     "tools/pq-spike",

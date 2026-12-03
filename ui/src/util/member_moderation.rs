@@ -23,18 +23,33 @@ pub fn warn_member(
         reason,
         created_at: chrono::Utc::now().timestamp_millis(),
     };
-    let delta =
-        ChatBoardStateV1Delta {
-            warnings: Some(WarningsDelta {
-                warnings: vec![AuthorizedWarning::new(warning, &ctx.self_sk)
-                    .with_optional_authority(admin_authority_proof(
-                        &ctx.board_state,
-                        &MemberId::from(&ctx.self_sk.verifying_key()),
-                    ))],
-            }),
-            ..Default::default()
-        };
-    apply_state_delta(ctx, delta)
+    let warning_entry = AuthorizedWarning::new(warning, &ctx.self_sk)
+        .with_optional_authority(admin_authority_proof(
+            &ctx.board_state,
+            &MemberId::from(&ctx.self_sk.verifying_key()),
+        ));
+    let owner = ctx.current_board;
+    let entry_for_net = warning_entry.clone();
+    let delta = ChatBoardStateV1Delta {
+        warnings: Some(WarningsDelta {
+            warnings: vec![warning_entry],
+        }),
+        ..Default::default()
+    };
+    let result = apply_state_delta(ctx, delta);
+    if result.is_ok() {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(e) = crate::components::app::moderation_contract::record_warning(
+                owner,
+                entry_for_net,
+            )
+            .await
+            {
+                dioxus::logger::tracing::warn!("Publish warning to moderation-contract failed: {e}");
+            }
+        });
+    }
+    result
 }
 
 /// Suspend a member for `days` days. The contract stores the record; clients
@@ -90,13 +105,16 @@ pub fn suspend_member(
             .with_optional_authority(admin_authority_proof(&ctx.board_state, &signer_id))
         })
         .collect();
+    let susp_entry = AuthorizedSuspension::new(suspension, &ctx.self_sk)
+        .with_optional_authority(admin_authority_proof(
+            &ctx.board_state,
+            &MemberId::from(&ctx.self_sk.verifying_key()),
+        ));
+    let owner = ctx.current_board;
+    let entry_for_net = susp_entry.clone();
     let delta = ChatBoardStateV1Delta {
         suspensions: Some(SuspensionsDelta {
-            suspensions: vec![AuthorizedSuspension::new(suspension, &ctx.self_sk)
-                .with_optional_authority(admin_authority_proof(
-                    &ctx.board_state,
-                    &MemberId::from(&ctx.self_sk.verifying_key()),
-                ))],
+            suspensions: vec![susp_entry],
         }),
         roles: Some(RolesDelta {
             roles: Vec::new(),
@@ -104,7 +122,20 @@ pub fn suspend_member(
         }),
         ..Default::default()
     };
-    apply_state_delta(ctx, delta)
+    let result = apply_state_delta(ctx, delta);
+    if result.is_ok() {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(e) = crate::components::app::moderation_contract::record_suspension(
+                owner,
+                entry_for_net,
+            )
+            .await
+            {
+                dioxus::logger::tracing::warn!("Publish suspension to moderation-contract failed: {e}");
+            }
+        });
+    }
+    result
 }
 
 /// End an active suspension by writing a record that expires immediately
@@ -128,15 +159,31 @@ pub fn lift_suspension(ctx: &ActionContext, target: MemberId) -> Result<(), Stri
         created_at: now - 1,
         generation,
     };
+    let susp_entry = AuthorizedSuspension::new(suspension, &ctx.self_sk)
+        .with_optional_authority(admin_authority_proof(
+            &ctx.board_state,
+            &MemberId::from(&ctx.self_sk.verifying_key()),
+        ));
+    let owner = ctx.current_board;
+    let entry_for_net = susp_entry.clone();
     let delta = ChatBoardStateV1Delta {
         suspensions: Some(SuspensionsDelta {
-            suspensions: vec![AuthorizedSuspension::new(suspension, &ctx.self_sk)
-                .with_optional_authority(admin_authority_proof(
-                    &ctx.board_state,
-                    &MemberId::from(&ctx.self_sk.verifying_key()),
-                ))],
+            suspensions: vec![susp_entry],
         }),
         ..Default::default()
     };
-    apply_state_delta(ctx, delta)
+    let result = apply_state_delta(ctx, delta);
+    if result.is_ok() {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(e) = crate::components::app::moderation_contract::record_suspension(
+                owner,
+                entry_for_net,
+            )
+            .await
+            {
+                dioxus::logger::tracing::warn!("Publish suspension lift to moderation-contract failed: {e}");
+            }
+        });
+    }
+    result
 }

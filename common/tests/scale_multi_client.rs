@@ -406,7 +406,8 @@ fn moderation_feed(section: Option<MessageId>) -> ReportFeedStateV1 {
             &ReportFeedDeltaV1 {
                 reports,
                 resolutions,
-            },
+            ..Default::default()
+        },
         )
         .expect("the moderation feed verifies");
     state
@@ -533,7 +534,8 @@ fn run(sections: usize, members: usize, topics: usize, subscribers: usize) {
     let moderation_delta = ReportFeedDeltaV1 {
         reports: vec![moderation.reports[0].clone()],
         resolutions: Vec::new(),
-    };
+            ..Default::default()
+        };
     let moderation_delta_kib = serialized_len_value(&moderation_delta) as f64 / 1024.0;
     println!(
         "moderation feed: {:>7.1} KiB (summary {:.1} KiB, 500 reports + 500 resolutions); new report delta {:.2} KiB, sync delta {:.2} KiB, fan-out {:.3} MiB ({subscribers} subscribers)",
@@ -859,7 +861,8 @@ fn membership_scenario(members: usize, sections: usize) {
     let profile_kib = serialized_len_value(&profiles) as f64 / 1024.0;
     let profile_delta = ProfileDeltaV1 {
         entries: vec![profiles.entries[0].clone()],
-    };
+            ..Default::default()
+        };
     let profile_delta_kib = serialized_len_value(&profile_delta) as f64 / 1024.0;
     let board_without_nicknames = size - nickname_kib;
 
@@ -903,7 +906,8 @@ fn membership_scenario(members: usize, sections: usize) {
             &rename_sk,
         )
         .with_proof(bench_member_proof(&rename_sk))],
-    };
+            ..Default::default()
+        };
     let mut target_profile_shard = profile_shards[rename_bucket as usize].clone();
     let before_summary = target_profile_shard.summarize();
     let start = Instant::now();

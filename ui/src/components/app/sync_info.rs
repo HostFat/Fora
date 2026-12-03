@@ -163,8 +163,9 @@ impl SyncInfo {
         })
     }
 
-    pub fn update_last_synced_state(&mut self, owner_key: &VerifyingKey, state: &ChatBoardStateV1) {        if let Some(sync_info) = self.map.get_mut(owner_key) {
-            sync_info.last_synced_state = Some(state.clone());
+    pub fn update_last_synced_state(&mut self, owner_key: &VerifyingKey, state: &ChatBoardStateV1) {
+        if let Some(sync_info) = self.map.get_mut(owner_key) {
+            sync_info.last_synced_state = Some(state.slim_root_projection());
         }
     }
 
@@ -214,7 +215,8 @@ impl SyncInfo {
 
             // Add board to awaiting list if it's disconnected
             if sync_info.sync_status == BoardSyncStatus::Disconnected {
-                boards_awaiting_subscription.insert(*key, board_data.board_state.clone());
+                boards_awaiting_subscription
+                    .insert(*key, board_data.board_state.slim_root_projection());
             }
 
             // Check for subscription timeout - if subscribing for longer than REPUT_DELAY_MS,
@@ -230,7 +232,8 @@ impl SyncInfo {
                         );
                         // Reset to disconnected to trigger re-PUT
                         // We can't modify the map while iterating, so collect for later
-                        boards_awaiting_subscription.insert(*key, board_data.board_state.clone());
+                        boards_awaiting_subscription
+                            .insert(*key, board_data.board_state.slim_root_projection());
                     }
                 }
             }
@@ -306,8 +309,8 @@ impl SyncInfo {
             // using the state comparison only.
             let revision_pending = sync_info.last_synced_state.is_some()
                 && sync_info.local_revision > sync_info.acked_revision;
-            let states_match = sync_info.last_synced_state.as_ref()
-                == Some(&board_data.board_state)
+            let slim_state = board_data.board_state.slim_root_projection();
+            let states_match = sync_info.last_synced_state.as_ref() == Some(&slim_state)
                 && !revision_pending;
 
             debug!(
@@ -336,7 +339,7 @@ impl SyncInfo {
                         "Board {:?} needs update - state has changed",
                         MemberId::from(key)
                     );
-                    boards_needing_update.insert(*key, board_data.board_state.clone());
+                    boards_needing_update.insert(*key, slim_state);
                     // Don't update the last synced state here - it will be updated after successful network send
                 } else {
                     debug!(
@@ -370,7 +373,7 @@ impl SyncInfo {
     /// Register that the state's current value has been sent to the network
     pub fn state_updated(&mut self, owner_key: &VerifyingKey, new_state: ChatBoardStateV1) {
         if let Some(sync_info) = self.map.get_mut(owner_key) {
-            sync_info.last_synced_state = Some(new_state);
+            sync_info.last_synced_state = Some(new_state.slim_root_projection());
         }
     }
 }

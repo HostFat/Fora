@@ -192,12 +192,24 @@ pub async fn set_mail_address(ctx: ActionContext, address: Option<String>) {
         address: sealed,
         updated_at: chrono::Utc::now().timestamp_millis(),
     };
+    let authorized_mail = AuthorizedMailAddress::new(record, &ctx.self_sk);
+    let signer_key = ctx.self_sk.verifying_key();
+    let owner = ctx.current_board;
     let delta = ChatBoardStateV1Delta {
-        mail_addresses: Some(vec![AuthorizedMailAddress::new(record, &ctx.self_sk)]),
+        mail_addresses: Some(vec![authorized_mail.clone()]),
         ..Default::default()
     };
     match apply_state_delta(&ctx, delta) {
         Ok(()) => {
+            if let Err(e) = crate::components::app::profile_contract::record_mail_address(
+                owner,
+                authorized_mail,
+                signer_key,
+            )
+            .await
+            {
+                dioxus::logger::tracing::warn!("Publish mail address to profile-contract failed: {e}");
+            }
             crate::components::app::toasts::show(
                 "Mail address updated. Syncing with the network…",
             );

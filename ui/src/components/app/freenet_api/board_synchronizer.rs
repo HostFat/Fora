@@ -155,9 +155,27 @@ impl BoardSynchronizer {
         // Update document title after BOARDS.with_mut completes (update_document_title calls BOARDS.read())
         update_document_title();
 
-        // Push the secret distribution out immediately instead of waiting for
-        // the next sync tick.
+        // Push the secret distribution out immediately to `secret-contract`
+        // shards (secrets never live on the slim root `fora-contract`).
         if distributed_secrets {
+            if let Some(full_state) = BOARDS
+                .peek()
+                .map
+                .get(&owner_vk)
+                .map(|b| b.board_state.clone())
+            {
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Err(e) =
+                        crate::components::app::secret_contract::publish_board_secrets_from_state(
+                            owner_vk,
+                            &full_state,
+                        )
+                        .await
+                    {
+                        warn!("Failed to publish distributed secrets to secret-contract: {e}");
+                    }
+                });
+            }
             mark_needs_sync(owner_vk);
         }
     }
@@ -600,6 +618,37 @@ impl BoardSynchronizer {
             }
         }
 
+        // Also sync private/category/PQ secrets to `secret-contract` shards
+        // for any subscribed non-spectator boards that hold secret records.
+        if web_api_available {
+            let secret_targets: Vec<(VerifyingKey, ChatBoardStateV1)> = {
+                let boards = BOARDS.read();
+                boards
+                    .map
+                    .iter()
+                    .filter(|(_, b)| {
+                        !b.spectator
+                            && (!b.board_state.secrets.encrypted_secrets.is_empty()
+                                || !b.board_state.category_secrets.categories.is_empty()
+                                || !b.board_state.pq_secrets.keys.is_empty()
+                                || !b.board_state.pq_secrets.sets.is_empty())
+                    })
+                    .map(|(vk, b)| (*vk, b.board_state.clone()))
+                    .collect()
+            };
+            for (vk, full_state) in secret_targets {
+                if let Err(e) =
+                    crate::components::app::secret_contract::publish_board_secrets_from_state(
+                        vk,
+                        &full_state,
+                    )
+                    .await
+                {
+                    warn!("Failed to sync secrets for board {:?}: {e}", MemberId::from(vk));
+                }
+            }
+        }
+
         info!("Finished processing all boards");
 
         Ok(())
@@ -725,7 +774,51 @@ impl BoardSynchronizer {
         update_document_title();
 
         if distributed_secrets {
+            if let Some(full_state) = BOARDS
+                .peek()
+                .map
+                .get(&board_owner_copy)
+                .map(|b| b.board_state.clone())
+            {
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Err(e) =
+                        crate::components::app::secret_contract::publish_board_secrets_from_state(
+                            board_owner_copy,
+                            &full_state,
+                        )
+                        .await
+                    {
+                        warn!("Failed to publish board secrets to secret-contract: {e}");
+                    }
+                });
+            }
             mark_needs_sync(board_owner_copy);
+        }
+
+        // Load the current member's secret shard (for private/restricted boards)
+        // and the board-wide moderation feed (`section: None`, carrying image
+        // retirements, warnings, and suspensions) once the root state lands.
+        let load_info = BOARDS.peek().map.get(&board_owner_copy).map(|b| {
+            (
+                MemberId::from(&b.self_sk.verifying_key()),
+                b.is_private() || !b.restricted_categories().is_empty(),
+            )
+        });
+        if let Some((self_mid, needs_secrets)) = load_info {
+            wasm_bindgen_futures::spawn_local(async move {
+                if needs_secrets {
+                    let _ = crate::components::app::secret_contract::load_own_secret_shard(
+                        board_owner_copy,
+                        self_mid,
+                    )
+                    .await;
+                }
+                let _ = crate::components::app::moderation_contract::load_moderation(
+                    board_owner_copy,
+                    None,
+                )
+                .await;
+            });
         }
     }
 

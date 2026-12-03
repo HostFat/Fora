@@ -1,0 +1,466 @@
+//! Sharded per-board secret distribution client (`secret-contract`).
+//!
+//! Private board ECIES secrets, restricted-category ECIES secrets, and
+//! post-quantum ML-KEM-768 keys/sealed sets live in `SECRET_SHARD_COUNT` (32)
+//! deterministic bucket contracts addressed by `SecretShardParametersV1 { owner, bucket }`.
+//!
+//! Regular members only fetch their own 1/32 bucket on board open (`GET`-only);
+//! owners/key-distributors publish per-bucket deltas only to affected buckets.
+
+use dioxus::prelude::*;
+use ed25519_dalek::VerifyingKey;
+use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
+use freenet_stdlib::prelude::{
+    ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
+    UpdateData, WrappedContract, WrappedState,
+};
+use fora_core::board_state::category_secrets::CategorySecretSet;
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::pq_secrets::{AuthorizedPqSecretSet, PqSecretSet};
+use fora_core::board_state::secret_shards::{
+    secret_shard_bucket, SecretShardDeltaV1, SecretShardParametersV1, SecretShardPqKeyEntryV1,
+    SecretShardStateV1, SECRET_SHARD_COUNT,
+};
+use fora_core::board_state::ChatBoardStateV1;
+use std::collections::{BTreeMap, HashMap};
+
+use crate::components::app::{send_client_request, BOARDS};
+use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
+use crate::util::to_cbor_vec;
+
+/// Cooldown before retrying a GET for an unsynced (not yet created) secret shard.
+const UNSYNCED_RETRY_COOLDOWN_MS: i64 = 10_000;
+/// Maximum secret shards kept in RAM across all boards (LRU evicted).
+const MAX_CACHED_SECRET_SHARDS: usize = 64;
+
+fn now_ms() -> i64 {
+    fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+}
+
+fn evict_secret_shards(protect: ContractInstanceId) {
+    let mut evicted = Vec::new();
+    SECRET_SHARDS.with_mut(|shards| {
+        while shards.len() > MAX_CACHED_SECRET_SHARDS {
+            let victim = shards
+                .iter()
+                .filter(|(id, board)| **id != protect && !board.dirty)
+                .min_by_key(|(_, board)| board.last_fetch)
+                .map(|(id, _)| *id);
+            match victim {
+                Some(id) => {
+                    shards.remove(&id);
+                    evicted.push(id);
+                }
+                None => break,
+            }
+        }
+    });
+    for id in evicted {
+        crate::components::app::notify_contract_evicted("secret_shard", id);
+    }
+}
+
+#[derive(Clone)]
+pub struct SecretShardBoard {
+    pub params: SecretShardParametersV1,
+    pub state: SecretShardStateV1,
+    pub synced: bool,
+    pub dirty: bool,
+    pub last_fetch: i64,
+}
+
+pub static SECRET_SHARDS: GlobalSignal<HashMap<ContractInstanceId, SecretShardBoard>> =
+    Global::new(HashMap::new);
+
+pub fn secret_shard_key(owner: VerifyingKey, bucket: u16) -> ContractKey {
+    let params = SecretShardParametersV1 { owner, bucket };
+    let parameters = Parameters::from(to_cbor_vec(&params));
+    contract_key_for(WasmAsset::SecretContract, parameters)
+}
+
+async fn secret_shard_contract(
+    owner: VerifyingKey,
+    bucket: u16,
+) -> Result<ContractContainer, String> {
+    let params = SecretShardParametersV1 { owner, bucket };
+    let code = load_contract_code(WasmAsset::SecretContract).await?;
+    Ok(ContractContainer::from(ContractWasmAPIVersion::V1(
+        WrappedContract::new(code, Parameters::from(to_cbor_vec(&params))),
+    )))
+}
+
+pub fn is_known_secret_contract(key: &ContractInstanceId) -> bool {
+    SECRET_SHARDS.read().contains_key(key)
+}
+
+pub fn is_secret_contract_response(response: &ContractResponse) -> bool {
+    match response {
+        ContractResponse::GetResponse { key, .. }
+        | ContractResponse::PutResponse { key }
+        | ContractResponse::UpdateResponse { key, .. }
+        | ContractResponse::UpdateNotification { key, .. }
+        | ContractResponse::SubscribeResponse { key, .. } => is_known_secret_contract(key.id()),
+        _ => false,
+    }
+}
+
+/// Fetch and subscribe to one secret shard bucket (`GET`-only; never PUTs empty shards).
+pub async fn load_secret_shard(owner: VerifyingKey, bucket: u16) -> Result<(), String> {
+    if bucket >= SECRET_SHARD_COUNT {
+        return Err(format!("secret shard bucket {bucket} out of range"));
+    }
+    let key = secret_shard_key(owner, bucket);
+    let contract_id = *key.id();
+    let now = now_ms();
+    let should_skip = SECRET_SHARDS.read().get(&contract_id).is_some_and(|board| {
+        board.synced || now.saturating_sub(board.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS
+    });
+    if should_skip {
+        return Ok(());
+    }
+    let params = SecretShardParametersV1 { owner, bucket };
+    SECRET_SHARDS.with_mut(|shards| {
+        let entry = shards.entry(contract_id).or_insert(SecretShardBoard {
+            params,
+            state: SecretShardStateV1::default(),
+            synced: false,
+            dirty: false,
+            last_fetch: now,
+        });
+        entry.last_fetch = now;
+    });
+    evict_secret_shards(contract_id);
+    send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+        key: contract_id,
+        return_contract_code: false,
+        subscribe: true,
+        blocking_subscribe: false,
+    }))
+    .await
+    .map_err(|error| format!("get secret shard {bucket}: {error}"))
+}
+
+/// Fetch only the current member's secret shard bucket on board open.
+pub async fn load_own_secret_shard(owner: VerifyingKey, member_id: MemberId) -> Result<(), String> {
+    load_secret_shard(owner, secret_shard_bucket(&member_id)).await
+}
+
+/// Hydrate a secret shard into the board's in-memory `BoardData` and decrypt any newly arrived secrets.
+fn hydrate_board_from_shard(owner: VerifyingKey, shard: &SecretShardStateV1) {
+    BOARDS.with_mut(|boards| {
+        if let Some(board_data) = boards.map.get_mut(&owner) {
+            shard.merge_into_board_state(&mut board_data.board_state);
+            board_data.decrypt_board_secrets();
+            board_data.decrypt_pq_board_secrets();
+            board_data.decrypt_category_secrets();
+        }
+    });
+}
+
+pub async fn handle_contract_response(response: ContractResponse) -> Result<(), String> {
+    match response {
+        ContractResponse::GetResponse { key, state, .. } => {
+            if !is_known_secret_contract(key.id()) || state.as_ref().is_empty() {
+                return Ok(());
+            }
+            let incoming: SecretShardStateV1 = ciborium::de::from_reader(state.as_ref())
+                .map_err(|error| format!("decode secret shard state: {error}"))?;
+            let mut hydrated: Option<(VerifyingKey, SecretShardStateV1)> = None;
+            SECRET_SHARDS.with_mut(|shards| {
+                if let Some(board) = shards.get_mut(key.id()) {
+                    let params = board.params.clone();
+                    let delta = SecretShardDeltaV1 {
+                        ownership_transfers: incoming.ownership_transfers,
+                        transfer_admins: incoming.transfer_admins,
+                        board_versions: incoming.board_versions,
+                        board_secrets: incoming.board_secrets,
+                        category_secrets: incoming.category_secrets,
+                        pq_member_keys: incoming.pq_member_keys,
+                        pq_secrets: incoming.pq_secrets,
+                    };
+                    if board.state.apply_delta(&params, &delta).is_ok() {
+                        board.synced = true;
+                        board.dirty = false;
+                        hydrated = Some((params.owner, board.state.clone()));
+                    }
+                }
+            });
+            if let Some((owner, shard_state)) = hydrated {
+                hydrate_board_from_shard(owner, &shard_state);
+            }
+        }
+        ContractResponse::PutResponse { key } | ContractResponse::UpdateResponse { key, .. } => {
+            SECRET_SHARDS.with_mut(|shards| {
+                if let Some(board) = shards.get_mut(key.id()) {
+                    board.synced = true;
+                    board.dirty = false;
+                }
+            });
+        }
+        ContractResponse::UpdateNotification { key, update } => {
+            if !is_known_secret_contract(key.id()) {
+                return Ok(());
+            }
+            let mut hydrated: Option<(VerifyingKey, SecretShardStateV1)> = None;
+            SECRET_SHARDS.with_mut(|shards| {
+                let Some(board) = shards.get_mut(key.id()) else {
+                    return;
+                };
+                let params = board.params.clone();
+                let apply_state_bytes = |board: &mut SecretShardBoard, bytes: &[u8]| {
+                    if let Ok(incoming) = ciborium::de::from_reader::<SecretShardStateV1, _>(bytes)
+                    {
+                        let delta = SecretShardDeltaV1 {
+                            ownership_transfers: incoming.ownership_transfers,
+                            transfer_admins: incoming.transfer_admins,
+                            board_versions: incoming.board_versions,
+                            board_secrets: incoming.board_secrets,
+                            category_secrets: incoming.category_secrets,
+                            pq_member_keys: incoming.pq_member_keys,
+                            pq_secrets: incoming.pq_secrets,
+                        };
+                        if board.state.apply_delta(&params, &delta).is_ok() {
+                            board.synced = true;
+                            board.dirty = false;
+                        }
+                    }
+                };
+                match &update {
+                    UpdateData::State(bytes) if !bytes.as_ref().is_empty() => {
+                        apply_state_bytes(board, bytes.as_ref());
+                    }
+                    UpdateData::Delta(bytes) if !bytes.as_ref().is_empty() => {
+                        if let Ok(delta) =
+                            ciborium::de::from_reader::<SecretShardDeltaV1, _>(bytes.as_ref())
+                        {
+                            if board.state.apply_delta(&params, &delta).is_ok() {
+                                board.synced = true;
+                                board.dirty = false;
+                            }
+                        }
+                    }
+                    UpdateData::StateAndDelta { state, delta } => {
+                        if !state.as_ref().is_empty() {
+                            apply_state_bytes(board, state.as_ref());
+                        }
+                        if !delta.as_ref().is_empty() {
+                            if let Ok(d) =
+                                ciborium::de::from_reader::<SecretShardDeltaV1, _>(delta.as_ref())
+                            {
+                                if board.state.apply_delta(&params, &d).is_ok() {
+                                    board.synced = true;
+                                    board.dirty = false;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                hydrated = Some((params.owner, board.state.clone()));
+            });
+            if let Some((owner, shard_state)) = hydrated {
+                hydrate_board_from_shard(owner, &shard_state);
+            }
+        }
+        ContractResponse::SubscribeResponse { key, subscribed } => {
+            if subscribed && is_known_secret_contract(key.id()) {
+                let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+                    key: *key.id(),
+                    return_contract_code: false,
+                    subscribe: true,
+                    blocking_subscribe: false,
+                }))
+                .await;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Partition `board_state`'s private/category/PQ secrets into per-bucket deltas
+/// and publish only changed buckets to `secret-contract`.
+pub async fn publish_board_secrets_from_state(
+    owner: VerifyingKey,
+    board_state: &ChatBoardStateV1,
+) -> Result<(), String> {
+    let mut by_bucket: BTreeMap<u16, SecretShardDeltaV1> = BTreeMap::new();
+
+    // Board ECIES secrets
+    for blob in &board_state.secrets.encrypted_secrets {
+        let bucket = secret_shard_bucket(&blob.secret.member_id);
+        let entry = by_bucket.entry(bucket).or_default();
+        entry.board_secrets.push(blob.clone());
+    }
+    if !board_state.secrets.versions.is_empty() {
+        for delta in by_bucket.values_mut() {
+            if !delta.board_secrets.is_empty() {
+                delta.board_versions = board_state.secrets.versions.clone();
+            }
+        }
+    }
+
+    // Restricted-category ECIES secrets
+    for set in &board_state.category_secrets.categories {
+        let mut per_bucket_blobs: BTreeMap<u16, Vec<_>> = BTreeMap::new();
+        for blob in &set.encrypted_secrets {
+            let bucket = secret_shard_bucket(&blob.secret.member_id);
+            per_bucket_blobs.entry(bucket).or_default().push(blob.clone());
+        }
+        for (bucket, blobs) in per_bucket_blobs {
+            let entry = by_bucket.entry(bucket).or_default();
+            entry.category_secrets.push(CategorySecretSet {
+                category_id: set.category_id,
+                current_version: set.current_version,
+                versions: set.versions.clone(),
+                encrypted_secrets: blobs,
+            });
+        }
+    }
+
+    // PQ member keys
+    for pq_key in &board_state.pq_secrets.keys {
+        let bucket = secret_shard_bucket(&pq_key.key.member_id);
+        let proof = pq_key
+            .signer_key
+            .and_then(|vk| crate::components::app::member_contract::build_member_proof(owner, vk));
+        let entry = by_bucket.entry(bucket).or_default();
+        entry.pq_member_keys.push(SecretShardPqKeyEntryV1 {
+            entry: pq_key.clone(),
+            proof: proof.map(Box::new),
+        });
+    }
+
+    // PQ sealed sets (partitioned by recipient bucket; note signatures cover the
+    // set's recipient list, so only single-bucket or per-bucket signed sets pass
+    // strict standalone verification).
+    for set in &board_state.pq_secrets.sets {
+        let mut buckets: BTreeMap<u16, Vec<_>> = BTreeMap::new();
+        for sealed in &set.set.secrets {
+            buckets
+                .entry(secret_shard_bucket(&sealed.member_id))
+                .or_default()
+                .push(sealed.clone());
+        }
+        if buckets.len() == 1 {
+            if let Some((&bucket, _)) = buckets.iter().next() {
+                by_bucket
+                    .entry(bucket)
+                    .or_default()
+                    .pq_secrets
+                    .push(set.clone());
+            }
+        } else if buckets.is_empty() {
+            let bucket = secret_shard_bucket(&MemberId::from(&owner));
+            by_bucket
+                .entry(bucket)
+                .or_default()
+                .pq_secrets
+                .push(set.clone());
+        } else {
+            // Multi-bucket set: filter only if all recipients share one bucket;
+            // re-signed per-bucket sets are handled by callers on rotation.
+            for (bucket, secrets) in buckets {
+                let mut per_bucket = set.clone();
+                per_bucket.set = PqSecretSet {
+                    secrets,
+                    ..set.set.clone()
+                };
+                let params = SecretShardParametersV1 { owner, bucket };
+                let mut probe = SecretShardStateV1::default();
+                let probe_delta = SecretShardDeltaV1 {
+                    ownership_transfers: board_state.ownership.transfers.clone(),
+                    transfer_admins: board_state.admin.admins.clone(),
+                    pq_secrets: vec![per_bucket.clone()],
+                    ..Default::default()
+                };
+                if probe.apply_delta(&params, &probe_delta).is_ok() {
+                    by_bucket
+                        .entry(bucket)
+                        .or_default()
+                        .pq_secrets
+                        .push(per_bucket);
+                }
+            }
+        }
+    }
+
+    for (bucket, mut delta) in by_bucket {
+        if delta.is_empty() {
+            continue;
+        }
+        delta.ownership_transfers = board_state.ownership.transfers.clone();
+        delta.transfer_admins = board_state.admin.admins.clone();
+        publish_secret_shard_delta(owner, bucket, delta).await?;
+    }
+    Ok(())
+}
+
+pub async fn publish_secret_shard_delta(
+    owner: VerifyingKey,
+    bucket: u16,
+    delta: SecretShardDeltaV1,
+) -> Result<(), String> {
+    if delta.is_empty() {
+        return Ok(());
+    }
+    let params = SecretShardParametersV1 { owner, bucket };
+    let key = secret_shard_key(owner, bucket);
+    let contract_id = *key.id();
+
+    let (already_synced, changed, state_to_put) = {
+        let now = now_ms();
+        let mut changed = false;
+        let mut already_synced = false;
+        let mut apply_err: Option<String> = None;
+        let mut state_clone = SecretShardStateV1::default();
+        SECRET_SHARDS.with_mut(|shards| {
+            let board = shards.entry(contract_id).or_insert(SecretShardBoard {
+                params: params.clone(),
+                state: SecretShardStateV1::default(),
+                synced: false,
+                dirty: false,
+                last_fetch: now,
+            });
+            already_synced = board.synced;
+            let before = board.state.clone();
+            if let Err(error) = board.state.apply_delta(&params, &delta) {
+                apply_err = Some(error);
+                return;
+            }
+            if board.state != before || !board.synced {
+                changed = true;
+                board.dirty = true;
+            }
+            state_clone = board.state.clone();
+        });
+        if let Some(error) = apply_err {
+            return Err(format!("apply secret shard {bucket} delta failed: {error}"));
+        }
+        (already_synced, changed, state_clone)
+    };
+
+    if !changed {
+        return Ok(());
+    }
+
+    if already_synced {
+        send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
+            key,
+            data: UpdateData::Delta(to_cbor_vec(&delta).into()),
+        }))
+        .await
+        .map_err(|error| format!("send secret shard {bucket} delta failed: {error}"))
+    } else {
+        let contract = secret_shard_contract(owner, bucket).await?;
+        send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+            contract,
+            state: WrappedState::new(to_cbor_vec(&state_to_put)),
+            related_contracts: Default::default(),
+            subscribe: true,
+            blocking_subscribe: false,
+        }))
+        .await
+        .map_err(|error| format!("put secret shard {bucket} failed: {error}"))
+    }
+}

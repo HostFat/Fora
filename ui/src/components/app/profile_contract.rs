@@ -13,11 +13,12 @@ use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
     UpdateData, WrappedContract, WrappedState,
 };
+use fora_core::board_state::mail_addresses::AuthorizedMailAddress;
 use fora_core::board_state::member::MemberId;
 use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfoV1};
 use fora_core::board_state::profiles::{
-    merge_into, profile_shard_bucket, ProfileDeltaV1, ProfileEntryV1, ProfileShardParametersV1,
-    ProfileStateV1, PROFILE_SHARD_COUNT,
+    merge_into, merge_into_mail_addresses, profile_shard_bucket, ProfileDeltaV1, ProfileEntryV1,
+    ProfileMailEntryV1, ProfileShardParametersV1, ProfileStateV1, PROFILE_SHARD_COUNT,
 };
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
 use std::collections::{HashMap, HashSet};
@@ -183,6 +184,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             network
                 .verify(&params)
                 .map_err(|error| format!("profile shard state does not verify: {error}"))?;
+            let mut hydrated_mail: Option<(VerifyingKey, Vec<AuthorizedMailAddress>)> = None;
             PROFILE_SHARDS.with_mut(|shards| {
                 if let Some(board) = shards.get_mut(key.id()) {
                     // A Get can still carry the state from before our delta.
@@ -191,6 +193,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         let mut merged = board.state.clone();
                         let delta = ProfileDeltaV1 {
                             entries: network.entries.clone(),
+                            mail_addresses: network.mail_addresses.clone(),
                         };
                         if merged.apply_delta(&params, &delta).is_ok() {
                             merged
@@ -201,8 +204,30 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         network
                     };
                     board.synced = true;
+                    if !board.state.mail_addresses.is_empty() {
+                        hydrated_mail = Some((
+                            params.owner,
+                            board
+                                .state
+                                .mail_addresses
+                                .iter()
+                                .cloned()
+                                .map(ProfileMailEntryV1::into_authorized)
+                                .collect(),
+                        ));
+                    }
                 }
             });
+            if let Some((owner, mail_entries)) = hydrated_mail {
+                crate::components::app::BOARDS.with_mut(|boards| {
+                    if let Some(board_data) = boards.map.get_mut(&owner) {
+                        merge_into_mail_addresses(
+                            &mut board_data.board_state.mail_addresses,
+                            mail_entries,
+                        );
+                    }
+                });
+            }
         }
         ContractResponse::PutResponse { key }
         | ContractResponse::UpdateResponse { key, .. } => {
@@ -228,6 +253,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                                 .map_err(|error| format!("decode profile shard update: {error}"))?;
                         let delta = ProfileDeltaV1 {
                             entries: network.entries,
+                            mail_addresses: network.mail_addresses,
                         };
                         state
                             .apply_delta(&params, &delta)
@@ -261,6 +287,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                                 .map_err(|error| format!("decode profile shard update: {error}"))?;
                         let delta = ProfileDeltaV1 {
                             entries: network.entries,
+                            mail_addresses: network.mail_addresses,
                         };
                         state
                             .apply_delta(&params, &delta)
@@ -269,12 +296,28 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 }
                 _ => {}
             }
+            let mail_entries: Vec<AuthorizedMailAddress> = state
+                .mail_addresses
+                .iter()
+                .cloned()
+                .map(ProfileMailEntryV1::into_authorized)
+                .collect();
             PROFILE_SHARDS.with_mut(|shards| {
                 if let Some(board) = shards.get_mut(key.id()) {
                     board.state = state;
                     board.synced = true;
                 }
             });
+            if !mail_entries.is_empty() {
+                crate::components::app::BOARDS.with_mut(|boards| {
+                    if let Some(board_data) = boards.map.get_mut(&params.owner) {
+                        merge_into_mail_addresses(
+                            &mut board_data.board_state.mail_addresses,
+                            mail_entries,
+                        );
+                    }
+                });
+            }
         }
         _ => {}
     }
@@ -350,7 +393,8 @@ pub async fn record_member_info(
         .unwrap_or(false);
     let delta = ProfileDeltaV1 {
         entries: vec![entry],
-    };
+                ..Default::default()
+            };
     let now = now_ms();
     let mut apply_err: Option<String> = None;
     PROFILE_SHARDS.with_mut(|shards| {
@@ -397,5 +441,73 @@ pub async fn record_member_info(
         }))
         .await
         .map_err(|error| format!("put profile shard failed: {error}"))
+    }
+}
+
+/// Publish one member's Freenet Mail address (or clear tombstone) into its
+/// deterministic 32-shard profile contract.
+pub async fn record_mail_address(
+    owner: VerifyingKey,
+    authorized: AuthorizedMailAddress,
+    signer_key: VerifyingKey,
+) -> Result<(), String> {
+    let proof = crate::components::app::member_contract::build_member_proof(owner, signer_key);
+    let entry = ProfileMailEntryV1::from_authorized(authorized, signer_key, proof);
+    let bucket = profile_shard_bucket(&entry.record.member_id);
+    let params = ProfileShardParametersV1 { owner, bucket };
+    entry.verify(&params)?;
+    let key = profile_shard_key(owner, bucket);
+    let contract_id = *key.id();
+    let already_synced = PROFILE_SHARDS
+        .read()
+        .get(&contract_id)
+        .map(|board| board.synced)
+        .unwrap_or(false);
+    let delta = ProfileDeltaV1 {
+        entries: Vec::new(),
+        mail_addresses: vec![entry],
+    };
+    let now = now_ms();
+    let mut apply_err: Option<String> = None;
+    PROFILE_SHARDS.with_mut(|shards| {
+        let board = shards.entry(contract_id).or_insert(ProfileShardBoard {
+            params: params.clone(),
+            state: ProfileStateV1::default(),
+            synced: false,
+            dirty: true,
+            last_fetch: now,
+        });
+        if let Err(error) = board.state.apply_delta(&params, &delta) {
+            apply_err = Some(error);
+            return;
+        }
+        board.dirty = true;
+    });
+    if let Some(error) = apply_err {
+        return Err(format!("apply profile mail delta failed: {error}"));
+    }
+    if already_synced {
+        send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
+            key,
+            data: UpdateData::Delta(to_cbor_vec(&delta).into()),
+        }))
+        .await
+        .map_err(|error| format!("send profile mail delta failed: {error}"))
+    } else {
+        let state = PROFILE_SHARDS
+            .read()
+            .get(&contract_id)
+            .map(|board| board.state.clone())
+            .unwrap_or_default();
+        let contract = profile_shard_contract(owner, bucket).await?;
+        send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+            contract,
+            state: WrappedState::new(to_cbor_vec(&state)),
+            related_contracts: Default::default(),
+            subscribe: true,
+            blocking_subscribe: false,
+        }))
+        .await
+        .map_err(|error| format!("put profile shard for mail failed: {error}"))
     }
 }

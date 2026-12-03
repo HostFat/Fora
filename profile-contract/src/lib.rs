@@ -96,6 +96,7 @@ impl ContractInterface for ProfileContract {
                             &params,
                             &ProfileDeltaV1 {
                                 entries: next.entries,
+                                mail_addresses: next.mail_addresses,
                             },
                         )
                         .map_err(|error| ContractError::InvalidUpdateWithInfo {
@@ -132,6 +133,7 @@ impl ContractInterface for ProfileContract {
                                 &params,
                                 &ProfileDeltaV1 {
                                     entries: next.entries,
+                                    mail_addresses: next.mail_addresses,
                                 },
                             )
                             .map_err(|error| ContractError::InvalidUpdateWithInfo {
@@ -256,6 +258,8 @@ mod tests {
                         invited_by: owner_id,
                         member_vk: member_sk.verifying_key(),
                         join_proof: None,
+
+                        open_join: None,
                     },
                     owner,
                 ),
@@ -263,6 +267,8 @@ mod tests {
                 invite_token: None,
                 ownership_transfers: Vec::new(),
                 transfer_admins: Vec::new(),
+
+                board_config: None,
             })),
         }
     }
@@ -299,7 +305,7 @@ mod tests {
         let peer_a = ProfileContract::update_state(
             params.clone(),
             State::from(Vec::new()),
-            vec![UpdateData::Delta(cbor!(&ProfileDeltaV1 { entries: vec![e1] }).into())],
+            vec![UpdateData::Delta(cbor!(&ProfileDeltaV1 { entries: vec![e1], ..Default::default() }).into())],
         )
         .unwrap()
         .new_state
@@ -316,7 +322,8 @@ mod tests {
             vec![UpdateData::Delta(
                 cbor!(&ProfileDeltaV1 {
                     entries: vec![e1_v2, e2],
-                })
+                ..Default::default()
+            })
                 .into(),
             )],
         )

@@ -9,6 +9,9 @@
 //!   to the parent board,
 //! - `summarize`/`delta` sync only new or bumped versions instead of full state.
 
+use crate::board_state::mail_addresses::{
+    AuthorizedMailAddress, MailAddressRecord, MailAddressesV1, MAX_MAIL_ADDRESS_BYTES,
+};
 use crate::board_state::member::MemberId;
 use crate::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
 use crate::board_state::member_shards::{verify_member_proof, MemberProofV1};
@@ -146,16 +149,85 @@ impl ProfileEntryV1 {
     }
 }
 
+/// One member's Freenet Mail address (or `None` tombstone) with the member key
+/// that signed it plus a cryptographic proof of board membership so it lives
+/// inside the 32-shard profile contract instead of the root board state.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct ProfileMailEntryV1 {
+    pub record: MailAddressRecord,
+    pub signer_key: VerifyingKey,
+    pub signature: Signature,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Box<MemberProofV1>>,
+}
+
+impl ProfileMailEntryV1 {
+    pub fn from_authorized(
+        authorized: AuthorizedMailAddress,
+        signer_key: VerifyingKey,
+        proof: Option<MemberProofV1>,
+    ) -> Self {
+        Self {
+            record: authorized.record,
+            signer_key,
+            signature: authorized.signature,
+            proof: proof.map(Box::new),
+        }
+    }
+
+    pub fn into_authorized(self) -> AuthorizedMailAddress {
+        AuthorizedMailAddress {
+            record: self.record,
+            signature: self.signature,
+        }
+    }
+
+    pub fn verify(&self, params: &ProfileShardParametersV1) -> Result<(), String> {
+        params.verify()?;
+        if profile_shard_bucket(&self.record.member_id) != params.bucket {
+            return Err(format!(
+                "mail address {:?} belongs to bucket {}, not {}",
+                self.record.member_id,
+                profile_shard_bucket(&self.record.member_id),
+                params.bucket
+            ));
+        }
+        if MemberId::from(&self.signer_key) != self.record.member_id {
+            return Err("the mail address key does not match its member id".to_string());
+        }
+        if let Some(address) = &self.record.address {
+            if address.declared_len() > MAX_MAIL_ADDRESS_BYTES {
+                return Err("the mail address is too long".to_string());
+            }
+        }
+        if self.record.version > MAX_PROFILE_VERSION {
+            return Err("mail address version exceeds contract cap".to_string());
+        }
+        verify_struct(&self.record, &self.signature, &self.signer_key)
+            .map_err(|error| format!("invalid mail address signature: {error}"))?;
+        verify_member_proof(
+            &params.owner,
+            &self.record.member_id,
+            &self.signer_key,
+            self.proof.as_deref(),
+        )
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct ProfileStateV1 {
     #[serde(default)]
     pub entries: Vec<ProfileEntryV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mail_addresses: Vec<ProfileMailEntryV1>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct ProfileDeltaV1 {
     #[serde(default)]
     pub entries: Vec<ProfileEntryV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mail_addresses: Vec<ProfileMailEntryV1>,
 }
 
 /// Compact summary for incremental Freenet state synchronization: maps each
@@ -167,6 +239,10 @@ pub struct ProfileSummaryV1 {
     pub versions: BTreeMap<MemberId, (u32, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_floor: Option<MemberId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mail_versions: BTreeMap<MemberId, (u32, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_retention_floor: Option<MemberId>,
 }
 
 fn sig_tie(signature: &Signature) -> u64 {
@@ -182,11 +258,22 @@ fn should_replace(existing: &ProfileEntryV1, incoming: &ProfileEntryV1) -> bool 
             && incoming.signature.to_bytes() < existing.signature.to_bytes())
 }
 
+fn should_replace_mail(existing: &ProfileMailEntryV1, incoming: &ProfileMailEntryV1) -> bool {
+    incoming.record.version > existing.record.version
+        || (incoming.record.version == existing.record.version
+            && (incoming.record.updated_at > existing.record.updated_at
+                || (incoming.record.updated_at == existing.record.updated_at
+                    && incoming.signature.to_bytes() < existing.signature.to_bytes())))
+}
+
 impl ProfileStateV1 {
     pub fn verify(&self, params: &ProfileShardParametersV1) -> Result<(), String> {
         params.verify()?;
         if self.entries.len() > MAX_PROFILES_PER_SHARD {
             return Err("too many member profiles in shard".to_string());
+        }
+        if self.mail_addresses.len() > MAX_PROFILES_PER_SHARD {
+            return Err("too many mail addresses in shard".to_string());
         }
         let mut seen = HashSet::new();
         for entry in &self.entries {
@@ -201,6 +288,18 @@ impl ProfileStateV1 {
             .any(|pair| pair[0].info.member_id.as_bytes() >= pair[1].info.member_id.as_bytes())
         {
             return Err("member profiles are not in canonical normalized order".to_string());
+        }
+        let mut seen_mail = HashSet::new();
+        for entry in &self.mail_addresses {
+            entry.verify(params)?;
+            if !seen_mail.insert(entry.record.member_id) {
+                return Err("duplicate member mail address".to_string());
+            }
+        }
+        if self.mail_addresses.windows(2).any(|pair| {
+            pair[0].record.member_id.as_bytes() >= pair[1].record.member_id.as_bytes()
+        }) {
+            return Err("member mail addresses are not in canonical normalized order".to_string());
         }
         Ok(())
     }
@@ -236,9 +335,31 @@ impl ProfileStateV1 {
                 }
             }
         }
+        let mut mail_by_member: HashMap<MemberId, ProfileMailEntryV1> = self
+            .mail_addresses
+            .iter()
+            .cloned()
+            .map(|entry| (entry.record.member_id, entry))
+            .collect();
+        for entry in &delta.mail_addresses {
+            entry.verify(params)?;
+            let member_id = entry.record.member_id;
+            match mail_by_member.get_mut(&member_id) {
+                Some(existing) => {
+                    if should_replace_mail(existing, entry) {
+                        *existing = entry.clone();
+                    }
+                }
+                None => {
+                    mail_by_member.insert(member_id, entry.clone());
+                }
+            }
+        }
         self.entries = by_member.into_values().collect();
+        self.mail_addresses = mail_by_member.into_values().collect();
         self.normalize();
         self.entries.truncate(MAX_PROFILES_PER_SHARD);
+        self.mail_addresses.truncate(MAX_PROFILES_PER_SHARD);
         Ok(())
     }
 
@@ -251,6 +372,14 @@ impl ProfileStateV1 {
         } else {
             None
         };
+        let mail_retention_floor = if self.mail_addresses.len() >= MAX_PROFILES_PER_SHARD {
+            self.mail_addresses
+                .iter()
+                .map(|entry| entry.record.member_id)
+                .max_by_key(|id| *id.as_bytes())
+        } else {
+            None
+        };
         ProfileSummaryV1 {
             versions: self
                 .entries
@@ -258,6 +387,12 @@ impl ProfileStateV1 {
                 .map(|entry| (entry.info.member_id, (entry.info.version, sig_tie(&entry.signature))))
                 .collect(),
             retention_floor,
+            mail_versions: self
+                .mail_addresses
+                .iter()
+                .map(|entry| (entry.record.member_id, (entry.record.version, sig_tie(&entry.signature))))
+                .collect(),
+            mail_retention_floor,
         }
     }
 
@@ -281,10 +416,34 @@ impl ProfileStateV1 {
             })
             .cloned()
             .collect();
-        if missing.is_empty() {
+        let missing_mail: Vec<ProfileMailEntryV1> = self
+            .mail_addresses
+            .iter()
+            .filter(
+                |entry| match summary.mail_versions.get(&entry.record.member_id).copied() {
+                    Some((version, tie)) => {
+                        entry.record.version > version
+                            || (entry.record.version == version && sig_tie(&entry.signature) < tie)
+                    }
+                    None => {
+                        if let Some(max_id) = summary.mail_retention_floor {
+                            if entry.record.member_id.as_bytes() > max_id.as_bytes() {
+                                return false;
+                            }
+                        }
+                        true
+                    }
+                },
+            )
+            .cloned()
+            .collect();
+        if missing.is_empty() && missing_mail.is_empty() {
             None
         } else {
-            Some(ProfileDeltaV1 { entries: missing })
+            Some(ProfileDeltaV1 {
+                entries: missing,
+                mail_addresses: missing_mail,
+            })
         }
     }
 
@@ -296,7 +455,40 @@ impl ProfileStateV1 {
                 entry.info.version,
             )
         });
+        self.mail_addresses.sort_by_key(|entry| {
+            (
+                *entry.record.member_id.as_bytes(),
+                entry.record.version,
+            )
+        });
     }
+}
+
+/// Merge sharded mail address records onto a board's in-memory `MailAddressesV1`.
+pub fn merge_into_mail_addresses(
+    target: &mut MailAddressesV1,
+    entries: impl IntoIterator<Item = AuthorizedMailAddress>,
+) {
+    for entry in entries {
+        let member_id = entry.record.member_id;
+        if let Some(existing) = target
+            .records
+            .iter_mut()
+            .find(|existing| existing.record.member_id == member_id)
+        {
+            if entry.record.version > existing.record.version
+                || (entry.record.version == existing.record.version
+                    && entry.record.updated_at > existing.record.updated_at)
+            {
+                *existing = entry;
+            }
+            continue;
+        }
+        target.records.push(entry);
+    }
+    target
+        .records
+        .sort_by_key(|entry| *entry.record.member_id.as_bytes());
 }
 
 /// Merge profile records onto a board's legacy member-info list for display.
@@ -400,7 +592,8 @@ mod tests {
                 &params,
                 &ProfileDeltaV1 {
                     entries: vec![unauthenticated],
-                },
+                ..Default::default()
+            },
             )
             .is_err());
     }
@@ -434,7 +627,8 @@ mod tests {
                 &params,
                 &ProfileDeltaV1 {
                     entries: vec![entry_for_key(&key1, 1, "Alice")],
-                },
+                ..Default::default()
+            },
             )
             .unwrap();
         state
@@ -445,7 +639,8 @@ mod tests {
                         entry_for_key(&key1, 2, "Alice 2"),
                         entry_for_key(&key2, 1, "Bob"),
                     ],
-                },
+                ..Default::default()
+            },
             )
             .unwrap();
         assert_eq!(state.entries.len(), 2);
@@ -474,7 +669,8 @@ mod tests {
                 &wrong_params,
                 &ProfileDeltaV1 {
                     entries: vec![entry_for_key(&key0, 1, "Alice")],
-                },
+                ..Default::default()
+            },
             )
             .is_err());
 
@@ -498,7 +694,7 @@ mod tests {
         bad.signature = sign_struct(&bad.info, &other);
         let mut state = ProfileStateV1::default();
         assert!(state
-            .apply_delta(&params, &ProfileDeltaV1 { entries: vec![bad] })
+            .apply_delta(&params, &ProfileDeltaV1 { entries: vec![bad], ..Default::default() })
             .is_err());
     }
 
@@ -517,7 +713,8 @@ mod tests {
                 &params,
                 &ProfileDeltaV1 {
                     entries: vec![entry_for_key(&key1, 1, "Alice")],
-                },
+                ..Default::default()
+            },
             )
             .unwrap();
         let mut peer_b = peer_a.clone();
@@ -529,7 +726,8 @@ mod tests {
                         entry_for_key(&key1, 2, "Alice renamed"),
                         entry_for_key(&key2, 1, "Bob"),
                     ],
-                },
+                ..Default::default()
+            },
             )
             .unwrap();
 
@@ -561,7 +759,8 @@ mod tests {
                 &params,
                 &ProfileDeltaV1 {
                     entries: vec![entry_for_key(&overflow_key, 1, "Overflow")],
-                },
+                ..Default::default()
+            },
             )
             .unwrap();
         assert_eq!(state.entries.len(), MAX_PROFILES_PER_SHARD);
@@ -584,7 +783,8 @@ mod tests {
                 &params,
                 &ProfileDeltaV1 {
                     entries: vec![entry_for_key(&key1, 1, "Alice")],
-                },
+                ..Default::default()
+            },
             )
             .unwrap();
         // Versions exceeding MAX_PROFILE_VERSION are rejected.
@@ -593,7 +793,8 @@ mod tests {
                 &params,
                 &ProfileDeltaV1 {
                     entries: vec![entry_for_key(&key1, MAX_PROFILE_VERSION + 1, "Spam")],
-                },
+                ..Default::default()
+            },
             )
             .is_err());
         // Catch-up sync jumps within MAX_PROFILE_VERSION succeed so lagging
@@ -603,7 +804,8 @@ mod tests {
                 &params,
                 &ProfileDeltaV1 {
                     entries: vec![entry_for_key(&key1, 2_000, "Alice 2000")],
-                },
+                ..Default::default()
+            },
             )
             .unwrap();
     }
@@ -625,7 +827,8 @@ mod tests {
                 &params,
                 &ProfileDeltaV1 {
                     entries: vec![entry_for_key(&key1, 1, "Alice A")],
-                },
+                ..Default::default()
+            },
             )
             .unwrap();
         peer_b
@@ -633,7 +836,8 @@ mod tests {
                 &params,
                 &ProfileDeltaV1 {
                     entries: vec![entry_for_key(&key1, 1, "Alice B")],
-                },
+                ..Default::default()
+            },
             )
             .unwrap();
         let d_ab = peer_a.delta(&peer_b.summarize());
@@ -658,7 +862,8 @@ mod tests {
                         entry_for_key(&key1, 1, "Alice"),
                         entry_for_key(&key2, 1, "Bob"),
                     ],
-                },
+                ..Default::default()
+            },
             )
             .unwrap();
         sorted.verify(&params).unwrap();
