@@ -395,14 +395,131 @@ pub fn set_replies_per_page(value: usize) {
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_REPLIES_PER_PAGE);
 }
 
-const UI_PREF_DIRTY_THEME: u8 = 1 << 0;
-const UI_PREF_DIRTY_WIDTH: u8 = 1 << 1;
-const UI_PREF_DIRTY_TOPICS_PER_PAGE: u8 = 1 << 2;
-const UI_PREF_DIRTY_REPLIES_PER_PAGE: u8 = 1 << 3;
-const UI_PREF_DIRTY_DIRECTORY_ACTIVITY: u8 = 1 << 4;
-const UI_PREF_DIRTY_DIRECTORY_BOARD_OVERRIDES: u8 = 1 << 5;
-const UI_PREF_DIRTY_DIRECTORY_HIDDEN_BOARDS: u8 = 1 << 6;
-const UI_PREF_DIRTY_VISO_SITE_ID: u8 = 1 << 7;
+const UI_PREF_DIRTY_THEME: u16 = 1 << 0;
+const UI_PREF_DIRTY_WIDTH: u16 = 1 << 1;
+const UI_PREF_DIRTY_TOPICS_PER_PAGE: u16 = 1 << 2;
+const UI_PREF_DIRTY_REPLIES_PER_PAGE: u16 = 1 << 3;
+const UI_PREF_DIRTY_DIRECTORY_ACTIVITY: u16 = 1 << 4;
+const UI_PREF_DIRTY_DIRECTORY_BOARD_OVERRIDES: u16 = 1 << 5;
+const UI_PREF_DIRTY_DIRECTORY_HIDDEN_BOARDS: u16 = 1 << 6;
+const UI_PREF_DIRTY_VISO_SITE_ID: u16 = 1 << 7;
+const UI_PREF_DIRTY_BOARD_ALIASES: u16 = 1 << 8;
+const UI_PREF_DIRTY_BOARD_SWITCHER: u16 = 1 << 9;
+
+/// Desktop board-switcher presentation mode (mobile always uses the compact top dropdown).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoardSwitcherLayout {
+    #[default]
+    Dropdown,
+    Sidebar,
+}
+
+impl BoardSwitcherLayout {
+    pub fn storage_value(self) -> &'static str {
+        match self {
+            Self::Dropdown => "dropdown",
+            Self::Sidebar => "sidebar",
+        }
+    }
+
+    pub fn from_storage_value(val: &str) -> Self {
+        match val {
+            "sidebar" => Self::Sidebar,
+            _ => Self::Dropdown,
+        }
+    }
+}
+
+fn load_board_switcher_layout() -> BoardSwitcherLayout {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(val) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("plaza-board-switcher-layout").ok().flatten())
+        {
+            return BoardSwitcherLayout::from_storage_value(&val);
+        }
+    }
+    BoardSwitcherLayout::Dropdown
+}
+
+fn save_board_switcher_layout_to_local_storage(layout: BoardSwitcherLayout) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item("plaza-board-switcher-layout", layout.storage_value());
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = layout;
+    }
+}
+
+pub fn set_board_switcher_layout(layout: BoardSwitcherLayout) {
+    *BOARD_SWITCHER_LAYOUT.write() = layout;
+    save_board_switcher_layout_to_local_storage(layout);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_BOARD_SWITCHER);
+}
+
+fn load_board_aliases() -> std::collections::BTreeMap<String, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(raw) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("plaza-board-aliases").ok().flatten())
+        {
+            if let Ok(map) = freenet_stdlib::prelude::serde_json::from_str::<
+                std::collections::BTreeMap<String, String>,
+            >(&raw)
+            {
+                return map;
+            }
+        }
+    }
+    std::collections::BTreeMap::new()
+}
+
+fn save_board_aliases_to_local_storage(aliases: &std::collections::BTreeMap<String, String>) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(aliases) {
+                let _ = storage.set_item("plaza-board-aliases", &json);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = aliases;
+    }
+}
+
+/// Return the user's device-local custom alias for `board_owner`, if set.
+pub fn board_alias_for(board_owner: &VerifyingKey) -> Option<String> {
+    let key = bs58::encode(board_owner.as_bytes()).into_string();
+    BOARD_ALIASES
+        .read()
+        .get(&key)
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
+}
+
+/// Set or clear (when empty) a device-local custom alias for `board_owner`.
+pub fn set_board_alias(board_owner: VerifyingKey, alias: String) {
+    let key = bs58::encode(board_owner.as_bytes()).into_string();
+    let trimmed: String = alias.trim().chars().take(60).collect();
+    let mut map = BOARD_ALIASES.write();
+    if trimmed.is_empty() {
+        map.remove(&key);
+    } else {
+        map.insert(key, trimmed);
+    }
+    let snapshot = map.clone();
+    drop(map);
+    save_board_aliases_to_local_storage(&snapshot);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_BOARD_ALIASES);
+}
 
 fn load_share_directory_activity() -> bool {
     #[cfg(target_arch = "wasm32")]
@@ -615,7 +732,7 @@ pub fn parse_board_id_for_blacklist(raw: &str) -> Result<String, String> {
 
 static UI_PREFS_LOADED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(cfg!(feature = "no-sync"));
-static UI_PREFS_DIRTY_MASK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static UI_PREFS_DIRTY_MASK: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct PersistedUiPrefs {
@@ -635,6 +752,10 @@ struct PersistedUiPrefs {
     directory_hidden_boards: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     viso_site_contract_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    board_aliases: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    board_switcher_layout: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -647,6 +768,8 @@ struct UiPrefsSnapshot {
     directory_activity_board_overrides: std::collections::BTreeMap<String, bool>,
     directory_hidden_boards: std::collections::BTreeMap<String, String>,
     viso_site_contract_id: String,
+    board_aliases: std::collections::BTreeMap<String, String>,
+    board_switcher_layout: BoardSwitcherLayout,
 }
 
 impl UiPrefsSnapshot {
@@ -659,6 +782,8 @@ impl UiPrefsSnapshot {
             && self.directory_activity_board_overrides.is_empty()
             && self.directory_hidden_boards.is_empty()
             && self.viso_site_contract_id == crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID
+            && self.board_aliases.is_empty()
+            && self.board_switcher_layout == BoardSwitcherLayout::Dropdown
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -677,6 +802,9 @@ impl UiPrefsSnapshot {
             viso_site_contract_id: (self.viso_site_contract_id
                 != crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID)
             .then(|| self.viso_site_contract_id.clone()),
+            board_aliases: (!self.board_aliases.is_empty()).then(|| self.board_aliases.clone()),
+            board_switcher_layout: (self.board_switcher_layout != BoardSwitcherLayout::Dropdown)
+                .then(|| self.board_switcher_layout.storage_value().to_string()),
         }
     }
 }
@@ -684,7 +812,7 @@ impl UiPrefsSnapshot {
 fn merge_ui_prefs(
     current: UiPrefsSnapshot,
     loaded: Option<PersistedUiPrefs>,
-    dirty_mask: u8,
+    dirty_mask: u16,
 ) -> (UiPrefsSnapshot, bool) {
     let mut merged = current;
     let has_loaded = loaded.is_some();
@@ -730,6 +858,16 @@ fn merge_ui_prefs(
                 if !trimmed.is_empty() {
                     merged.viso_site_contract_id = trimmed.to_string();
                 }
+            }
+        }
+        if dirty_mask & UI_PREF_DIRTY_BOARD_ALIASES == 0 {
+            if let Some(aliases) = prefs.board_aliases {
+                merged.board_aliases = aliases;
+            }
+        }
+        if dirty_mask & UI_PREF_DIRTY_BOARD_SWITCHER == 0 {
+            if let Some(layout) = prefs.board_switcher_layout.as_deref() {
+                merged.board_switcher_layout = BoardSwitcherLayout::from_storage_value(layout);
             }
         }
     }
@@ -792,6 +930,8 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         directory_activity_board_overrides: DIRECTORY_ACTIVITY_BOARD_OVERRIDES.peek().clone(),
         directory_hidden_boards: DIRECTORY_HIDDEN_BOARDS.peek().clone(),
         viso_site_contract_id: VISO_SITE_CONTRACT_ID.peek().clone(),
+        board_aliases: BOARD_ALIASES.peek().clone(),
+        board_switcher_layout: *BOARD_SWITCHER_LAYOUT.peek(),
     }
 }
 
@@ -807,7 +947,7 @@ fn persist_ui_prefs_snapshot(snapshot: UiPrefsSnapshot) {
     }
 }
 
-fn mark_ui_pref_dirty_and_persist(bit: u8) {
+fn mark_ui_pref_dirty_and_persist(bit: u16) {
     UI_PREFS_DIRTY_MASK.fetch_or(bit, std::sync::atomic::Ordering::SeqCst);
     if !is_ui_prefs_loaded() {
         return;
@@ -865,6 +1005,14 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
         *VISO_SITE_CONTRACT_ID.write() = merged.viso_site_contract_id.clone();
         save_viso_site_contract_id_to_local_storage(&merged.viso_site_contract_id);
     }
+    if merged.board_aliases != current.board_aliases {
+        *BOARD_ALIASES.write() = merged.board_aliases.clone();
+        save_board_aliases_to_local_storage(&merged.board_aliases);
+    }
+    if merged.board_switcher_layout != current.board_switcher_layout {
+        *BOARD_SWITCHER_LAYOUT.write() = merged.board_switcher_layout;
+        save_board_switcher_layout_to_local_storage(merged.board_switcher_layout);
+    }
 
     if should_persist {
         persist_ui_prefs_snapshot(merged);
@@ -884,6 +1032,11 @@ pub static DIRECTORY_ACTIVITY_BOARD_OVERRIDES: GlobalSignal<
 pub static DIRECTORY_HIDDEN_BOARDS: GlobalSignal<std::collections::BTreeMap<String, String>> =
     Global::new(load_directory_hidden_boards);
 pub static VISO_SITE_CONTRACT_ID: GlobalSignal<String> = Global::new(load_viso_site_contract_id);
+pub static BOARD_ALIASES: GlobalSignal<std::collections::BTreeMap<String, String>> =
+    Global::new(load_board_aliases);
+pub static BOARD_SWITCHER_LAYOUT: GlobalSignal<BoardSwitcherLayout> =
+    Global::new(load_board_switcher_layout);
+pub static IMPORT_IDENTITY_MODAL: GlobalSignal<bool> = Global::new(|| false);
 pub static READING_WIDTH: GlobalSignal<ReadingWidth> = Global::new(load_reading_width);
 pub static WIP_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
 /// Shared confirmation modal for removing a board from this device (type board name).
@@ -1400,6 +1553,7 @@ pub fn App() -> Element {
     });
 
     let active_theme = *APP_THEME.read();
+    let is_sidebar_mode = *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
 
     rsx! {
         // Favicon
@@ -1409,69 +1563,74 @@ pub fn App() -> Element {
 
         // Main layout with router - app-root fixes iOS Safari viewport issues
         div {
-            class: "flex flex-col bg-bg overflow-hidden app-root",
+            class: "flex flex-row bg-bg overflow-hidden app-root",
             "data-theme": "{active_theme.code()}",
-            // Top bar with board selector (full width)
-            BoardList {}
-            // User profile bar with post input
-            TopBar {}
-            crate::components::system_notifications::SystemNotificationsBridge {}
-            if *TEST_VIEW_MEMBER.read() {
-                div { class: "flex-shrink-0 flex flex-wrap items-center justify-center gap-3 bg-sky-500/10 border-y border-sky-500/30 px-4 py-1 text-center text-xs text-sky-200",
-                    span { "Member preview: owner and admin controls are hidden in this tab." }
-                    button {
-                        r#type: "button",
-                        class: "underline hover:text-white",
-                        onclick: move |_| *TEST_VIEW_MEMBER.write() = false,
-                        "Exit preview"
-                    }
-                }
+            if is_sidebar_mode {
+                crate::components::board_list::BoardSidebar {}
             }
-            // Development warning, dismissible to maximize reading height.
-            if !*WIP_BANNER_DISMISSED.read() {
-                div { class: "flex-shrink-0 flex items-center justify-center gap-2 bg-amber-500/10 border-y border-amber-500/30 px-3 py-0.5 text-center text-[11px] text-amber-200",
-                    span { "Work in progress: features and data can break without notice, there is no support. Avoid creating boards you plan to keep long term." }
-                    button {
-                        r#type: "button",
-                        class: "px-1.5 text-amber-200/80 hover:text-amber-100 rounded",
-                        title: "Dismiss notice",
-                        aria_label: "Dismiss notice",
-                        onclick: move |_| *WIP_BANNER_DISMISSED.write() = true,
-                        "×"
-                    }
-                }
-            }
-            // Main content area (router; on mobile, "This device" opens inline here instead of a full-screen overlay)
-            {
-                let device_open = crate::components::device_drawer::DEVICE_DRAWER.read().is_some();
-                rsx! {
-                    div { class: "flex-1 min-h-0 overflow-hidden flex flex-col",
-                        if device_open {
-                            crate::components::device_drawer::DeviceDrawerMobileView {}
-                        }
-                        div {
-                            class: if device_open {
-                                "hidden md:flex flex-1 min-h-0 overflow-hidden flex-col"
-                            } else {
-                                "flex-1 min-h-0 overflow-hidden flex flex-col"
-                            },
-                            Router::<Route> {}
+            div { class: "flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden",
+                // Top bar with board selector (full width in Dropdown mode; mobile-only in Sidebar mode)
+                BoardList {}
+                // User profile bar with post input
+                TopBar {}
+                crate::components::system_notifications::SystemNotificationsBridge {}
+                if *TEST_VIEW_MEMBER.read() {
+                    div { class: "flex-shrink-0 flex flex-wrap items-center justify-center gap-3 bg-sky-500/10 border-y border-sky-500/30 px-4 py-1 text-center text-xs text-sky-200",
+                        span { "Member preview: owner and admin controls are hidden in this tab." }
+                        button {
+                            r#type: "button",
+                            class: "underline hover:text-white",
+                            onclick: move |_| *TEST_VIEW_MEMBER.write() = false,
+                            "Exit preview"
                         }
                     }
                 }
+                // Development warning, dismissible to maximize reading height.
+                if !*WIP_BANNER_DISMISSED.read() {
+                    div { class: "flex-shrink-0 flex items-center justify-center gap-2 bg-amber-500/10 border-y border-amber-500/30 px-3 py-0.5 text-center text-[11px] text-amber-200",
+                        span { "Work in progress: features and data can break without notice, there is no support. Avoid creating boards you plan to keep long term." }
+                        button {
+                            r#type: "button",
+                            class: "px-1.5 text-amber-200/80 hover:text-amber-100 rounded",
+                            title: "Dismiss notice",
+                            aria_label: "Dismiss notice",
+                            onclick: move |_| *WIP_BANNER_DISMISSED.write() = true,
+                            "×"
+                        }
+                    }
+                }
+                // Main content area (router; on mobile, "This device" opens inline here instead of a full-screen overlay)
+                {
+                    let device_open = crate::components::device_drawer::DEVICE_DRAWER.read().is_some();
+                    rsx! {
+                        div { class: "flex-1 min-h-0 overflow-hidden flex flex-col",
+                            if device_open {
+                                crate::components::device_drawer::DeviceDrawerMobileView {}
+                            }
+                            div {
+                                class: if device_open {
+                                    "hidden md:flex flex-1 min-h-0 overflow-hidden flex-col"
+                                } else {
+                                    "flex-1 min-h-0 overflow-hidden flex flex-col"
+                                },
+                                Router::<Route> {}
+                            }
+                        }
+                    }
+                }
+                toasts::ToastContainer {}
+                crate::components::lightbox::Lightbox {}
+                EditBoardModal {}
+                MemberInfoModal {}
+                CreateBoardModal {}
+                AboutModal {}
+                crate::components::members::GlobalExportIdentityModal {}
+                crate::components::device_drawer::DeviceDrawer {}
+                web_update::WebUpdateModal {}
+                crate::components::confirm_modal::ConfirmModal {}
+                crate::components::open_join_modal::OpenJoinModal {}
+                DocumentTitleUpdater {}
             }
-            toasts::ToastContainer {}
-            crate::components::lightbox::Lightbox {}
-            EditBoardModal {}
-            MemberInfoModal {}
-            CreateBoardModal {}
-            AboutModal {}
-            crate::components::members::GlobalExportIdentityModal {}
-            crate::components::device_drawer::DeviceDrawer {}
-            web_update::WebUpdateModal {}
-            crate::components::confirm_modal::ConfirmModal {}
-            crate::components::open_join_modal::OpenJoinModal {}
-            DocumentTitleUpdater {}
         }
     }
 }
@@ -2485,6 +2644,8 @@ mod ui_prefs_tests {
             directory_activity_board_overrides: std::collections::BTreeMap::new(),
             directory_hidden_boards: std::collections::BTreeMap::new(),
             viso_site_contract_id: crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID.to_string(),
+            board_aliases: std::collections::BTreeMap::new(),
+            board_switcher_layout: BoardSwitcherLayout::Dropdown,
         }
     }
 
@@ -2495,6 +2656,8 @@ mod ui_prefs_tests {
         overrides.insert("boardB".to_string(), true);
         let mut hidden = std::collections::BTreeMap::new();
         hidden.insert("spamBoardId".to_string(), "Spam Forum".to_string());
+        let mut aliases = std::collections::BTreeMap::new();
+        aliases.insert("boardA".to_string(), "Bitcoin — Friends".to_string());
         let snap = UiPrefsSnapshot {
             theme: AppTheme::L2,
             reading_width: ReadingWidth::Compact,
@@ -2504,6 +2667,8 @@ mod ui_prefs_tests {
             directory_activity_board_overrides: overrides,
             directory_hidden_boards: hidden,
             viso_site_contract_id: "CustomVisoId123".to_string(),
+            board_aliases: aliases,
+            board_switcher_layout: BoardSwitcherLayout::Sidebar,
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -2524,6 +2689,8 @@ mod ui_prefs_tests {
             directory_activity_board_overrides: std::collections::BTreeMap::new(),
             directory_hidden_boards: std::collections::BTreeMap::new(),
             viso_site_contract_id: crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID.to_string(),
+            board_aliases: std::collections::BTreeMap::new(),
+            board_switcher_layout: BoardSwitcherLayout::Dropdown,
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -2534,6 +2701,8 @@ mod ui_prefs_tests {
             directory_activity_board_overrides: None,
             directory_hidden_boards: None,
             viso_site_contract_id: None,
+            board_aliases: None,
+            board_switcher_layout: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -2556,6 +2725,8 @@ mod ui_prefs_tests {
             directory_activity_board_overrides: None,
             directory_hidden_boards: None,
             viso_site_contract_id: None,
+            board_aliases: None,
+            board_switcher_layout: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -2578,6 +2749,8 @@ mod ui_prefs_tests {
             directory_activity_board_overrides: std::collections::BTreeMap::new(),
             directory_hidden_boards: std::collections::BTreeMap::new(),
             viso_site_contract_id: crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID.to_string(),
+            board_aliases: std::collections::BTreeMap::new(),
+            board_switcher_layout: BoardSwitcherLayout::Dropdown,
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);

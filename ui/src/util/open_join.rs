@@ -67,6 +67,7 @@ pub async fn join_public_board_open(
         &member_vk,
         config.min_identity_pow_bits,
         config.ghostkey_bypass_min_usd,
+        config.ghostkey_only_join,
     )?;
 
     let member = Member {

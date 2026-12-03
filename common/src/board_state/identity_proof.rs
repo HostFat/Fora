@@ -553,11 +553,13 @@ impl OpenJoinCredentialV1 {
         member_vk: &VerifyingKey,
         min_identity_pow_bits: u8,
         ghostkey_bypass_min_usd: Option<u32>,
+        ghostkey_only: bool,
     ) -> Result<VerifiedOpenJoin, String> {
         self.verify_against_policy_with_master(
             member_vk,
             min_identity_pow_bits,
             ghostkey_bypass_min_usd,
+            ghostkey_only,
             &None,
         )
     }
@@ -567,6 +569,7 @@ impl OpenJoinCredentialV1 {
         member_vk: &VerifyingKey,
         min_identity_pow_bits: u8,
         ghostkey_bypass_min_usd: Option<u32>,
+        ghostkey_only: bool,
         ghostkey_master: &Option<VerifyingKey>,
     ) -> Result<VerifiedOpenJoin, String> {
         let native_pow_bits = self
@@ -594,6 +597,24 @@ impl OpenJoinCredentialV1 {
             viso_ante_bits,
             ghostkey,
         };
+
+        if ghostkey_only {
+            let min_usd = ghostkey_bypass_min_usd.unwrap_or(1).max(1);
+            match &verified.ghostkey {
+                Some(gk) if gk.amount_usd >= min_usd => return Ok(verified),
+                Some(gk) => {
+                    return Err(format!(
+                        "This board requires a GhostKey certificate >= ${min_usd} (got ${})",
+                        gk.amount_usd
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "This board requires a GhostKey certificate (>= ${min_usd}) to join"
+                    ));
+                }
+            }
+        }
 
         let pow_ok = verified.effective_pow_bits() >= min_identity_pow_bits;
         let ghostkey_bypass_ok = match (ghostkey_bypass_min_usd, &verified.ghostkey) {
@@ -649,9 +670,11 @@ mod tests {
             pow: Some(p2),
             ..Default::default()
         };
-        assert!(cred.verify_against_policy(&vk, 12, None).is_ok());
+        assert!(cred.verify_against_policy(&vk, 12, None, false).is_ok());
         // With very high probability (1 - 2^-12), fails on a different key or lower target check.
-        assert!(cred.verify_against_policy(&vk, 28, None).is_err());
+        assert!(cred.verify_against_policy(&vk, 28, None, false).is_err());
+        // GhostKey-only mode rejects native PoW even when bit difficulty is met.
+        assert!(cred.verify_against_policy(&vk, 0, Some(1), true).is_err());
         let _ = other_vk;
     }
 
@@ -698,8 +721,10 @@ mod tests {
             viso: Some(proof),
             ..Default::default()
         };
-        assert!(cred.verify_against_policy(&member_vk, 11, None).is_ok());
-        assert!(cred.verify_against_policy(&member_vk, 20, None).is_err());
+        assert!(cred.verify_against_policy(&member_vk, 11, None, false).is_ok());
+        assert!(cred.verify_against_policy(&member_vk, 20, None, false).is_err());
+        // GhostKey-only mode rejects Viso ante PoW when no GhostKey is attached.
+        assert!(cred.verify_against_policy(&member_vk, 0, Some(5), true).is_err());
     }
 
     #[test]

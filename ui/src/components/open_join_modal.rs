@@ -71,13 +71,15 @@ pub fn OpenJoinModal() -> Element {
                 name,
                 cfg.min_identity_pow_bits,
                 cfg.ghostkey_bypass_min_usd,
+                cfg.ghostkey_only_join,
                 cfg.min_post_pow_bits,
             )
         })
     };
-    let Some((board_name, min_pow, gk_min_usd, min_post_pow)) = board_info else {
+    let Some((board_name, min_pow, gk_min_usd, ghostkey_only, min_post_pow)) = board_info else {
         return rsx! {};
     };
+    let required_gk_usd = gk_min_usd.unwrap_or(1).max(1);
 
     let cur_id = selected_profile_id.read().clone();
     let active_profile: Option<IdentityProfile> = profiles
@@ -86,7 +88,11 @@ pub fn OpenJoinModal() -> Element {
         .or_else(|| profiles.first())
         .cloned();
 
-    let use_gk = *include_ghostkey.read();
+    let use_gk = if ghostkey_only {
+        true
+    } else {
+        *include_ghostkey.read()
+    };
     let use_viso = *include_viso.read();
 
     let (native_bits, viso_bits, gk_usd, satisfies_policy) = match &active_profile {
@@ -97,11 +103,17 @@ pub fn OpenJoinModal() -> Element {
             let pow_ok = n.max(v) >= min_pow;
             let gk_ok = match (gk_min_usd, g) {
                 (Some(req), Some(have)) if req >= 1 => have >= req,
+                (None, Some(have)) if ghostkey_only => have >= required_gk_usd,
                 _ => false,
             };
-            (n, v, g, pow_ok || gk_ok)
+            let ok = if ghostkey_only {
+                gk_ok
+            } else {
+                pow_ok || gk_ok
+            };
+            (n, v, g, ok)
         }
-        None => (0, 0, None, min_pow == 0),
+        None => (0, 0, None, !ghostkey_only && min_pow == 0),
     };
 
     let is_busy = *mining.read() || busy_label.read().is_some();
@@ -131,7 +143,9 @@ pub fn OpenJoinModal() -> Element {
                     div { class: "min-w-0",
                         h3 { class: "text-base font-semibold text-text truncate", "Join {board_name}" }
                         p { class: "text-xs text-text-muted mt-0.5",
-                            if min_pow == 0 {
+                            if ghostkey_only {
+                                "GhostKey-only board — requires a valid GhostKey certificate ≥ ${required_gk_usd}."
+                            } else if min_pow == 0 {
                                 "Open public board — no identity PoW required."
                             } else if let Some(usd) = gk_min_usd {
                                 "Requires {min_pow}-bit identity PoW (or Viso ante ≥ {min_pow}b), or GhostKey ≥ ${usd}."
@@ -237,6 +251,10 @@ pub fn OpenJoinModal() -> Element {
                                         Ld { icon: LdShieldCheck, size: 12 }
                                         "Ready to join"
                                     }
+                                } else if ghostkey_only {
+                                    span { class: "px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 text-[11px] font-medium",
+                                        "Needs GhostKey ≥ ${required_gk_usd}"
+                                    }
                                 } else {
                                     span { class: "px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 text-[11px] font-medium",
                                         "Needs {min_pow}-bit PoW"
@@ -263,7 +281,7 @@ pub fn OpenJoinModal() -> Element {
                                 }
                             }
 
-                            if prof.ghostkey_proof.is_some() {
+                            if prof.ghostkey_proof.is_some() && !ghostkey_only {
                                 label { class: "flex items-center gap-2 text-xs text-text-muted cursor-pointer",
                                     input {
                                         r#type: "checkbox",
@@ -288,46 +306,52 @@ pub fn OpenJoinModal() -> Element {
 
                             // Action helpers when user needs higher PoW or external credential
                             if !satisfies_policy && !*mining.read() {
-                                div { class: "flex flex-wrap gap-2 pt-1",
-                                    button {
-                                        r#type: "button",
-                                        class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors",
-                                        disabled: is_busy,
-                                        onclick: {
-                                            let p_id = prof.id.clone();
-                                            let vk = prof.signing_key.verifying_key();
-                                            move |_| {
-                                                let flag = Rc::new(Cell::new(false));
-                                                cancel_flag.set(flag.clone());
-                                                mining.set(true);
-                                                error.set(None);
-                                                let p_id = p_id.clone();
-                                                spawn(async move {
-                                                    match mine_identity_pow(vk, min_pow, flag, move |prog| {
-                                                        mine_progress.set(prog);
-                                                    }).await {
-                                                        Ok((pow, bits)) => {
-                                                            BOARDS.with_mut(|b| {
-                                                                if let Some(p) = b.profiles.iter_mut().find(|p| p.id == p_id) {
-                                                                    p.identity_pow = Some(pow);
-                                                                }
-                                                            });
-                                                            let _ = crate::components::app::chat_delegate::save_boards_and_wait().await;
-                                                            crate::components::app::toasts::show(format!("Identity upgraded to {bits}-bit PoW."));
-                                                        }
-                                                        Err(e) => error.set(Some(e)),
-                                                    }
-                                                    mining.set(false);
-                                                });
-                                            }
-                                        },
-                                        Ld { icon: LdCpu, size: 13 }
-                                        span { "Raise PoW to {min_pow}b" }
-                                    }
-                                    if gk_min_usd.is_some() && prof.ghostkey_proof.is_none() {
+                                div { class: "flex flex-wrap items-center gap-2 pt-1",
+                                    if !ghostkey_only {
                                         button {
                                             r#type: "button",
-                                            class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-xs text-text transition-colors",
+                                            class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors",
+                                            disabled: is_busy,
+                                            onclick: {
+                                                let p_id = prof.id.clone();
+                                                let vk = prof.signing_key.verifying_key();
+                                                move |_| {
+                                                    let flag = Rc::new(Cell::new(false));
+                                                    cancel_flag.set(flag.clone());
+                                                    mining.set(true);
+                                                    error.set(None);
+                                                    let p_id = p_id.clone();
+                                                    spawn(async move {
+                                                        match mine_identity_pow(vk, min_pow, flag, move |prog| {
+                                                            mine_progress.set(prog);
+                                                        }).await {
+                                                            Ok((pow, bits)) => {
+                                                                BOARDS.with_mut(|b| {
+                                                                    if let Some(p) = b.profiles.iter_mut().find(|p| p.id == p_id) {
+                                                                        p.identity_pow = Some(pow);
+                                                                    }
+                                                                });
+                                                                let _ = crate::components::app::chat_delegate::save_boards_and_wait().await;
+                                                                crate::components::app::toasts::show(format!("Identity upgraded to {bits}-bit PoW."));
+                                                            }
+                                                            Err(e) => error.set(Some(e)),
+                                                        }
+                                                        mining.set(false);
+                                                    });
+                                                }
+                                            },
+                                            Ld { icon: LdCpu, size: 13 }
+                                            span { "Raise PoW to {min_pow}b" }
+                                        }
+                                    }
+                                    if ghostkey_only || (gk_min_usd.is_some() && prof.ghostkey_proof.is_none()) {
+                                        button {
+                                            r#type: "button",
+                                            class: if ghostkey_only {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors"
+                                            } else {
+                                                "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-xs text-text transition-colors"
+                                            },
                                             disabled: is_busy,
                                             onclick: {
                                                 let p_id = prof.id.clone();
@@ -356,10 +380,26 @@ pub fn OpenJoinModal() -> Element {
                                                 }
                                             },
                                             Ld { icon: LdKeyRound, size: 13 }
-                                            span { "Link GhostKey" }
+                                            span {
+                                                if prof.ghostkey_proof.is_some() {
+                                                    "Re-link GhostKey"
+                                                } else {
+                                                    "Link GhostKey"
+                                                }
+                                            }
+                                        }
+                                        a {
+                                            href: ghostkey::ghostkey_create_url(&format!(
+                                                "/view/{}",
+                                                bs58::encode(owner_vk.as_bytes()).into_string()
+                                            )),
+                                            target: "_blank",
+                                            rel: "noopener noreferrer",
+                                            class: "text-xs text-accent hover:underline",
+                                            "Get a GhostKey ↗"
                                         }
                                     }
-                                    if prof.viso_pk.is_some() && prof.viso_proof.is_none() {
+                                    if !ghostkey_only && prof.viso_pk.is_some() && prof.viso_proof.is_none() {
                                         button {
                                             r#type: "button",
                                             class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-xs text-text transition-colors",
@@ -449,7 +489,7 @@ pub fn OpenJoinModal() -> Element {
                                         error.set(Some("Please enter a nickname.".to_string()));
                                         return;
                                     }
-                                    let use_gk_now = *include_ghostkey.peek();
+                                    let use_gk_now = ghostkey_only || *include_ghostkey.peek();
                                     let use_viso_now = *include_viso.peek();
                                     let prof_opt = prof_opt.clone();
                                     error.set(None);
@@ -459,7 +499,21 @@ pub fn OpenJoinModal() -> Element {
                                             None => {
                                                 let sk = SigningKey::generate(&mut rand::thread_rng());
                                                 let mut p = IdentityProfile::new(nick.clone(), sk);
-                                                if min_pow > 0 {
+                                                if ghostkey_only {
+                                                    busy_label.set(Some("Waiting for GhostKey approval…".to_string()));
+                                                    match ghostkey::bind_ghostkey_for_member(&p.signing_key.verifying_key()).await {
+                                                        Ok((proof, verified)) => {
+                                                            p.ghostkey_proof = Some(proof);
+                                                            p.ghostkey_fingerprint = Some(verified.fingerprint_b58);
+                                                            p.ghostkey_amount_usd = Some(verified.amount_usd);
+                                                        }
+                                                        Err(e) => {
+                                                            busy_label.set(None);
+                                                            error.set(Some(e));
+                                                            return;
+                                                        }
+                                                    }
+                                                } else if min_pow > 0 {
                                                     let flag = Rc::new(Cell::new(false));
                                                     cancel_flag.set(flag.clone());
                                                     mining.set(true);
@@ -502,7 +556,9 @@ pub fn OpenJoinModal() -> Element {
                                     });
                                 }
                             },
-                            if active_profile.is_none() && min_pow > 0 {
+                            if active_profile.is_none() && ghostkey_only {
+                                "Link GhostKey & Join"
+                            } else if active_profile.is_none() && min_pow > 0 {
                                 "Mine {min_pow}b & Join"
                             } else {
                                 "Join Board"

@@ -33,7 +33,10 @@ fn now_ms() -> i64 {
 }
 
 pub fn directory_params() -> DirectoryParametersV1 {
-    DirectoryParametersV1::default()
+    DirectoryParametersV1::new(format!(
+        "freetalk-plaza:public-directory:r{}",
+        plaza_core::CONTRACT_REVISION
+    ))
 }
 
 pub fn directory_key() -> ContractKey {

@@ -274,6 +274,7 @@ pub(crate) fn verify_participant_certificate(
             &member.member_vk,
             cfg.min_identity_pow_bits,
             cfg.ghostkey_bypass_min_usd,
+            cfg.ghostkey_only_join,
         )?;
         if let Some(gk) = &verified.ghostkey {
             if authority.bans.is_ghostkey_banned(&gk.fingerprint) {

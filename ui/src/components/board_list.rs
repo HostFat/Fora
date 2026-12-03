@@ -1,5 +1,6 @@
 pub(crate) mod board_features_field;
 pub(crate) mod board_name_field;
+pub(crate) mod board_sidebar;
 pub(crate) mod contact_mail_field;
 pub(crate) mod create_board_modal;
 pub(crate) mod edit_board_modal;
@@ -7,12 +8,15 @@ pub(crate) mod image_limits_field;
 pub(crate) mod read_only_field;
 pub(crate) mod receive_invitation_modal;
 
+pub use board_sidebar::BoardSidebar;
+
 use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::document_title::mark_current_board_as_read;
 use crate::components::app::sync_info::{retry_board_sync, BoardSyncStatus, SYNC_INFO};
 use crate::components::app::{
-    ABOUT_MODAL, BOARDS, BOARDS_LOADED, CREATE_BOARD_MODAL, CURRENT_BOARD, EDIT_BOARD_MODAL,
-    REMOVE_BOARD_MODAL, SYNC_TICK,
+    set_board_alias, set_board_switcher_layout, BoardSwitcherLayout, ABOUT_MODAL, BOARDS,
+    BOARDS_LOADED, BOARD_ALIASES, BOARD_SWITCHER_LAYOUT, CREATE_BOARD_MODAL, CURRENT_BOARD,
+    EDIT_BOARD_MODAL, IMPORT_IDENTITY_MODAL, REMOVE_BOARD_MODAL, SYNC_TICK,
 };
 use crate::components::device_drawer::{open as open_device, DeviceTab};
 use crate::components::icons::Ld;
@@ -22,12 +26,206 @@ use crate::util::ecies::unseal_bytes_with_secrets;
 use dioxus::logger::tracing::error;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdArchive, LdArchiveRestore, LdBell, LdChevronDown, LdCrown, LdDownload, LdEllipsisVertical,
-    LdGripVertical, LdGlobe, LdHome, LdInfo, LdMessageSquare, LdNewspaper, LdPlus, LdSearch,
-    LdSettings, LdTrash2, LdUsers, LdX,
+    LdArchive, LdArchiveRestore, LdBell, LdCheck, LdChevronDown, LdCrown, LdDownload,
+    LdEllipsisVertical, LdGlobe, LdGripVertical, LdHome, LdInfo, LdMessageSquare, LdPanelLeft,
+    LdPencil, LdPlus, LdSearch, LdSettings, LdTrash2, LdUsers, LdX,
 };
 use plaza_core::board_state::member::MemberId;
 use web_sys::window;
+
+/// Deterministic palette for per-board monogram badges so even identically
+/// named boards are visually distinct at a glance.
+const BOARD_BADGE_PALETTE: &[&str] = &[
+    "bg-emerald-500/20 text-emerald-300 border-emerald-500/40",
+    "bg-sky-500/20 text-sky-300 border-sky-500/40",
+    "bg-amber-500/20 text-amber-300 border-amber-500/40",
+    "bg-violet-500/20 text-violet-300 border-violet-500/40",
+    "bg-rose-500/20 text-rose-300 border-rose-500/40",
+    "bg-cyan-500/20 text-cyan-300 border-cyan-500/40",
+    "bg-orange-500/20 text-orange-300 border-orange-500/40",
+    "bg-indigo-500/20 text-indigo-300 border-indigo-500/40",
+    "bg-teal-500/20 text-teal-300 border-teal-500/40",
+    "bg-pink-500/20 text-pink-300 border-pink-500/40",
+    "bg-lime-500/20 text-lime-300 border-lime-500/40",
+    "bg-blue-500/20 text-blue-300 border-blue-500/40",
+];
+
+#[derive(Clone, PartialEq)]
+pub(super) struct BoardListEntry {
+    pub board_key: ed25519_dalek::VerifyingKey,
+    pub board_id: String,
+    pub short_id: String,
+    pub original_name: String,
+    pub local_alias: Option<String>,
+    pub display_name: String,
+    pub initials: String,
+    pub badge_style: &'static str,
+    pub is_current: bool,
+    pub awaiting_sync: bool,
+    pub archived: bool,
+    pub is_private: bool,
+    pub is_owner: bool,
+    pub is_spectator: bool,
+    pub unread_count: usize,
+}
+
+fn board_badge_style(board_key: &ed25519_dalek::VerifyingKey) -> &'static str {
+    let bytes = board_key.as_bytes();
+    let hash = (bytes[0] as usize)
+        .wrapping_mul(31)
+        .wrapping_add(bytes[1] as usize)
+        .wrapping_mul(17)
+        .wrapping_add(bytes[31] as usize);
+    BOARD_BADGE_PALETTE[hash % BOARD_BADGE_PALETTE.len()]
+}
+
+fn board_initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().filter(|w| !w.is_empty()).collect();
+    if words.len() >= 2 {
+        let a = words[0].chars().find(|c| c.is_alphanumeric());
+        let b = words[1].chars().find(|c| c.is_alphanumeric());
+        if let (Some(ca), Some(cb)) = (a, b) {
+            return format!("{}{}", ca.to_uppercase(), cb.to_uppercase());
+        }
+    }
+    let chars: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .take(2)
+        .flat_map(|c| c.to_uppercase())
+        .collect();
+    if chars.is_empty() {
+        "B".to_string()
+    } else {
+        chars
+    }
+}
+
+fn short_board_id(board_id: &str) -> String {
+    if board_id.len() <= 10 {
+        board_id.to_string()
+    } else {
+        format!("{}…{}", &board_id[..4], &board_id[board_id.len() - 4..])
+    }
+}
+
+pub(super) fn collect_board_entries() -> Vec<BoardListEntry> {
+    let boards = BOARDS.read();
+    let current_board_key = CURRENT_BOARD.read().owner_key;
+    let aliases = BOARD_ALIASES.read();
+    let as_member = crate::components::app::view_as_member();
+
+    let mut out: Vec<BoardListEntry> = boards
+        .ordered_keys()
+        .into_iter()
+        .filter_map(|board_key| {
+            let board_data = boards.map.get(&board_key)?;
+            let board_id = bs58::encode(board_key.as_bytes()).into_string();
+            let short_id = short_board_id(&board_id);
+            let awaiting_sync = board_data.is_awaiting_initial_sync();
+            let sealed_name = &board_data
+                .board_state
+                .configuration
+                .configuration
+                .display
+                .name;
+            let original_name = if board_data.spectator && board_data.is_awaiting_initial_sync() {
+                "Read-only board — loading…".to_string()
+            } else {
+                match unseal_bytes_with_secrets(sealed_name, &board_data.secrets) {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+                    Err(_) => format!("Private board — key missing ({}…)", &board_id[..6]),
+                }
+            };
+            let local_alias = aliases
+                .get(&board_id)
+                .filter(|s| !s.trim().is_empty())
+                .cloned();
+            let display_name = local_alias
+                .clone()
+                .unwrap_or_else(|| original_name.clone());
+            let initials = board_initials(&display_name);
+            let badge_style = board_badge_style(&board_key);
+            let is_current = current_board_key == Some(board_key);
+            let archived = boards.is_archived(board_key);
+            let is_private = board_data.is_private();
+            let is_owner = !as_member && !board_data.spectator && board_data.is_active_owner();
+            let is_spectator = board_data.spectator;
+            let unread_count = if board_data.spectator || awaiting_sync {
+                0
+            } else {
+                crate::util::notifications::count_unread_topics(
+                    &board_data.clone().with_merged_topics(),
+                )
+            };
+            Some(BoardListEntry {
+                board_key,
+                board_id,
+                short_id,
+                original_name,
+                local_alias,
+                display_name,
+                initials,
+                badge_style,
+                is_current,
+                awaiting_sync,
+                archived,
+                is_private,
+                is_owner,
+                is_spectator,
+                unread_count,
+            })
+        })
+        .collect();
+    out.sort_by_key(|e| e.archived);
+    out
+}
+
+pub(super) fn matches_board_query(entry: &BoardListEntry, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let q = query.to_lowercase();
+    entry.display_name.to_lowercase().contains(&q)
+        || entry.original_name.to_lowercase().contains(&q)
+        || entry.board_id.to_lowercase().contains(&q)
+}
+
+pub(super) fn navigate_to_board(board_key: ed25519_dalek::VerifyingKey) {
+    crate::components::device_drawer::close();
+    let board_id = bs58::encode(board_key.as_bytes()).into_string();
+    if let Some(win) = window() {
+        let _ = win.location().set_hash(&format!("/board/{}", board_id));
+    }
+    mark_current_board_as_read();
+    spawn(async move {
+        if let Err(e) = save_boards_to_delegate().await {
+            error!("Failed to save current board selection: {}", e);
+            crate::components::app::toasts::show_error(format!(
+                "The board selection was not saved: {e}"
+            ));
+        }
+    });
+}
+
+#[component]
+pub(super) fn BoardMonogram(
+    initials: String,
+    badge_style: &'static str,
+    compact: bool,
+) -> Element {
+    let size_class = if compact {
+        "w-7 h-7 text-[11px] rounded-lg"
+    } else {
+        "w-8 h-8 text-xs rounded-lg"
+    };
+    rsx! {
+        span {
+            class: "inline-flex items-center justify-center font-bold tracking-tight border flex-shrink-0 select-none {size_class} {badge_style}",
+            "{initials}"
+        }
+    }
+}
 
 /// Drop the local copy of a board and its tombstones. The board itself, the
 /// membership and the contract state are untouched.
@@ -61,7 +259,7 @@ fn remove_board_from_device(board_key: ed25519_dalek::VerifyingKey) {
 /// Compute the target active-board index for a pointer Y coordinate by checking
 /// the live bounding boxes of all active `[data-board-drag-idx]` rows.
 #[cfg(target_arch = "wasm32")]
-fn board_drop_index_from_y(client_y: f64, active_count: usize) -> Option<usize> {
+pub(super) fn board_drop_index_from_y(client_y: f64, active_count: usize) -> Option<usize> {
     use wasm_bindgen::JsCast;
     if active_count == 0 {
         return None;
@@ -93,17 +291,17 @@ fn board_drop_index_from_y(client_y: f64, active_count: usize) -> Option<usize> 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn board_drop_index_from_y(_client_y: f64, _active_count: usize) -> Option<usize> {
+pub(super) fn board_drop_index_from_y(_client_y: f64, _active_count: usize) -> Option<usize> {
     None
 }
 
-fn bump_signal_u64(mut sig: Signal<u64>) -> u64 {
+pub(super) fn bump_signal_u64(mut sig: Signal<u64>) -> u64 {
     let next = sig.peek().wrapping_add(1);
     sig.set(next);
     next
 }
 
-fn finish_board_drag(
+pub(super) fn finish_board_drag(
     hold_seq: Signal<u64>,
     mut dragging_key: Signal<Option<ed25519_dalek::VerifyingKey>>,
     mut drag_over_index: Signal<Option<usize>>,
@@ -128,25 +326,25 @@ fn finish_board_drag(
 
 /// Lucide gear icon (15x15) for board settings.
 #[component]
-fn SettingsGearIcon() -> Element {
+pub(super) fn SettingsGearIcon() -> Element {
     rsx! { Ld { icon: LdSettings, size: 15, class: "text-accent" } }
 }
 
 /// Lucide restore-from-archive icon (15x15).
 #[component]
-fn RestoreBoxIcon() -> Element {
+pub(super) fn RestoreBoxIcon() -> Element {
     rsx! { Ld { icon: LdArchiveRestore, size: 15, class: "text-accent" } }
 }
 
 /// Lucide archive-box icon (15x15).
 #[component]
-fn ArchiveBoxIcon() -> Element {
+pub(super) fn ArchiveBoxIcon() -> Element {
     rsx! { Ld { icon: LdArchive, size: 15, class: "text-text-muted" } }
 }
 
 /// Lucide trash-can icon (15x15) for removing a board from this device.
 #[component]
-fn TrashIcon() -> Element {
+pub(super) fn TrashIcon() -> Element {
     rsx! { Ld { icon: LdTrash2, size: 15, class: "text-icon-danger" } }
 }
 
@@ -155,8 +353,10 @@ pub fn BoardList() -> Element {
     let mut is_open = use_signal(|| false);
     let mut user_menu_open = use_signal(|| false);
     let mut show_archived = use_signal(|| false);
-    let mut import_modal_active = use_signal(|| false);
+    let mut search_query = use_signal(String::new);
     let mut menu_board = use_signal(|| None::<ed25519_dalek::VerifyingKey>);
+    let mut editing_alias_board = use_signal(|| None::<ed25519_dalek::VerifyingKey>);
+    let mut alias_draft = use_signal(String::new);
     let mut remove_confirm_input = use_signal(String::new);
     let mut dragging_key = use_signal(|| None::<ed25519_dalek::VerifyingKey>);
     let mut drag_over_index = use_signal(|| None::<usize>);
@@ -165,64 +365,35 @@ pub fn BoardList() -> Element {
     let hold_seq = use_signal(|| 0u64);
     let mut hold_start_y = use_signal(|| 0.0f64);
 
-    // Memoize the board list to avoid reading signals during render
-    let board_items = use_memo(move || {
-        let boards = BOARDS.read();
-        let current_board_key = CURRENT_BOARD.read().owner_key;
-
-        boards
-            .ordered_keys()
-            .into_iter()
-            .filter_map(|board_key| {
-                let board_data = boards.map.get(&board_key)?;
-                let awaiting_sync = board_data.is_awaiting_initial_sync();
-                // Decrypt board name if board is private and we have the secret
-                let sealed_name = &board_data
-                    .board_state
-                    .configuration
-                    .configuration
-                    .display
-                    .name;
-                let board_name = if board_data.spectator
-                    && board_data.is_awaiting_initial_sync()
-                {
-                    // A cold read-only contract has no state yet: do not show
-                    // the default placeholder name as if it were the board.
-                    "Read-only board — loading…".to_string()
-                } else {
-                    match unseal_bytes_with_secrets(sealed_name, &board_data.secrets) {
-                        Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
-                        // The name is sealed and this client has no board key. Point
-                        // at the board instead of showing raw ciphertext.
-                        Err(_) => {
-                            let short = bs58::encode(board_key.as_bytes()).into_string();
-                            format!("Private board — key missing ({}…)", &short[..6])
-                        }
-                    }
-                };
-                let is_current = current_board_key == Some(board_key);
-                let archived = boards.is_archived(board_key);
-                Some((board_key, board_name, is_current, awaiting_sync, archived))
-            })
-            .collect::<Vec<_>>()
-    });
-
-    // Get current board name for the dropdown button
-    let current_board_name = use_memo(move || {
-        board_items
-            .read()
-            .iter()
-            .find(|(_, _, is_current, _, _)| *is_current)
-            .map(|(_, name, _, _, _)| name.clone())
-            .unwrap_or_else(|| "Select or Create Board".to_string())
-    });
-    let mut items = board_items.read().clone();
-    // Active boards first, archived ones after them.
-    items.sort_by_key(|item| item.4);
-    let active_items: Vec<_> = items.iter().filter(|item| !item.4).cloned().collect();
-    let archived_items: Vec<_> = items.iter().filter(|item| item.4).cloned().collect();
-    let active_count = active_items.len();
-    let archived_count = archived_items.len();
+    let items = collect_board_entries();
+    let current_entry = items.iter().find(|e| e.is_current).cloned();
+    let current_board_name = current_entry
+        .as_ref()
+        .map(|e| e.display_name.clone())
+        .unwrap_or_else(|| "Select or Create Board".to_string());
+    let active_all: Vec<_> = items.iter().filter(|e| !e.archived).cloned().collect();
+    let archived_all: Vec<_> = items.iter().filter(|e| e.archived).cloned().collect();
+    let active_count = active_all.len();
+    let archived_count = archived_all.len();
+    let other_unread_total: usize = active_all
+        .iter()
+        .filter(|e| !e.is_current)
+        .map(|e| e.unread_count)
+        .sum();
+    let query = search_query.read().trim().to_string();
+    let active_items: Vec<_> = active_all
+        .iter()
+        .filter(|e| matches_board_query(e, &query))
+        .cloned()
+        .collect();
+    let archived_items: Vec<_> = archived_all
+        .iter()
+        .filter(|e| matches_board_query(e, &query))
+        .cloned()
+        .collect();
+    let can_drag = active_count > 1 && query.is_empty();
+    let sidebar_mode_on_desktop =
+        *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
 
     // Active identity & sync info for the mobile top-right avatar/syncing menu.
     let _tick = SYNC_TICK.read();
@@ -269,27 +440,52 @@ pub fn BoardList() -> Element {
     });
 
     rsx! {
-        div { class: "relative w-full border-b border-border bg-panel",
+        div {
+            class: if sidebar_mode_on_desktop {
+                "relative w-full border-b border-border bg-panel md:hidden"
+            } else {
+                "relative w-full border-b border-border bg-panel"
+            },
             // Slim top board bar (reclaims vertical space for messages)
             div { class: "flex items-center justify-between gap-2 px-2 sm:px-4 py-1.5 min-w-0",
                 div {
-                    class: "flex-1 min-w-0 overflow-hidden flex items-center gap-2 sm:gap-3 px-2 py-1 rounded-lg text-text hover:bg-surface transition-colors cursor-pointer",
+                    class: "flex-1 min-w-0 overflow-hidden flex items-center gap-2 sm:gap-2.5 px-2 py-1 rounded-lg text-text hover:bg-surface transition-colors cursor-pointer",
                     role: "button",
                     tabindex: "0",
                     onclick: move |_| {
                         user_menu_open.set(false);
-                        is_open.set(!is_open());
+                        let next = !is_open();
+                        is_open.set(next);
+                        if !next {
+                            search_query.set(String::new());
+                            editing_alias_board.set(None);
+                            menu_board.set(None);
+                        }
                     },
                     img {
                         src: asset!("/assets/plaza_logo.svg"),
                         class: "w-7 h-7 sm:w-8 sm:h-8 flex-shrink-0",
                         alt: "",
                     }
+                    if let Some(ref cur) = current_entry {
+                        BoardMonogram {
+                            initials: cur.initials.clone(),
+                            badge_style: cur.badge_style,
+                            compact: true,
+                        }
+                    }
                     span {
                         class: "flex-1 min-w-0 block text-left text-sm sm:text-xl font-semibold leading-tight truncate",
                         dir: "auto",
                         title: "{current_board_name}",
                         "{current_board_name}"
+                    }
+                    if other_unread_total > 0 {
+                        span {
+                            class: "px-1.5 py-0.2 rounded-full bg-accent text-white text-[10px] font-semibold flex-shrink-0",
+                            title: "{other_unread_total} unread topic(s) in other boards",
+                            "{other_unread_total}"
+                        }
                     }
                     Ld {
                         size: 16,
@@ -569,8 +765,8 @@ pub fn BoardList() -> Element {
                 // Dropdown menu - centered like the button, above the backdrop.
                 div { class: "absolute left-0 right-0 flex justify-center z-50 pointer-events-none",
                     div {
-                        class: "w-full md:w-auto max-w-full bg-panel shadow-lg md:rounded-b-xl overflow-hidden pointer-events-auto",
-                        style: "min-width: min(100vw, 60vw);",
+                        class: "w-full md:w-auto max-w-full bg-panel border-x border-b border-border shadow-xl md:rounded-b-xl overflow-hidden pointer-events-auto",
+                        style: "min-width: min(100vw, 540px); max-width: min(100vw, 680px);",
                         onpointermove: move |event| {
                             let y = event.client_coordinates().y;
                             if dragging_key.peek().is_some() {
@@ -592,28 +788,74 @@ pub fn BoardList() -> Element {
                             drag_origin_index.set(None);
                         },
 
-                        // Active board list (archived boards stay hidden behind the Archived button)
+                        // Compact dropdown header with desktop Sidebar switcher toggle
+                        div { class: "px-3 sm:px-4 py-2 border-b border-border/80 bg-surface/40 flex items-center justify-between gap-2",
+                            span { class: "text-xs font-semibold text-text-muted",
+                                "Your boards ({active_count})"
+                            }
+                            button {
+                                r#type: "button",
+                                class: "hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-panel hover:bg-surface-hover border border-border text-xs text-text-muted hover:text-text transition-colors",
+                                title: "Try desktop left sidebar layout",
+                                onclick: move |_| {
+                                    is_open.set(false);
+                                    menu_board.set(None);
+                                    editing_alias_board.set(None);
+                                    set_board_switcher_layout(BoardSwitcherLayout::Sidebar);
+                                },
+                                Ld { icon: LdPanelLeft, size: 13, class: "text-accent" }
+                                span { "Sidebar view" }
+                            }
+                        }
+
+                        // Quick search input (shown automatically with 5+ boards)
+                        if active_count >= 5 {
+                            div { class: "px-3 sm:px-4 py-2 border-b border-border/70 bg-panel",
+                                div { class: "relative",
+                                    span { class: "absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none",
+                                        Ld { icon: LdSearch, size: 13 }
+                                    }
+                                    input {
+                                        r#type: "text",
+                                        class: "w-full pl-8 pr-7 py-1.5 rounded-lg bg-surface border border-border text-xs sm:text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
+                                        placeholder: "Filter boards by name, local label, or ID…",
+                                        value: "{search_query}",
+                                        oninput: move |evt| search_query.set(evt.value()),
+                                    }
+                                    if !search_query.read().is_empty() {
+                                        button {
+                                            r#type: "button",
+                                            class: "absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-text",
+                                            aria_label: "Clear search",
+                                            onclick: move |_| search_query.set(String::new()),
+                                            Ld { icon: LdX, size: 13 }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Active board list (compact 2-line rows, fits ~10-12 boards cleanly)
                         div {
                             class: if dragging_key.read().is_some() {
-                                "max-h-96 overflow-y-auto select-none touch-none"
+                                "max-h-[65vh] overflow-y-auto select-none touch-none divide-y divide-border/40"
                             } else {
-                                "max-h-96 overflow-y-auto"
+                                "max-h-[65vh] overflow-y-auto divide-y divide-border/40"
                             },
-                            for (index, (board_key, board_name, is_current, awaiting_sync, _archived)) in active_items.iter().enumerate() {
+                            for (index, entry) in active_items.iter().enumerate() {
                                 {
-                                    let board_key = *board_key;
-                                    let board_name = board_name.clone();
-                                    let remove_name = board_name.clone();
-                                    let is_current = *is_current;
-                                    let awaiting_sync = *awaiting_sync;
+                                    let board_key = entry.board_key;
+                                    let remove_name = entry.original_name.clone();
+                                    let is_current = entry.is_current;
                                     let is_dragging_this = *dragging_key.read() == Some(board_key);
                                     let is_drop_target = dragging_key.read().is_some()
                                         && *drag_over_index.read() == Some(index)
                                         && !is_dragging_this;
                                     let drop_below = is_drop_target
                                         && (*drag_origin_index.read()).map(|o| o < index).unwrap_or(false);
+                                    let is_editing_alias = *editing_alias_board.read() == Some(board_key);
                                     let row_class = format!(
-                                        "w-full flex items-center gap-1.5 sm:gap-2 pr-2 sm:pr-3 min-w-0 transition-colors {}{}{}{}",
+                                        "w-full flex items-center gap-1.5 pr-2 sm:pr-3 min-w-0 transition-colors {}{}{}{}",
                                         if is_current {
                                             " bg-accent/10"
                                         } else {
@@ -637,161 +879,232 @@ pub fn BoardList() -> Element {
                                     );
                                     rsx! {
                                         div {
+                                            key: "dd-{entry.board_id}",
                                             "data-board-drag-idx": "{index}",
-                                            class: "{row_class}",
-                                            if active_count > 1 {
-                                                span {
-                                                    class: "pl-2.5 pr-1 py-3 text-text-muted hover:text-text cursor-grab active:cursor-grabbing select-none touch-none flex-shrink-0 text-base leading-none",
-                                                    title: "Drag to reorder",
-                                                    aria_label: "Drag to reorder",
-                                                    onpointerdown: move |event| {
-                                                        event.stop_propagation();
-                                                        bump_signal_u64(hold_seq);
-                                                        dragging_key.set(Some(board_key));
-                                                        drag_origin_index.set(Some(index));
-                                                        drag_over_index.set(Some(index));
-                                                        suppress_next_click.set(true);
-                                                    },
-                                                    Ld { icon: LdGripVertical, size: 16 }
-                                                }
-                                            }
-                                            button {
-                                                r#type: "button",
-                                                class: format!(
-                                                    "flex-1 min-w-0 overflow-hidden flex items-center gap-3 sm:gap-4 {} py-3.5 sm:py-4 transition-colors {}",
-                                                    if active_count > 1 { "pl-1.5 pr-2" } else { "px-4 sm:px-6" },
-                                                    if is_current {
-                                                        "text-accent"
-                                                    } else {
-                                                        "text-text"
-                                                    }
-                                                ),
-                                                onpointerdown: move |event| {
-                                                    if active_count <= 1 {
-                                                        return;
-                                                    }
-                                                    let seq = bump_signal_u64(hold_seq);
-                                                    hold_start_y.set(event.client_coordinates().y);
-                                                    spawn(async move {
-                                                        crate::util::sleep(std::time::Duration::from_millis(250)).await;
-                                                        if *hold_seq.peek() == seq && *is_open.peek() {
+                                            class: "flex flex-col",
+                                            div { class: "{row_class}",
+                                                if can_drag {
+                                                    span {
+                                                        class: "pl-2 pr-0.5 py-2.5 text-text-muted hover:text-text cursor-grab active:cursor-grabbing select-none touch-none flex-shrink-0 leading-none",
+                                                        title: "Drag to reorder",
+                                                        aria_label: "Drag to reorder",
+                                                        onpointerdown: move |event| {
+                                                            event.stop_propagation();
+                                                            bump_signal_u64(hold_seq);
                                                             dragging_key.set(Some(board_key));
                                                             drag_origin_index.set(Some(index));
                                                             drag_over_index.set(Some(index));
                                                             suppress_next_click.set(true);
-                                                        }
-                                                    });
-                                                },
-                                                onclick: move |_| {
-                                                    bump_signal_u64(hold_seq);
-                                                    if *suppress_next_click.peek() {
-                                                        suppress_next_click.set(false);
-                                                        return;
-                                                    }
-                                                    // Navigate to board URL using hash (component is outside Router context)
-                                                    crate::components::device_drawer::close();
-                                                    let board_id = bs58::encode(board_key.as_bytes()).into_string();
-                                                    if let Some(win) = window() {
-                                                        let _ = win.location().set_hash(&format!("/board/{}", board_id));
-                                                    }
-                                                    mark_current_board_as_read();
-                                                    is_open.set(false);
-                                                    show_archived.set(false);
-                                                    spawn(async move {
-                                                        if let Err(e) = save_boards_to_delegate().await {
-                                                            error!("Failed to save current board selection: {}", e);
-                                                            crate::components::app::toasts::show_error(format!(
-                                                                "The board selection was not saved: {e}"
-                                                            ));
-                                                        }
-                                                    });
-                                                },
-                                                Ld {
-                                                    size: 22,
-                                                    icon: LdNewspaper,
-                                                    class: format!(
-                                                        "flex-shrink-0 {}",
-                                                        if is_current { "text-accent" } else { "text-text-muted" }
-                                                    )
-                                                }
-                                                if awaiting_sync {
-                                                    div { class: "flex-1 min-w-0 flex items-center gap-2",
-                                                        span { class: "min-w-0 block text-left text-base sm:text-xl truncate", dir: "auto", "{board_name}" }
-                                                        div { class: "animate-spin w-4 h-4 border-2 border-text-muted border-t-transparent rounded-full flex-shrink-0" }
-                                                    }
-                                                } else {
-                                                    span { class: "flex-1 min-w-0 block text-left text-base sm:text-xl truncate", dir: "auto", "{board_name}" }
-                                                }
-                                            }
-                                            if *menu_board.read() == Some(board_key) {
-                                                div {
-                                                    class: "flex items-center gap-1.5 flex-shrink-0",
-                                                    onclick: move |event| event.stop_propagation(),
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "w-7 h-7 rounded-md bg-surface hover:bg-surface-hover border border-border text-text transition-colors flex items-center justify-center",
-                                                        title: "Board Settings",
-                                                        aria_label: "Board Settings",
-                                                        onclick: move |event| {
-                                                            event.stop_propagation();
-                                                            menu_board.set(None);
-                                                            is_open.set(false);
-                                                            EDIT_BOARD_MODAL.write().board = Some(board_key);
                                                         },
-                                                        SettingsGearIcon {}
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "w-7 h-7 rounded-md bg-surface hover:bg-surface-hover border border-border text-text transition-colors flex items-center justify-center",
-                                                        title: "Archive board",
-                                                        aria_label: "Archive board",
-                                                        onclick: move |event| {
-                                                            event.stop_propagation();
-                                                            menu_board.set(None);
-                                                            BOARDS.with_mut(|boards| boards.set_archived(board_key, true));
-                                                            spawn(async move {
-                                                                let _ = save_boards_to_delegate().await;
-                                                            });
-                                                        },
-                                                        ArchiveBoxIcon {}
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "w-7 h-7 rounded-md bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/30 transition-colors flex items-center justify-center",
-                                                        title: "Remove from this device",
-                                                        aria_label: "Remove from this device",
-                                                        onclick: move |event| {
-                                                            event.stop_propagation();
-                                                            menu_board.set(None);
-                                                            is_open.set(false);
-                                                            remove_confirm_input.set(String::new());
-                                                            *REMOVE_BOARD_MODAL.write() = Some((board_key, remove_name.clone()));
-                                                        },
-                                                        TrashIcon {}
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "px-1.5 py-1 text-xs text-text-muted hover:text-text rounded-md transition-colors",
-                                                        title: "Close actions",
-                                                        aria_label: "Close actions",
-                                                        onclick: move |event| {
-                                                            event.stop_propagation();
-                                                            menu_board.set(None);
-                                                        },
-                                                        Ld { icon: LdX, size: 14 }
+                                                        Ld { icon: LdGripVertical, size: 15 }
                                                     }
                                                 }
-                                            } else {
                                                 button {
                                                     r#type: "button",
-                                                    class: "px-2 py-1.5 rounded-md text-text-muted hover:text-text hover:bg-surface flex-shrink-0 transition-colors inline-flex items-center justify-center",
-                                                    title: "Board options",
-                                                    aria_label: "Board options",
-                                                    onclick: move |event| {
-                                                        event.stop_propagation();
-                                                        menu_board.set(Some(board_key));
+                                                    class: format!(
+                                                        "flex-1 min-w-0 overflow-hidden flex items-center gap-2.5 {} py-2 sm:py-2.5 text-left transition-colors",
+                                                        if can_drag { "pl-1 pr-1.5" } else { "px-3 sm:px-4" }
+                                                    ),
+                                                    title: "{entry.original_name} ({entry.short_id})",
+                                                    onpointerdown: move |event| {
+                                                        if !can_drag {
+                                                            return;
+                                                        }
+                                                        let seq = bump_signal_u64(hold_seq);
+                                                        hold_start_y.set(event.client_coordinates().y);
+                                                        spawn(async move {
+                                                            crate::util::sleep(std::time::Duration::from_millis(250)).await;
+                                                            if *hold_seq.peek() == seq && *is_open.peek() {
+                                                                dragging_key.set(Some(board_key));
+                                                                drag_origin_index.set(Some(index));
+                                                                drag_over_index.set(Some(index));
+                                                                suppress_next_click.set(true);
+                                                            }
+                                                        });
                                                     },
-                                                    Ld { icon: LdEllipsisVertical, size: 16 }
+                                                    onclick: move |_| {
+                                                        bump_signal_u64(hold_seq);
+                                                        if *suppress_next_click.peek() {
+                                                            suppress_next_click.set(false);
+                                                            return;
+                                                        }
+                                                        navigate_to_board(board_key);
+                                                        is_open.set(false);
+                                                        show_archived.set(false);
+                                                        search_query.set(String::new());
+                                                        editing_alias_board.set(None);
+                                                        menu_board.set(None);
+                                                    },
+                                                    BoardMonogram {
+                                                        initials: entry.initials.clone(),
+                                                        badge_style: entry.badge_style,
+                                                        compact: false,
+                                                    }
+                                                    div { class: "flex-1 min-w-0",
+                                                        div { class: "flex items-center gap-2 min-w-0",
+                                                            span {
+                                                                class: if is_current {
+                                                                    "text-sm sm:text-base font-semibold text-accent truncate"
+                                                                } else {
+                                                                    "text-sm sm:text-base font-medium text-text truncate"
+                                                                },
+                                                                dir: "auto",
+                                                                "{entry.display_name}"
+                                                            }
+                                                            if entry.awaiting_sync {
+                                                                span { class: "animate-spin w-3.5 h-3.5 border-2 border-text-muted border-t-transparent rounded-full flex-shrink-0" }
+                                                            }
+                                                        }
+                                                        div { class: "flex items-center gap-1.5 text-[11px] text-text-muted truncate mt-0.5",
+                                                            span { class: "font-mono flex-shrink-0", "{entry.short_id}" }
+                                                            span { "·" }
+                                                            span { class: "flex-shrink-0",
+                                                                if entry.is_private { "Private" } else { "Public" }
+                                                            }
+                                                            if entry.is_owner {
+                                                                span { class: "text-icon-warn flex-shrink-0", "· Owner" }
+                                                            } else if entry.is_spectator {
+                                                                span { class: "text-accent flex-shrink-0", "· Preview" }
+                                                            }
+                                                            if entry.local_alias.is_some() {
+                                                                span { class: "truncate italic", "· {entry.original_name}" }
+                                                            }
+                                                        }
+                                                    }
+                                                    if entry.unread_count > 0 {
+                                                        span {
+                                                            class: "px-2 py-0.5 rounded-full bg-accent text-white text-[11px] font-semibold flex-shrink-0",
+                                                            "{entry.unread_count}"
+                                                        }
+                                                    }
+                                                }
+                                                if *menu_board.read() == Some(board_key) {
+                                                    div {
+                                                        class: "flex items-center gap-1.5 flex-shrink-0",
+                                                        onclick: move |event| event.stop_propagation(),
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-7 h-7 rounded-md bg-surface hover:bg-surface-hover border border-border text-text transition-colors flex items-center justify-center",
+                                                            title: "Local label (alias)",
+                                                            aria_label: "Local label",
+                                                            onclick: {
+                                                                let cur_alias = entry.local_alias.clone().unwrap_or_default();
+                                                                move |event| {
+                                                                    event.stop_propagation();
+                                                                    alias_draft.set(cur_alias.clone());
+                                                                    editing_alias_board.set(Some(board_key));
+                                                                    menu_board.set(None);
+                                                                }
+                                                            },
+                                                            Ld { icon: LdPencil, size: 14, class: "text-accent" }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-7 h-7 rounded-md bg-surface hover:bg-surface-hover border border-border text-text transition-colors flex items-center justify-center",
+                                                            title: "Board Settings",
+                                                            aria_label: "Board Settings",
+                                                            onclick: move |event| {
+                                                                event.stop_propagation();
+                                                                menu_board.set(None);
+                                                                is_open.set(false);
+                                                                EDIT_BOARD_MODAL.write().board = Some(board_key);
+                                                            },
+                                                            SettingsGearIcon {}
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-7 h-7 rounded-md bg-surface hover:bg-surface-hover border border-border text-text transition-colors flex items-center justify-center",
+                                                            title: "Archive board",
+                                                            aria_label: "Archive board",
+                                                            onclick: move |event| {
+                                                                event.stop_propagation();
+                                                                menu_board.set(None);
+                                                                BOARDS.with_mut(|boards| boards.set_archived(board_key, true));
+                                                                spawn(async move {
+                                                                    let _ = save_boards_to_delegate().await;
+                                                                });
+                                                            },
+                                                            ArchiveBoxIcon {}
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-7 h-7 rounded-md bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/30 transition-colors flex items-center justify-center",
+                                                            title: "Remove from this device",
+                                                            aria_label: "Remove from this device",
+                                                            onclick: move |event| {
+                                                                event.stop_propagation();
+                                                                menu_board.set(None);
+                                                                is_open.set(false);
+                                                                remove_confirm_input.set(String::new());
+                                                                *REMOVE_BOARD_MODAL.write() = Some((board_key, remove_name.clone()));
+                                                            },
+                                                            TrashIcon {}
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "px-1.5 py-1 text-xs text-text-muted hover:text-text rounded-md transition-colors",
+                                                            title: "Close actions",
+                                                            aria_label: "Close actions",
+                                                            onclick: move |event| {
+                                                                event.stop_propagation();
+                                                                menu_board.set(None);
+                                                            },
+                                                            Ld { icon: LdX, size: 14 }
+                                                        }
+                                                    }
+                                                } else {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2 py-1.5 rounded-md text-text-muted hover:text-text hover:bg-surface flex-shrink-0 transition-colors inline-flex items-center justify-center",
+                                                        title: "Board options",
+                                                        aria_label: "Board options",
+                                                        onclick: move |event| {
+                                                            event.stop_propagation();
+                                                            editing_alias_board.set(None);
+                                                            menu_board.set(Some(board_key));
+                                                        },
+                                                        Ld { icon: LdEllipsisVertical, size: 16 }
+                                                    }
+                                                }
+                                            }
+                                            if is_editing_alias {
+                                                div {
+                                                    class: "px-4 py-2 bg-surface/70 border-t border-border/60 flex items-center gap-2",
+                                                    onclick: move |evt| evt.stop_propagation(),
+                                                    input {
+                                                        r#type: "text",
+                                                        class: "flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-panel border border-border text-xs sm:text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
+                                                        placeholder: "Local label (leave empty to reset)…",
+                                                        value: "{alias_draft}",
+                                                        oninput: move |evt| alias_draft.set(evt.value()),
+                                                        onkeydown: move |evt: KeyboardEvent| {
+                                                            if evt.key() == Key::Enter {
+                                                                evt.prevent_default();
+                                                                let val = alias_draft.peek().clone();
+                                                                set_board_alias(board_key, val);
+                                                                editing_alias_board.set(None);
+                                                            } else if evt.key() == Key::Escape {
+                                                                editing_alias_board.set(None);
+                                                            }
+                                                        },
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium",
+                                                        onclick: move |_| {
+                                                            let val = alias_draft.peek().clone();
+                                                            set_board_alias(board_key, val);
+                                                            editing_alias_board.set(None);
+                                                        },
+                                                        Ld { icon: LdCheck, size: 13 }
+                                                        span { "Save" }
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2 py-1 rounded-lg bg-panel border border-border text-xs text-text-muted hover:text-text",
+                                                        onclick: move |_| editing_alias_board.set(None),
+                                                        "Cancel"
+                                                    }
                                                 }
                                             }
                                         }
@@ -801,9 +1114,11 @@ pub fn BoardList() -> Element {
 
                             // Empty state for active boards
                             if active_items.is_empty() {
-                                div { class: "px-6 py-6 text-base sm:text-lg text-text-muted text-center",
+                                div { class: "px-6 py-6 text-sm text-text-muted text-center",
                                     if !*BOARDS_LOADED.read() {
                                         "Loading boards…"
+                                    } else if !query.is_empty() {
+                                        "No boards match \"{query}\"."
                                     } else if archived_count > 0 {
                                         "No active boards — open Archived below to view archived boards."
                                     } else {
@@ -818,7 +1133,7 @@ pub fn BoardList() -> Element {
                             div { class: "border-t border-border",
                                 button {
                                     r#type: "button",
-                                    class: "w-full flex items-center justify-between gap-3 px-4 sm:px-6 py-3 text-sm sm:text-base text-text-muted hover:text-text hover:bg-surface transition-colors",
+                                    class: "w-full flex items-center justify-between gap-3 px-4 py-2.5 text-xs sm:text-sm text-text-muted hover:text-text hover:bg-surface transition-colors",
                                     onclick: move |event| {
                                         event.stop_propagation();
                                         let next = !*show_archived.peek();
@@ -833,16 +1148,15 @@ pub fn BoardList() -> Element {
                                     }
                                 }
                                 if *show_archived.read() {
-                                    div { class: "max-h-56 overflow-y-auto bg-surface/35 border-t border-border/60",
-                                        for (board_key, board_name, is_current, awaiting_sync, _archived) in archived_items.iter() {
+                                    div { class: "max-h-56 overflow-y-auto bg-surface/35 border-t border-border/60 divide-y divide-border/40",
+                                        for entry in archived_items.iter() {
                                             {
-                                                let board_key = *board_key;
-                                                let board_name = board_name.clone();
-                                                let remove_name = board_name.clone();
-                                                let is_current = *is_current;
-                                                let awaiting_sync = *awaiting_sync;
+                                                let board_key = entry.board_key;
+                                                let remove_name = entry.original_name.clone();
+                                                let is_current = entry.is_current;
                                                 rsx! {
                                                     div {
+                                                        key: "dd-arch-{entry.board_id}",
                                                         class: format!(
                                                             "w-full flex items-center gap-1.5 sm:gap-2 pr-2 sm:pr-3 min-w-0 transition-colors {}",
                                                             if is_current { "bg-accent/10" } else { "hover:bg-surface" }
@@ -850,7 +1164,7 @@ pub fn BoardList() -> Element {
                                                         button {
                                                             r#type: "button",
                                                             class: format!(
-                                                                "flex-1 min-w-0 overflow-hidden flex items-center gap-3 px-4 sm:px-6 py-3 transition-colors {}",
+                                                                "flex-1 min-w-0 overflow-hidden flex items-center gap-2.5 px-4 py-2 text-left transition-colors {}",
                                                                 if is_current {
                                                                     "text-accent"
                                                                 } else {
@@ -858,33 +1172,19 @@ pub fn BoardList() -> Element {
                                                                 }
                                                             ),
                                                             onclick: move |_| {
-                                                                crate::components::device_drawer::close();
-                                                                let board_id = bs58::encode(board_key.as_bytes()).into_string();
-                                                                if let Some(win) = window() {
-                                                                    let _ = win.location().set_hash(&format!("/board/{}", board_id));
-                                                                }
-                                                                mark_current_board_as_read();
+                                                                navigate_to_board(board_key);
                                                                 is_open.set(false);
                                                                 show_archived.set(false);
-                                                                spawn(async move {
-                                                                    let _ = save_boards_to_delegate().await;
-                                                                });
+                                                                search_query.set(String::new());
                                                             },
-                                                            Ld {
-                                                                size: 19,
-                                                                icon: LdNewspaper,
-                                                                class: format!(
-                                                                    "flex-shrink-0 {}",
-                                                                    if is_current { "text-accent" } else { "text-text-muted" }
-                                                                )
+                                                            BoardMonogram {
+                                                                initials: entry.initials.clone(),
+                                                                badge_style: entry.badge_style,
+                                                                compact: true,
                                                             }
-                                                            if awaiting_sync {
-                                                                div { class: "flex-1 min-w-0 flex items-center gap-2",
-                                                                    span { class: "min-w-0 block text-left text-sm sm:text-base truncate", dir: "auto", "{board_name}" }
-                                                                    div { class: "animate-spin w-3.5 h-3.5 border-2 border-text-muted border-t-transparent rounded-full flex-shrink-0" }
-                                                                }
-                                                            } else {
-                                                                span { class: "flex-1 min-w-0 block text-left text-sm sm:text-base truncate", dir: "auto", "{board_name}" }
+                                                            div { class: "flex-1 min-w-0",
+                                                                span { class: "block text-sm truncate", dir: "auto", "{entry.display_name}" }
+                                                                span { class: "block text-[10px] font-mono text-text-muted truncate", "{entry.short_id}" }
                                                             }
                                                         }
                                                         if *menu_board.read() == Some(board_key) {
@@ -969,47 +1269,48 @@ pub fn BoardList() -> Element {
                             }
                         }
 
-                        // Explore public boards button
-                        button {
-                            class: "w-full flex items-center gap-4 px-6 py-4 border-t border-border text-text-muted hover:text-accent hover:bg-surface transition-colors",
-                            onclick: move |_| {
-                                is_open.set(false);
-                                crate::components::device_drawer::close();
-                                if let Some(win) = window() {
-                                    let _ = win.location().set_hash("/explore");
-                                }
-                            },
-                            Ld { size: 24, icon: LdGlobe, class: "text-accent" }
-                            span { class: "text-lg sm:text-2xl", "Explore Public Boards" }
-                        }
-
-                        // Create board button
-                        button {
-                            class: "w-full flex items-center gap-4 px-6 py-4 border-t border-border text-text-muted hover:text-accent hover:bg-surface transition-colors",
-                            onclick: move |_| {
-                                CREATE_BOARD_MODAL.write().show = true;
-                                is_open.set(false);
-                            },
-                            Ld { size: 24, icon: LdPlus, class: "text-accent" }
-                            span { class: "text-lg sm:text-2xl", "Create Board" }
-                        }
-
-                        // Import ID button
-                        button {
-                            class: "w-full flex items-center gap-4 px-6 py-4 border-t border-border text-text-muted hover:text-accent hover:bg-surface transition-colors",
-                            onclick: move |_| {
-                                import_modal_active.set(true);
-                                is_open.set(false);
-                            },
-                            Ld { size: 24, icon: LdDownload, class: "text-accent" }
-                            span { class: "text-lg sm:text-2xl", "Import identity or board" }
+                        // Compact footer actions (Explore, Create, Import)
+                        div { class: "border-t border-border bg-surface/35 divide-y divide-border/60",
+                            button {
+                                r#type: "button",
+                                class: "w-full flex items-center gap-3 px-4 py-2.5 text-sm font-medium text-text hover:text-accent hover:bg-surface transition-colors",
+                                onclick: move |_| {
+                                    is_open.set(false);
+                                    crate::components::device_drawer::close();
+                                    if let Some(win) = window() {
+                                        let _ = win.location().set_hash("/explore");
+                                    }
+                                },
+                                Ld { size: 18, icon: LdGlobe, class: "text-accent flex-shrink-0" }
+                                span { "Explore Public Boards" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "w-full flex items-center gap-3 px-4 py-2.5 text-sm font-medium text-text hover:text-accent hover:bg-surface transition-colors",
+                                onclick: move |_| {
+                                    CREATE_BOARD_MODAL.write().show = true;
+                                    is_open.set(false);
+                                },
+                                Ld { size: 18, icon: LdPlus, class: "text-accent flex-shrink-0" }
+                                span { "Create Board" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "w-full flex items-center gap-3 px-4 py-2.5 text-sm font-medium text-text-muted hover:text-accent hover:bg-surface transition-colors",
+                                onclick: move |_| {
+                                    *IMPORT_IDENTITY_MODAL.write() = true;
+                                    is_open.set(false);
+                                },
+                                Ld { size: 18, icon: LdDownload, class: "text-accent flex-shrink-0" }
+                                span { "Import identity or board" }
+                            }
                         }
                     }
                 }
             }
         }
         ImportIdentityModal {
-            is_active: import_modal_active
+            is_active: IMPORT_IDENTITY_MODAL.signal()
         }
         if let Some((target_key, target_name)) = REMOVE_BOARD_MODAL.read().clone() {
             {

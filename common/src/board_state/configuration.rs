@@ -215,6 +215,8 @@ impl Default for Configuration {
             min_identity_pow_bits: 0,
             require_pow_for_invites: false,
             ghostkey_bypass_min_usd: None,
+            ghostkey_only_join: false,
+            allow_invites_without_ghostkey: false,
             min_post_pow_bits: 0,
             ghostkey_bypasses_post_pow: false,
         }
@@ -325,9 +327,22 @@ pub struct Configuration {
     pub require_pow_for_invites: bool,
 
     /// Optional minimum GhostKey donation amount (USD, >= 1) that bypasses
-    /// `min_identity_pow_bits` when joining this board.
+    /// `min_identity_pow_bits` when joining this board (or the mandatory
+    /// minimum GhostKey value when `ghostkey_only_join` is true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghostkey_bypass_min_usd: Option<u32>,
+
+    /// When true, a verified GhostKey certificate meeting
+    /// `ghostkey_bypass_min_usd` (>= $1) is the ONLY accepted way to join this
+    /// board (PoW and Viso `ante` alone are rejected).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ghostkey_only_join: bool,
+
+    /// Optional exception when `ghostkey_only_join` is true: allows signed
+    /// invite links / personal invites to admit members without a GhostKey.
+    /// Off (`false`) by default so GhostKey-only boards reject all non-GhostKey joins.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_invites_without_ghostkey: bool,
 
     /// Minimum posting PoW leading zero bits required for creating topics and
     /// posting replies on this board. Zero disables posting PoW by default.
@@ -429,6 +444,11 @@ impl Configuration {
             if min_usd == 0 {
                 return Err("ghostkey_bypass_min_usd must be at least 1 when set".to_string());
             }
+        }
+        if self.ghostkey_only_join && self.ghostkey_bypass_min_usd.is_none() {
+            return Err(
+                "ghostkey_only_join requires ghostkey_bypass_min_usd >= 1".to_string(),
+            );
         }
 
         Ok(())

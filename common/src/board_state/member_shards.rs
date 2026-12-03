@@ -760,6 +760,7 @@ impl MemberShardEntryV1 {
             &member.member.member_vk,
             cfg.min_identity_pow_bits,
             cfg.ghostkey_bypass_min_usd,
+            cfg.ghostkey_only_join,
         )?;
         Ok(())
     }

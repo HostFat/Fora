@@ -7,7 +7,7 @@ pub mod util;
 /// Contract revision marker. Bump it when the board contract changes: the
 /// wasm (and therefore the contract key) changes, and clients exercise the
 /// migration/upgrade-pointer path.
-pub const CONTRACT_REVISION: u32 = 42;
+pub const CONTRACT_REVISION: u32 = 43;
 pub mod web_container;
 
 #[cfg(all(target_arch = "wasm32", feature = "contract-wasm"))]

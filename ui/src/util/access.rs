@@ -803,12 +803,25 @@ pub fn join_with_token(
         return Err("Please choose a nickname".to_string());
     }
 
-    let (member_sk, profile_id) = match profile {
+    let (member_sk, profile_id, open_join_cred) = match profile {
         Some(profile) => {
             let member_sk = join_identity_key(&link.board, &profile, separate_identity);
+            let same_vk = member_sk.verifying_key() == profile.signing_key.verifying_key();
+            let cred = if same_vk
+                && (profile.ghostkey_proof.is_some()
+                    || profile.identity_pow.is_some()
+                    || profile.viso_proof.is_some())
+            {
+                let now_ms = plaza_core::board_state::rate_limit::system_time_ms(
+                    crate::util::get_current_system_time(),
+                );
+                Some(profile.build_open_join_credential(true, true, now_ms))
+            } else {
+                None
+            };
             let profile_id = profile.id.clone();
             BOARDS.with_mut(|boards| boards.remember_profile(profile));
-            (member_sk, Some(profile_id))
+            (member_sk, Some(profile_id), cred)
         }
         None => {
             let member_sk = SigningKey::generate(&mut rand::thread_rng());
@@ -816,7 +829,7 @@ pub fn join_with_token(
                 crate::board_data::IdentityProfile::new(nickname.clone(), member_sk.clone());
             let profile_id = profile.id.clone();
             BOARDS.with_mut(|boards| boards.remember_profile(profile));
-            (member_sk, Some(profile_id))
+            (member_sk, Some(profile_id), None)
         }
     };
     let member_vk = member_sk.verifying_key();
@@ -833,7 +846,7 @@ pub fn join_with_token(
         invited_by: member_id,
         member_vk,
         join_proof: Some(proof),
-        open_join: None,
+        open_join: open_join_cred,
     };
     let authorized = AuthorizedMember::new(member, &member_sk);
 

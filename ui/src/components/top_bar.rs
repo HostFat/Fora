@@ -324,8 +324,12 @@ pub fn TopBar() -> Element {
                 let open_join = is_public && cfg.open_join_enabled;
                 let min_pow = cfg.min_identity_pow_bits;
                 let gk_usd = cfg.ghostkey_bypass_min_usd;
+                let gk_only = cfg.ghostkey_only_join;
                 let owner_vk = board_data.owner_vk;
-                let req_summary = if min_pow == 0 {
+                let req_summary = if gk_only {
+                    let usd = gk_usd.unwrap_or(1).max(1);
+                    format!("GhostKey required ≥ ${usd}")
+                } else if min_pow == 0 {
                     "Open public join".to_string()
                 } else if let Some(usd) = gk_usd {
                     format!("{min_pow}-bit PoW or GhostKey ≥ ${usd}")

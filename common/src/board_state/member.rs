@@ -174,6 +174,26 @@ impl ComposableState for MembersV1 {
                         parameters,
                         &combined_members_by_id,
                     )?;
+                    let cfg = &parent_state.configuration.configuration;
+                    if cfg.ghostkey_only_join && !cfg.allow_invites_without_ghostkey {
+                        let min_usd = cfg.ghostkey_bypass_min_usd.unwrap_or(1).max(1);
+                        let cred = member.member.open_join.as_ref().ok_or_else(|| {
+                            format!(
+                                "This board requires a GhostKey certificate (>= ${min_usd}) even for direct invites"
+                            )
+                        })?;
+                        let verified = cred.verify_against_policy(
+                            &member.member.member_vk,
+                            0,
+                            Some(min_usd),
+                            true,
+                        )?;
+                        if let Some(gk) = &verified.ghostkey {
+                            if parent_state.bans.is_ghostkey_banned(&gk.fingerprint) {
+                                return Err("This GhostKey is banned from this board".to_string());
+                            }
+                        }
+                    }
                 }
             }
 
@@ -236,8 +256,10 @@ impl MembersV1 {
         )?;
 
         let cfg = &parent_state.configuration.configuration;
+        let require_gk_on_invite =
+            cfg.ghostkey_only_join && !cfg.allow_invites_without_ghostkey;
         if let Some(cred) = &member.member.open_join {
-            let min_bits = if cfg.require_pow_for_invites {
+            let min_bits = if !require_gk_on_invite && cfg.require_pow_for_invites {
                 cfg.min_identity_pow_bits
             } else {
                 0
@@ -246,6 +268,7 @@ impl MembersV1 {
                 &member.member.member_vk,
                 min_bits,
                 cfg.ghostkey_bypass_min_usd,
+                require_gk_on_invite,
             )?;
             if let Some(gk) = &verified.ghostkey {
                 if parent_state.bans.is_ghostkey_banned(&gk.fingerprint) {
@@ -257,6 +280,11 @@ impl MembersV1 {
                     return Err("This Viso identity is banned from this board".to_string());
                 }
             }
+        } else if require_gk_on_invite {
+            let min_usd = cfg.ghostkey_bypass_min_usd.unwrap_or(1).max(1);
+            return Err(format!(
+                "This board requires a GhostKey certificate (>= ${min_usd}) even for invite links"
+            ));
         } else if cfg.require_pow_for_invites && cfg.min_identity_pow_bits > 0 {
             return Err(format!(
                 "This board requires a {}-bit identity PoW (or eligible GhostKey) even for invite links",
@@ -294,6 +322,7 @@ impl MembersV1 {
             &member.member.member_vk,
             cfg.min_identity_pow_bits,
             cfg.ghostkey_bypass_min_usd,
+            cfg.ghostkey_only_join,
         )?;
         if let Some(gk) = &verified.ghostkey {
             if parent_state.bans.is_ghostkey_banned(&gk.fingerprint) {
