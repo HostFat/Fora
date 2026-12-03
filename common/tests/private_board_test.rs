@@ -204,6 +204,7 @@ fn test_private_board_member_addition_with_secrets() {
         invited_by: owner_id,
         member_vk,
         join_proof: None,
+        open_join: None,
     };
 
     let auth_member = AuthorizedMember::new(member, &owner_sk);
@@ -288,6 +289,7 @@ fn test_secret_rotation() {
             invited_by: owner_id,
             member_vk,
             join_proof: None,
+            open_join: None,
         },
         &owner_sk,
     ));
@@ -458,6 +460,7 @@ fn test_ban_member_excludes_from_new_secrets() {
             invited_by: owner_id,
             member_vk: member1_vk,
             join_proof: None,
+            open_join: None,
         },
         &owner_sk,
     ));
@@ -467,6 +470,7 @@ fn test_ban_member_excludes_from_new_secrets() {
             invited_by: owner_id,
             member_vk: member2_vk,
             join_proof: None,
+            open_join: None,
         },
         &owner_sk,
     ));
@@ -536,6 +540,8 @@ fn test_ban_member_excludes_from_new_secrets() {
         expires_at: None,
         target_member: None,
         invite_chain: Vec::new(),
+        banned_ghostkey_fingerprint: None,
+        banned_viso_pk: None,
     };
 
     board_state

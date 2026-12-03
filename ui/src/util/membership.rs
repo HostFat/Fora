@@ -129,6 +129,7 @@ pub fn restore_self_membership() -> bool {
                         invited_by: self_id,
                         member_vk: board.self_sk.verifying_key(),
                         join_proof: None,
+                        open_join: None,
                     },
                     &board.self_sk,
                 )])),

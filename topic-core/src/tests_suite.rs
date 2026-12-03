@@ -269,6 +269,8 @@ pub(crate) mod tests {
                 auto_moderated: false,
                 created_at: 1,
                 nonce: [3u8; 16],
+                initial_post_pow_bits: 0,
+                post_pow_nonce: None,
             },
             author,
         )
@@ -281,6 +283,7 @@ pub(crate) mod tests {
                 invited_by: owner_id(),
                 member_vk: sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner(),
         );
@@ -292,6 +295,7 @@ pub(crate) mod tests {
                 chain: Vec::new(),
                 token: None,
                 join_proof: None,
+                board_config: None,
             },
             joined_at,
         };
@@ -307,6 +311,7 @@ pub(crate) mod tests {
                 images: Vec::new(),
                 created_at,
                 nonce: [nonce; 16],
+                post_pow_nonce: None,
             },
             sk,
         )
@@ -448,6 +453,8 @@ pub(crate) mod tests {
             expires_at: None,
             target_member: None,
             invite_chain: Vec::new(),
+            banned_ghostkey_fingerprint: None,
+            banned_viso_pk: None,
         };
         state
             .authority
@@ -722,6 +729,7 @@ mod phase1_extra_tests {
                 invited_by: member_id,
                 member_vk: member_sk.verifying_key(),
                 join_proof: Some(proof.clone()),
+                open_join: None,
             },
             &member_sk,
         );
@@ -733,6 +741,7 @@ mod phase1_extra_tests {
                 chain: Vec::new(),
                 token: Some(authorized),
                 join_proof: Some(proof),
+                board_config: None,
             },
             joined_at: 2,
         };
@@ -1108,6 +1117,8 @@ mod propagation_tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             owner_id(),
             &owner(),
@@ -1217,6 +1228,8 @@ mod reaction_tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             owner_id(),
             &owner(),
@@ -1584,6 +1597,268 @@ mod purge_tombstone_and_total_merge_tests {
         ba.merge(&params(), &peer_a).unwrap();
         assert_eq!(ab, ba);
         assert_eq!(ab.posts.len(), 2);
+        ab.verify(&params()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod pow_tests {
+    use super::tests::*;
+    use super::*;
+    use plaza_core::board_state::identity_proof::grind_post_pow_sync;
+    use plaza_core::board_state::member::{AuthorizedMember, Member};
+
+    fn post_with_pow(
+        sk: &SigningKey,
+        text: &str,
+        created_at: i64,
+        nonce_byte: u8,
+        parent: Option<MessageId>,
+        min_bits: u8,
+    ) -> AuthorizedTopicPostV1 {
+        let author = MemberId::from(&sk.verifying_key());
+        let nonce = [nonce_byte; 16];
+        let pow_nonce = if min_bits > 0 {
+            Some(grind_post_pow_sync(
+                &params().board_owner,
+                &params().topic_id,
+                &author,
+                created_at,
+                &nonce,
+                min_bits,
+            ))
+        } else {
+            None
+        };
+        AuthorizedTopicPostV1::new(
+            TopicPostV1 {
+                author,
+                parent,
+                content: SealedBytes::public(text.as_bytes().to_vec()),
+                images: Vec::new(),
+                post_pow_nonce: pow_nonce,
+                created_at,
+                nonce,
+            },
+            sk,
+        )
+    }
+
+    fn set_pow_action(
+        sk: &SigningKey,
+        target: MessageId,
+        pow_bits: u8,
+        generation: u64,
+        created_at: i64,
+    ) -> AuthorizedTopicActionV1 {
+        let mut payload_bytes = Vec::new();
+        ciborium::ser::into_writer(&TopicPowUpdateV1 { pow_bits }, &mut payload_bytes).unwrap();
+        let action = TopicActionV1 {
+            kind: TopicActionKind::SetPostPow,
+            target,
+            payload: SealedBytes::public(payload_bytes),
+            generation,
+            created_at,
+            signer: MemberId::from(&sk.verifying_key()),
+        };
+        AuthorizedTopicActionV1 {
+            signature: plaza_core::util::sign_struct(&action, sk),
+            action,
+            signer_key: Some(sk.verifying_key()),
+            authority: None,
+        }
+    }
+
+    #[test]
+    fn board_and_dynamic_auto_mod_topic_pow_raise_lower_and_crdt_merge() {
+        let op_sk = member();
+        let replier_sk = SigningKey::from_bytes(&[77u8; 32]);
+        let replier_member = AuthorizedMember::new(
+            Member {
+                owner_member_id: params().owner_id(),
+                invited_by: params().owner_id(),
+                member_vk: replier_sk.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &owner(),
+        );
+        let replier_participant = AuthorizedParticipantV1::new(
+            ParticipantRecordV1 {
+                member_id: replier_member.member.id(),
+                member_vk: replier_sk.verifying_key(),
+                certificate: ParticipantCertificateV1 {
+                    member: replier_member,
+                    chain: Vec::new(),
+                    token: None,
+                    join_proof: None,
+                    board_config: None,
+                },
+                joined_at: 50,
+            },
+            &replier_sk,
+        );
+
+        let mut state = base_state();
+        state.participants.push(replier_participant);
+        // Set board min_post_pow_bits = 6
+        let mut policy = TopicPolicyV1::default();
+        policy.min_post_pow_bits = 6;
+        policy.updated_at = 50;
+        state.authority.policy = Some(AuthorizedTopicPolicyV1::new(policy, &owner()));
+
+        // Auto-moderated topic created by OP (`member`) at t=100 with initial_post_pow_bits = 8
+        let hdr_nonce = [1u8; 16];
+        let hdr_pow = grind_post_pow_sync(
+            &params().board_owner,
+            &params().topic_id,
+            &MemberId::from(&op_sk.verifying_key()),
+            100,
+            &hdr_nonce,
+            6,
+        );
+        state.header = Some(AuthorizedTopicHeaderV1::new(
+            TopicHeaderV1 {
+                topic_id: params().topic_id,
+                author: MemberId::from(&op_sk.verifying_key()),
+                author_key: op_sk.verifying_key(),
+                section: None,
+                section_chain: Vec::new(),
+                title: SealedBytes::public(b"Auto-mod PoW topic".to_vec()),
+                body: SealedBytes::public(b"Body".to_vec()),
+                images: Vec::new(),
+                auto_moderated: true,
+                initial_post_pow_bits: 8,
+                post_pow_nonce: Some(hdr_pow),
+                created_at: 100,
+                nonce: hdr_nonce,
+            },
+            &op_sk,
+        ));
+        state.normalize();
+        state.verify(&params()).unwrap();
+
+        // Reply without PoW is rejected
+        let bad_reply = post_with_pow(&replier_sk, "no pow", 150, 2, None, 0);
+        let mut bad_state = state.clone();
+        assert!(bad_state
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    posts: vec![bad_reply],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        // Reply with 8-bit PoW at t=150 succeeds
+        let p1 = post_with_pow(&replier_sk, "p1", 150, 3, None, 8);
+        let p1_id = p1.id();
+        state
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    posts: vec![p1],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // OP raises topic PoW to 12 bits at t=200
+        let target = state.header.as_ref().unwrap().header.id();
+        let raise = set_pow_action(&op_sk, target, 12, 1, 200);
+        let mut peer_a = state.clone();
+        peer_a
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![raise.clone()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        // Earlier p1 (at t=150 with 8-bit PoW) stays valid!
+        peer_a.verify(&params()).unwrap();
+
+        // New reply at t=250 with only 6-bit PoW (not 12-bit) fails
+        let mut peer_low = peer_a.clone();
+        let weak_p2 = AuthorizedTopicPostV1::new(
+            TopicPostV1 {
+                author: MemberId::from(&replier_sk.verifying_key()),
+                parent: Some(p1_id),
+                content: SealedBytes::public(b"weak".to_vec()),
+                images: Vec::new(),
+                post_pow_nonce: None,
+                created_at: 250,
+                nonce: [4u8; 16],
+            },
+            &replier_sk,
+        );
+        assert!(peer_low
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    posts: vec![weak_p2],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        // Backdated reply before parent p1 (t=140 < 150) fails
+        let mut peer_backdate = peer_a.clone();
+        let backdated = post_with_pow(&replier_sk, "backdated", 140, 5, Some(p1_id), 8);
+        assert!(peer_backdate
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    posts: vec![backdated],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        // Valid 12-bit reply at t=250 succeeds
+        let p2 = post_with_pow(&replier_sk, "p2", 250, 6, Some(p1_id), 12);
+        peer_a
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    posts: vec![p2.clone()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // OP lowers topic PoW to 0 at t=300 -> effective floor stays at board_pow = 6
+        let lower = set_pow_action(&op_sk, target, 0, 2, 300);
+        let mut peer_b = state.clone();
+        peer_b
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![lower],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(peer_b.effective_post_pow_at(350), (6, 6));
+        let p3 = post_with_pow(&replier_sk, "p3", 350, 7, None, 6);
+        peer_b
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    posts: vec![p3],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Commutative CRDT merge between peer_a and peer_b
+        let mut ab = peer_a.clone();
+        ab.merge(&params(), &peer_b).unwrap();
+        let mut ba = peer_b.clone();
+        ba.merge(&params(), &peer_a).unwrap();
+        assert_eq!(ab, ba);
         ab.verify(&params()).unwrap();
     }
 }

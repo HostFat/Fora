@@ -938,6 +938,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: admin_sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner_sk,
         ));
@@ -1175,6 +1176,7 @@ mod tests {
                             invited_by: fixture.owner_id,
                             member_vk: fixture.owner_sk.verifying_key(),
                             join_proof: None,
+                            open_join: None,
                         },
                         &fixture.owner_sk,
                     )])),
@@ -1250,6 +1252,7 @@ mod tests {
                             invited_by: fixture.owner_id,
                             member_vk: fixture.owner_sk.verifying_key(),
                             join_proof: None,
+                            open_join: None,
                         },
                         &fixture.owner_sk,
                     )])),
@@ -1539,6 +1542,7 @@ mod tests {
                 invited_by: fixture.admin_id,
                 member_vk: second_sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &fixture.admin_sk,
         ));
@@ -1732,6 +1736,7 @@ mod tests {
                 invited_by: fixture.owner_id,
                 member_vk: sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &fixture.owner_sk,
         ));
@@ -2063,6 +2068,7 @@ mod tests {
                     invited_by: admin2_id,
                     member_vk: sk.verifying_key(),
                     join_proof: None,
+                    open_join: None,
                 },
                 &admin2_sk,
             );

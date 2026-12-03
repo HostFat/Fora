@@ -370,6 +370,7 @@ fn deactivating_both_keys_on_handover_verifies() {
         invited_by: MemberId::from(key),
         member_vk: third_vk,
         join_proof: None,
+        open_join: None,
     };
     let admin = Admin {
         member_id: third_id,
@@ -573,6 +574,7 @@ fn switch_profile_uses_an_existing_member() {
                 invited_by: MemberId::from(key),
                 member_vk: second_vk,
                 join_proof: None,
+                open_join: None,
             },
             &owner_sk,
         ));
@@ -634,6 +636,7 @@ fn owner_controls_follow_the_active_profile_not_the_retained_owner_key() {
                 invited_by: MemberId::from(key),
                 member_vk: second_vk,
                 join_proof: None,
+                open_join: None,
             },
             &owner_sk,
         ));
@@ -729,6 +732,7 @@ fn merge_accepts_a_profile_switch() {
                 invited_by: MemberId::from(key),
                 member_vk: second_vk,
                 join_proof: None,
+                open_join: None,
             },
             &owner_sk,
         ));
@@ -1312,6 +1316,7 @@ fn test_private_board_is_readable_by_members_only() {
                 invited_by: owner_id,
                 member_vk: invitee_sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner_sk,
         ));
@@ -1473,6 +1478,7 @@ fn restricted_category_reaches_only_role_members() {
                 invited_by: owner_id,
                 member_vk: invitee_sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner_sk,
         ));
@@ -1669,6 +1675,7 @@ fn restricted_category_reaches_only_role_members() {
                 invited_by: owner_id,
                 member_vk: outsider_sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner_sk,
         ));
@@ -1771,6 +1778,7 @@ fn test_can_send_message_after_self_sk_update() {
         invited_by: owner_vk.into(),
         member_vk: invitee_vk,
         join_proof: None,
+        open_join: None,
     };
     let authorized_member = AuthorizedMember::new(member, &owner_sk);
     board_state.members.members.push(authorized_member);
@@ -1846,6 +1854,7 @@ fn test_capture_self_membership_data_preserves_nickname() {
         invited_by: owner_vk.into(),
         member_vk: invitee_vk,
         join_proof: None,
+        open_join: None,
     };
     board_state
         .members
@@ -1985,6 +1994,7 @@ fn test_is_awaiting_initial_sync() {
         invited_by: owner_vk.into(),
         member_vk: invitee_sk.verifying_key(),
         join_proof: None,
+        open_join: None,
     };
     let auth_member = AuthorizedMember::new(member, &owner_sk);
     let synced_board = make_board(invitee_sk.clone(), vec![auth_member]);

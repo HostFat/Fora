@@ -133,6 +133,7 @@ fn parent(sections: usize, members: usize) -> ChatBoardStateV1 {
                 invited_by: owner_id,
                 member_vk: member_key(index).verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner,
         ));
@@ -304,6 +305,7 @@ fn bench_member_proof(member_sk: &SigningKey) -> MemberProofV1 {
                     invited_by: owner_id,
                     member_vk: member_sk.verifying_key(),
                     join_proof: None,
+                    open_join: None,
                 },
                 &owner_sk,
             ),
@@ -311,6 +313,7 @@ fn bench_member_proof(member_sk: &SigningKey) -> MemberProofV1 {
             invite_token: None,
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
+            board_config: None,
         })),
     }
 }
@@ -641,6 +644,7 @@ fn page_scenario(members: usize, topics: usize, page_size: usize, subscribers: u
                     invited_by: owner_id,
                     member_vk: author_sk.verifying_key(),
                     join_proof: None,
+                    open_join: None,
                 },
                 &owner(),
             ));
@@ -925,6 +929,7 @@ fn membership_scenario(members: usize, sections: usize) {
             invite_token: None,
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
+            board_config: None,
         });
     }
     let shard0_params = MemberShardParametersV1 {
@@ -946,6 +951,7 @@ fn membership_scenario(members: usize, sections: usize) {
             invited_by: MemberId::from(&owner_vk),
             member_vk: extra_sk.verifying_key(),
             join_proof: None,
+            open_join: None,
         },
         &owner_sk,
     );
@@ -957,6 +963,7 @@ fn membership_scenario(members: usize, sections: usize) {
             invite_token: None,
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
+            board_config: None,
         }],
     };
     let join_delta_kib = serialized_len_value(&join_delta) as f64 / 1024.0;

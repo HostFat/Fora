@@ -520,6 +520,7 @@ mod tests {
                 invited_by: MemberId::from(&owner.verifying_key()),
                 member_vk: member.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner,
         );
@@ -532,6 +533,7 @@ mod tests {
                 invite_token: None,
                 ownership_transfers: Vec::new(),
                 transfer_admins: Vec::new(),
+                board_config: None,
             })),
         };
         let mut state = ActivityStateV1::default();

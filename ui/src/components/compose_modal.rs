@@ -83,6 +83,9 @@ pub fn ComposeTopicModal(
     let mut body = use_signal(String::new);
     let mut section_value = use_signal(String::new);
     let mut auto_moderated = use_signal(|| false);
+    let mut initial_post_pow_bits = use_signal(|| 0u8);
+    let mut pow_progress = use_signal(|| None::<crate::util::pow_miner::PowProgress>);
+    let mut pow_cancel = use_signal(|| None::<std::rc::Rc<std::cell::Cell<bool>>>);
     let mut show_preview = use_signal(|| false);
     let mut show_emoji = use_signal(|| false);
     let mut additional_open = use_signal(|| false);
@@ -177,6 +180,11 @@ pub fn ComposeTopicModal(
                 })
                 .unwrap_or(false);
             let is_auto = *auto_moderated.peek() && section_auto_allowed;
+            let initial_pow = if is_auto {
+                *initial_post_pow_bits.peek()
+            } else {
+                0
+            };
             let body_text = body.peek().clone();
             let ready_images: Vec<ImageRef> = attachments
                 .peek()
@@ -187,20 +195,28 @@ pub fn ComposeTopicModal(
             auto_send.set(false);
             busy.set(true);
             error.set(None);
+            let cancel_flag = std::rc::Rc::new(std::cell::Cell::new(false));
+            pow_cancel.set(Some(cancel_flag.clone()));
+            pow_progress.set(None);
             let navigator = navigator.clone();
             let board_id = board_id.clone();
             spawn(async move {
-                match topic_contract::create_topic_with_options(
+                match topic_contract::create_topic_with_pow(
                     owner,
                     title_text.clone(),
                     body_text,
                     Some(section),
                     is_auto,
+                    initial_pow,
                     ready_images,
+                    cancel_flag,
+                    move |prog| pow_progress.set(Some(prog)),
                 )
                 .await
                 {
                     Ok(topic_id) => {
+                        pow_progress.set(None);
+                        pow_cancel.set(None);
                         if with_poll {
                             let _ = topic_contract::send_poll_reply_with_options(
                                 owner,
@@ -224,6 +240,8 @@ pub fn ComposeTopicModal(
                     }
                     Err(message) => error.set(Some(message)),
                 }
+                pow_progress.set(None);
+                pow_cancel.set(None);
                 busy.set(false);
             });
         }
@@ -246,6 +264,12 @@ pub fn ComposeTopicModal(
                 body.set(String::new());
             }
             auto_moderated.set(false);
+            initial_post_pow_bits.set(0);
+            pow_progress.set(None);
+            if let Some(flag) = pow_cancel.peek().as_ref() {
+                flag.set(true);
+            }
+            pow_cancel.set(None);
             show_preview.set(false);
             show_emoji.set(false);
             additional_open.set(false);
@@ -401,6 +425,12 @@ pub fn ComposeTopicModal(
         && crate::components::app::directory_contract::listing_for_board(&owner).is_some();
     let share_dir_for_board =
         crate::components::app::share_directory_activity_for_board(&owner);
+    let board_min_post_pow = board
+        .as_ref()
+        .map(|b| b.board_state.configuration.configuration.min_post_pow_bits)
+        .unwrap_or(0);
+    let required_creation_pow =
+        topic_contract::required_topic_creation_pow(owner, selected_section);
 
     let preview_images: Vec<ImageRef> = attachments
         .read()
@@ -840,11 +870,17 @@ pub fn ComposeTopicModal(
                                     if auto_allowed {
                                         label {
                                             class: "inline-flex items-center gap-1.5 cursor-pointer select-none",
-                                            title: "Let this topic's author delete replies. Off by default.",
+                                            title: "Let this topic's author delete replies and configure a custom reply PoW. Off by default.",
                                             input {
                                                 r#type: "checkbox",
                                                 checked: *auto_moderated.read(),
-                                                onchange: move |event| auto_moderated.set(event.checked()),
+                                                onchange: move |event| {
+                                                    let checked = event.checked();
+                                                    auto_moderated.set(checked);
+                                                    if !checked {
+                                                        initial_post_pow_bits.set(0);
+                                                    }
+                                                },
                                             }
                                             "Self-moderated (moderate replies)"
                                         }
@@ -878,6 +914,47 @@ pub fn ComposeTopicModal(
                                             crate::components::app::toasts::show("Draft saved.");
                                         },
                                         "Save as draft"
+                                    }
+                                }
+
+                                if auto_allowed && *auto_moderated.read() {
+                                    div { class: "rounded-lg border border-border bg-surface/50 p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs",
+                                        div { class: "min-w-0",
+                                            p { class: "font-medium text-text",
+                                                "Minimum reply PoW for this self-moderated topic"
+                                            }
+                                            p { class: "text-[11px] text-text-muted",
+                                                "You can raise or lower this anytime after posting. Effective difficulty cannot drop below the board minimum ({board_min_post_pow}b)."
+                                            }
+                                        }
+                                        select {
+                                            class: "px-2.5 py-1 rounded bg-panel border border-border text-xs text-text",
+                                            value: "{initial_post_pow_bits}",
+                                            onchange: move |evt| {
+                                                if let Ok(bits) = evt.value().parse::<u8>() {
+                                                    initial_post_pow_bits.set(bits);
+                                                }
+                                            },
+                                            option {
+                                                value: "0",
+                                                selected: *initial_post_pow_bits.read() == 0,
+                                                "Board default ({board_min_post_pow}b)"
+                                            }
+                                            for preset in crate::util::pow_miner::POST_POW_PRESETS.iter().filter(|p| p.bits > board_min_post_pow) {
+                                                option {
+                                                    value: "{preset.bits}",
+                                                    selected: *initial_post_pow_bits.read() == preset.bits,
+                                                    "{preset.label} ({preset.estimate})"
+                                                }
+                                            }
+                                            if board_min_post_pow < 24 {
+                                                option {
+                                                    value: "24",
+                                                    selected: *initial_post_pow_bits.read() == 24,
+                                                    "Very High (24 bits · ~20–60s)"
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 
@@ -1073,6 +1150,31 @@ pub fn ComposeTopicModal(
                         }
                     }
 
+                    if let Some(prog) = *pow_progress.read() {
+                        div { class: "rounded-lg border border-accent/40 bg-accent/10 p-2.5 space-y-1.5",
+                            div { class: "flex items-center justify-between gap-2 text-xs",
+                                span { class: "text-text font-medium",
+                                    "Computing {prog.target_bits}-bit posting PoW… ({prog.hashes_done} hashes)"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-xs text-text",
+                                    onclick: move |_| {
+                                        if let Some(flag) = pow_cancel.peek().as_ref() {
+                                            flag.set(true);
+                                        }
+                                    },
+                                    "Cancel"
+                                }
+                            }
+                            div { class: "w-full h-1.5 rounded-full bg-surface overflow-hidden",
+                                div {
+                                    class: "h-full bg-accent transition-all",
+                                    style: "width: {prog.approx_percent()}%",
+                                }
+                            }
+                        }
+                    }
                     if *auto_send.read() {
                         p { class: "text-xs text-accent",
                             "Uploading, the post will be published automatically."
@@ -1084,9 +1186,18 @@ pub fn ComposeTopicModal(
                 }
 
                 // Footer bar (SMF style + mobile-friendly)
-                div { class: "px-3 sm:px-4 py-2.5 bg-surface/60 border-t border-border flex items-center justify-between gap-2",
-                    span { class: "hidden md:inline text-xs text-text-muted",
-                        "Press Ctrl+Enter to send"
+                div { class: "px-3 sm:px-4 py-2.5 bg-surface/60 border-t border-border flex items-center justify-between gap-2 flex-wrap",
+                    div { class: "flex items-center gap-2",
+                        span { class: "hidden md:inline text-xs text-text-muted",
+                            "Press Ctrl+Enter to send"
+                        }
+                        if required_creation_pow > 0 {
+                            span {
+                                class: "px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-icon-warn font-medium",
+                                title: "This board requires client-side Proof-of-Work to create a new topic.",
+                                "Requires {required_creation_pow}b PoW"
+                            }
+                        }
                     }
                     div { class: "flex items-center gap-2 ml-auto",
                         button {

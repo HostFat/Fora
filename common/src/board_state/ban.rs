@@ -155,6 +155,37 @@ impl fmt::Display for BanValidationError {
 }
 
 impl BansV1 {
+    /// Returns true if the given GhostKey fingerprint belongs to any currently
+    /// banned user (via explicit `banned_ghostkey_fingerprint` or embedded
+    /// `target_member.open_join`).
+    pub fn is_ghostkey_banned(&self, fingerprint: &[u8; 8]) -> bool {
+        self.0.iter().any(|b| {
+            b.ban.banned_ghostkey_fingerprint.as_ref() == Some(fingerprint)
+                || b.ban
+                    .target_member
+                    .as_ref()
+                    .and_then(|m| m.member.open_join.as_ref())
+                    .and_then(|oj| oj.ghostkey_fingerprint_if_valid())
+                    .as_ref()
+                    == Some(fingerprint)
+        })
+    }
+
+    /// Returns true if the given Viso persona public key belongs to any
+    /// currently banned user.
+    pub fn is_viso_pk_banned(&self, viso_pk: &VerifyingKey) -> bool {
+        self.0.iter().any(|b| {
+            b.ban.banned_viso_pk.as_ref() == Some(viso_pk)
+                || b.ban
+                    .target_member
+                    .as_ref()
+                    .and_then(|m| m.member.open_join.as_ref())
+                    .and_then(|oj| oj.viso_pk())
+                    .as_ref()
+                    == Some(viso_pk)
+        })
+    }
+
     /// Delta-time verification: a ban and the member record of its banner may
     /// arrive in the same update, so a missing banner is deferred to the final
     /// state verification instead of rejecting the whole update.
@@ -876,6 +907,14 @@ pub struct UserBan {
     /// Ancestors of the target up to (excluding) the owner.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invite_chain: Vec<AuthorizedMember>,
+    /// Optional GhostKey 8-byte fingerprint of the banned user so the same
+    /// GhostKey cannot re-enter the board under a fresh `member_vk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banned_ghostkey_fingerprint: Option<[u8; 8]>,
+    /// Optional Viso persona public key of the banned user so the same Viso
+    /// persona cannot re-enter the board under a fresh `member_vk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banned_viso_pk: Option<VerifyingKey>,
 }
 
 /// A unique identifier for a ban
@@ -1102,6 +1141,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: owner_key.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner_key,
         ));
@@ -1111,6 +1151,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: member1_key.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner_key,
         ));
@@ -1120,6 +1161,7 @@ mod tests {
                 invited_by: member1_id,
                 member_vk: member2_key.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &member1_key,
         ));
@@ -1136,6 +1178,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             owner_id,
             &owner_key,
@@ -1159,6 +1203,8 @@ mod tests {
                     expires_at: None,
                     target_member: None,
                     invite_chain: Vec::new(),
+                    banned_ghostkey_fingerprint: None,
+                    banned_viso_pk: None,
                 },
                 owner_id,
                 &owner_key,
@@ -1183,6 +1229,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             pruned_id,
             &pruned_key,
@@ -1205,6 +1253,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             orphaned_id,
             &orphaned_key,
@@ -1218,6 +1268,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             owner_id,
             &owner_key,
@@ -1237,6 +1289,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             member1_id,
             &member1_key,
@@ -1265,6 +1319,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             id,
             &key,
@@ -1278,6 +1334,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             id,
             &key,
@@ -1307,6 +1365,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             id,
             &key,
@@ -1320,6 +1380,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             id,
             &key,
@@ -1365,6 +1427,8 @@ mod tests {
                     expires_at: None,
                     target_member: None,
                     invite_chain: Vec::new(),
+                    banned_ghostkey_fingerprint: None,
+                    banned_viso_pk: None,
                 },
                 id,
                 &key,
@@ -1408,6 +1472,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             member_id,
             &member_key,
@@ -1420,6 +1486,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             owner_id,
             &owner_key,
@@ -1458,6 +1526,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: owner_key.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner_key,
         ));
@@ -1467,6 +1536,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: member_key.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner_key,
         ));
@@ -1484,6 +1554,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             owner_id,
             &owner_key,
@@ -1516,6 +1588,8 @@ mod tests {
                     expires_at: None,
                     target_member: None,
                     invite_chain: Vec::new(),
+                    banned_ghostkey_fingerprint: None,
+                    banned_viso_pk: None,
                 },
                 owner_id,
                 &owner_key,
@@ -1565,6 +1639,8 @@ mod tests {
                     expires_at: None,
                     target_member: None,
                     invite_chain: Vec::new(),
+                    banned_ghostkey_fingerprint: None,
+                    banned_viso_pk: None,
                 },
                 owner_id,
                 &owner_key,
@@ -1597,6 +1673,8 @@ mod tests {
             expires_at: None,
             target_member: None,
             invite_chain: Vec::new(),
+            banned_ghostkey_fingerprint: None,
+            banned_viso_pk: None,
         };
 
         let authorized_ban = AuthorizedUserBan::new(ban.clone(), owner_id, &owner_key);
@@ -1626,6 +1704,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             owner_id,
             &owner_key,
@@ -1658,6 +1738,7 @@ mod revocation_tests {
                 invited_by: owner_id,
                 member_vk,
                 join_proof: None,
+                open_join: None,
             },
             &owner_sk,
         );
@@ -1669,6 +1750,8 @@ mod revocation_tests {
                 expires_at: Some(SystemTime::now() + Duration::from_secs(3600)),
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             owner_id,
             &owner_sk,
@@ -1720,6 +1803,7 @@ mod revocation_tests {
                 invited_by: owner_id,
                 member_vk,
                 join_proof: None,
+                open_join: None,
             },
             &owner_sk,
         );
@@ -1783,6 +1867,7 @@ mod revocation_tests {
                     invited_by: owner_id,
                     member_vk: sk.verifying_key(),
                     join_proof: None,
+                    open_join: None,
                 },
                 &owner_sk,
             ));
@@ -1804,6 +1889,7 @@ mod revocation_tests {
                 invited_by: owner_id,
                 member_vk: target_sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner_sk,
         );
@@ -1815,6 +1901,8 @@ mod revocation_tests {
                 expires_at: None,
                 target_member: Some(target_record),
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             admin_id,
             &admin_sk,
@@ -1921,6 +2009,7 @@ mod revocation_tests {
                     invited_by: owner_id,
                     member_vk: sk.verifying_key(),
                     join_proof: None,
+                    open_join: None,
                 },
                 &owner_sk,
             ));
@@ -1943,6 +2032,8 @@ mod revocation_tests {
                     expires_at: None,
                     target_member: None,
                     invite_chain: Vec::new(),
+                    banned_ghostkey_fingerprint: None,
+                    banned_viso_pk: None,
                 },
                 admin_id,
                 &admin_sk,
@@ -1998,6 +2089,7 @@ mod revocation_tests {
                     invited_by: owner_id,
                     member_vk: sk.verifying_key(),
                     join_proof: None,
+                    open_join: None,
                 },
                 &owner_sk,
             ));
@@ -2014,6 +2106,8 @@ mod revocation_tests {
                     expires_at: None,
                     target_member: None,
                     invite_chain: Vec::new(),
+                    banned_ghostkey_fingerprint: None,
+                    banned_viso_pk: None,
                 },
                 owner_id,
                 &owner_sk,

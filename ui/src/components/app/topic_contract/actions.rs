@@ -852,3 +852,94 @@ pub async fn approve_post(
     }
     Ok(())
 }
+
+/// Update the dynamic per-topic reply Proof-of-Work requirement on an
+/// auto-moderated topic (can raise or lower freely; effective reply PoW is
+/// `max(board_min_post_pow, topic_post_pow)`).
+pub async fn set_topic_post_pow(
+    owner: VerifyingKey,
+    topic_id: MessageId,
+    pow_bits: u8,
+) -> Result<(), String> {
+    let board = board_for(owner)?;
+    let conversation = conversation_for(owner, topic_id, 0)?;
+    let head = conversation
+        .state
+        .as_head()
+        .ok_or("topic head is not loaded")?;
+    let header = head
+        .header
+        .as_ref()
+        .ok_or("the topic is still loading")?;
+    if !header.header.auto_moderated {
+        return Err("Only auto-moderated topics support per-topic posting PoW.".to_string());
+    }
+    let clamped = pow_bits.min(plaza_core::board_state::identity_proof::MAX_POST_POW_BITS);
+    let chain = conversation.state.section_chain();
+    let self_id = MemberId::from(&board.self_sk.verifying_key());
+    let owner_id = board.current_owner_id();
+    let (signer_sk, signer, authority) = if self_id == header.header.author {
+        (board.self_sk.clone(), self_id, None)
+    } else if board.is_current_owner() {
+        (board.owner_key().clone(), owner_id, None)
+    } else if board.can_moderate(&chain) {
+        (
+            board.self_sk.clone(),
+            self_id,
+            delete_authority(&board, &self_id).map(Box::new),
+        )
+    } else {
+        return Err(
+            "Only the topic author or a moderator can change this topic's posting PoW."
+                .to_string(),
+        );
+    };
+    let target = header.header.id();
+    let now = system_time_ms(get_current_system_time());
+    let generation = head
+        .actions
+        .iter()
+        .filter(|entry| {
+            entry.action.target == target && entry.action.kind == TopicActionKind::SetPostPow
+        })
+        .map(|entry| entry.action.generation + 1)
+        .max()
+        .unwrap_or(1);
+    let update = plaza_topic_core::TopicPowUpdateV1 { pow_bits: clamped };
+    let payload = SealedBytes::public(encode(&update)?);
+    let action = plaza_topic_core::TopicActionV1 {
+        kind: TopicActionKind::SetPostPow,
+        target,
+        payload,
+        generation,
+        created_at: now,
+        signer,
+    };
+    let authorized = plaza_topic_core::AuthorizedTopicActionV1 {
+        signature: plaza_core::util::sign_struct(&action, &signer_sk),
+        action,
+        signer_key: Some(signer_sk.verifying_key()),
+        authority,
+    };
+    let mut participants = Vec::new();
+    if signer != owner_id
+        && signer != MemberId::from(&owner)
+        && !head
+            .participants
+            .iter()
+            .any(|p| p.record.member_id == signer)
+    {
+        if let Some(cert) = participant_for(&board, signer) {
+            participants.push(cert);
+        }
+    }
+    publish_topic_delta(
+        *conversation.key.id(),
+        TopicDeltaV1 {
+            participants,
+            actions: vec![authorized],
+            ..Default::default()
+        },
+    )
+    .await
+}

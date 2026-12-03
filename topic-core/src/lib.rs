@@ -23,6 +23,7 @@ use ed25519_dalek::VerifyingKey;
 use plaza_core::board_state::configuration::{
     DEFAULT_MAX_ANIMATED_IMAGE_BYTES, DEFAULT_MAX_IMAGE_BYTES,
 };
+use plaza_core::board_state::identity_proof::{post_pow_bits, MAX_POST_POW_BITS};
 use plaza_core::board_state::member::MemberId;
 use plaza_core::board_state::message::MessageId;
 use plaza_core::board_state::privacy::SealedBytes;
@@ -209,7 +210,155 @@ impl TopicStateV1 {
         if !self.section_allows(author, view, board_params, params) {
             return Err("the topic author cannot write in this section".to_string());
         }
+        let policy = self.authority.policy();
+        let board_pow = if policy_applies_at(&policy, at_ms) {
+            policy.min_post_pow_bits
+        } else {
+            0
+        };
+        if board_pow > 0 && !self.is_post_pow_exempt(author, at_ms, view, board_params, &policy, false)
+        {
+            let nonce = header.header.post_pow_nonce.ok_or_else(|| {
+                format!("creating a topic on this board requires a {board_pow}-bit posting PoW")
+            })?;
+            let got = post_pow_bits(
+                &params.board_owner,
+                &params.topic_id,
+                &author,
+                at_ms,
+                &header.header.nonce,
+                nonce,
+            );
+            if got < board_pow {
+                return Err(format!(
+                    "topic creation PoW too low ({got} bits < {board_pow} bits required)"
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// Resolve the topic-level reply PoW configured by the OP (for auto-moderated
+    /// topics) active at `created_at`. Returns 0 for non-auto-moderated topics.
+    pub fn topic_post_pow_at(&self, created_at: i64) -> u8 {
+        let Some(header) = &self.header else {
+            return 0;
+        };
+        if !header.header.auto_moderated {
+            return 0;
+        }
+        let target = header.header.id();
+        let best = self
+            .actions
+            .iter()
+            .filter(|a| {
+                a.action.target == target
+                    && a.action.kind == TopicActionKind::SetPostPow
+                    && a.action.created_at <= created_at
+            })
+            .max_by(|a, b| {
+                a.action
+                    .created_at
+                    .cmp(&b.action.created_at)
+                    .then_with(|| a.action.generation.cmp(&b.action.generation))
+                    .then_with(|| a.id().cmp(&b.id()))
+            });
+        if let Some(entry) = best {
+            if let SealedBytes::Public { value } = &entry.action.payload {
+                if let Ok(update) = ciborium::de::from_reader::<TopicPowUpdateV1, _>(value.as_slice())
+                {
+                    return update.pow_bits.min(MAX_POST_POW_BITS);
+                }
+            }
+        }
+        header.header.initial_post_pow_bits.min(MAX_POST_POW_BITS)
+    }
+
+    /// Returns `(board_min_pow, effective_pow)` active at `created_at`.
+    /// `effective_pow` is always `max(board_min_pow, topic_post_pow_at(created_at))`.
+    pub fn effective_post_pow_at(&self, created_at: i64) -> (u8, u8) {
+        let policy = self.authority.policy();
+        let board_pow = if policy_applies_at(&policy, created_at) {
+            policy.min_post_pow_bits.min(MAX_POST_POW_BITS)
+        } else {
+            0
+        };
+        let topic_pow = self.topic_post_pow_at(created_at);
+        (board_pow, board_pow.max(topic_pow))
+    }
+
+    /// Current effective `(board_min_pow, topic_override_pow, effective_pow)` for UI display.
+    pub fn current_post_pow(&self) -> (u8, u8, u8) {
+        let board_pow = self.authority.policy().min_post_pow_bits.min(MAX_POST_POW_BITS);
+        let topic_pow = self.topic_post_pow_at(i64::MAX);
+        (board_pow, topic_pow, board_pow.max(topic_pow))
+    }
+
+    fn has_any_pow_policy(&self) -> bool {
+        if self.authority.policy().min_post_pow_bits > 0 {
+            return true;
+        }
+        if let Some(header) = &self.header {
+            if header.header.initial_post_pow_bits > 0 {
+                return true;
+            }
+        }
+        self.actions
+            .iter()
+            .any(|a| a.action.kind == TopicActionKind::SetPostPow)
+    }
+
+    /// Whether a participant carries a verified GhostKey credential meeting the
+    /// board's minimum GhostKey donation amount (or >= $1 if unset).
+    pub fn participant_has_valid_ghostkey(&self, member_id: MemberId) -> bool {
+        let min_usd = self
+            .authority
+            .source_configuration
+            .as_ref()
+            .and_then(|c| c.configuration.ghostkey_bypass_min_usd)
+            .unwrap_or(1)
+            .max(1);
+        let Some(p) = self
+            .participants
+            .iter()
+            .find(|p| p.record.member_id == member_id)
+        else {
+            return false;
+        };
+        let Some(oj) = &p.record.certificate.member.member.open_join else {
+            return false;
+        };
+        let Some(gk) = &oj.ghostkey else {
+            return false;
+        };
+        gk.verify(&p.record.member_vk)
+            .is_ok_and(|v| v.amount_usd >= min_usd)
+    }
+
+    fn is_post_pow_exempt(
+        &self,
+        author: MemberId,
+        at_ms: i64,
+        view: &ChatBoardStateV1,
+        board_params: &ChatBoardParametersV1,
+        policy: &TopicPolicyV1,
+        include_mod_check: bool,
+    ) -> bool {
+        if is_owner_or_admin_at(view, board_params, &author, at_ms) {
+            return true;
+        }
+        if include_mod_check {
+            let chain = self.section_chain();
+            if view.roles.has_moderation_power(&author, ModerationPower::Delete, &chain)
+                || view.roles.has_moderation_power(&author, ModerationPower::Close, &chain)
+            {
+                return true;
+            }
+        }
+        if policy.ghostkey_bypasses_post_pow && self.participant_has_valid_ghostkey(author) {
+            return true;
+        }
+        false
     }
 
     /// Checks that do not depend on historical records. Returns `false` for an
@@ -668,6 +817,60 @@ impl TopicStateV1 {
         if !self.section_allows(post.author, view, board_params, params) {
             return Err("the author cannot write in this section".to_string());
         }
+
+        // Anti-backdating & posting PoW verification (when board or topic PoW is active).
+        if self.has_any_pow_policy() {
+            if let Some(header) = &self.header {
+                if post.created_at < header.header.created_at {
+                    return Err("post timestamp cannot predate its topic".to_string());
+                }
+            }
+            if let Some(parent_id) = post.parent {
+                if let Some(parent_post) = self.posts.get(&parent_id) {
+                    if post.created_at < parent_post.post.created_at {
+                        return Err("reply timestamp cannot predate its parent post".to_string());
+                    }
+                }
+            }
+        }
+        let (board_pow, effective_pow) = self.effective_post_pow_at(post.created_at);
+        let is_auto_mod_op = self
+            .header
+            .as_ref()
+            .is_some_and(|h| h.header.auto_moderated && h.header.author == post.author);
+        let required_pow = if self.is_post_pow_exempt(
+            post.author,
+            post.created_at,
+            view,
+            board_params,
+            &policy,
+            true,
+        ) {
+            0
+        } else if is_auto_mod_op {
+            // OP is exempt from their own extra topic PoW, but still pays board_pow.
+            board_pow
+        } else {
+            effective_pow
+        };
+        if required_pow > 0 {
+            let pow_nonce = post.post_pow_nonce.ok_or_else(|| {
+                format!("posting in this topic requires a {required_pow}-bit PoW")
+            })?;
+            let got = post_pow_bits(
+                &params.board_owner,
+                &params.topic_id,
+                &post.author,
+                post.created_at,
+                &post.nonce,
+                pow_nonce,
+            );
+            if got < required_pow {
+                return Err(format!(
+                    "post PoW too low ({got} bits < {required_pow} bits required)"
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -743,6 +946,50 @@ impl TopicStateV1 {
                     "a banned or suspended member cannot react or vote".to_string()
                 );
             }
+            return Ok(());
+        }
+
+        if action.kind == TopicActionKind::SetPostPow {
+            if action.target != header.header.id() {
+                return Err("SetPostPow must target the topic header".to_string());
+            }
+            if !header.header.auto_moderated {
+                return Err(
+                    "SetPostPow is only allowed on auto-moderated topics".to_string(),
+                );
+            }
+            let SealedBytes::Public { value } = &action.payload else {
+                return Err("SetPostPow payload must be public".to_string());
+            };
+            let update: TopicPowUpdateV1 = ciborium::de::from_reader(value.as_slice())
+                .map_err(|error| format!("decode SetPostPow payload: {error}"))?;
+            if update.pow_bits > MAX_POST_POW_BITS {
+                return Err(format!(
+                    "topic PoW {} exceeds maximum {}",
+                    update.pow_bits, MAX_POST_POW_BITS
+                ));
+            }
+            let at = system_time_from_ms(action.created_at);
+            if signer == header.header.author {
+                let owner_at = self.authority.ownership.owner_at(board_params, at);
+                if signer != owner_at
+                    && (self.is_banned(signer, action.created_at)
+                        || self.is_suspended(signer, action.created_at))
+                {
+                    return Err("a banned or suspended author cannot change topic PoW".to_string());
+                }
+                return Ok(());
+            }
+            let chain = self.section_chain();
+            verify_moderation_authority(
+                view,
+                board_params,
+                &signer,
+                ModerationPower::Close,
+                &chain,
+                entry.authority.as_deref(),
+                at,
+            )?;
             return Ok(());
         }
 

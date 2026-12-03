@@ -7,6 +7,7 @@ pub mod configuration;
 pub mod content;
 pub mod id;
 pub mod identity;
+pub mod identity_proof;
 pub mod image_retirements;
 pub mod images;
 pub mod invites;

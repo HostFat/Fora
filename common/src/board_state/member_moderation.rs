@@ -583,6 +583,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk,
                 join_proof: None,
+                open_join: None,
             },
             &owner_sk,
         );

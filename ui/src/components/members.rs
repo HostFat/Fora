@@ -1872,6 +1872,7 @@ fn ExportIdentityModal(is_active: Signal<bool>) -> Element {
                                 invited_by: owner_id,
                                 member_vk: owner_key,
                                 join_proof: None,
+                                open_join: None,
                             };
                             AuthorizedMember::new(member, &board_data.self_sk)
                         } else {

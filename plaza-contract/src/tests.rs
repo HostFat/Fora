@@ -55,6 +55,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: key(2).verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner,
         );
@@ -64,6 +65,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: key(3).verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner,
         );

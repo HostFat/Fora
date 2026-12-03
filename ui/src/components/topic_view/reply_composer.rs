@@ -54,6 +54,9 @@ pub fn ReplyComposerView(
     mut draft_save_seq: Signal<u64>,
     busy: Signal<bool>,
     mut error: Signal<Option<String>>,
+    required_pow: u8,
+    mut pow_progress: Signal<Option<crate::util::pow_miner::PowProgress>>,
+    mut pow_cancel: Signal<Option<std::rc::Rc<std::cell::Cell<bool>>>>,
     on_submit: EventHandler<()>,
 ) -> Element {
     let width_class = READING_WIDTH.read().container_class();
@@ -617,8 +620,11 @@ pub fn ReplyComposerView(
                                                     let results_visibility = *poll_results.read();
                                                     poll_busy.set(true);
                                                     error.set(None);
+                                                    let cancel_flag = std::rc::Rc::new(std::cell::Cell::new(false));
+                                                    pow_cancel.set(Some(cancel_flag.clone()));
+                                                    pow_progress.set(None);
                                                     spawn(async move {
-                                                        match topic_contract::send_poll_reply_with_options(
+                                                        match topic_contract::send_poll_reply_with_pow(
                                                             owner,
                                                             topic_id,
                                                             part,
@@ -627,6 +633,8 @@ pub fn ReplyComposerView(
                                                             multiselect,
                                                             closes_at,
                                                             results_visibility,
+                                                            cancel_flag,
+                                                            move |prog| pow_progress.set(Some(prog)),
                                                         )
                                                         .await
                                                         {
@@ -641,6 +649,8 @@ pub fn ReplyComposerView(
                                                             }
                                                             Err(message) => error.set(Some(message)),
                                                         }
+                                                        pow_progress.set(None);
+                                                        pow_cancel.set(None);
                                                         poll_busy.set(false);
                                                     });
                                                 },
@@ -679,6 +689,31 @@ pub fn ReplyComposerView(
                         }
                     }
 
+                    if let Some(prog) = *pow_progress.read() {
+                        div { class: "rounded-lg border border-accent/40 bg-accent/10 p-2.5 space-y-1.5",
+                            div { class: "flex items-center justify-between gap-2 text-xs",
+                                span { class: "text-text font-medium",
+                                    "Computing {prog.target_bits}-bit reply PoW… ({prog.hashes_done} hashes)"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-xs text-text",
+                                    onclick: move |_| {
+                                        if let Some(flag) = pow_cancel.peek().as_ref() {
+                                            flag.set(true);
+                                        }
+                                    },
+                                    "Cancel"
+                                }
+                            }
+                            div { class: "w-full h-1.5 rounded-full bg-surface overflow-hidden",
+                                div {
+                                    class: "h-full bg-accent transition-all",
+                                    style: "width: {prog.approx_percent()}%",
+                                }
+                            }
+                        }
+                    }
                     if *auto_send.read() {
                         p { class: "text-xs text-accent",
                             "Uploading, the post will be published automatically."
@@ -691,9 +726,18 @@ pub fn ReplyComposerView(
 
                 // Footer bar (SMF style + mobile-friendly)
                 if !*poll_mode.read() {
-                    div { class: "px-3 sm:px-4 py-2.5 bg-surface/60 border-t border-border flex items-center justify-between gap-2",
-                        span { class: "hidden md:inline text-xs text-text-muted",
-                            "Press Ctrl+Enter to send"
+                    div { class: "px-3 sm:px-4 py-2.5 bg-surface/60 border-t border-border flex items-center justify-between gap-2 flex-wrap",
+                        div { class: "flex items-center gap-2",
+                            span { class: "hidden md:inline text-xs text-text-muted",
+                                "Press Ctrl+Enter to send"
+                            }
+                            if required_pow > 0 {
+                                span {
+                                    class: "px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-icon-warn font-medium",
+                                    title: "This discussion requires client-side Proof-of-Work to post a reply.",
+                                    "Requires {required_pow}b PoW"
+                                }
+                            }
                         }
                         div { class: "flex items-center gap-2 ml-auto",
                             button {

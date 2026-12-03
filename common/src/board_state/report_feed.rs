@@ -512,6 +512,7 @@ mod tests {
                         invited_by: owner_id,
                         member_vk: member_sk.verifying_key(),
                         join_proof: None,
+                        open_join: None,
                     },
                     owner,
                 ),
@@ -519,6 +520,7 @@ mod tests {
                 invite_token: None,
                 ownership_transfers: Vec::new(),
                 transfer_admins: Vec::new(),
+                board_config: None,
             })),
         }))
     }

@@ -20,14 +20,17 @@ pub mod message_actions;
 pub mod messaging;
 pub mod moderation_queue;
 pub mod notifications;
+pub mod open_join;
 pub mod owned_images;
 pub mod pending_uploads;
+pub mod pow_miner;
 pub mod pq;
 pub mod reset;
 pub mod retry;
 pub mod storage;
 pub mod spectator;
 pub mod uploads;
+pub mod viso;
 
 use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::prelude::{ContractKey, Parameters};

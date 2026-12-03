@@ -144,13 +144,10 @@ pub fn create_example_boards() -> Boards {
             } else {
                 format!("profile-{}", bs58::encode(self_vk.as_bytes()).into_string())
             };
-            profiles.push(IdentityProfile {
-                id,
-                name,
-                signing_key: board.self_sk.clone(),
-                mail_address: None,
-                updated_at: 0,
-            });
+            let mut profile = IdentityProfile::new(name, board.self_sk.clone());
+            profile.id = id;
+            profile.updated_at = 0;
+            profiles.push(profile);
         }
         if let Some(owner_sk) = &board.owner_sk {
             let owner_vk = owner_sk.verifying_key();
@@ -158,13 +155,10 @@ pub fn create_example_boards() -> Boards {
                 .iter()
                 .any(|profile| profile.signing_key.verifying_key() == owner_vk)
             {
-                profiles.push(IdentityProfile {
-                    id: "owner-profile".to_string(),
-                    name: "OwnerP".to_string(),
-                    signing_key: owner_sk.clone(),
-                    mail_address: None,
-                    updated_at: 0,
-                });
+                let mut profile = IdentityProfile::new("OwnerP".to_string(), owner_sk.clone());
+                profile.id = "owner-profile".to_string();
+                profile.updated_at = 0;
+                profiles.push(profile);
             }
         }
     }
@@ -298,6 +292,8 @@ fn build_seeded_topic(
         auto_moderated: false,
         created_at,
         nonce,
+        initial_post_pow_bits: 0,
+        post_pow_nonce: None,
     };
     let header_id = header.id();
     let header_hash = header.hash();
@@ -328,6 +324,8 @@ fn build_seeded_topic(
         max_post_size: board_config.max_message_size,
         generation: (board_config.configuration_version as u64).max(1),
         updated_at: system_time_ms(board_config.updated_at),
+        min_post_pow_bits: 0,
+        ghostkey_bypasses_post_pow: false,
     };
     let authority = TopicAuthorityV1 {
         policy: Some(AuthorizedTopicPolicyV1::new(policy, owner_sk)),
@@ -353,6 +351,7 @@ fn build_seeded_topic(
             images: Vec::new(),
             created_at: reply_at,
             nonce: reply_nonce,
+            post_pow_nonce: None,
         };
         let authorized_post = AuthorizedTopicPostV1::new(post, reply_sk);
         let post_id = authorized_post.id();
@@ -469,6 +468,7 @@ fn make_participant(
             chain: Vec::new(),
             token: None,
             join_proof: None,
+            board_config: None,
         },
         joined_at,
     };
@@ -530,6 +530,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
                 invited_by: owner_id,
                 member_vk: self_vk,
                 join_proof: None,
+                open_join: None,
             },
             owner_sk,
         );
@@ -571,6 +572,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
             invited_by: inviter_id,
             member_vk: other_member_vk,
             join_proof: None,
+            open_join: None,
         },
         inviter_sk,
     );

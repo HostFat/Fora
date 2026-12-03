@@ -438,9 +438,9 @@ pub fn BoardSettingsContent(
                                 value: "{board_data.contract_key.id()}"
                             }
                         }
-                        if *user_is_owner.read() {
+                        if board_data.board_state.configuration.configuration.privacy_mode == PrivacyMode::Public {
                             {
-                                let demo_link = crate::util::freenet_open_url(&format!(
+                                let preview_link = crate::util::freenet_open_url(&format!(
                                     "/view/{}",
                                     bs58::encode(board_data.owner_vk.as_bytes()).into_string()
                                 ));
@@ -448,21 +448,21 @@ pub fn BoardSettingsContent(
                                     div {
                                         label {
                                             class: "block text-xs font-medium text-text-muted mb-1",
-                                            "Demo link (read-only)"
+                                            "Public preview link (read-only)"
                                         }
                                         div { class: "flex gap-2",
                                             input {
                                                 r#type: "text",
                                                 readonly: true,
                                                 class: "flex-1 px-3 py-1.5 bg-surface border border-border rounded-lg text-text-muted text-xs font-mono cursor-text select-all",
-                                                value: "{demo_link}"
+                                                value: "{preview_link}"
                                             }
                                             button {
                                                 r#type: "button",
                                                 class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg border border-border transition-colors",
                                                 onclick: move |_| {
-                                                    let _ = crate::util::copy_to_clipboard(&demo_link);
-                                                    crate::components::app::toasts::show("Demo link copied.");
+                                                    let _ = crate::util::copy_to_clipboard(&preview_link);
+                                                    crate::components::app::toasts::show("Public preview link copied.");
                                                 },
                                                 "Copy"
                                             }

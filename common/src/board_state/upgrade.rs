@@ -355,6 +355,7 @@ mod tests {
                 invited_by: MemberId::from(&founder.verifying_key()),
                 member_vk: successor.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &founder,
         );

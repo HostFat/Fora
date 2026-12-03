@@ -366,6 +366,7 @@ mod tests {
                 invited_by: MemberId::from(&owner().verifying_key()),
                 member_vk: member().verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner(),
         );
@@ -378,6 +379,7 @@ mod tests {
                     chain: Vec::new(),
                     token: None,
                     join_proof: None,
+                    board_config: None,
                 },
                 joined_at: 500,
             },
@@ -398,6 +400,7 @@ mod tests {
             max_posts: DEFAULT_TOPIC_PAGE_SIZE as u32,
             creator: MemberId::from(&owner().verifying_key()),
             created_at: 1_000,
+            initial_post_pow_bits: 0,
         };
         let initial_page = TopicPageStateV1 {
             version: PROTOCOL_VERSION,
@@ -438,6 +441,7 @@ mod tests {
                 images: Vec::new(),
                 created_at: 2_000,
                 nonce: [3u8; 16],
+                post_pow_nonce: None,
             },
             &member(),
         );

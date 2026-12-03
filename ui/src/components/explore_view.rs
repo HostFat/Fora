@@ -18,7 +18,7 @@ use crate::components::icons::{BackHomeIcons, Ld};
 use crate::util::format_dm_message_time;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdClock, LdEyeOff, LdFlame, LdGlobe, LdNewspaper, LdRefreshCw, LdSearch, LdSettings,
+    LdClock, LdEyeOff, LdFlame, LdGlobe, LdLink, LdNewspaper, LdRefreshCw, LdSearch, LdSettings,
     LdSparkles, LdUsers, LdX,
 };
 use ed25519_dalek::VerifyingKey;
@@ -140,6 +140,24 @@ fn DirectoryBoardCard(
                     }
                 }
                 div { class: "flex items-center gap-1.5 flex-shrink-0",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center justify-center p-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors",
+                        title: "Copy public preview link",
+                        aria_label: "Copy public preview link",
+                        onclick: {
+                            let board_id_b58 = bs58::encode(owner_bytes).into_string();
+                            move |_| {
+                                let url =
+                                    crate::util::freenet_open_url(&format!("/view/{board_id_b58}"));
+                                crate::util::copy_to_clipboard(&url);
+                                crate::components::app::toasts::show(
+                                    "Public preview link copied.",
+                                );
+                            }
+                        },
+                        Ld { icon: LdLink, size: 14 }
+                    }
                     button {
                         r#type: "button",
                         class: "inline-flex items-center justify-center p-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors",

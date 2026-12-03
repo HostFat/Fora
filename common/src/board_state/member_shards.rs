@@ -11,6 +11,7 @@
 //!   token) so the contract validates deltas without fetching the other shards.
 
 use crate::board_state::admin::AuthorizedAdmin;
+use crate::board_state::configuration::AuthorizedConfigurationV1;
 use crate::board_state::invites::{join_message, AuthorizedInviteToken};
 use crate::board_state::member::{AuthorizedMember, MemberId, MembersV1};
 use crate::board_state::ownership::{
@@ -90,6 +91,10 @@ pub struct MemberShardEntryV1 {
     /// transfers inside `ownership_transfers`. Empty for normal transfers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transfer_admins: Vec<AuthorizedAdmin>,
+    /// Owner-signed board configuration snapshot needed to verify an Open Join
+    /// entry independently inside a standalone shard or topic contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_config: Option<AuthorizedConfigurationV1>,
 }
 
 /// Self-contained cryptographic proof that a member belongs to `board_owner`,
@@ -443,6 +448,16 @@ impl MemberShardEntryV1 {
             );
         }
 
+        if let Some(open_join) = &self.member.member.open_join {
+            return Self::verify_open_join_member(
+                &self.member,
+                open_join,
+                self.board_config.as_ref(),
+                founding_owner,
+                owner_epochs,
+            );
+        }
+
         // Self-signed non-token entries cannot be verified without the parent
         // board's ownership history (former owners remain on the parent board),
         // so accepting them in a standalone shard would allow unauthenticated
@@ -478,6 +493,15 @@ impl MemberShardEntryV1 {
                     current,
                     proof,
                     self.invite_token.as_ref(),
+                    founding_owner,
+                    owner_epochs,
+                );
+            }
+            if let Some(open_join) = &current.member.open_join {
+                return Self::verify_open_join_member(
+                    current,
+                    open_join,
+                    self.board_config.as_ref(),
                     founding_owner,
                     owner_epochs,
                 );
@@ -694,6 +718,50 @@ impl MemberShardEntryV1 {
             &token.token.verifying_key,
             &join_message(founding_owner, &member.member.member_vk),
         )
+    }
+
+    fn verify_open_join_member(
+        member: &AuthorizedMember,
+        cred: &crate::board_state::identity_proof::OpenJoinCredentialV1,
+        board_config: Option<&AuthorizedConfigurationV1>,
+        founding_owner: &VerifyingKey,
+        owner_epochs: &[OwnerEpoch],
+    ) -> Result<(), String> {
+        if member.member.invited_by != member.member.id() {
+            return Err("an open-joined member must be self-signed".to_string());
+        }
+        member
+            .verify_signature(&member.member.member_vk)
+            .map_err(|error| format!("invalid open-joined member signature: {error}"))?;
+
+        let auth_cfg = board_config.ok_or_else(|| {
+            "open-joined member shard entry requires an owner-signed board configuration"
+                .to_string()
+        })?;
+        let cfg = &auth_cfg.configuration;
+        if cfg.owner_member_id != MemberId::from(founding_owner) {
+            return Err("open-join board configuration belongs to another board".to_string());
+        }
+        let cfg_ms = system_time_ms(cfg.updated_at);
+        let owner_at_cfg = owner_key_at_epochs(owner_epochs, cfg_ms);
+        auth_cfg
+            .verify_signature(&owner_at_cfg)
+            .map_err(|error| format!("invalid open-join board configuration signature: {error}"))?;
+        cfg.validate()?;
+
+        if cfg.privacy_mode != crate::board_state::privacy::PrivacyMode::Public {
+            return Err("open join is only allowed on public boards".to_string());
+        }
+        if !cfg.open_join_enabled {
+            return Err("open join is not enabled in the signed board configuration".to_string());
+        }
+
+        cred.verify_against_policy(
+            &member.member.member_vk,
+            cfg.min_identity_pow_bits,
+            cfg.ghostkey_bypass_min_usd,
+        )?;
+        Ok(())
     }
 }
 
@@ -920,6 +988,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: member_sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             owner,
         )
@@ -941,6 +1010,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
+            board_config: None,
         };
 
         let mut state = MemberShardStateV1::default();
@@ -978,6 +1048,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
+            board_config: None,
         };
         let mut state = MemberShardStateV1::default();
         assert!(state
@@ -998,6 +1069,7 @@ mod tests {
                 invited_by: alice_member.member.id(),
                 member_vk: bob.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &alice,
         );
@@ -1011,6 +1083,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
+            board_config: None,
         };
         let mut state = MemberShardStateV1::default();
         state
@@ -1054,6 +1127,7 @@ mod tests {
                 invited_by: bob_id,
                 member_vk: bob.verifying_key(),
                 join_proof: Some(proof),
+                open_join: None,
             },
             &bob,
         );
@@ -1068,6 +1142,7 @@ mod tests {
             invite_token: Some(token.clone()),
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
+            board_config: None,
         };
         let mut state = MemberShardStateV1::default();
         state
@@ -1115,6 +1190,8 @@ mod tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             owner_id,
             &owner,
@@ -1137,6 +1214,7 @@ mod tests {
                     invite_token: None,
                     ownership_transfers: Vec::new(),
                     transfer_admins: Vec::new(),
+                    board_config: None,
                 });
                 if bucket_entries.len() == 2 {
                     break;
@@ -1189,6 +1267,7 @@ mod tests {
                 invited_by: attacker_id,
                 member_vk: attacker.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &attacker,
         );
@@ -1202,6 +1281,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
+            board_config: None,
         };
         let mut state = MemberShardStateV1::default();
         assert!(state
@@ -1247,6 +1327,7 @@ mod tests {
                 invited_by: bob_id,
                 member_vk: bob.verifying_key(),
                 join_proof: Some(proof),
+                open_join: None,
             },
             &bob,
         );
@@ -1260,6 +1341,7 @@ mod tests {
             invite_token: Some(forged_token),
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
+            board_config: None,
         };
         let mut state = MemberShardStateV1::default();
         assert!(state
@@ -1329,6 +1411,7 @@ mod tests {
                 invited_by: bob_id,
                 member_vk: bob.verifying_key(),
                 join_proof: Some(bob_proof),
+                open_join: None,
             },
             &bob,
         );
@@ -1338,6 +1421,7 @@ mod tests {
             invite_token: Some(admin_token),
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
+            board_config: None,
         };
         let bob_params = MemberShardParametersV1 {
             owner: owner.verifying_key(),
@@ -1417,6 +1501,7 @@ mod tests {
                 invited_by: carol_id,
                 member_vk: carol.verifying_key(),
                 join_proof: Some(carol_proof),
+                open_join: None,
             },
             &carol,
         );
@@ -1426,6 +1511,7 @@ mod tests {
             invite_token: Some(mgr_token),
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
+            board_config: None,
         };
         let carol_params = MemberShardParametersV1 {
             owner: owner.verifying_key(),
@@ -1477,6 +1563,7 @@ mod tests {
                 invited_by: admin1_id,
                 member_vk: new_member.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &admin1,
         );
@@ -1490,6 +1577,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: vec![direct_transfer.clone()],
             transfer_admins: Vec::new(),
+            board_config: None,
         };
         entry
             .verify(&params)
@@ -1555,6 +1643,7 @@ mod tests {
                 invited_by: successor_id,
                 member_vk: new_member.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &successor,
         );
@@ -1564,6 +1653,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: vec![direct_transfer.clone(), succession_transfer.clone()],
             transfer_admins: vec![admin2_rec, succ_rec],
+            board_config: None,
         };
         assert!(
             entry_succ.verify(&params).is_err(),
@@ -1624,6 +1714,7 @@ mod tests {
                     invited_by: MemberId::from(&owner.verifying_key()),
                     member_vk: sk.verifying_key(),
                     join_proof: None,
+                    open_join: None,
                 },
                 &owner,
             ),
@@ -1631,6 +1722,7 @@ mod tests {
             invite_token: None,
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
+            board_config: None,
         };
 
         let mut a = MemberShardStateV1::default();

@@ -392,7 +392,7 @@ pub fn build_member_shard_entry(
             .find(|token| token.token.id == proof.token_id)
             .cloned()
     });
-    let invite_chain = if member.member.join_proof.is_some() {
+    let invite_chain = if member.member.join_proof.is_some() || member.member.open_join.is_some() {
         Vec::new()
     } else if board
         .self_authorized_member
@@ -408,12 +408,18 @@ pub fn build_member_shard_entry(
             .get_invite_chain(&member, &ChatBoardParametersV1 { owner: board.owner_vk })
             .unwrap_or_default()
     };
+    let board_config = member
+        .member
+        .open_join
+        .is_some()
+        .then(|| board.board_state.configuration.clone());
     MemberShardEntryV1 {
         member,
         invite_chain,
         invite_token,
         ownership_transfers,
         transfer_admins,
+        board_config,
     }
 }
 

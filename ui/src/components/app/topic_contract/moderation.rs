@@ -970,8 +970,23 @@ pub(super) fn authority_from_board(
             .configuration
             .configuration
             .max_message_size,
-        generation: 1,
+        generation: (board
+            .board_state
+            .configuration
+            .configuration
+            .configuration_version as u64)
+            .max(1),
         updated_at: now,
+        min_post_pow_bits: board
+            .board_state
+            .configuration
+            .configuration
+            .min_post_pow_bits,
+        ghostkey_bypasses_post_pow: board
+            .board_state
+            .configuration
+            .configuration
+            .ghostkey_bypasses_post_pow,
     };
     let (policy, source_configuration) = if is_owner {
         (

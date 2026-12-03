@@ -75,6 +75,14 @@ pub async fn ban_member(member_to_ban: MemberId, duration_days: Option<i64>) -> 
     let banned_at = get_current_system_time();
     let expires_at = duration_days
         .map(|days| banned_at + std::time::Duration::from_secs(days.max(1) as u64 * 24 * 60 * 60));
+    let banned_ghostkey_fingerprint = target_member
+        .as_ref()
+        .and_then(|m| m.member.open_join.as_ref())
+        .and_then(|oj| oj.ghostkey_fingerprint_if_valid());
+    let banned_viso_pk = target_member
+        .as_ref()
+        .and_then(|m| m.member.open_join.as_ref())
+        .and_then(|oj| oj.viso_pk());
     let ban = UserBan {
         owner_member_id: MemberId::from(&current_board),
         banned_at,
@@ -82,6 +90,8 @@ pub async fn ban_member(member_to_ban: MemberId, duration_days: Option<i64>) -> 
         expires_at,
         target_member,
         invite_chain,
+        banned_ghostkey_fingerprint,
+        banned_viso_pk,
     };
 
     let mut ban_bytes = Vec::new();

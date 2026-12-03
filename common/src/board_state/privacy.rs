@@ -22,7 +22,7 @@ pub enum BoardCipherSpec {
 }
 
 /// A value that may be public or encrypted
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub enum SealedBytes {
     /// Plaintext value (only for public boards)
     Public { value: Vec<u8> },
@@ -129,7 +129,7 @@ impl fmt::Display for SealedBytes {
 }
 
 /// Display metadata for a board (name and optional description)
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct BoardDisplayMetadata {
     pub name: SealedBytes,
     pub description: Option<SealedBytes>,

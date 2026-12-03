@@ -36,6 +36,7 @@ use freenet_scaffold::ComposableState;
 use plaza_core::board_state::configuration::{
     DEFAULT_MAX_ANIMATED_IMAGE_BYTES, DEFAULT_MAX_IMAGE_BYTES,
 };
+use plaza_core::board_state::identity_proof::{post_pow_bits, MAX_POST_POW_BITS};
 use plaza_core::board_state::member::MemberId;
 use plaza_core::board_state::message::MessageId;
 use plaza_core::board_state::privacy::SealedBytes;
@@ -61,6 +62,10 @@ pub const MAX_TOPIC_PAGE_ACTIONS: usize = 1_000;
 pub const MAX_TOPIC_PAGE_APPROVALS: usize = 500;
 pub const MAX_POST_SEAL_ACTIONS: usize = 500;
 
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
 /// Small signed header that anchors an append-only topic page (`part > 0`) to
 /// the topic head (`part == 0`) and previous page without duplicating the full
 /// topic title, body, section snapshot, or historical participants.
@@ -76,6 +81,8 @@ pub struct TopicPageHeaderV1 {
     pub topic_author: MemberId,
     #[serde(default)]
     pub auto_moderated: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub initial_post_pow_bits: u8,
     #[serde(default)]
     pub section_chain: Vec<SectionId>,
     #[serde(default)]
@@ -110,6 +117,12 @@ impl TopicPageHeaderV1 {
         }
         if self.section_chain.len() > 64 {
             return Err("page section chain is too deep".to_string());
+        }
+        if self.initial_post_pow_bits > MAX_POST_POW_BITS {
+            return Err("page initial_post_pow_bits exceeds maximum".to_string());
+        }
+        if self.initial_post_pow_bits > 0 && !self.auto_moderated {
+            return Err("page initial_post_pow_bits requires auto_moderated".to_string());
         }
         Ok(())
     }
@@ -1014,6 +1027,90 @@ impl TopicPageStateV1 {
         }
         if !self.section_allows(post.author, view, board_params, params) {
             return Err("the author cannot write in this section".to_string());
+        }
+        let board_pow = if policy_active {
+            policy.min_post_pow_bits.min(MAX_POST_POW_BITS)
+        } else {
+            0
+        };
+        let topic_pow = self
+            .header
+            .as_ref()
+            .filter(|h| h.header.auto_moderated)
+            .map(|h| h.header.initial_post_pow_bits.min(MAX_POST_POW_BITS))
+            .unwrap_or(0);
+        let effective_pow = board_pow.max(topic_pow);
+        if effective_pow > 0 {
+            if let Some(parent_id) = post.parent {
+                if let Some(parent_post) = self.posts.get(&parent_id) {
+                    if post.created_at < parent_post.post.created_at {
+                        return Err("reply timestamp cannot predate its parent post".to_string());
+                    }
+                }
+            }
+            let is_admin_or_mod = is_owner_or_admin_at(view, board_params, &post.author, post.created_at)
+                || self.header.as_ref().is_some_and(|h| {
+                    view.roles.has_moderation_power(
+                        &post.author,
+                        ModerationPower::Delete,
+                        &h.header.section_chain,
+                    ) || view.roles.has_moderation_power(
+                        &post.author,
+                        ModerationPower::Close,
+                        &h.header.section_chain,
+                    )
+                });
+            let is_gk_exempt = policy.ghostkey_bypasses_post_pow
+                && self.participants.iter().any(|p| {
+                    p.record.member_id == post.author
+                        && p.record
+                            .certificate
+                            .member
+                            .member
+                            .open_join
+                            .as_ref()
+                            .and_then(|oj| oj.ghostkey.as_ref())
+                            .is_some_and(|gk| {
+                                let min_usd = self
+                                    .authority
+                                    .source_configuration
+                                    .as_ref()
+                                    .and_then(|c| c.configuration.ghostkey_bypass_min_usd)
+                                    .unwrap_or(1)
+                                    .max(1);
+                                gk.verify(&p.record.member_vk)
+                                    .is_ok_and(|v| v.amount_usd >= min_usd)
+                            })
+                });
+            let is_auto_mod_op = self
+                .header
+                .as_ref()
+                .is_some_and(|h| h.header.auto_moderated && h.header.topic_author == post.author);
+            let required_pow = if is_admin_or_mod || is_gk_exempt {
+                0
+            } else if is_auto_mod_op {
+                board_pow
+            } else {
+                effective_pow
+            };
+            if required_pow > 0 {
+                let pow_nonce = post.post_pow_nonce.ok_or_else(|| {
+                    format!("posting in this topic requires a {required_pow}-bit PoW")
+                })?;
+                let got = post_pow_bits(
+                    &params.board_owner,
+                    &params.topic_id,
+                    &post.author,
+                    post.created_at,
+                    &post.nonce,
+                    pow_nonce,
+                );
+                if got < required_pow {
+                    return Err(format!(
+                        "post PoW too low ({got} bits < {required_pow} bits required)"
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -2126,6 +2223,7 @@ mod page_tests {
                 invited_by: MemberId::from(&owner().verifying_key()),
                 member_vk: sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner(),
         );
@@ -2137,6 +2235,7 @@ mod page_tests {
                 chain: Vec::new(),
                 token: None,
                 join_proof: None,
+                board_config: None,
             },
             joined_at: 500,
         };
@@ -2160,6 +2259,7 @@ mod page_tests {
             images: Vec::new(),
             created_at,
             nonce: [nonce_byte; 16],
+            post_pow_nonce: None,
         };
         AuthorizedTopicPostV1::new(post, sk)
     }
@@ -2178,6 +2278,7 @@ mod page_tests {
             max_posts: DEFAULT_TOPIC_PAGE_SIZE as u32,
             creator: MemberId::from(&owner().verifying_key()),
             created_at: 1_000,
+            initial_post_pow_bits: 0,
         };
         TopicPageStateV1 {
             version: PROTOCOL_VERSION,
@@ -2222,6 +2323,7 @@ mod page_tests {
             max_posts: 50,
             creator: MemberId::from(&member().verifying_key()),
             created_at: 1_000,
+            initial_post_pow_bits: 0,
         };
         let page = TopicPageStateV1 {
             version: PROTOCOL_VERSION,
@@ -2330,6 +2432,8 @@ mod page_tests {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             MemberId::from(&owner().verifying_key()),
             &owner(),
@@ -2677,6 +2781,8 @@ mod page_tests {
             auto_moderated: false,
             created_at: 1_000,
             nonce: [1u8; 16],
+            initial_post_pow_bits: 0,
+            post_pow_nonce: None,
         };
         let mut head = TopicStateV1 {
             version: PROTOCOL_VERSION,
@@ -2798,6 +2904,8 @@ mod page_tests {
             auto_moderated: false,
             created_at: 1_000,
             nonce: [1u8; 16],
+            initial_post_pow_bits: 0,
+            post_pow_nonce: None,
         };
         let mut mono = TopicStateV1 {
             version: PROTOCOL_VERSION,

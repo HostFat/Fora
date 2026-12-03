@@ -315,6 +315,54 @@ pub fn TopBar() -> Element {
             }
         }
 
+        // Spectator read-only preview banner + Join Board CTA
+        if board_data.spectator {
+            {
+                let cfg = &board_data.board_state.configuration.configuration;
+                let is_public =
+                    cfg.privacy_mode == plaza_core::board_state::privacy::PrivacyMode::Public;
+                let open_join = is_public && cfg.open_join_enabled;
+                let min_pow = cfg.min_identity_pow_bits;
+                let gk_usd = cfg.ghostkey_bypass_min_usd;
+                let owner_vk = board_data.owner_vk;
+                let req_summary = if min_pow == 0 {
+                    "Open public join".to_string()
+                } else if let Some(usd) = gk_usd {
+                    format!("{min_pow}-bit PoW or GhostKey ≥ ${usd}")
+                } else {
+                    format!("{min_pow}-bit identity PoW")
+                };
+                rsx! {
+                    div { class: "px-3 sm:px-4 py-2 bg-panel border-b border-accent/30 flex items-center justify-between gap-2 flex-wrap text-xs sm:text-sm",
+                        div { class: "flex items-center gap-2 min-w-0 flex-wrap",
+                            span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-semibold",
+                                "Read-only preview"
+                            }
+                            if open_join {
+                                span { class: "text-text-muted text-xs",
+                                    "Join this board to post ({req_summary})."
+                                }
+                            } else {
+                                span { class: "text-text-muted text-xs",
+                                    "An invite link from the owner or a member is required to join and post."
+                                }
+                            }
+                        }
+                        if open_join {
+                            button {
+                                r#type: "button",
+                                class: "px-3 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors flex-shrink-0",
+                                onclick: move |_| {
+                                    crate::components::open_join_modal::open(owner_vk);
+                                },
+                                "Join Board"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Participation status banner (visible on both desktop and mobile)
         {
             let banner = match can_participate {

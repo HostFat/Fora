@@ -85,6 +85,8 @@ lipsum = "0.9.1"
 # Utilities
 blake3.workspace = true
 chrono.workspace = true
+data-encoding.workspace = true
+serde_bytes = "0.11"
 markdown = "1.0.0-alpha.21"
 identicon-rs = "7.1"
 base64.workspace = true

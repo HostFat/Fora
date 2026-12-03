@@ -317,6 +317,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: member_sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner_sk,
         ));
@@ -399,6 +400,7 @@ mod tests {
             invited_by: owner_id,
             member_vk: member_verifying_key,
             join_proof: None,
+            open_join: None,
         };
         let authorized_member = AuthorizedMember::new(member, &owner_signing_key);
         parent_state.members.members.push(authorized_member);
@@ -535,6 +537,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: member_verifying_key,
                 join_proof: None,
+                open_join: None,
             },
             signature: owner_signing_key
                 .sign("TestUser".as_bytes())
@@ -627,6 +630,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: new_member_verifying_key,
                 join_proof: None,
+                open_join: None,
             },
             signature: owner_signing_key
                 .sign("NewTestUser".as_bytes())
@@ -761,6 +765,7 @@ mod tests {
             invited_by: owner_id,
             member_vk: member_verifying_key,
             join_proof: None,
+            open_join: None,
         };
         let authorized_member = AuthorizedMember::new(member, &owner_signing_key);
         parent_state.members.members.push(authorized_member);
@@ -813,6 +818,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: owner_verifying_key,
                 join_proof: None,
+                open_join: None,
             },
             signature: owner_signing_key
                 .sign("TestOwner".as_bytes())
@@ -868,6 +874,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: member_verifying_key,
                 join_proof: None,
+                open_join: None,
             },
             signature: owner_signing_key
                 .sign("TestMember".as_bytes())

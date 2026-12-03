@@ -12,7 +12,7 @@ use actions::{delete_authority, encode_content};
 pub use actions::{
     approve_post, edit_poll, edit_post, edit_topic, effective_post_content, effective_topic_content,
     is_post_edited, is_topic_edited, poll_votes, post_versions, reactions_for, read_post_content,
-    toggle_reaction, topic_versions, vote,
+    set_topic_post_pow, toggle_reaction, topic_versions, vote,
 };
 use moderation::{authority_from_board};
 pub use moderation::{
@@ -550,6 +550,7 @@ pub async fn continue_topic(
         allowed_roles,
         images_allowed,
         prev_previous_hash,
+        carried_post_pow_bits,
     ) = match &conversation.state {
         TopicPartState::Head(head) => {
             let header = head
@@ -569,6 +570,7 @@ pub async fn continue_topic(
                 .as_ref()
                 .map(|s| s.images_allowed)
                 .unwrap_or(true);
+            let (_, topic_pow, _) = head.current_post_pow();
             (
                 header.hash(),
                 head.state_hash()?,
@@ -578,6 +580,7 @@ pub async fn continue_topic(
                 allowed_roles,
                 images_allowed,
                 head.generation.previous_hash,
+                topic_pow,
             )
         }
         TopicPartState::Page(page) => {
@@ -585,9 +588,11 @@ pub async fn continue_topic(
                 .header
                 .as_ref()
                 .ok_or("the topic page is still loading")?;
-            // If the head (`part == 0`) is loaded, refresh section rules in case
-            // the topic was moved to another section since the previous page opened.
-            let (chain, allowed_roles, images_allowed) = topic_head(owner, topic_id)
+            // If the head (`part == 0`) is loaded, refresh section rules and
+            // dynamic topic PoW in case the topic was moved or its PoW changed.
+            let loaded_head = topic_head(owner, topic_id);
+            let (chain, allowed_roles, images_allowed) = loaded_head
+                .as_ref()
                 .and_then(|head| head.effective_section())
                 .map(|section| (section.chain, section.allowed_roles, section.images_allowed))
                 .unwrap_or_else(|| {
@@ -597,6 +602,10 @@ pub async fn continue_topic(
                         page_header.header.images_allowed,
                     )
                 });
+            let carried_pow = loaded_head
+                .as_ref()
+                .map(|head| head.current_post_pow().1)
+                .unwrap_or(page_header.header.initial_post_pow_bits);
             (
                 page_header.header.header_hash,
                 page.state_hash()?,
@@ -606,6 +615,7 @@ pub async fn continue_topic(
                 allowed_roles,
                 images_allowed,
                 page.generation.previous_hash,
+                carried_pow,
             )
         }
     };
@@ -623,6 +633,11 @@ pub async fn continue_topic(
         max_posts: DEFAULT_TOPIC_PAGE_SIZE as u32,
         creator,
         created_at: now,
+        initial_post_pow_bits: if auto_moderated {
+            carried_post_pow_bits
+        } else {
+            0
+        },
     };
     let mut participants = Vec::new();
     let mut member_ids = HashSet::new();
@@ -853,6 +868,141 @@ pub async fn continue_topic(
     Ok(next_part)
 }
 
+/// Check whether the given member on `board` has a verified GhostKey proof on
+/// their membership record (used for board-configured posting PoW exemptions).
+fn member_has_valid_ghostkey(board: &BoardData, member_id: MemberId) -> bool {
+    let shard_entry =
+        crate::components::app::member_contract::find_member_entry(board.owner_vk, member_id);
+    let member = board
+        .board_state
+        .members
+        .members
+        .iter()
+        .find(|m| m.member.id() == member_id)
+        .map(|m| &m.member)
+        .or_else(|| shard_entry.as_ref().map(|e| &e.member.member))
+        .or_else(|| {
+            board
+                .self_authorized_member
+                .as_ref()
+                .filter(|m| m.member.id() == member_id)
+                .map(|m| &m.member)
+        });
+    let Some(m) = member else {
+        return false;
+    };
+    m.open_join
+        .as_ref()
+        .and_then(|oj| oj.ghostkey.as_ref())
+        .is_some_and(|gk| gk.verify(&m.member_vk).is_ok())
+}
+
+/// Minimum posting PoW bits required for the active user to create a new topic
+/// in `section` on `owner`'s board (returns `0` if exempt or disabled).
+pub fn required_topic_creation_pow(owner: VerifyingKey, section: Option<MessageId>) -> u8 {
+    let Ok(board) = board_for(owner) else {
+        return 0;
+    };
+    let cfg = &board.board_state.configuration.configuration;
+    let board_pow = cfg
+        .min_post_pow_bits
+        .min(plaza_core::board_state::identity_proof::MAX_POST_POW_BITS);
+    if board_pow == 0 {
+        return 0;
+    }
+    let self_id = MemberId::from(&board.self_sk.verifying_key());
+    let chain = section
+        .map(|sec_id| board.board_state.sections.chain(&sec_id))
+        .unwrap_or_default();
+    if board.is_current_owner() || board.can_moderate(&chain) {
+        return 0;
+    }
+    if cfg.ghostkey_bypasses_post_pow && member_has_valid_ghostkey(&board, self_id) {
+        return 0;
+    }
+    board_pow
+}
+
+/// Active `(board_min_pow, topic_override_pow, effective_pow)` for a topic part.
+pub fn topic_post_pow_info(owner: VerifyingKey, topic_id: MessageId, part: u32) -> (u8, u8, u8) {
+    let board_cfg_pow = board_for(owner)
+        .map(|b| {
+            b.board_state
+                .configuration
+                .configuration
+                .min_post_pow_bits
+                .min(plaza_core::board_state::identity_proof::MAX_POST_POW_BITS)
+        })
+        .unwrap_or(0);
+    if part == 0 {
+        if let Some(head) = topic_head(owner, topic_id) {
+            let (policy_pow, topic_pow, _) = head.current_post_pow();
+            let board_pow = policy_pow.max(board_cfg_pow);
+            return (board_pow, topic_pow, board_pow.max(topic_pow));
+        }
+    } else if let Some(TopicPartState::Page(page)) = topic_state(owner, topic_id, part) {
+        let policy_pow = page
+            .authority
+            .policy()
+            .min_post_pow_bits
+            .min(plaza_core::board_state::identity_proof::MAX_POST_POW_BITS);
+        let board_pow = policy_pow.max(board_cfg_pow);
+        let topic_pow = page
+            .header
+            .as_ref()
+            .filter(|h| h.header.auto_moderated)
+            .map(|h| {
+                h.header
+                    .initial_post_pow_bits
+                    .min(plaza_core::board_state::identity_proof::MAX_POST_POW_BITS)
+            })
+            .unwrap_or(0);
+        return (board_pow, topic_pow, board_pow.max(topic_pow));
+    }
+    (board_cfg_pow, 0, board_cfg_pow)
+}
+
+/// Minimum posting PoW bits required for the active user to post a reply in
+/// `(owner, topic_id, part)` (accounts for owner/admin/mod, GhostKey, and OP exemptions).
+pub fn required_reply_pow(owner: VerifyingKey, topic_id: MessageId, part: u32) -> u8 {
+    let Ok(board) = board_for(owner) else {
+        return 0;
+    };
+    let (board_pow, _topic_pow, effective_pow) = topic_post_pow_info(owner, topic_id, part);
+    if effective_pow == 0 {
+        return 0;
+    }
+    let self_id = MemberId::from(&board.self_sk.verifying_key());
+    let conversation = conversation_for(owner, topic_id, part).ok();
+    let chain = conversation
+        .as_ref()
+        .map(|c| c.state.section_chain())
+        .unwrap_or_default();
+    if board.is_current_owner() || board.can_moderate(&chain) {
+        return 0;
+    }
+    let policy_gk_bypass = conversation
+        .as_ref()
+        .map(|c| c.state.authority().policy().ghostkey_bypasses_post_pow)
+        .unwrap_or(board.board_state.configuration.configuration.ghostkey_bypasses_post_pow);
+    if policy_gk_bypass && member_has_valid_ghostkey(&board, self_id) {
+        return 0;
+    }
+    let topic_author = topic_head(owner, topic_id)
+        .and_then(|h| h.header.map(|hdr| hdr.header.author))
+        .or_else(|| {
+            conversation
+                .as_ref()
+                .and_then(|c| c.state.as_page())
+                .and_then(|p| p.header.as_ref().map(|h| h.header.topic_author))
+        });
+    if topic_author == Some(self_id) {
+        // OP is exempt from their own extra per-topic PoW, but still obeys board_pow.
+        return board_pow;
+    }
+    effective_pow
+}
+
 /// Create a topic contract owned by the current board owner and add its entry
 /// to the board index.
 #[allow(dead_code)]
@@ -874,10 +1024,53 @@ pub async fn create_topic_with_options(
     auto_moderated: bool,
     images: Vec<plaza_core::board_state::images::ImageRef>,
 ) -> Result<MessageId, String> {
+    let cancel = std::rc::Rc::new(std::cell::Cell::new(false));
+    create_topic_with_pow(
+        owner,
+        title,
+        body,
+        section,
+        auto_moderated,
+        0,
+        images,
+        cancel,
+        |_| {},
+    )
+    .await
+}
+
+/// Create a topic contract with optional initial auto-moderated reply PoW and
+/// live progress callback when board-level topic creation PoW is required.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_topic_with_pow<F>(
+    owner: VerifyingKey,
+    title: String,
+    body: String,
+    section: Option<MessageId>,
+    auto_moderated: bool,
+    initial_post_pow_bits: u8,
+    images: Vec<plaza_core::board_state::images::ImageRef>,
+    cancel: std::rc::Rc<std::cell::Cell<bool>>,
+    on_progress: F,
+) -> Result<MessageId, String>
+where
+    F: FnMut(crate::util::pow_miner::PowProgress),
+{
     let section_id = section.ok_or("choose a section for the topic")?;
     crate::components::app::section_contract::ensure_section_loaded(owner, section_id).await?;
     let published_images = images.clone();
-    let prepared = prepare_topic(owner, &title, &body, Some(section_id), auto_moderated, images).await?;
+    let prepared = prepare_topic(
+        owner,
+        &title,
+        &body,
+        Some(section_id),
+        auto_moderated,
+        initial_post_pow_bits,
+        images,
+        cancel,
+        on_progress,
+    )
+    .await?;
     let contract_id = *prepared.key.id();
 
     let code = load_contract_code(WasmAsset::TopicContract).await?;
@@ -1007,6 +1200,23 @@ pub async fn send_reply_with_images(
     text: String,
     images: Vec<plaza_core::board_state::images::ImageRef>,
 ) -> Result<(), String> {
+    let cancel = std::rc::Rc::new(std::cell::Cell::new(false));
+    send_reply_with_pow(owner, topic_id, part, text, images, cancel, |_| {}).await
+}
+
+/// Publish a reply with optional attached images and a live PoW progress callback.
+pub async fn send_reply_with_pow<F>(
+    owner: VerifyingKey,
+    topic_id: MessageId,
+    part: u32,
+    text: String,
+    images: Vec<plaza_core::board_state::images::ImageRef>,
+    cancel: std::rc::Rc<std::cell::Cell<bool>>,
+    on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(crate::util::pow_miner::PowProgress),
+{
     let published_images = images.clone();
     let part = ensure_part_for_new_post(owner, topic_id, part).await?;
     let prepared = prepare_reply(
@@ -1015,7 +1225,10 @@ pub async fn send_reply_with_images(
         part,
         TopicPostContentV1::Text(text),
         images,
-    )?;
+        cancel,
+        on_progress,
+    )
+    .await?;
     publish_prepared_reply(owner, prepared).await?;
     crate::util::owned_images::mark_published(&published_images);
     Ok(())
@@ -1054,6 +1267,38 @@ pub async fn send_poll_reply_with_options(
     closes_at: Option<i64>,
     results_visibility: PollResultsVisibility,
 ) -> Result<(), String> {
+    let cancel = std::rc::Rc::new(std::cell::Cell::new(false));
+    send_poll_reply_with_pow(
+        owner,
+        topic_id,
+        part,
+        question,
+        options,
+        multiselect,
+        closes_at,
+        results_visibility,
+        cancel,
+        |_| {},
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn send_poll_reply_with_pow<F>(
+    owner: VerifyingKey,
+    topic_id: MessageId,
+    part: u32,
+    question: String,
+    options: Vec<String>,
+    multiselect: bool,
+    closes_at: Option<i64>,
+    results_visibility: PollResultsVisibility,
+    cancel: std::rc::Rc<std::cell::Cell<bool>>,
+    on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(crate::util::pow_miner::PowProgress),
+{
     let options: Vec<String> = options
         .into_iter()
         .map(|option| option.trim().to_string())
@@ -1083,7 +1328,10 @@ pub async fn send_poll_reply_with_options(
         part,
         TopicPostContentV1::Poll(poll),
         Vec::new(),
-    )?;
+        cancel,
+        on_progress,
+    )
+    .await?;
     publish_prepared_reply(owner, prepared).await
 }
 
@@ -1312,14 +1560,21 @@ struct PreparedTopic {
     board_delta: ChatBoardStateV1Delta,
 }
 
-async fn prepare_topic(
+#[allow(clippy::too_many_arguments)]
+async fn prepare_topic<F>(
     owner: VerifyingKey,
     title: &str,
     body: &str,
     section: Option<MessageId>,
     auto_moderated: bool,
+    initial_post_pow_bits: u8,
     images: Vec<plaza_core::board_state::images::ImageRef>,
-) -> Result<PreparedTopic, String> {
+    cancel: std::rc::Rc<std::cell::Cell<bool>>,
+    on_progress: F,
+) -> Result<PreparedTopic, String>
+where
+    F: FnMut(crate::util::pow_miner::PowProgress),
+{
     let mut board = board_for(owner)?;
     if board.board_state.mode != BoardModeV1::SectionedTopicIndex {
         return Err("this board does not use section-sharded topic contracts".to_string());
@@ -1421,6 +1676,29 @@ async fn prepare_topic(
         .and_then(|s| s.auto_moderated_topics)
         .unwrap_or(board.board_state.configuration.configuration.auto_moderated_topics);
     let effective_auto_moderated = auto_moderated && auto_moderated_allowed;
+    let effective_initial_pow = if effective_auto_moderated {
+        initial_post_pow_bits.min(plaza_core::board_state::identity_proof::MAX_POST_POW_BITS)
+    } else {
+        0
+    };
+
+    let required_creation_pow = required_topic_creation_pow(owner, section);
+    let post_pow_nonce = if required_creation_pow > 0 {
+        let (pow_nonce, _) = crate::util::pow_miner::mine_post_pow(
+            owner,
+            topic_id_bytes,
+            author,
+            now,
+            nonce,
+            required_creation_pow,
+            cancel,
+            on_progress,
+        )
+        .await?;
+        Some(pow_nonce)
+    } else {
+        None
+    };
 
     let sealed_title = seal_text(&board, title)?;
     let sealed_body = seal_text(&board, body)?;
@@ -1440,6 +1718,8 @@ async fn prepare_topic(
         auto_moderated: effective_auto_moderated,
         created_at: now,
         nonce,
+        initial_post_pow_bits: effective_initial_pow,
+        post_pow_nonce,
     };
     let authorized_header = AuthorizedTopicHeaderV1::new(header.clone(), &board.self_sk);
 
@@ -1517,13 +1797,18 @@ struct PreparedReply {
     activity: Option<AuthorizedTopicActivityV1>,
 }
 
-fn prepare_reply(
+async fn prepare_reply<F>(
     owner: VerifyingKey,
     topic_id: MessageId,
     part: u32,
     content: TopicPostContentV1,
     images: Vec<plaza_core::board_state::images::ImageRef>,
-) -> Result<PreparedReply, String> {
+    cancel: std::rc::Rc<std::cell::Cell<bool>>,
+    on_progress: F,
+) -> Result<PreparedReply, String>
+where
+    F: FnMut(crate::util::pow_miner::PowProgress),
+{
     let board = board_for(owner)?;
     let conversation = conversation_for(owner, topic_id, part)?;
     if !conversation.state.is_loaded() {
@@ -1540,15 +1825,56 @@ fn prepare_reply(
         }
         _ => {}
     }
-    let now = system_time_ms(get_current_system_time());
+    let mut now = system_time_ms(get_current_system_time());
+    // Ensure reply timestamp never predates the topic header (anti-backdating check).
+    if let Some(head_ts) = topic_head(owner, topic_id)
+        .and_then(|h| h.header.map(|hdr| hdr.header.created_at))
+    {
+        if now < head_ts {
+            now = head_ts;
+        }
+    }
+    // Also ensure reply timestamp is >= latest SetPostPow action so we mine against
+    // the exact active difficulty and never trip timestamp ordering.
+    if let Some(head) = topic_head(owner, topic_id) {
+        if let Some(latest_pow_ts) = head
+            .actions
+            .iter()
+            .filter(|a| a.action.kind == TopicActionKind::SetPostPow)
+            .map(|a| a.action.created_at)
+            .max()
+        {
+            if now < latest_pow_ts {
+                now = latest_pow_ts;
+            }
+        }
+    }
     let author = MemberId::from(&board.self_sk.verifying_key());
     let mut nonce = [0u8; 16];
     OsRng.fill_bytes(&mut nonce);
+    let required_pow = required_reply_pow(owner, topic_id, part);
+    let post_pow_nonce = if required_pow > 0 {
+        let (pow_nonce, _) = crate::util::pow_miner::mine_post_pow(
+            owner,
+            *topic_id.as_bytes(),
+            author,
+            now,
+            nonce,
+            required_pow,
+            cancel,
+            on_progress,
+        )
+        .await?;
+        Some(pow_nonce)
+    } else {
+        None
+    };
     let post = plaza_topic_core::TopicPostV1 {
         author,
         parent: None,
         content: encode_content(&board, &content)?,
         images,
+        post_pow_nonce,
         created_at: now,
         nonce,
     };
@@ -1734,6 +2060,11 @@ fn participant_for(
             .find(|token| token.token.id == proof.token_id)
             .cloned()
     });
+    let board_config = member
+        .member
+        .open_join
+        .is_some()
+        .then(|| board.board_state.configuration.clone());
     let record = ParticipantRecordV1 {
         member_id,
         member_vk: member.member.member_vk,
@@ -1742,6 +2073,7 @@ fn participant_for(
             chain,
             token,
             join_proof,
+            board_config,
         },
         joined_at: system_time_ms(get_current_system_time()),
     };

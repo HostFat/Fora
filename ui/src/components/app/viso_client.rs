@@ -1,0 +1,439 @@
+//! Freenet WebSocket & delegate orchestration for Viso (`scobru/viso`).
+//!
+//! - Starts `connect=v1&key=v1` (deterministic identity generation/recovery)
+//!   and `connect=v1&challenge=wd1.<member_vk>.<nonce>` (on-chain delegation).
+//! - Persists pending connect state in `chat_delegate` across sandbox redirects.
+//! - Fetches Viso persona contracts (`profile`, `avatar`, `ante`, `poh:github`)
+//!   over `WEB_API` and verifies every signature client-side.
+
+use crate::board_data::IdentityProfile;
+use crate::components::app::chat_delegate::{
+    delete_raw_value_from_delegate, load_raw_value_from_delegate, save_boards_and_wait,
+    save_raw_value_to_delegate,
+};
+use crate::components::app::{BOARDS, VISO_SITE_CONTRACT_ID, WEB_API};
+use crate::util::viso::{
+    build_viso_identity_proof, decrypt_viso_esk, navigate_to_viso,
+    parse_viso_callback_from_location, prepare_viso_delegation_connect,
+    prepare_viso_identity_connect, signing_key_from_viso_app_secret, verify_viso_callback,
+    verify_viso_identity_state, viso_persona_contract_key, PendingVisoConnect, VerifiedVisoPersona,
+    VisoConnectMode, VISO_PENDING_STORAGE_KEY,
+};
+use dioxus::logger::tracing::{info, warn};
+use dioxus::prelude::ReadableExt;
+use ed25519_dalek::VerifyingKey;
+use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
+use freenet_stdlib::prelude::ContractInstanceId;
+use futures::channel::oneshot;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
+static PENDING_VISO_FETCHES: LazyLock<
+    Mutex<HashMap<ContractInstanceId, Vec<oneshot::Sender<Result<Vec<u8>, String>>>>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn is_viso_persona_response(resp: &ContractResponse) -> bool {
+    let ContractResponse::GetResponse { key, .. } = resp else {
+        return false;
+    };
+    PENDING_VISO_FETCHES
+        .lock()
+        .ok()
+        .is_some_and(|map| map.contains_key(key.id()))
+}
+
+pub fn handle_viso_persona_response(resp: ContractResponse) {
+    let ContractResponse::GetResponse { key, state, .. } = resp else {
+        return;
+    };
+    let senders = PENDING_VISO_FETCHES
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(key.id()));
+    if let Some(list) = senders {
+        let bytes = state.to_vec();
+        for tx in list {
+            let _ = tx.send(Ok(bytes.clone()));
+        }
+    }
+}
+
+/// Fetch and verify a Viso persona's contract state (`profile`, `avatar`, `ante`, `poh:github`).
+pub async fn fetch_viso_persona(viso_pk: &VerifyingKey) -> Result<VerifiedVisoPersona, String> {
+    let key = viso_persona_contract_key(viso_pk)?;
+    let instance_id = *key.id();
+    let (tx, rx) = oneshot::channel();
+    {
+        let mut map = PENDING_VISO_FETCHES
+            .lock()
+            .map_err(|_| "Viso fetch map poisoned".to_string())?;
+        map.entry(instance_id).or_default().push(tx);
+    }
+
+    let req = ClientRequest::ContractOp(ContractRequest::Get {
+        key: instance_id,
+        return_contract_code: false,
+        subscribe: false,
+        blocking_subscribe: false,
+    });
+    let api = {
+        let guard = WEB_API.read();
+        match guard.clone() {
+            Some(api) => api,
+            None => {
+                if let Ok(mut map) = PENDING_VISO_FETCHES.lock() {
+                    map.remove(&instance_id);
+                }
+                return Err("Not connected to Freenet node.".to_string());
+            }
+        }
+    };
+    if let Err(e) = api.lock().await.send(req).await {
+        if let Ok(mut map) = PENDING_VISO_FETCHES.lock() {
+            map.remove(&instance_id);
+        }
+        return Err(format!("Failed to request Viso persona contract: {e}"));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    let raw_bytes = {
+        use futures::future::{select, Either};
+        let timeout_fut = async {
+            let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+                if let Some(win) = web_sys::window() {
+                    let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 10_000);
+                }
+            });
+            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+        };
+        futures::pin_mut!(rx);
+        futures::pin_mut!(timeout_fut);
+        match select(rx, timeout_fut).await {
+            Either::Left((Ok(res), _)) => res?,
+            Either::Left((Err(_), _)) => return Err("Viso fetch channel closed.".to_string()),
+            Either::Right((_, _)) => {
+                if let Ok(mut map) = PENDING_VISO_FETCHES.lock() {
+                    map.remove(&instance_id);
+                }
+                return Err("Timed out fetching Viso persona from Freenet.".to_string());
+            }
+        }
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let raw_bytes = rx
+        .await
+        .map_err(|_| "Viso fetch channel closed.".to_string())??;
+
+    verify_viso_identity_state(viso_pk, &raw_bytes)
+}
+
+fn current_location_bases() -> Result<(String, String, String, String), String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let win = web_sys::window().ok_or("No browser window")?;
+        let loc = win.location();
+        let protocol = loc.protocol().unwrap_or_else(|_| "http:".to_string());
+        let host = loc.host().unwrap_or_else(|_| "127.0.0.1:7509".to_string());
+        let pathname = loc.pathname().unwrap_or_else(|_| "/".to_string());
+        let origin = format!("{protocol}//{host}");
+        let return_base = format!("{origin}{pathname}");
+        let canonical_base = format!(
+            "http://127.0.0.1:7509/v1/contract/web/{}/",
+            crate::util::DEFAULT_SITE_CONTRACT_ID
+        );
+        // Only pass canonical_base when pathname matches (per Viso spec).
+        let effective_canonical = if pathname
+            == format!(
+                "/v1/contract/web/{}/",
+                crate::util::DEFAULT_SITE_CONTRACT_ID
+            ) {
+            canonical_base
+        } else {
+            return_base.clone()
+        };
+        Ok((origin, return_base.clone(), return_base, effective_canonical))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Err("Viso redirect requires a browser".to_string())
+    }
+}
+
+fn now_ms_u64() -> u64 {
+    crate::util::get_current_system_time()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Start "Sign in / Generate with Viso" (`key=v1` deterministic identity derivation).
+pub async fn start_viso_identity_connect() -> Result<(), String> {
+    let (origin, return_url, return_base, canonical_base) = current_location_bases()?;
+    let viso_id = VISO_SITE_CONTRACT_ID.peek().trim().to_string();
+    if viso_id.is_empty() {
+        return Err("Viso site contract ID is empty.".to_string());
+    }
+    let (url, pending) = prepare_viso_identity_connect(
+        &viso_id,
+        &origin,
+        &return_url,
+        &return_base,
+        &canonical_base,
+        now_ms_u64(),
+    );
+    let mut bytes = Vec::new();
+    ciborium::ser::into_writer(&pending, &mut bytes)
+        .map_err(|e| format!("Failed to serialize pending Viso connect: {e}"))?;
+    save_raw_value_to_delegate(VISO_PENDING_STORAGE_KEY, bytes).await?;
+    navigate_to_viso(&url);
+    Ok(())
+}
+
+/// Start 1-click Viso delegation (`wd1.<member_vk_hex>.<nonce>`) to bind a Viso
+/// persona (and its `ante` PoW) on-chain to an existing FreeTalk-Plaza profile.
+pub async fn start_viso_delegation_connect(
+    profile_id: String,
+    member_vk: VerifyingKey,
+) -> Result<(), String> {
+    let (origin, return_url, return_base, canonical_base) = current_location_bases()?;
+    let viso_id = VISO_SITE_CONTRACT_ID.peek().trim().to_string();
+    if viso_id.is_empty() {
+        return Err("Viso site contract ID is empty.".to_string());
+    }
+    let (url, pending) = prepare_viso_delegation_connect(
+        &viso_id,
+        &origin,
+        &return_url,
+        &return_base,
+        &canonical_base,
+        profile_id,
+        &member_vk,
+        now_ms_u64(),
+    );
+    let mut bytes = Vec::new();
+    ciborium::ser::into_writer(&pending, &mut bytes)
+        .map_err(|e| format!("Failed to serialize pending Viso delegation: {e}"))?;
+    save_raw_value_to_delegate(VISO_PENDING_STORAGE_KEY, bytes).await?;
+    navigate_to_viso(&url);
+    Ok(())
+}
+
+/// Refresh Viso persona metadata (`profile`, `ante`, `poh:github`) for an
+/// existing profile linked to `viso_pk`.
+pub async fn refresh_viso_persona_for_profile(
+    profile_id: &str,
+    viso_pk: VerifyingKey,
+) -> Result<VerifiedVisoPersona, String> {
+    let persona = fetch_viso_persona(&viso_pk).await?;
+    BOARDS.with_mut(|boards| {
+        if let Some(p) = boards.profiles.iter_mut().find(|p| p.id == profile_id) {
+            p.viso_pk = Some(viso_pk);
+            if let Some(prof) = &persona.profile {
+                if !prof.name.trim().is_empty() && p.name.starts_with("Viso ") {
+                    p.name = prof.name.trim().to_string();
+                }
+            }
+            p.viso_ante_bits = persona.ante_bits;
+            p.viso_poh_github = persona.has_poh_github;
+            if let Some(existing_proof) = &mut p.viso_proof {
+                if existing_proof.viso_pk == viso_pk && persona.ante.is_some() {
+                    existing_proof.ante = persona.ante.clone();
+                }
+            }
+            p.updated_at = now_ms_u64();
+        }
+    });
+    let _ = save_boards_and_wait().await;
+    Ok(persona)
+}
+
+fn clear_viso_query_from_url() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(win) = web_sys::window() {
+            if let Ok(history) = win.history() {
+                if let Ok(path) = win.location().pathname() {
+                    let _ = history.replace_state_with_url(
+                        &wasm_bindgen::JsValue::NULL,
+                        "",
+                        Some(&format!("{path}#/")),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Check on app startup (after delegate load) whether the browser returned from
+/// a Viso Connect redirect (`?viso=ok&...`), verify it, and update `BOARDS`.
+pub async fn maybe_handle_viso_callback() {
+    let Some(cb) = parse_viso_callback_from_location() else {
+        return;
+    };
+    clear_viso_query_from_url();
+
+    let pending_bytes = match load_raw_value_from_delegate(VISO_PENDING_STORAGE_KEY).await {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            warn!("Received ?viso callback without a pending Viso connect state");
+            return;
+        }
+        Err(e) => {
+            warn!("Failed to load pending Viso state from delegate: {e}");
+            return;
+        }
+    };
+    let _ = delete_raw_value_from_delegate(VISO_PENDING_STORAGE_KEY).await;
+
+    let pending: PendingVisoConnect = match ciborium::de::from_reader(pending_bytes.as_slice()) {
+        Ok(p) => p,
+        Err(e) => {
+            crate::components::app::toasts::show_error(format!(
+                "Invalid pending Viso sign-in state: {e}"
+            ));
+            return;
+        }
+    };
+
+    let (viso_pk, delegation) = match verify_viso_callback(&cb, &pending, now_ms_u64()) {
+        Ok(v) => v,
+        Err(err) => {
+            crate::components::app::toasts::show_error(err);
+            return;
+        }
+    };
+
+    match pending.mode {
+        VisoConnectMode::GenerateOrRestoreIdentity => {
+            let Some(esk) = cb.esk.as_deref() else {
+                crate::components::app::toasts::show_error(
+                    "Viso did not return an encrypted app secret (#esk). Make sure your Viso build supports key=v1.",
+                );
+                return;
+            };
+            let (Some(epk_secret), Some(epk_pub_hex)) =
+                (pending.epk_secret, pending.epk_pub_hex.as_deref())
+            else {
+                crate::components::app::toasts::show_error(
+                    "Missing ephemeral X25519 key for Viso secret decryption.",
+                );
+                return;
+            };
+            let Ok(epk_pub_vec) =
+                data_encoding::HEXLOWER_PERMISSIVE.decode(epk_pub_hex.as_bytes())
+            else {
+                return;
+            };
+            let Ok(epk_pub_arr) = <[u8; 32]>::try_from(epk_pub_vec.as_slice()) else {
+                return;
+            };
+
+            let app_secret = match decrypt_viso_esk(
+                esk,
+                &epk_secret,
+                &epk_pub_arr,
+                &delegation.challenge,
+            ) {
+                Ok(s) => s,
+                Err(err) => {
+                    crate::components::app::toasts::show_error(err);
+                    return;
+                }
+            };
+            let signing_key = signing_key_from_viso_app_secret(&app_secret);
+            let derived_id = bs58::encode(signing_key.verifying_key().as_bytes()).into_string();
+            let short_viso = bs58::encode(viso_pk.as_bytes())
+                .into_string()
+                .chars()
+                .take(8)
+                .collect::<String>();
+            let default_name = format!("Viso {short_viso}");
+
+            // Best-effort fetch of persona profile + ante PoW from Freenet
+            let persona = fetch_viso_persona(&viso_pk).await.ok();
+            let display_name = persona
+                .as_ref()
+                .and_then(|p| p.profile.as_ref())
+                .map(|pr| pr.name.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or(default_name);
+
+            BOARDS.with_mut(|boards| {
+                if let Some(existing) = boards.profiles.iter_mut().find(|p| p.id == derived_id) {
+                    existing.viso_pk = Some(viso_pk);
+                    if let Some(ref pers) = persona {
+                        existing.viso_ante_bits = pers.ante_bits;
+                        existing.viso_poh_github = pers.has_poh_github;
+                        if let Some(ref mut proof) = existing.viso_proof {
+                            if proof.viso_pk == viso_pk && pers.ante.is_some() {
+                                proof.ante = pers.ante.clone();
+                            }
+                        }
+                    }
+                    existing.updated_at = now_ms_u64();
+                } else {
+                    let mut profile = IdentityProfile::new(display_name.clone(), signing_key);
+                    profile.viso_pk = Some(viso_pk);
+                    if let Some(ref pers) = persona {
+                        profile.viso_ante_bits = pers.ante_bits;
+                        profile.viso_poh_github = pers.has_poh_github;
+                    }
+                    boards.profiles.push(profile);
+                }
+            });
+            let _ = save_boards_and_wait().await;
+            let ante_note = persona
+                .as_ref()
+                .and_then(|p| p.ante_bits)
+                .map(|b| format!(" (ante {b}-bit PoW)"))
+                .unwrap_or_default();
+            info!("Imported/restored deterministic Viso identity {derived_id}{ante_note}");
+            crate::components::app::toasts::show(format!(
+                "Viso identity \"{display_name}\" ready{ante_note}."
+            ));
+            crate::components::device_drawer::open(
+                crate::components::device_drawer::DeviceTab::Identities,
+            );
+        }
+        VisoConnectMode::BindDelegation {
+            profile_id,
+            member_vk_bytes,
+        } => {
+            let Ok(member_vk) = VerifyingKey::from_bytes(&member_vk_bytes) else {
+                return;
+            };
+            let persona = fetch_viso_persona(&viso_pk).await.ok();
+            let ante = persona.as_ref().and_then(|p| p.ante.clone());
+            let proof = build_viso_identity_proof(viso_pk, delegation, ante);
+            match proof.verify(&member_vk) {
+                Ok(ante_bits) => {
+                    BOARDS.with_mut(|boards| {
+                        if let Some(p) = boards.profiles.iter_mut().find(|p| p.id == profile_id) {
+                            p.viso_pk = Some(viso_pk);
+                            p.viso_proof = Some(proof);
+                            p.viso_ante_bits = ante_bits.or_else(|| persona.as_ref().and_then(|x| x.ante_bits));
+                            p.viso_poh_github = persona.as_ref().is_some_and(|x| x.has_poh_github);
+                            p.updated_at = now_ms_u64();
+                        }
+                    });
+                    let _ = save_boards_and_wait().await;
+                    let bits_label = ante_bits
+                        .map(|b| format!(" with {b}-bit ante PoW"))
+                        .unwrap_or_default();
+                    crate::components::app::toasts::show(format!(
+                        "Viso on-chain certificate bound{bits_label}."
+                    ));
+                    crate::components::device_drawer::open(
+                        crate::components::device_drawer::DeviceTab::Identities,
+                    );
+                }
+                Err(e) => {
+                    crate::components::app::toasts::show_error(format!(
+                        "Viso certificate verification failed: {e}"
+                    ));
+                }
+            }
+        }
+    }
+}

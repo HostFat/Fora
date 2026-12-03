@@ -165,6 +165,7 @@ fn indexed_board() -> ChatBoardStateV1 {
             invited_by: owner_id,
             member_vk: member.verifying_key(),
             join_proof: None,
+            open_join: None,
         },
         &owner,
     ));
@@ -332,6 +333,7 @@ fn scale_board(topics: usize, members: usize, reports: usize) -> ChatBoardStateV
                 invited_by: owner_id,
                 member_vk: sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner,
         ));
@@ -571,6 +573,7 @@ fn a_section_child_survives_with_only_the_members_it_needs() {
             invited_by: owner_id,
             member_vk: member().verifying_key(),
             join_proof: None,
+            open_join: None,
         },
         &owner,
     ));

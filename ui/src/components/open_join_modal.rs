@@ -1,0 +1,516 @@
+//! Modal for joining a public board via Open Join (Identity PoW, Viso `ante`,
+//! or GhostKey donation bypass).
+
+use crate::board_data::IdentityProfile;
+use crate::components::app::{ghostkey, viso_client, BOARDS};
+use crate::components::icons::Ld;
+use crate::util::open_join::join_public_board_open;
+use crate::util::pow_miner::{mine_identity_pow, PowProgress};
+use dioxus::prelude::*;
+use dioxus_free_icons::icons::ld_icons::{LdCpu, LdKeyRound, LdShieldCheck, LdSparkles, LdX};
+use ed25519_dalek::{SigningKey, VerifyingKey};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// Currently open board key for the Open Join modal.
+pub static OPEN_JOIN_MODAL: GlobalSignal<Option<VerifyingKey>> = Global::new(|| None);
+
+pub fn open(owner_vk: VerifyingKey) {
+    *OPEN_JOIN_MODAL.write() = Some(owner_vk);
+}
+
+pub fn close() {
+    *OPEN_JOIN_MODAL.write() = None;
+}
+
+#[component]
+pub fn OpenJoinModal() -> Element {
+    // All hooks MUST stay unconditionally above any early return!
+    let mut selected_profile_id = use_signal(String::new);
+    let mut nickname = use_signal(String::new);
+    let mut include_ghostkey = use_signal(|| true);
+    let mut include_viso = use_signal(|| true);
+    let mut mining = use_signal(|| false);
+    let mut mine_progress = use_signal(PowProgress::default);
+    let mut cancel_flag = use_signal(|| Rc::new(Cell::new(false)));
+    let mut busy_label = use_signal(|| None::<String>);
+    let mut error = use_signal(|| None::<String>);
+    let mut last_board = use_signal(|| None::<VerifyingKey>);
+
+    let target_board = *OPEN_JOIN_MODAL.read();
+    let profiles = BOARDS.read().profiles.clone();
+
+    // Reset modal inputs when opened for a different board.
+    if *last_board.read() != target_board {
+        last_board.set(target_board);
+        error.set(None);
+        busy_label.set(None);
+        mining.set(false);
+        if let Some(first) = profiles.first() {
+            selected_profile_id.set(first.id.clone());
+            nickname.set(first.name.clone());
+        } else {
+            selected_profile_id.set(String::new());
+            nickname.set(String::new());
+        }
+    }
+
+    let Some(owner_vk) = target_board else {
+        return rsx! {};
+    };
+
+    let board_info = {
+        let boards = BOARDS.read();
+        boards.map.get(&owner_vk).map(|b| {
+            let cfg = &b.board_state.configuration.configuration;
+            let name = String::from_utf8_lossy(
+                cfg.display.name.as_public_bytes().unwrap_or(b"Public board"),
+            )
+            .to_string();
+            (
+                name,
+                cfg.min_identity_pow_bits,
+                cfg.ghostkey_bypass_min_usd,
+                cfg.min_post_pow_bits,
+            )
+        })
+    };
+    let Some((board_name, min_pow, gk_min_usd, min_post_pow)) = board_info else {
+        return rsx! {};
+    };
+
+    let cur_id = selected_profile_id.read().clone();
+    let active_profile: Option<IdentityProfile> = profiles
+        .iter()
+        .find(|p| p.id == cur_id)
+        .or_else(|| profiles.first())
+        .cloned();
+
+    let use_gk = *include_ghostkey.read();
+    let use_viso = *include_viso.read();
+
+    let (native_bits, viso_bits, gk_usd, satisfies_policy) = match &active_profile {
+        Some(p) => {
+            let n = p.native_pow_bits();
+            let v = if use_viso { p.verified_viso_ante_bits() } else { 0 };
+            let g = if use_gk { p.ghostkey_amount_usd } else { None };
+            let pow_ok = n.max(v) >= min_pow;
+            let gk_ok = match (gk_min_usd, g) {
+                (Some(req), Some(have)) if req >= 1 => have >= req,
+                _ => false,
+            };
+            (n, v, g, pow_ok || gk_ok)
+        }
+        None => (0, 0, None, min_pow == 0),
+    };
+
+    let is_busy = *mining.read() || busy_label.read().is_some();
+
+    rsx! {
+        div {
+            class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+            tabindex: "0",
+            onkeydown: move |evt: KeyboardEvent| {
+                if evt.key() == Key::Escape && !*mining.read() {
+                    evt.prevent_default();
+                    close();
+                }
+            },
+            div {
+                class: "absolute inset-0 bg-black/55",
+                onclick: move |_| {
+                    if !*mining.read() {
+                        close();
+                    }
+                },
+            }
+            div {
+                class: "relative z-10 w-full max-w-md bg-panel border border-border rounded-xl shadow-xl overflow-hidden flex flex-col max-h-[90vh]",
+                onclick: move |evt| evt.stop_propagation(),
+                div { class: "px-5 py-4 border-b border-border flex items-center justify-between gap-2",
+                    div { class: "min-w-0",
+                        h3 { class: "text-base font-semibold text-text truncate", "Join {board_name}" }
+                        p { class: "text-xs text-text-muted mt-0.5",
+                            if min_pow == 0 {
+                                "Open public board — no identity PoW required."
+                            } else if let Some(usd) = gk_min_usd {
+                                "Requires {min_pow}-bit identity PoW (or Viso ante ≥ {min_pow}b), or GhostKey ≥ ${usd}."
+                            } else {
+                                "Requires {min_pow}-bit identity PoW (native or Viso ante)."
+                            }
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "p-1 text-text-muted hover:text-text transition-colors flex-shrink-0",
+                        aria_label: "Close",
+                        disabled: *mining.read(),
+                        onclick: move |_| close(),
+                        Ld { icon: LdX, size: 16 }
+                    }
+                }
+
+                div { class: "px-5 py-4 space-y-4 overflow-y-auto",
+                    if min_post_pow > 0 {
+                        div { class: "rounded-lg bg-surface border border-border/80 px-3 py-2 text-xs text-text-muted",
+                            "Note: this board also requires a {min_post_pow}-bit PoW per topic/reply."
+                        }
+                    }
+
+                    if let Some(err) = error.read().as_ref() {
+                        div { class: "rounded-lg bg-red-500/10 border border-red-500/30 px-3 py-2 text-xs text-icon-danger",
+                            "{err}"
+                        }
+                    }
+
+                    // Identity selector or quick generate
+                    div { class: "space-y-2",
+                        label { class: "block text-xs font-medium text-text-muted", "Identity" }
+                        if !profiles.is_empty() {
+                            select {
+                                class: "w-full px-3 py-2 rounded-lg bg-surface border border-border text-sm text-text",
+                                disabled: is_busy,
+                                value: "{active_profile.as_ref().map(|p| p.id.as_str()).unwrap_or(\"\")}",
+                                onchange: move |evt| {
+                                    let val = evt.value();
+                                    selected_profile_id.set(val.clone());
+                                    if let Some(p) = BOARDS.read().profiles.iter().find(|p| p.id == val) {
+                                        if nickname.read().trim().is_empty() {
+                                            nickname.set(p.name.clone());
+                                        }
+                                    }
+                                    error.set(None);
+                                },
+                                for p in profiles.iter() {
+                                    option {
+                                        key: "{p.id}",
+                                        value: "{p.id}",
+                                        {
+                                            let mut tags = Vec::new();
+                                            let eb = p.effective_pow_bits();
+                                            if eb > 0 {
+                                                tags.push(format!("{eb}b PoW"));
+                                            }
+                                            if let Some(usd) = p.ghostkey_amount_usd {
+                                                tags.push(format!("GK ${usd}"));
+                                            }
+                                            if p.viso_pk.is_some() {
+                                                tags.push("Viso".to_string());
+                                            }
+                                            if tags.is_empty() {
+                                                p.name.clone()
+                                            } else {
+                                                format!("{} ({})", p.name, tags.join(", "))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            p { class: "text-xs text-text-muted",
+                                "No saved identity yet. Joining will generate a fresh local identity, or you can sign in with Viso."
+                            }
+                        }
+
+                        // Nickname
+                        label { class: "block text-xs font-medium text-text-muted pt-1", "Display nickname" }
+                        input {
+                            r#type: "text",
+                            class: "w-full px-3 py-2 rounded-lg bg-surface border border-border text-sm text-text focus:outline-none focus:border-accent",
+                            placeholder: "Choose a nickname",
+                            disabled: is_busy,
+                            value: "{nickname}",
+                            oninput: move |evt| {
+                                nickname.set(evt.value());
+                                error.set(None);
+                            },
+                        }
+                    }
+
+                    // Credential status card
+                    if let Some(prof) = active_profile.clone() {
+                        div { class: "rounded-lg bg-surface border border-border p-3 space-y-2.5",
+                            div { class: "flex items-center justify-between gap-2",
+                                span { class: "text-xs font-medium text-text", "Identity eligibility" }
+                                if satisfies_policy {
+                                    span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-medium",
+                                        Ld { icon: LdShieldCheck, size: 12 }
+                                        "Ready to join"
+                                    }
+                                } else {
+                                    span { class: "px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 text-[11px] font-medium",
+                                        "Needs {min_pow}-bit PoW"
+                                    }
+                                }
+                            }
+                            div { class: "flex flex-wrap gap-1.5 text-[11px]",
+                                span { class: "px-2 py-0.5 rounded bg-panel border border-border text-text-muted",
+                                    "Native PoW: {native_bits}b"
+                                }
+                                if prof.viso_pk.is_some() {
+                                    span { class: "px-2 py-0.5 rounded bg-panel border border-border text-text-muted",
+                                        if prof.viso_proof.is_some() {
+                                            "Viso ante: {viso_bits}b"
+                                        } else {
+                                            "Viso: not yet bound on-chain"
+                                        }
+                                    }
+                                }
+                                if let Some(usd) = gk_usd {
+                                    span { class: "px-2 py-0.5 rounded bg-panel border border-accent/40 text-accent",
+                                        "GhostKey: ${usd}"
+                                    }
+                                }
+                            }
+
+                            if prof.ghostkey_proof.is_some() {
+                                label { class: "flex items-center gap-2 text-xs text-text-muted cursor-pointer",
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: use_gk,
+                                        disabled: is_busy,
+                                        onchange: move |evt| include_ghostkey.set(evt.checked()),
+                                    }
+                                    span { "Attach GhostKey attestation (links this board to your GhostKey fingerprint)" }
+                                }
+                            }
+                            if prof.viso_proof.is_some() {
+                                label { class: "flex items-center gap-2 text-xs text-text-muted cursor-pointer",
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: use_viso,
+                                        disabled: is_busy,
+                                        onchange: move |evt| include_viso.set(evt.checked()),
+                                    }
+                                    span { "Attach Viso persona & ante proof" }
+                                }
+                            }
+
+                            // Action helpers when user needs higher PoW or external credential
+                            if !satisfies_policy && !*mining.read() {
+                                div { class: "flex flex-wrap gap-2 pt-1",
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors",
+                                        disabled: is_busy,
+                                        onclick: {
+                                            let p_id = prof.id.clone();
+                                            let vk = prof.signing_key.verifying_key();
+                                            move |_| {
+                                                let flag = Rc::new(Cell::new(false));
+                                                cancel_flag.set(flag.clone());
+                                                mining.set(true);
+                                                error.set(None);
+                                                let p_id = p_id.clone();
+                                                spawn(async move {
+                                                    match mine_identity_pow(vk, min_pow, flag, move |prog| {
+                                                        mine_progress.set(prog);
+                                                    }).await {
+                                                        Ok((pow, bits)) => {
+                                                            BOARDS.with_mut(|b| {
+                                                                if let Some(p) = b.profiles.iter_mut().find(|p| p.id == p_id) {
+                                                                    p.identity_pow = Some(pow);
+                                                                }
+                                                            });
+                                                            let _ = crate::components::app::chat_delegate::save_boards_and_wait().await;
+                                                            crate::components::app::toasts::show(format!("Identity upgraded to {bits}-bit PoW."));
+                                                        }
+                                                        Err(e) => error.set(Some(e)),
+                                                    }
+                                                    mining.set(false);
+                                                });
+                                            }
+                                        },
+                                        Ld { icon: LdCpu, size: 13 }
+                                        span { "Raise PoW to {min_pow}b" }
+                                    }
+                                    if gk_min_usd.is_some() && prof.ghostkey_proof.is_none() {
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-xs text-text transition-colors",
+                                            disabled: is_busy,
+                                            onclick: {
+                                                let p_id = prof.id.clone();
+                                                let vk = prof.signing_key.verifying_key();
+                                                move |_| {
+                                                    busy_label.set(Some("Waiting for GhostKey approval…".to_string()));
+                                                    error.set(None);
+                                                    let p_id = p_id.clone();
+                                                    spawn(async move {
+                                                        match ghostkey::bind_ghostkey_for_member(&vk).await {
+                                                            Ok((proof, verified)) => {
+                                                                BOARDS.with_mut(|b| {
+                                                                    if let Some(p) = b.profiles.iter_mut().find(|p| p.id == p_id) {
+                                                                        p.ghostkey_proof = Some(proof);
+                                                                        p.ghostkey_fingerprint = Some(verified.fingerprint_b58.clone());
+                                                                        p.ghostkey_amount_usd = Some(verified.amount_usd);
+                                                                    }
+                                                                });
+                                                                let _ = crate::components::app::chat_delegate::save_boards_and_wait().await;
+                                                                crate::components::app::toasts::show(format!("GhostKey linked (${}).", verified.amount_usd));
+                                                            }
+                                                            Err(e) => error.set(Some(e)),
+                                                        }
+                                                        busy_label.set(None);
+                                                    });
+                                                }
+                                            },
+                                            Ld { icon: LdKeyRound, size: 13 }
+                                            span { "Link GhostKey" }
+                                        }
+                                    }
+                                    if prof.viso_pk.is_some() && prof.viso_proof.is_none() {
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-panel hover:bg-surface-hover border border-border text-xs text-text transition-colors",
+                                            disabled: is_busy,
+                                            onclick: {
+                                                let p_id = prof.id.clone();
+                                                let vk = prof.signing_key.verifying_key();
+                                                move |_| {
+                                                    let p_id = p_id.clone();
+                                                    spawn(async move {
+                                                        if let Err(e) = viso_client::start_viso_delegation_connect(p_id, vk).await {
+                                                            error.set(Some(e));
+                                                        }
+                                                    });
+                                                }
+                                            },
+                                            Ld { icon: LdSparkles, size: 13 }
+                                            span { "Bind Viso cert" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Active mining progress bar
+                    if *mining.read() {
+                        {
+                            let prog = *mine_progress.read();
+                            let pct = prog.approx_percent();
+                            rsx! {
+                                div { class: "rounded-lg bg-surface border border-accent/40 p-3 space-y-2",
+                                    div { class: "flex items-center justify-between text-xs",
+                                        span { class: "text-text font-medium", "Mining {prog.target_bits}-bit identity PoW… ({prog.hashes_done} hashes)" }
+                                        button {
+                                            r#type: "button",
+                                            class: "text-text-muted hover:text-text underline",
+                                            onclick: move |_| cancel_flag.read().set(true),
+                                            "Cancel"
+                                        }
+                                    }
+                                    div { class: "w-full h-1.5 rounded-full bg-panel overflow-hidden",
+                                        div {
+                                            class: "h-full bg-accent transition-all duration-150",
+                                            style: "width: {pct}%",
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(lbl) = busy_label.read().as_ref() {
+                        p { class: "text-xs text-text-muted", "{lbl}" }
+                    }
+                }
+
+                div { class: "px-5 py-3 border-t border-border flex items-center justify-between gap-2",
+                    button {
+                        r#type: "button",
+                        class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors",
+                        disabled: is_busy,
+                        onclick: move |_| {
+                            spawn(async move {
+                                if let Err(e) = viso_client::start_viso_identity_connect().await {
+                                    error.set(Some(e));
+                                }
+                            });
+                        },
+                        "Sign in with Viso"
+                    }
+                    div { class: "flex items-center gap-2",
+                        button {
+                            r#type: "button",
+                            class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs sm:text-sm text-text transition-colors",
+                            disabled: *mining.read(),
+                            onclick: move |_| close(),
+                            "Cancel"
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs sm:text-sm font-medium transition-colors disabled:opacity-50",
+                            disabled: is_busy || nickname.read().trim().is_empty() || (active_profile.is_some() && !satisfies_policy),
+                            onclick: {
+                                let prof_opt = active_profile.clone();
+                                move |_| {
+                                    let nick = nickname.read().trim().to_string();
+                                    if nick.is_empty() {
+                                        error.set(Some("Please enter a nickname.".to_string()));
+                                        return;
+                                    }
+                                    let use_gk_now = *include_ghostkey.peek();
+                                    let use_viso_now = *include_viso.peek();
+                                    let prof_opt = prof_opt.clone();
+                                    error.set(None);
+                                    spawn(async move {
+                                        let profile = match prof_opt {
+                                            Some(p) => p,
+                                            None => {
+                                                let sk = SigningKey::generate(&mut rand::thread_rng());
+                                                let mut p = IdentityProfile::new(nick.clone(), sk);
+                                                if min_pow > 0 {
+                                                    let flag = Rc::new(Cell::new(false));
+                                                    cancel_flag.set(flag.clone());
+                                                    mining.set(true);
+                                                    let res = mine_identity_pow(
+                                                        p.signing_key.verifying_key(),
+                                                        min_pow,
+                                                        flag,
+                                                        move |prog| mine_progress.set(prog),
+                                                    )
+                                                    .await;
+                                                    mining.set(false);
+                                                    match res {
+                                                        Ok((pow, _)) => p.identity_pow = Some(pow),
+                                                        Err(e) => {
+                                                            error.set(Some(e));
+                                                            return;
+                                                        }
+                                                    }
+                                                }
+                                                p
+                                            }
+                                        };
+                                        busy_label.set(Some("Joining board…".to_string()));
+                                        match join_public_board_open(
+                                            owner_vk,
+                                            profile,
+                                            nick,
+                                            use_gk_now,
+                                            use_viso_now,
+                                        )
+                                        .await
+                                        {
+                                            Ok(()) => {
+                                                crate::components::app::toasts::show("Joined board! You can now post.");
+                                                close();
+                                            }
+                                            Err(e) => error.set(Some(e)),
+                                        }
+                                        busy_label.set(None);
+                                    });
+                                }
+                            },
+                            if active_profile.is_none() && min_pow > 0 {
+                                "Mine {min_pow}b & Join"
+                            } else {
+                                "Join Board"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

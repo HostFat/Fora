@@ -233,6 +233,7 @@ mod tests {
                 invited_by: owner_vk.into(),
                 member_vk,
                 join_proof: None,
+                open_join: None,
             },
             &owner,
         ));

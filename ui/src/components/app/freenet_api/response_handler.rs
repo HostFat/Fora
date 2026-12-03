@@ -158,6 +158,14 @@ impl ResponseHandler {
                     .await?;
                     return Ok(flags);
                 }
+                if crate::components::app::viso_client::is_viso_persona_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::viso_client::handle_viso_persona_response(
+                        contract_response,
+                    );
+                    return Ok(flags);
+                }
                 if crate::components::app::topic_contract::is_topic_contract_response(
                     &contract_response,
                 ) {
@@ -224,6 +232,16 @@ impl ResponseHandler {
                 );
                 for (i, v) in values.iter().enumerate() {
                     info!("Processing delegate response value #{}", i);
+                    if crate::components::app::ghostkey::is_ghostkey_delegate_key(key.bytes()) {
+                        if let OutboundDelegateMsg::ApplicationMessage(app_msg) = v {
+                            if !crate::components::app::ghostkey::complete_pending_response(
+                                app_msg.payload.as_slice(),
+                            ) {
+                                warn!("GhostKey delegate response had no pending waiter");
+                            }
+                        }
+                        continue;
+                    }
                     if is_dm_delegate_key(key.bytes())
                         || crate::components::app::dm_delegate::is_legacy_dm_delegate_key(
                             key.bytes(),

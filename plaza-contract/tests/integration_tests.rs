@@ -197,6 +197,7 @@ async fn test_invitation_message_propagation() -> TestResult {
                 member_vk: bob_verifying_key,
                 join_proof: None,
                 invited_by: alice_verifying_key.into(),
+                open_join: None,
             };
 
             let authorized_bob_member = plaza_core::board_state::member::AuthorizedMember::new(

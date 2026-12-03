@@ -500,6 +500,7 @@ mod tests {
                 invited_by: MemberId::from(&owner.verifying_key()),
                 member_vk: SigningKey::from_bytes(&[index; 32]).verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             owner,
         )
@@ -608,6 +609,8 @@ mod tests {
                 expires_at: None,
                 target_member: Some(target.clone()),
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             owner_id,
             &owner,

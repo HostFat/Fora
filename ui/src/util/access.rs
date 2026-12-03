@@ -833,6 +833,7 @@ pub fn join_with_token(
         invited_by: member_id,
         member_vk,
         join_proof: Some(proof),
+        open_join: None,
     };
     let authorized = AuthorizedMember::new(member, &member_sk);
 

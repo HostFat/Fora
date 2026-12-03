@@ -1282,6 +1282,7 @@ mod delegation_tests {
                 invited_by: owner_id,
                 member_vk: manager_sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             owner,
         ));
@@ -1366,6 +1367,7 @@ mod delegation_tests {
                 invited_by: MemberId::from(&owner.verifying_key()),
                 member_vk: outsider.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner,
         ));
@@ -1494,6 +1496,7 @@ mod delegation_tests {
                 invited_by: owner_id,
                 member_vk: sk.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             owner,
         )

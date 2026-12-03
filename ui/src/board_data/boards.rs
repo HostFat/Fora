@@ -175,6 +175,30 @@ pub struct IdentityProfile {
     /// newest name when two tabs saved different ones.
     #[serde(default)]
     pub updated_at: u64,
+    /// Upgradable global BLAKE3 identity Proof-of-Work bound to `signing_key.verifying_key()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_pow: Option<plaza_core::board_state::identity_proof::IdentityPowV1>,
+    /// Linked Viso persona public key (from `connect=v1&key=v1` or `wd1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viso_pk: Option<VerifyingKey>,
+    /// On-chain verifiable Viso delegation + `ante` proof bound to this profile's key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viso_proof: Option<plaza_core::board_state::identity_proof::VisoIdentityProofV1>,
+    /// Cached verified Viso `ante` PoW bit strength.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viso_ante_bits: Option<u8>,
+    /// Cached verified Viso `poh:github` presence.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub viso_poh_github: bool,
+    /// Verified Freenet GhostKey certificate binding for this profile's key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghostkey_proof: Option<plaza_core::board_state::identity_proof::GhostKeyProofV1>,
+    /// Cached GhostKey base58 fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghostkey_fingerprint: Option<String>,
+    /// Cached GhostKey USD donation amount parsed from `notary_info`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghostkey_amount_usd: Option<u32>,
 }
 
 impl IdentityProfile {
@@ -186,6 +210,63 @@ impl IdentityProfile {
             signing_key,
             mail_address: None,
             updated_at: profile_stamp(),
+            identity_pow: None,
+            viso_pk: None,
+            viso_proof: None,
+            viso_ante_bits: None,
+            viso_poh_github: false,
+            ghostkey_proof: None,
+            ghostkey_fingerprint: None,
+            ghostkey_amount_usd: None,
+        }
+    }
+
+    /// Native BLAKE3 identity PoW bits achieved on this profile's public key.
+    pub fn native_pow_bits(&self) -> u8 {
+        self.identity_pow
+            .as_ref()
+            .map(|p| {
+                plaza_core::board_state::identity_proof::identity_pow_bits(
+                    &self.signing_key.verifying_key(),
+                    p.nonce,
+                )
+            })
+            .unwrap_or(0)
+    }
+
+    /// Verified Viso `ante` PoW bits usable on-chain (only when `viso_proof` is bound).
+    pub fn verified_viso_ante_bits(&self) -> u8 {
+        self.viso_proof
+            .as_ref()
+            .and_then(|vp| vp.verify(&self.signing_key.verifying_key()).ok().flatten())
+            .unwrap_or(0)
+    }
+
+    /// Best on-chain PoW bit level currently available on this profile.
+    pub fn effective_pow_bits(&self) -> u8 {
+        self.native_pow_bits().max(self.verified_viso_ante_bits())
+    }
+
+    /// Build an `OpenJoinCredentialV1` from the proofs currently attached to this profile.
+    pub fn build_open_join_credential(
+        &self,
+        include_ghostkey: bool,
+        include_viso: bool,
+        joined_at: i64,
+    ) -> plaza_core::board_state::identity_proof::OpenJoinCredentialV1 {
+        plaza_core::board_state::identity_proof::OpenJoinCredentialV1 {
+            pow: self.identity_pow.clone(),
+            viso: if include_viso {
+                self.viso_proof.clone()
+            } else {
+                None
+            },
+            ghostkey: if include_ghostkey {
+                self.ghostkey_proof.clone()
+            } else {
+                None
+            },
+            joined_at,
         }
     }
 
@@ -840,6 +921,7 @@ impl Boards {
                 invited_by: owner_vk.into(),
                 member_vk: profile_vk,
                 join_proof: None,
+                open_join: None,
             };
             let authorized = AuthorizedMember::new(member, &owner_sk);
             board_state.members.members.push(authorized.clone());

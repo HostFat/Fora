@@ -3,6 +3,8 @@ pub mod directory_contract;
 pub mod dm_contract;
 pub mod dm_delegate;
 pub mod dm_inbox_contract;
+pub mod ghostkey;
+pub mod viso_client;
 pub mod activity_contract;
 pub mod moderation_contract;
 pub mod profile_contract;
@@ -88,6 +90,8 @@ pub enum Route {
     },
     #[route("/view/:board_id")]
     ViewOnly { board_id: String },
+    #[route("/view/:board_id/topic/:topic_id")]
+    ViewOnlyTopic { board_id: String, topic_id: String },
     #[route("/board/:board_id")]
     Posts { board_id: String },
     #[route("/board/:board_id/post/:post_id")]
@@ -398,6 +402,7 @@ const UI_PREF_DIRTY_REPLIES_PER_PAGE: u8 = 1 << 3;
 const UI_PREF_DIRTY_DIRECTORY_ACTIVITY: u8 = 1 << 4;
 const UI_PREF_DIRTY_DIRECTORY_BOARD_OVERRIDES: u8 = 1 << 5;
 const UI_PREF_DIRTY_DIRECTORY_HIDDEN_BOARDS: u8 = 1 << 6;
+const UI_PREF_DIRTY_VISO_SITE_ID: u8 = 1 << 7;
 
 fn load_share_directory_activity() -> bool {
     #[cfg(target_arch = "wasm32")]
@@ -628,6 +633,8 @@ struct PersistedUiPrefs {
     directory_activity_board_overrides: Option<std::collections::BTreeMap<String, bool>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     directory_hidden_boards: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    viso_site_contract_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -639,6 +646,7 @@ struct UiPrefsSnapshot {
     share_directory_activity: bool,
     directory_activity_board_overrides: std::collections::BTreeMap<String, bool>,
     directory_hidden_boards: std::collections::BTreeMap<String, String>,
+    viso_site_contract_id: String,
 }
 
 impl UiPrefsSnapshot {
@@ -650,6 +658,7 @@ impl UiPrefsSnapshot {
             && self.share_directory_activity
             && self.directory_activity_board_overrides.is_empty()
             && self.directory_hidden_boards.is_empty()
+            && self.viso_site_contract_id == crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -665,6 +674,9 @@ impl UiPrefsSnapshot {
             .then(|| self.directory_activity_board_overrides.clone()),
             directory_hidden_boards: (!self.directory_hidden_boards.is_empty())
                 .then(|| self.directory_hidden_boards.clone()),
+            viso_site_contract_id: (self.viso_site_contract_id
+                != crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID)
+            .then(|| self.viso_site_contract_id.clone()),
         }
     }
 }
@@ -712,6 +724,14 @@ fn merge_ui_prefs(
                 merged.directory_hidden_boards = hidden;
             }
         }
+        if dirty_mask & UI_PREF_DIRTY_VISO_SITE_ID == 0 {
+            if let Some(id) = prefs.viso_site_contract_id {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() {
+                    merged.viso_site_contract_id = trimmed.to_string();
+                }
+            }
+        }
     }
     let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
     (merged, should_persist)
@@ -719,6 +739,47 @@ fn merge_ui_prefs(
 
 pub fn is_ui_prefs_loaded() -> bool {
     UI_PREFS_LOADED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn load_viso_site_contract_id() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(val) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("plaza-viso-site-id").ok().flatten())
+        {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID.to_string()
+}
+
+fn save_viso_site_contract_id_to_local_storage(id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item("plaza-viso-site-id", id);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = id;
+    }
+}
+
+pub fn set_viso_site_contract_id(id: String) {
+    let trimmed = id.trim();
+    let effective = if trimmed.is_empty() {
+        crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID.to_string()
+    } else {
+        trimmed.to_string()
+    };
+    *VISO_SITE_CONTRACT_ID.write() = effective.clone();
+    save_viso_site_contract_id_to_local_storage(&effective);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_VISO_SITE_ID);
 }
 
 fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
@@ -730,6 +791,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         share_directory_activity: *SHARE_DIRECTORY_ACTIVITY.peek(),
         directory_activity_board_overrides: DIRECTORY_ACTIVITY_BOARD_OVERRIDES.peek().clone(),
         directory_hidden_boards: DIRECTORY_HIDDEN_BOARDS.peek().clone(),
+        viso_site_contract_id: VISO_SITE_CONTRACT_ID.peek().clone(),
     }
 }
 
@@ -799,6 +861,10 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
         *DIRECTORY_HIDDEN_BOARDS.write() = merged.directory_hidden_boards.clone();
         save_directory_hidden_boards_to_local_storage(&merged.directory_hidden_boards);
     }
+    if merged.viso_site_contract_id != current.viso_site_contract_id {
+        *VISO_SITE_CONTRACT_ID.write() = merged.viso_site_contract_id.clone();
+        save_viso_site_contract_id_to_local_storage(&merged.viso_site_contract_id);
+    }
 
     if should_persist {
         persist_ui_prefs_snapshot(merged);
@@ -817,6 +883,7 @@ pub static DIRECTORY_ACTIVITY_BOARD_OVERRIDES: GlobalSignal<
 > = Global::new(load_directory_activity_board_overrides);
 pub static DIRECTORY_HIDDEN_BOARDS: GlobalSignal<std::collections::BTreeMap<String, String>> =
     Global::new(load_directory_hidden_boards);
+pub static VISO_SITE_CONTRACT_ID: GlobalSignal<String> = Global::new(load_viso_site_contract_id);
 pub static READING_WIDTH: GlobalSignal<ReadingWidth> = Global::new(load_reading_width);
 pub static WIP_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
 /// Shared confirmation modal for removing a board from this device (type board name).
@@ -1085,6 +1152,9 @@ pub fn App() -> Element {
             );
             crate::util::safe_spawn_local(
                 crate::components::app::search_index::load_persisted_search_index(),
+            );
+            crate::util::safe_spawn_local(
+                crate::components::app::viso_client::maybe_handle_viso_callback(),
             );
         }
     });
@@ -1400,6 +1470,7 @@ pub fn App() -> Element {
             crate::components::device_drawer::DeviceDrawer {}
             web_update::WebUpdateModal {}
             crate::components::confirm_modal::ConfirmModal {}
+            crate::components::open_join_modal::OpenJoinModal {}
             DocumentTitleUpdater {}
         }
     }
@@ -1824,6 +1895,57 @@ fn ViewOnly(board_id: String) -> Element {
         } else {
             div { class: "flex items-center justify-center min-h-screen p-6",
                 p { class: "text-text-muted", "Opening the board in read-only mode..." }
+            }
+        }
+    }
+}
+
+/// Route component: open a specific public discussion directly in read-only
+/// preview mode (`/view/:board_id/topic/:topic_id`).
+#[component]
+fn ViewOnlyTopic(board_id: String, topic_id: String) -> Element {
+    let mut problem = use_signal(|| None::<String>);
+    let mut started = use_signal(|| false);
+    let mut opened = use_signal(|| false);
+    let effect_board_id = board_id.clone();
+
+    use_effect(move || {
+        if *started.peek() {
+            return;
+        }
+        started.set(true);
+        let board_id = effect_board_id.clone();
+        let Ok(bytes) = bs58::decode(&board_id).into_vec() else {
+            problem.set(Some("This board link is not valid.".to_string()));
+            return;
+        };
+        let Ok(raw) = <[u8; 32]>::try_from(bytes.as_slice()) else {
+            problem.set(Some("This board link is not valid.".to_string()));
+            return;
+        };
+        let Ok(owner_key) = ed25519_dalek::VerifyingKey::from_bytes(&raw) else {
+            problem.set(Some("This board link is not valid.".to_string()));
+            return;
+        };
+        match crate::util::spectator::open_spectator_board(owner_key) {
+            Ok(()) => opened.set(true),
+            Err(error) => problem.set(Some(error)),
+        }
+    });
+
+    rsx! {
+        if let Some(error) = problem.read().as_ref() {
+            div { class: "flex items-center justify-center min-h-screen p-6",
+                p { class: "text-red-300", "{error}" }
+            }
+        } else if *opened.read() {
+            BoardGate {
+                board_id: board_id.clone(),
+                Topic { board_id, topic_id }
+            }
+        } else {
+            div { class: "flex items-center justify-center min-h-screen p-6",
+                p { class: "text-text-muted", "Opening discussion in read-only mode..." }
             }
         }
     }
@@ -2362,6 +2484,7 @@ mod ui_prefs_tests {
             share_directory_activity: true,
             directory_activity_board_overrides: std::collections::BTreeMap::new(),
             directory_hidden_boards: std::collections::BTreeMap::new(),
+            viso_site_contract_id: crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID.to_string(),
         }
     }
 
@@ -2380,6 +2503,7 @@ mod ui_prefs_tests {
             share_directory_activity: false,
             directory_activity_board_overrides: overrides,
             directory_hidden_boards: hidden,
+            viso_site_contract_id: "CustomVisoId123".to_string(),
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -2399,6 +2523,7 @@ mod ui_prefs_tests {
             share_directory_activity: true,
             directory_activity_board_overrides: std::collections::BTreeMap::new(),
             directory_hidden_boards: std::collections::BTreeMap::new(),
+            viso_site_contract_id: crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID.to_string(),
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -2408,6 +2533,7 @@ mod ui_prefs_tests {
             share_directory_activity: Some(false),
             directory_activity_board_overrides: None,
             directory_hidden_boards: None,
+            viso_site_contract_id: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -2429,6 +2555,7 @@ mod ui_prefs_tests {
             share_directory_activity: None,
             directory_activity_board_overrides: None,
             directory_hidden_boards: None,
+            viso_site_contract_id: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -2450,6 +2577,7 @@ mod ui_prefs_tests {
             share_directory_activity: true,
             directory_activity_board_overrides: std::collections::BTreeMap::new(),
             directory_hidden_boards: std::collections::BTreeMap::new(),
+            viso_site_contract_id: crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID.to_string(),
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);

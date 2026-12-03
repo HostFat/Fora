@@ -240,6 +240,54 @@ pub(crate) fn verify_participant_certificate(
         return Ok(());
     }
 
+    if let Some(open_join) = &member.open_join {
+        if member.invited_by != member.id() {
+            return Err("an open-joined participant must be self-signed".to_string());
+        }
+        certificate
+            .member
+            .verify_signature(&member.member_vk)
+            .map_err(|error| format!("invalid open-joined participant signature: {error}"))?;
+        let auth_cfg = certificate
+            .board_config
+            .as_ref()
+            .or(authority.source_configuration.as_ref())
+            .ok_or("an open-joined participant requires an owner-signed board configuration")?;
+        let cfg = &auth_cfg.configuration;
+        if cfg.owner_member_id != owner_id {
+            return Err("open-join configuration belongs to another board".to_string());
+        }
+        let cfg_owner_key = authority
+            .ownership
+            .owner_key_at(board_params, cfg.updated_at);
+        auth_cfg
+            .verify_signature(&cfg_owner_key)
+            .map_err(|error| format!("invalid open-join configuration signature: {error}"))?;
+        cfg.validate()?;
+        if cfg.privacy_mode != plaza_core::board_state::privacy::PrivacyMode::Public {
+            return Err("open join is only allowed on public boards".to_string());
+        }
+        if !cfg.open_join_enabled {
+            return Err("open join is not enabled on this board".to_string());
+        }
+        let verified = open_join.verify_against_policy(
+            &member.member_vk,
+            cfg.min_identity_pow_bits,
+            cfg.ghostkey_bypass_min_usd,
+        )?;
+        if let Some(gk) = &verified.ghostkey {
+            if authority.bans.is_ghostkey_banned(&gk.fingerprint) {
+                return Err("this GhostKey is banned from this board".to_string());
+            }
+        }
+        if let Some(vpk) = &verified.viso_pk {
+            if authority.bans.is_viso_pk_banned(vpk) {
+                return Err("this Viso identity is banned from this board".to_string());
+            }
+        }
+        return Ok(());
+    }
+
     // Invite chain up to the owner.
     let mut current = &certificate.member;
     let mut seen = HashSet::new();

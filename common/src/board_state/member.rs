@@ -69,6 +69,10 @@ impl ComposableState for MembersV1 {
                 Self::verify_token_join(member, proof, parent_state, parameters)?;
                 continue;
             }
+            if let Some(open_join) = &member.member.open_join {
+                Self::verify_open_join(member, open_join, parent_state, parameters)?;
+                continue;
+            }
             if member.member.invited_by == member.member.id() {
                 // A former owner rejoins as a member after handing the board
                 // over; it signs its own record because the new owner cannot
@@ -89,6 +93,7 @@ impl ComposableState for MembersV1 {
             // Verify the full invite chain with Ed25519 signature checks
             self.get_invite_chain_with_lookup(member, parameters, &members_by_id)?;
         }
+        Self::verify_unique_external_credentials(self.members.iter())?;
         Ok(())
     }
     fn summarize(
@@ -148,6 +153,8 @@ impl ComposableState for MembersV1 {
                 }
                 if let Some(proof) = &member.member.join_proof {
                     Self::verify_token_join(member, proof, parent_state, parameters)?;
+                } else if let Some(open_join) = &member.member.open_join {
+                    Self::verify_open_join(member, open_join, parent_state, parameters)?;
                 } else if member.member.invited_by == member.member.id() {
                     if !parent_state.ownership.was_owner(&member.member.id()) {
                         return Err("Self-invitation detected".to_string());
@@ -187,6 +194,10 @@ impl ComposableState for MembersV1 {
         // Always check for and remove banned members
         self.remove_banned_members(&parent_state.bans, parameters);
 
+        // Enforce uniqueness of GhostKey fingerprints and Viso persona keys
+        // across all active members in this board.
+        Self::verify_unique_external_credentials(self.members.iter())?;
+
         // Sort for deterministic ordering (CRDT convergence requirement)
         self.members.sort_by_key(|m| m.member.id());
 
@@ -222,7 +233,107 @@ impl MembersV1 {
         proof.verify(
             &token.verifying_key,
             &crate::board_state::invites::join_message(&parameters.owner, &member.member.member_vk),
-        )
+        )?;
+
+        let cfg = &parent_state.configuration.configuration;
+        if let Some(cred) = &member.member.open_join {
+            let min_bits = if cfg.require_pow_for_invites {
+                cfg.min_identity_pow_bits
+            } else {
+                0
+            };
+            let verified = cred.verify_against_policy(
+                &member.member.member_vk,
+                min_bits,
+                cfg.ghostkey_bypass_min_usd,
+            )?;
+            if let Some(gk) = &verified.ghostkey {
+                if parent_state.bans.is_ghostkey_banned(&gk.fingerprint) {
+                    return Err("This GhostKey is banned from this board".to_string());
+                }
+            }
+            if let Some(vpk) = &verified.viso_pk {
+                if parent_state.bans.is_viso_pk_banned(vpk) {
+                    return Err("This Viso identity is banned from this board".to_string());
+                }
+            }
+        } else if cfg.require_pow_for_invites && cfg.min_identity_pow_bits > 0 {
+            return Err(format!(
+                "This board requires a {}-bit identity PoW (or eligible GhostKey) even for invite links",
+                cfg.min_identity_pow_bits
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// A member who joined a public board via Open Join signs their own record
+    /// and attaches a verified Identity PoW, Viso `ante` proof, or GhostKey.
+    pub(crate) fn verify_open_join(
+        member: &AuthorizedMember,
+        cred: &crate::board_state::identity_proof::OpenJoinCredentialV1,
+        parent_state: &ChatBoardStateV1,
+        parameters: &ChatBoardParametersV1,
+    ) -> Result<(), String> {
+        let cfg = &parent_state.configuration.configuration;
+        if cfg.privacy_mode != crate::board_state::privacy::PrivacyMode::Public {
+            return Err("Open join is only allowed on public boards".to_string());
+        }
+        if !cfg.open_join_enabled {
+            return Err("Open join is not enabled on this board".to_string());
+        }
+        if member.member.owner_member_id != parameters.owner_id() {
+            return Err("Open-joined member belongs to a different board".to_string());
+        }
+        if member.member.invited_by != member.member.id() {
+            return Err("An open-joined member must be self-signed".to_string());
+        }
+        member.verify_signature(&member.member.member_vk)?;
+
+        let verified = cred.verify_against_policy(
+            &member.member.member_vk,
+            cfg.min_identity_pow_bits,
+            cfg.ghostkey_bypass_min_usd,
+        )?;
+        if let Some(gk) = &verified.ghostkey {
+            if parent_state.bans.is_ghostkey_banned(&gk.fingerprint) {
+                return Err("This GhostKey is banned from this board".to_string());
+            }
+        }
+        if let Some(vpk) = &verified.viso_pk {
+            if parent_state.bans.is_viso_pk_banned(vpk) {
+                return Err("This Viso identity is banned from this board".to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Enforce at most 1 active member per GhostKey fingerprint and at most 1
+    /// active member per Viso persona key on a single board.
+    fn verify_unique_external_credentials<'a>(
+        members: impl Iterator<Item = &'a AuthorizedMember>,
+    ) -> Result<(), String> {
+        let mut seen_gk: HashSet<[u8; 8]> = HashSet::new();
+        let mut seen_viso: HashSet<[u8; 32]> = HashSet::new();
+        for m in members {
+            if let Some(oj) = &m.member.open_join {
+                if let Some(fp) = oj.ghostkey_fingerprint_if_valid() {
+                    if !seen_gk.insert(fp) {
+                        return Err(
+                            "Duplicate GhostKey identity detected on this board".to_string(),
+                        );
+                    }
+                }
+                if let Some(vpk) = oj.viso_pk() {
+                    if !seen_viso.insert(*vpk.as_bytes()) {
+                        return Err(
+                            "Duplicate Viso persona detected on this board".to_string(),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Verify a member's invite chain using a pre-built lookup map.
@@ -297,8 +408,24 @@ impl MembersV1 {
             banned_ids.insert(ban.ban.banned_user);
             banned_ids.extend(self.get_downstream_members(ban.ban.banned_user));
         }
-        self.members
-            .retain(|m| !banned_ids.contains(&m.member.id()));
+        self.members.retain(|m| {
+            if banned_ids.contains(&m.member.id()) {
+                return false;
+            }
+            if let Some(oj) = &m.member.open_join {
+                if let Some(fp) = oj.ghostkey_fingerprint_if_valid() {
+                    if bans_v1.is_ghostkey_banned(&fp) {
+                        return false;
+                    }
+                }
+                if let Some(vpk) = oj.viso_pk() {
+                    if bans_v1.is_viso_pk_banned(&vpk) {
+                        return false;
+                    }
+                }
+            }
+            true
+        });
     }
 
     /// Helper function to get all downstream members of a given member
@@ -392,6 +519,21 @@ impl MembersV1 {
             }
 
             if current_member.member.invited_by == current_member.member.id() {
+                if !invite_chain.is_empty()
+                    && (current_member.member.join_proof.is_some()
+                        || current_member.member.open_join.is_some())
+                {
+                    current_member
+                        .verify_signature(&current_member.member.member_vk)
+                        .map_err(|e| {
+                            format!(
+                                "Invalid signature for root member {:?}: {}",
+                                current_member.member.id(),
+                                e
+                            )
+                        })?;
+                    break;
+                }
                 return Err(format!(
                     "Self-invitation detected for member {:?}",
                     current_member.member.id()
@@ -524,6 +666,10 @@ pub struct Member {
     /// checked against the token key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_proof: Option<crate::board_state::invites::JoinProof>,
+    /// Present when the member joined a public board via Open Join (or attaches
+    /// an identity PoW / Viso `ante` / GhostKey credential).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_join: Option<crate::board_state::identity_proof::OpenJoinCredentialV1>,
 }
 
 impl fmt::Debug for Member {
@@ -608,6 +754,7 @@ mod tests {
             invited_by,
             member_vk: verifying_key,
             join_proof: None,
+            open_join: None,
         };
         (member, signing_key)
     }
@@ -647,6 +794,7 @@ mod tests {
             invited_by: owner_id,
             member_vk: owner_verifying_key,
             join_proof: None,
+            open_join: None,
         };
         let authorized_owner = AuthorizedMember::new(owner_member, &owner_signing_key);
         let members_with_owner = MembersV1 {
@@ -980,6 +1128,8 @@ mod tests {
             expires_at: None,
             target_member: None,
             invite_chain: Vec::new(),
+            banned_ghostkey_fingerprint: None,
+            banned_viso_pk: None,
         };
         let authorized_ban = AuthorizedUserBan::new(banned_member, owner_id, &owner_signing_key);
         let bans = BansV1(vec![authorized_ban]);
@@ -1028,6 +1178,8 @@ mod tests {
             expires_at: None,
             target_member: None,
             invite_chain: Vec::new(),
+            banned_ghostkey_fingerprint: None,
+            banned_viso_pk: None,
         };
         let authorized_ban = AuthorizedUserBan::new(banned_member, owner_id, &owner_signing_key);
         let bans = BansV1(vec![authorized_ban]);
@@ -1066,6 +1218,8 @@ mod tests {
             expires_at: None,
             target_member: None,
             invite_chain: Vec::new(),
+            banned_ghostkey_fingerprint: None,
+            banned_viso_pk: None,
         };
         let authorized_ban = AuthorizedUserBan::new(banned_member, owner_id, &owner_signing_key);
         let bans = BansV1(vec![authorized_ban]);
@@ -1104,6 +1258,7 @@ mod tests {
                 invited_by: joined_id,
                 member_vk: joined_verifying_key,
                 join_proof: None,
+                open_join: None,
             },
             &joined_signing_key,
         );
@@ -1121,6 +1276,8 @@ mod tests {
             expires_at: None,
             target_member: None,
             invite_chain: Vec::new(),
+            banned_ghostkey_fingerprint: None,
+            banned_viso_pk: None,
         };
         let bans = BansV1(vec![AuthorizedUserBan::new(
             ban,
@@ -1322,6 +1479,7 @@ mod tests {
             invited_by: owner_id,
             member_vk: owner_verifying_key,
             join_proof: None,
+            open_join: None,
         };
 
         let authorized_owner_member = AuthorizedMember::new(owner_member, &owner_signing_key);

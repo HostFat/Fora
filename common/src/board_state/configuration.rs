@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::SystemTime;
 
-#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct AuthorizedConfigurationV1 {
     pub configuration: Configuration,
     pub signature: Signature,
@@ -211,6 +211,12 @@ impl Default for Configuration {
             contact_mail: None,
             succession_timelock_secs: 0,
             personal_invites_enabled: false,
+            open_join_enabled: false,
+            min_identity_pow_bits: 0,
+            require_pow_for_invites: false,
+            ghostkey_bypass_min_usd: None,
+            min_post_pow_bits: 0,
+            ghostkey_bypasses_post_pow: false,
         }
     }
 }
@@ -227,7 +233,7 @@ impl fmt::Debug for AuthorizedConfigurationV1 {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Configuration {
     pub owner_member_id: MemberId,
     pub configuration_version: u32,
@@ -300,6 +306,39 @@ pub struct Configuration {
     /// the Members list. Off by default; only the owner can enable it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub personal_invites_enabled: bool,
+
+    /// Allow anyone to join this public board without an invite link, subject
+    /// to `min_identity_pow_bits` (or `ghostkey_bypass_min_usd`). Forbidden on
+    /// private boards.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub open_join_enabled: bool,
+
+    /// Minimum global identity PoW leading zero bits required to join (native
+    /// IdentityPowV1 or equivalent Viso `ante` PoW). Zero disables PoW.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub min_identity_pow_bits: u8,
+
+    /// When true, invite-link joins also require satisfying
+    /// `min_identity_pow_bits` (or GhostKey bypass). False by default so
+    /// personal/link invites stay instant.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub require_pow_for_invites: bool,
+
+    /// Optional minimum GhostKey donation amount (USD, >= 1) that bypasses
+    /// `min_identity_pow_bits` when joining this board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghostkey_bypass_min_usd: Option<u32>,
+
+    /// Minimum posting PoW leading zero bits required for creating topics and
+    /// posting replies on this board. Zero disables posting PoW by default.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub min_post_pow_bits: u8,
+
+    /// When true, members who joined with a valid GhostKey certificate meeting
+    /// `ghostkey_bypass_min_usd` (or any valid GhostKey if unset) are exempt
+    /// from posting PoW.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ghostkey_bypasses_post_pow: bool,
 }
 
 /// Limits used when a configuration predates the fields (they decode as 0).
@@ -353,6 +392,9 @@ impl Configuration {
         }
 
         if self.privacy_mode == PrivacyMode::Private {
+            if self.open_join_enabled {
+                return Err("Private boards cannot enable open public join".to_string());
+            }
             if enforce_encrypted_name && self.display.name.is_public() {
                 return Err("Private board must have encrypted display metadata".to_string());
             }
@@ -366,6 +408,26 @@ impl Configuration {
             }
             if self.contact_mail.as_ref().is_some_and(|m| m.is_public()) {
                 return Err("Private board must have encrypted contact mail".to_string());
+            }
+        }
+
+        if self.min_identity_pow_bits > crate::board_state::identity_proof::MAX_IDENTITY_POW_BITS {
+            return Err(format!(
+                "min_identity_pow_bits {} exceeds maximum {}",
+                self.min_identity_pow_bits,
+                crate::board_state::identity_proof::MAX_IDENTITY_POW_BITS
+            ));
+        }
+        if self.min_post_pow_bits > crate::board_state::identity_proof::MAX_POST_POW_BITS {
+            return Err(format!(
+                "min_post_pow_bits {} exceeds maximum {}",
+                self.min_post_pow_bits,
+                crate::board_state::identity_proof::MAX_POST_POW_BITS
+            ));
+        }
+        if let Some(min_usd) = self.ghostkey_bypass_min_usd {
+            if min_usd == 0 {
+                return Err("ghostkey_bypass_min_usd must be at least 1 when set".to_string());
             }
         }
 
@@ -434,6 +496,10 @@ fn is_zero_u64(value: &u64) -> bool {
 }
 
 fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+fn is_zero_u8(value: &u8) -> bool {
     *value == 0
 }
 

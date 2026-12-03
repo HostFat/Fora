@@ -936,6 +936,7 @@ mod tests {
             invited_by: owner_id,
             member_vk,
             join_proof: None,
+            open_join: None,
         };
         let auth_member = AuthorizedMember::new(member, &owner_sk);
         state.members.members.push(auth_member);
@@ -1025,6 +1026,7 @@ mod tests {
             invited_by: owner_id,
             member_vk: params.owner,
             join_proof: None,
+            open_join: None,
         };
         let auth_member = AuthorizedMember::new(member, &owner_sk);
 
@@ -1058,6 +1060,7 @@ mod tests {
             invited_by: owner_id,
             member_vk,
             join_proof: None,
+            open_join: None,
         };
         let auth_member = AuthorizedMember::new(member, &owner_sk);
 
@@ -1085,6 +1088,7 @@ mod tests {
             invited_by: owner_id,
             member_vk,
             join_proof: None,
+            open_join: None,
         };
         let auth_member = AuthorizedMember::new(member, &owner_sk);
         state.members.members.push(auth_member);

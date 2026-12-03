@@ -202,6 +202,7 @@ fn start_transfer(
                     invited_by: owner_id,
                     member_vk: membership_key,
                     join_proof: None,
+                    open_join: None,
                 },
                 &ctx.owner_sk,
             )]));

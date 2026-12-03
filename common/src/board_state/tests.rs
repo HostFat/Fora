@@ -20,6 +20,7 @@ fn cleanup_is_idempotent_and_enforces_the_ban_cap() {
             invited_by: owner_id,
             member_vk: member_key.verifying_key(),
             join_proof: None,
+            open_join: None,
         },
         &owner_key,
     ));
@@ -40,6 +41,8 @@ fn cleanup_is_idempotent_and_enforces_the_ban_cap() {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             member_id,
             &member_key,
@@ -52,6 +55,8 @@ fn cleanup_is_idempotent_and_enforces_the_ban_cap() {
                 expires_at: None,
                 target_member: None,
                 invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
             },
             owner_id,
             &owner_key,
@@ -83,6 +88,7 @@ fn an_owner_invitation_survives_cleanup_until_the_first_message() {
             invited_by: owner_id,
             member_vk: member_key.verifying_key(),
             join_proof: None,
+            open_join: None,
         },
         &owner_key,
     ));
@@ -231,6 +237,7 @@ fn test_orphaned_ban_cleanup_after_cascade_removal() {
             invited_by: owner_id,
             member_vk: a_vk,
             join_proof: None,
+            open_join: None,
         },
         &owner_sk,
     );
@@ -241,6 +248,7 @@ fn test_orphaned_ban_cleanup_after_cascade_removal() {
             invited_by: a_id,
             member_vk: b_vk,
             join_proof: None,
+            open_join: None,
         },
         &a_sk,
     );
@@ -254,6 +262,8 @@ fn test_orphaned_ban_cleanup_after_cascade_removal() {
             expires_at: None,
             target_member: Some(member_b),
             invite_chain: vec![member_a.clone()],
+            banned_ghostkey_fingerprint: None,
+            banned_viso_pk: None,
         },
         a_id,
         &a_sk,
@@ -285,6 +295,8 @@ fn test_orphaned_ban_cleanup_after_cascade_removal() {
             expires_at: None,
             target_member: None,
             invite_chain: Vec::new(),
+            banned_ghostkey_fingerprint: None,
+            banned_viso_pk: None,
         },
         owner_id,
         &owner_sk,
@@ -416,6 +428,7 @@ fn an_owner_root_skips_the_authority_record_signatures() {
             invited_by: parameters.owner_id(),
             member_vk: member_key.verifying_key(),
             join_proof: None,
+            open_join: None,
         },
         &owner_key,
     ));
@@ -458,6 +471,7 @@ fn prune_expired_records_drops_old_suspensions_and_unreferenced_expired_invites_
             invited_by: parameters.owner_id(),
             member_vk: member_key.verifying_key(),
             join_proof: None,
+            open_join: None,
         },
         &owner_key,
     ));

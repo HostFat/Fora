@@ -1424,6 +1424,7 @@ pub(crate) mod tests {
                 invited_by: owner_id,
                 member_vk: member.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner,
         ));

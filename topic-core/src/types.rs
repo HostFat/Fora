@@ -14,6 +14,7 @@ use plaza_core::board_state::configuration::{
     DEFAULT_MAX_IMAGE_BYTES,
 };
 use plaza_core::board_state::content::PollContentV1;
+use plaza_core::board_state::identity_proof::MAX_POST_POW_BITS;
 use plaza_core::board_state::images::ImageRef;
 use plaza_core::board_state::invites::{AuthorizedInviteToken, JoinProof};
 use plaza_core::board_state::member::{AuthorizedMember, MemberId};
@@ -88,6 +89,14 @@ pub struct TopicHeaderV1 {
     pub images: Vec<ImageRef>,
     #[serde(default)]
     pub auto_moderated: bool,
+    /// Optional initial reply PoW difficulty set by the OP on an auto-moderated
+    /// topic (0..=MAX_POST_POW_BITS). Only valid when `auto_moderated == true`.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub initial_post_pow_bits: u8,
+    /// Optional posting PoW nonce for creating this topic when the board sets
+    /// `min_post_pow_bits > 0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_pow_nonce: Option<u64>,
     pub created_at: i64,
     pub nonce: [u8; 16],
 }
@@ -108,6 +117,17 @@ impl TopicHeaderV1 {
         }
         if self.section.is_some() && !self.section_chain.contains(&self.section.unwrap()) {
             return Err("topic section is not in its chain".to_string());
+        }
+        if self.initial_post_pow_bits > MAX_POST_POW_BITS {
+            return Err(format!(
+                "topic initial_post_pow_bits {} exceeds maximum {}",
+                self.initial_post_pow_bits, MAX_POST_POW_BITS
+            ));
+        }
+        if self.initial_post_pow_bits > 0 && !self.auto_moderated {
+            return Err(
+                "initial_post_pow_bits is only allowed on auto-moderated topics".to_string(),
+            );
         }
         for image in &self.images {
             image.validate(DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_ANIMATED_IMAGE_BYTES)?;
@@ -161,6 +181,8 @@ impl AuthorizedTopicHeaderV1 {
             && self.header.section_chain == other.header.section_chain
             && self.header.title == other.header.title
             && self.header.auto_moderated == other.header.auto_moderated
+            && self.header.initial_post_pow_bits == other.header.initial_post_pow_bits
+            && self.header.post_pow_nonce == other.header.post_pow_nonce
             && self.header.created_at == other.header.created_at
             && self.header.nonce == other.header.nonce
             && self.signature == other.signature
@@ -234,6 +256,10 @@ pub struct TopicPolicyV1 {
     pub auto_moderated_topics: bool,
     pub reactions_enabled: bool,
     pub max_post_size: usize,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub min_post_pow_bits: u8,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ghostkey_bypasses_post_pow: bool,
     pub generation: u64,
     pub updated_at: i64,
 }
@@ -249,6 +275,8 @@ impl Default for TopicPolicyV1 {
             auto_moderated_topics: true,
             reactions_enabled: true,
             max_post_size: MAX_POST_BYTES,
+            min_post_pow_bits: 0,
+            ghostkey_bypasses_post_pow: false,
             generation: 1,
             updated_at: 0,
         }
@@ -262,6 +290,12 @@ impl TopicPolicyV1 {
         }
         if self.max_post_size == 0 || self.max_post_size > MAX_POST_BYTES {
             return Err("policy post size is out of range".to_string());
+        }
+        if self.min_post_pow_bits > MAX_POST_POW_BITS {
+            return Err(format!(
+                "policy min_post_pow_bits {} exceeds maximum {}",
+                self.min_post_pow_bits, MAX_POST_POW_BITS
+            ));
         }
         Ok(())
     }
@@ -375,12 +409,15 @@ pub(crate) fn policy_from_configuration(configuration: &Configuration) -> TopicP
         auto_moderated_topics: configuration.auto_moderated_topics,
         reactions_enabled: configuration.reactions_enabled,
         max_post_size: configuration.max_message_size,
+        min_post_pow_bits: configuration.min_post_pow_bits,
+        ghostkey_bypasses_post_pow: configuration.ghostkey_bypasses_post_pow,
         generation: configuration.configuration_version as u64,
         updated_at: system_time_ms(configuration.updated_at),
     }
 }
 
-/// A participant proves board membership with an invite chain or a token join.
+/// A participant proves board membership with an invite chain, token join, or
+/// open public join.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct ParticipantCertificateV1 {
     pub member: AuthorizedMember,
@@ -391,6 +428,11 @@ pub struct ParticipantCertificateV1 {
     pub token: Option<AuthorizedInviteToken>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_proof: Option<JoinProof>,
+    /// Owner-signed board configuration snapshot needed to verify an open-join
+    /// participant independently when `TopicAuthorityV1.source_configuration`
+    /// is absent or predates open-join enablement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_config: Option<AuthorizedConfigurationV1>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -464,6 +506,8 @@ pub struct TopicPostV1 {
     pub content: SealedBytes,
     #[serde(default)]
     pub images: Vec<ImageRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_pow_nonce: Option<u64>,
     pub created_at: i64,
     pub nonce: [u8; 16],
 }
@@ -512,6 +556,7 @@ impl AuthorizedTopicPostV1 {
             && self.post.parent == other.post.parent
             && self.post.created_at == other.post.created_at
             && self.post.nonce == other.post.nonce
+            && self.post.post_pow_nonce == other.post.post_pow_nonce
             && self.signature == other.signature
     }
 
@@ -542,6 +587,23 @@ pub enum TopicActionKind {
     React,
     Unreact,
     Vote,
+    /// Update the dynamic reply PoW difficulty on an auto-moderated topic.
+    SetPostPow,
+}
+
+/// Payload for `TopicActionKind::SetPostPow` (CBOR-encoded inside
+/// `SealedBytes::Public`).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TopicPowUpdateV1 {
+    pub pow_bits: u8,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 impl TopicActionKind {
@@ -565,6 +627,7 @@ impl TopicActionKind {
             | TopicActionKind::Split => Some(ModerationPower::Move),
             TopicActionKind::Purge => None,
             TopicActionKind::EditPoll => Some(ModerationPower::Edit),
+            TopicActionKind::SetPostPow => Some(ModerationPower::Close),
             TopicActionKind::React | TopicActionKind::Unreact | TopicActionKind::Vote => {
                 None
             }

@@ -466,6 +466,7 @@ mod tests {
                 invited_by: MemberId::from(&owner.verifying_key()),
                 member_vk: member_key.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             owner,
         ));
@@ -562,6 +563,7 @@ mod tests {
                     invited_by: owner.verifying_key().into(),
                     member_vk: sk.verifying_key(),
                     join_proof: None,
+                    open_join: None,
                 },
                 &owner,
             ));
@@ -659,6 +661,7 @@ mod tests {
                     invited_by: owner.verifying_key().into(),
                     member_vk: sk.verifying_key(),
                     join_proof: None,
+                    open_join: None,
                 },
                 &owner,
             ));
@@ -749,6 +752,7 @@ mod tests {
                     invited_by: owner.verifying_key().into(),
                     member_vk: sk.verifying_key(),
                     join_proof: None,
+                    open_join: None,
                 },
                 &owner,
             ));

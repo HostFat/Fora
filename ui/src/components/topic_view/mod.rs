@@ -22,7 +22,7 @@ use crate::util::image_processing::ImageMode;
 use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdFlag, LdImage, LdImageOff, LdInfo, LdPencil, LdQuote, LdReply, LdTrash2,
+    LdFlag, LdImage, LdImageOff, LdInfo, LdLink, LdPencil, LdQuote, LdReply, LdTrash2,
 };
 use plaza_core::board_state::content::{PollContentV1, PollResultsVisibility};
 use plaza_core::board_state::images::ImageRef;
@@ -128,6 +128,11 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let mut images_info_pinned = use_signal(|| false);
     let mut images_info_hovered = use_signal(|| false);
     let mut images_info_style = use_signal(String::new);
+    let mut pow_progress = use_signal(|| None::<crate::util::pow_miner::PowProgress>);
+    let mut pow_cancel = use_signal(|| None::<std::rc::Rc<std::cell::Cell<bool>>>);
+    let mut topic_pow_panel_open = use_signal(|| false);
+    let mut topic_pow_draft = use_signal(|| 0u8);
+    let mut topic_pow_busy = use_signal(|| false);
 
     let mut trigger_send_reply = move || {
         if *busy.peek() {
@@ -170,13 +175,18 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         auto_send.set(false);
         busy.set(true);
         error.set(None);
+        let cancel_flag = std::rc::Rc::new(std::cell::Cell::new(false));
+        pow_cancel.set(Some(cancel_flag.clone()));
+        pow_progress.set(None);
         spawn(async move {
-            match topic_contract::send_reply_with_images(
+            match topic_contract::send_reply_with_pow(
                 owner,
                 topic_id_value,
                 active_part,
                 text,
                 ready_images,
+                cancel_flag,
+                move |prog| pow_progress.set(Some(prog)),
             )
             .await
             {
@@ -199,6 +209,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 }
                 Err(message) => error.set(Some(message)),
             }
+            pow_progress.set(None);
+            pow_cancel.set(None);
             busy.set(false);
         });
     };
@@ -685,6 +697,14 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let can_participate = !board_data.spectator && board_data.may_write_content();
     let can_reply_here = can_participate && !closed && !banned && !suspended && merged_into.is_none();
     let can_report = can_participate && !banned;
+    let is_public_board = !board_data.is_private();
+    let (board_min_pow, topic_override_pow, effective_post_pow) =
+        topic_contract::topic_post_pow_info(owner, topic_id_value, part);
+    let required_reply_pow_bits =
+        topic_contract::required_reply_pow(owner, topic_id_value, part);
+    let can_manage_topic_pow = header.header.auto_moderated
+        && !board_data.spectator
+        && (header.header.author == self_id || can_moderate);
     let reading_width = *READING_WIDTH.read();
     let width_class = reading_width.container_class();
     let op_author_id = header.header.author;
@@ -737,6 +757,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     draft_save_seq,
                     busy,
                     error,
+                    required_pow: required_reply_pow_bits,
+                    pow_progress,
+                    pow_cancel,
                     on_submit: move |_| trigger_send_reply(),
                 }
             }
@@ -794,8 +817,57 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     if header.header.auto_moderated {
                         span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-icon-warn", "Auto-moderated" }
                     }
+                    if effective_post_pow > 0 {
+                        span {
+                            class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted font-mono",
+                            title: "Minimum reply PoW: {effective_post_pow} bits (board floor: {board_min_pow}b, topic override: {topic_override_pow}b)",
+                            "PoW {effective_post_pow}b"
+                        }
+                    }
                 }
                 div { class: "flex items-center gap-2 flex-wrap",
+                    if is_public_board {
+                        button {
+                            r#type: "button",
+                            class: "inline-flex items-center gap-1 px-2 py-1 rounded border border-border bg-panel hover:bg-surface text-[11px] text-text-muted hover:text-text transition-colors",
+                            title: "Copy public preview link to this topic",
+                            aria_label: "Copy public preview link",
+                            onclick: {
+                                let share_bid = board_id.clone();
+                                let share_tid = topic_key.clone();
+                                move |_| {
+                                    let url = crate::util::freenet_open_url(&format!(
+                                        "/view/{share_bid}/topic/{share_tid}"
+                                    ));
+                                    crate::util::copy_to_clipboard(&url);
+                                    crate::components::app::toasts::show(
+                                        "Public preview link copied.",
+                                    );
+                                }
+                            },
+                            Ld { icon: LdLink, size: 12 }
+                            span { class: "hidden sm:inline", "Share" }
+                        }
+                    }
+                    if can_manage_topic_pow {
+                        button {
+                            r#type: "button",
+                            class: if *topic_pow_panel_open.read() {
+                                "px-2 py-1 rounded border border-accent/60 bg-accent/15 text-[11px] text-accent font-medium"
+                            } else {
+                                "px-2 py-1 rounded border border-border bg-panel hover:bg-surface text-[11px] text-text"
+                            },
+                            title: "Raise or lower reply PoW for this self-moderated topic",
+                            onclick: move |_| {
+                                let next = !*topic_pow_panel_open.peek();
+                                if next {
+                                    topic_pow_draft.set(topic_override_pow);
+                                }
+                                topic_pow_panel_open.set(next);
+                            },
+                            "Topic PoW"
+                        }
+                    }
                     {
                         let images_info_open =
                             *images_info_pinned.read() || *images_info_hovered.read();
@@ -923,6 +995,86 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             onclick: move |_| compose_open.set(true),
                             Ld { icon: LdReply, size: 13 }
                             span { class: "hidden sm:inline", "Reply" }
+                        }
+                    }
+                }
+            }
+
+            // Collapsible Topic PoW control (for OP / moderator on auto-moderated topics)
+            if can_manage_topic_pow && *topic_pow_panel_open.read() {
+                div { class: "border border-border/70 rounded-xl bg-panel px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs",
+                    div { class: "min-w-0",
+                        p { class: "font-medium text-text",
+                            "Dynamic Reply PoW (Self-Moderated Topic)"
+                        }
+                        p { class: "text-[11px] text-text-muted",
+                            "Raise or lower reply PoW at any time. Effective difficulty is max(board floor {board_min_pow}b, topic setting {topic_override_pow}b) = {effective_post_pow}b. Changes apply to new replies only."
+                        }
+                    }
+                    div { class: "flex items-center gap-2 flex-wrap",
+                        select {
+                            class: "px-2 py-1 bg-surface border border-border rounded text-xs text-text",
+                            value: "{topic_pow_draft}",
+                            disabled: *topic_pow_busy.read(),
+                            onchange: move |evt| {
+                                if let Ok(bits) = evt.value().parse::<u8>() {
+                                    topic_pow_draft.set(bits);
+                                }
+                            },
+                            option {
+                                value: "0",
+                                selected: *topic_pow_draft.read() == 0,
+                                "Board default ({board_min_pow}b)"
+                            }
+                            for preset in crate::util::pow_miner::POST_POW_PRESETS.iter().filter(|p| p.bits > 0) {
+                                option {
+                                    value: "{preset.bits}",
+                                    selected: *topic_pow_draft.read() == preset.bits,
+                                    "{preset.label} ({preset.estimate})"
+                                }
+                            }
+                            option {
+                                value: "24",
+                                selected: *topic_pow_draft.read() == 24,
+                                "Very High (24 bits · ~20–60s)"
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            disabled: *topic_pow_busy.read(),
+                            class: "px-3 py-1 rounded bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs font-medium",
+                            onclick: move |_| {
+                                if *topic_pow_busy.peek() {
+                                    return;
+                                }
+                                let bits = *topic_pow_draft.peek();
+                                topic_pow_busy.set(true);
+                                error.set(None);
+                                spawn(async move {
+                                    match topic_contract::set_topic_post_pow(
+                                        owner,
+                                        topic_id_value,
+                                        bits,
+                                    )
+                                    .await
+                                    {
+                                        Ok(()) => {
+                                            crate::components::app::toasts::show(format!(
+                                                "Topic reply PoW updated to {}b (effective {}b).",
+                                                bits,
+                                                bits.max(board_min_pow)
+                                            ));
+                                            topic_pow_panel_open.set(false);
+                                        }
+                                        Err(msg) => {
+                                            error.set(Some(msg.clone()));
+                                            crate::components::app::toasts::show_error(msg);
+                                        }
+                                    }
+                                    topic_pow_busy.set(false);
+                                });
+                            },
+                            if *topic_pow_busy.read() { "Saving…" } else { "Save" }
                         }
                     }
                 }
@@ -2437,7 +2589,39 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             }
                         }
                     }
+                    if let Some(prog) = *pow_progress.read() {
+                        div { class: "rounded-xl border border-accent/40 bg-accent/10 p-2.5 space-y-1.5",
+                            div { class: "flex items-center justify-between gap-2 text-xs",
+                                span { class: "text-text font-medium",
+                                    "Computing {prog.target_bits}-bit reply PoW… ({prog.hashes_done} hashes)"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "px-2 py-0.5 rounded bg-surface hover:bg-surface-hover border border-border text-xs text-text",
+                                    onclick: move |_| {
+                                        if let Some(flag) = pow_cancel.peek().as_ref() {
+                                            flag.set(true);
+                                        }
+                                    },
+                                    "Cancel"
+                                }
+                            }
+                            div { class: "w-full h-1.5 rounded-full bg-surface overflow-hidden",
+                                div {
+                                    class: "h-full bg-accent transition-all",
+                                    style: "width: {prog.approx_percent()}%",
+                                }
+                            }
+                        }
+                    }
                     div { class: "flex items-center justify-end gap-2 flex-wrap",
+                        if required_reply_pow_bits > 0 {
+                            span {
+                                class: "mr-auto px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-icon-warn font-medium",
+                                title: "This discussion requires client-side Proof-of-Work to post a reply.",
+                                "Requires {required_reply_pow_bits}b PoW"
+                            }
+                        }
                         button {
                             r#type: "button",
                             class: if *quick_reply_info_open.read() {

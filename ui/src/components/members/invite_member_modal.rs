@@ -47,6 +47,7 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
                     invited_by: board_data.self_sk.verifying_key().into(),
                     member_vk: invitee_verifying_key,
                     join_proof: None,
+                    open_join: None,
                 };
 
                 // Serialize member to CBOR for signing

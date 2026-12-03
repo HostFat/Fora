@@ -170,6 +170,7 @@ mod tests {
             invited_by: owner_id,
             member_vk,
             join_proof: None,
+            open_join: None,
         };
         let authorized_member = AuthorizedMember::new(member, &owner_sk);
 
@@ -233,6 +234,7 @@ mod tests {
             invited_by: owner_id,
             member_vk,
             join_proof: None,
+            open_join: None,
         };
         let authorized_member = AuthorizedMember::new(member, &owner_sk);
 
@@ -272,6 +274,7 @@ mod tests {
             invited_by: owner_id,
             member_vk: member_a_sk.verifying_key(),
             join_proof: None,
+            open_join: None,
         };
         let auth_member_a = AuthorizedMember::new(member_a, &owner_sk);
 
@@ -281,6 +284,7 @@ mod tests {
             invited_by: MemberId::from(&member_a_sk.verifying_key()),
             member_vk: member_b_sk.verifying_key(),
             join_proof: None,
+            open_join: None,
         };
         let auth_member_b = AuthorizedMember::new(member_b, &member_a_sk);
 
@@ -340,6 +344,7 @@ mod tests {
             invited_by: owner_id,
             member_vk: member_sk.verifying_key(),
             join_proof: None,
+            open_join: None,
         };
         let authorized_member = AuthorizedMember::new(member, &owner_sk);
 
@@ -398,6 +403,7 @@ mod tests {
             invited_by: owner_id,
             member_vk: member_sk.verifying_key(),
             join_proof: None,
+            open_join: None,
         };
         let authorized_member = AuthorizedMember::new(member, &owner_sk);
 
@@ -442,6 +448,7 @@ mod tests {
             invited_by: owner_id,
             member_vk: member_sk.verifying_key(),
             join_proof: None,
+            open_join: None,
         };
         let authorized_member = AuthorizedMember::new(member, &owner_sk);
 
@@ -490,6 +497,7 @@ mod tests {
             invited_by: MemberId::from(&owner_vk),
             member_vk: board_sk.verifying_key(),
             join_proof: None,
+            open_join: None,
         };
         let authorized_member = AuthorizedMember::new(member, &owner_sk);
 

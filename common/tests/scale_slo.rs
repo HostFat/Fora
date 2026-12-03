@@ -67,6 +67,7 @@ fn member_proof(owner: &SigningKey, member_sk: &SigningKey) -> (AuthorizedMember
             invited_by: owner_id,
             member_vk: member_sk.verifying_key(),
             join_proof: None,
+            open_join: None,
         },
         owner,
     );
@@ -79,6 +80,7 @@ fn member_proof(owner: &SigningKey, member_sk: &SigningKey) -> (AuthorizedMember
             invite_token: None,
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
+            board_config: None,
         })),
     };
     (authorized, proof)
@@ -208,6 +210,7 @@ fn slo_sharded_members_and_profiles_budgets() {
                 invite_token: None,
                 ownership_transfers: Vec::new(),
                 transfer_admins: Vec::new(),
+                board_config: None,
             }],
         };
         if i + 1 == total_members {

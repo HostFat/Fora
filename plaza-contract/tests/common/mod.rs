@@ -47,6 +47,7 @@ impl BoardTestState {
             invited_by: owner_id,
             member_vk: member1_verifying_key,
             join_proof: None,
+            open_join: None,
         };
 
         let member2 = plaza_core::board_state::member::Member {
@@ -54,6 +55,7 @@ impl BoardTestState {
             invited_by: owner_id,
             member_vk: member2_verifying_key,
             join_proof: None,
+            open_join: None,
         };
 
         let member3 = plaza_core::board_state::member::Member {
@@ -61,6 +63,7 @@ impl BoardTestState {
             invited_by: owner_id,
             member_vk: member3_verifying_key,
             join_proof: None,
+            open_join: None,
         };
 
         let authorized_member1 =

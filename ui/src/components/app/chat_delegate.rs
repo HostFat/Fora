@@ -756,6 +756,43 @@ pub(crate) async fn store_auxiliary_key(key: &'static [u8], value: Vec<u8>) {
     .await;
 }
 
+/// Store a raw blob in `chat_delegate` and await confirmation.
+pub async fn save_raw_value_to_delegate(key: &[u8], value: Vec<u8>) -> Result<(), String> {
+    match send_delegate_request(ChatDelegateRequestMsg::StoreRequest {
+        key: ChatDelegateKey::new(key.to_vec()),
+        value,
+    })
+    .await?
+    {
+        ChatDelegateResponseMsg::StoreResponse { result, .. } => result,
+        other => Err(format!("Unexpected StoreResponse: {}", describe_response(&other))),
+    }
+}
+
+/// Load a raw blob from `chat_delegate`.
+pub async fn load_raw_value_from_delegate(key: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    match send_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(key.to_vec()),
+    })
+    .await?
+    {
+        ChatDelegateResponseMsg::GetResponse { value, .. } => Ok(value),
+        other => Err(format!("Unexpected GetResponse: {}", describe_response(&other))),
+    }
+}
+
+/// Delete a raw blob from `chat_delegate`.
+pub async fn delete_raw_value_from_delegate(key: &[u8]) -> Result<(), String> {
+    match send_delegate_request(ChatDelegateRequestMsg::DeleteRequest {
+        key: ChatDelegateKey::new(key.to_vec()),
+    })
+    .await?
+    {
+        ChatDelegateResponseMsg::DeleteResponse { result, .. } => result,
+        other => Err(format!("Unexpected DeleteResponse: {}", describe_response(&other))),
+    }
+}
+
 /// True while a reset deletes the local stores; saves must not rewrite them.
 pub(crate) static LOCAL_RESET: AtomicBool = AtomicBool::new(false);
 

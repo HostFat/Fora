@@ -260,6 +260,16 @@ fn DeviceDrawerBody(
     let mut rename_text = use_signal(String::new);
     let mut forget_confirm = use_signal(|| None::<String>);
     let mut identities_info_open = use_signal(|| false);
+    let mut new_id_name = use_signal(String::new);
+    let mut new_id_pow_bits = use_signal(|| 0u8);
+    let mut raising_pow_profile = use_signal(|| None::<String>);
+    let mut raise_target_bits = use_signal(|| 18u8);
+    let mut pow_mining = use_signal(|| false);
+    let mut pow_progress = use_signal(crate::util::pow_miner::PowProgress::default);
+    let mut pow_cancel = use_signal(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+    let mut identity_action_busy = use_signal(|| None::<String>);
+    let mut identity_action_error = use_signal(|| None::<String>);
+    let mut viso_id_draft = use_signal(|| crate::components::app::VISO_SITE_CONTRACT_ID.peek().clone());
     let mut backup_name = use_signal(|| None::<String>);
     let mut backup_error = use_signal(|| None::<String>);
     let mut backup_passphrase = use_signal(String::new);
@@ -344,6 +354,38 @@ fn DeviceDrawerBody(
                                                 }
                                                 if switch_state(&profile).1 {
                                                     span { class: "text-[10px] text-accent", "current here" }
+                                                }
+                                                if profile.native_pow_bits() > 0 {
+                                                    span { class: "px-1.5 py-0.5 rounded bg-surface border border-border text-[10px] text-text-muted font-mono",
+                                                        "PoW {profile.native_pow_bits()}b"
+                                                    }
+                                                }
+                                                if let Some(usd) = profile.ghostkey_amount_usd {
+                                                    span {
+                                                        class: "px-1.5 py-0.5 rounded bg-accent/15 border border-accent/30 text-[10px] text-accent font-medium",
+                                                        title: "GhostKey fingerprint: {profile.ghostkey_fingerprint.as_deref().unwrap_or(\"\")}",
+                                                        "GhostKey ${usd}"
+                                                    }
+                                                }
+                                                if profile.viso_pk.is_some() {
+                                                    span { class: "px-1.5 py-0.5 rounded bg-surface border border-accent/40 text-[10px] text-accent font-medium",
+                                                        if let Some(ab) = profile.viso_ante_bits {
+                                                            if profile.viso_proof.is_some() {
+                                                                "Viso · ante {ab}b ✓"
+                                                            } else {
+                                                                "Viso · ante {ab}b"
+                                                            }
+                                                        } else if profile.viso_proof.is_some() {
+                                                            "Viso ✓"
+                                                        } else {
+                                                            "Viso"
+                                                        }
+                                                    }
+                                                }
+                                                if profile.viso_poh_github {
+                                                    span { class: "px-1.5 py-0.5 rounded bg-surface border border-border text-[10px] text-text-muted",
+                                                        "GitHub PoH"
+                                                    }
                                                 }
                                             }
                                             div { class: "text-[11px] text-text-muted mt-1",
@@ -494,6 +536,109 @@ fn DeviceDrawerBody(
                                             }
                                             button {
                                                 r#type: "button",
+                                                class: "px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg border border-border/60",
+                                                disabled: *pow_mining.read() || identity_action_busy.read().is_some(),
+                                                onclick: {
+                                                    let id = profile.id.clone();
+                                                    let cur_bits = profile.native_pow_bits();
+                                                    move |_| {
+                                                        if raising_pow_profile.read().as_deref() == Some(id.as_str()) {
+                                                            raising_pow_profile.set(None);
+                                                        } else {
+                                                            let next_target = (cur_bits.saturating_add(2)).clamp(14, 24);
+                                                            raise_target_bits.set(next_target);
+                                                            raising_pow_profile.set(Some(id.clone()));
+                                                            identity_action_error.set(None);
+                                                        }
+                                                    }
+                                                },
+                                                if profile.native_pow_bits() > 0 { "Raise PoW" } else { "Add PoW" }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg border border-border/60",
+                                                disabled: *pow_mining.read() || identity_action_busy.read().is_some(),
+                                                onclick: {
+                                                    let id = profile.id.clone();
+                                                    let vk = profile.signing_key.verifying_key();
+                                                    move |_| {
+                                                        let id = id.clone();
+                                                        identity_action_error.set(None);
+                                                        identity_action_busy.set(Some("Waiting for GhostKey delegate approval…".to_string()));
+                                                        wasm_bindgen_futures::spawn_local(async move {
+                                                            match crate::components::app::ghostkey::bind_ghostkey_for_member(&vk).await {
+                                                                Ok((proof, verified)) => {
+                                                                    BOARDS.with_mut(|b| {
+                                                                        if let Some(p) = b.profiles.iter_mut().find(|p| p.id == id) {
+                                                                            p.ghostkey_proof = Some(proof);
+                                                                            p.ghostkey_fingerprint = Some(verified.fingerprint_b58.clone());
+                                                                            p.ghostkey_amount_usd = Some(verified.amount_usd);
+                                                                        }
+                                                                    });
+                                                                    persist_profiles();
+                                                                    crate::components::app::toasts::show(format!(
+                                                                        "GhostKey linked (${}, fp {}).",
+                                                                        verified.amount_usd, verified.fingerprint_b58
+                                                                    ));
+                                                                }
+                                                                Err(e) => identity_action_error.set(Some(e)),
+                                                            }
+                                                            identity_action_busy.set(None);
+                                                        });
+                                                    }
+                                                },
+                                                if profile.ghostkey_proof.is_some() { "Re-link GhostKey" } else { "Link GhostKey" }
+                                            }
+                                            if let Some(vpk) = profile.viso_pk {
+                                                if profile.viso_proof.is_none() {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2.5 py-1.5 bg-accent/15 hover:bg-accent/25 text-accent text-xs rounded-lg border border-accent/30",
+                                                        disabled: *pow_mining.read() || identity_action_busy.read().is_some(),
+                                                        onclick: {
+                                                            let id = profile.id.clone();
+                                                            let vk = profile.signing_key.verifying_key();
+                                                            move |_| {
+                                                                let id = id.clone();
+                                                                identity_action_error.set(None);
+                                                                wasm_bindgen_futures::spawn_local(async move {
+                                                                    if let Err(e) = crate::components::app::viso_client::start_viso_delegation_connect(id, vk).await {
+                                                                        identity_action_error.set(Some(e));
+                                                                    }
+                                                                });
+                                                            }
+                                                        },
+                                                        "Bind Viso cert"
+                                                    }
+                                                } else {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg border border-border/60",
+                                                        disabled: *pow_mining.read() || identity_action_busy.read().is_some(),
+                                                        onclick: {
+                                                            let id = profile.id.clone();
+                                                            move |_| {
+                                                                let id = id.clone();
+                                                                identity_action_error.set(None);
+                                                                identity_action_busy.set(Some("Refreshing Viso persona…".to_string()));
+                                                                wasm_bindgen_futures::spawn_local(async move {
+                                                                    match crate::components::app::viso_client::refresh_viso_persona_for_profile(&id, vpk).await {
+                                                                        Ok(pers) => {
+                                                                            let bits = pers.ante_bits.map(|b| format!(" (ante {b}b)")).unwrap_or_default();
+                                                                            crate::components::app::toasts::show(format!("Viso persona refreshed{bits}."));
+                                                                        }
+                                                                        Err(e) => identity_action_error.set(Some(e)),
+                                                                    }
+                                                                    identity_action_busy.set(None);
+                                                                });
+                                                            }
+                                                        },
+                                                        "Refresh Viso"
+                                                    }
+                                                }
+                                            }
+                                            button {
+                                                r#type: "button",
                                                 class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text-muted text-xs rounded-lg",
                                                 onclick: {
                                                     let id = profile.id.clone();
@@ -512,6 +657,223 @@ fn DeviceDrawerBody(
                                                 },
                                                 "Forget"
                                             }
+                                        }
+                                        if raising_pow_profile.read().as_deref() == Some(profile.id.as_str()) {
+                                            div { class: "mt-2 pt-2 border-t border-border/60 flex flex-wrap items-center gap-2",
+                                                select {
+                                                    class: "px-2 py-1 bg-surface border border-border rounded-lg text-xs text-text",
+                                                    disabled: *pow_mining.read(),
+                                                    value: "{raise_target_bits}",
+                                                    onchange: move |evt| {
+                                                        if let Ok(b) = evt.value().parse::<u8>() {
+                                                            raise_target_bits.set(b);
+                                                        }
+                                                    },
+                                                    for preset in crate::util::pow_miner::IDENTITY_POW_PRESETS.iter().filter(|p| p.bits > 0) {
+                                                        option { value: "{preset.bits}", "{preset.label} · {preset.estimate}" }
+                                                    }
+                                                    option { value: "26", "Extreme (26 bits) · ~2–5m" }
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-3 py-1 bg-accent hover:bg-accent-hover text-white text-xs font-medium rounded-lg disabled:opacity-50",
+                                                    disabled: *pow_mining.read(),
+                                                    onclick: {
+                                                        let id = profile.id.clone();
+                                                        let vk = profile.signing_key.verifying_key();
+                                                        move |_| {
+                                                            let id = id.clone();
+                                                            let target = *raise_target_bits.peek();
+                                                            let flag = std::rc::Rc::new(std::cell::Cell::new(false));
+                                                            pow_cancel.set(flag.clone());
+                                                            pow_mining.set(true);
+                                                            identity_action_error.set(None);
+                                                            wasm_bindgen_futures::spawn_local(async move {
+                                                                match crate::util::pow_miner::mine_identity_pow(vk, target, flag, move |prog| {
+                                                                    pow_progress.set(prog);
+                                                                }).await {
+                                                                    Ok((pow, bits)) => {
+                                                                        BOARDS.with_mut(|b| {
+                                                                            if let Some(p) = b.profiles.iter_mut().find(|p| p.id == id) {
+                                                                                if bits > p.native_pow_bits() {
+                                                                                    p.identity_pow = Some(pow);
+                                                                                }
+                                                                            }
+                                                                        });
+                                                                        persist_profiles();
+                                                                        raising_pow_profile.set(None);
+                                                                        crate::components::app::toasts::show(format!("Identity PoW raised to {bits} bits."));
+                                                                    }
+                                                                    Err(e) => identity_action_error.set(Some(e)),
+                                                                }
+                                                                pow_mining.set(false);
+                                                            });
+                                                        }
+                                                    },
+                                                    "Mine PoW"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Active mining / delegate feedback banner
+                            if *pow_mining.read() {
+                                {
+                                    let prog = *pow_progress.read();
+                                    let pct = prog.approx_percent();
+                                    rsx! {
+                                        div { class: "rounded-xl border border-accent/40 bg-panel p-3 space-y-2",
+                                            div { class: "flex items-center justify-between text-xs",
+                                                span { class: "text-text font-medium",
+                                                    "Mining {prog.target_bits}-bit identity PoW… ({prog.hashes_done} hashes)"
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "text-text-muted hover:text-text underline",
+                                                    onclick: move |_| pow_cancel.read().set(true),
+                                                    "Cancel"
+                                                }
+                                            }
+                                            div { class: "w-full h-1.5 rounded-full bg-surface overflow-hidden",
+                                                div { class: "h-full bg-accent transition-all duration-150", style: "width: {pct}%" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(busy_msg) = identity_action_busy.read().as_ref() {
+                                p { class: "text-xs text-text-muted", "{busy_msg}" }
+                            }
+                            if let Some(err_msg) = identity_action_error.read().as_ref() {
+                                div { class: "rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-icon-danger space-y-1.5",
+                                    p { "{err_msg}" }
+                                    if err_msg.contains("No usable GhostKey") {
+                                        a {
+                                            href: "{crate::components::app::ghostkey::ghostkey_create_url(\"/#/\")}",
+                                            target: "_blank",
+                                            rel: "noopener noreferrer",
+                                            class: "inline-block text-accent underline",
+                                            "Get a Freenet GhostKey →"
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Create new identity (Local + optional PoW, or Viso deterministic key=v1)
+                            div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
+                                h4 { class: "text-xs font-semibold uppercase tracking-wide text-text-muted",
+                                    "Generate or connect identity"
+                                }
+                                div { class: "flex flex-col sm:flex-row gap-2",
+                                    input {
+                                        r#type: "text",
+                                        class: "flex-1 min-w-0 px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
+                                        placeholder: "New identity name",
+                                        disabled: *pow_mining.read(),
+                                        value: "{new_id_name}",
+                                        oninput: move |evt| new_id_name.set(evt.value()),
+                                    }
+                                    select {
+                                        class: "px-2.5 py-1.5 bg-surface border border-border rounded-lg text-xs text-text",
+                                        disabled: *pow_mining.read(),
+                                        value: "{new_id_pow_bits}",
+                                        onchange: move |evt| {
+                                            if let Ok(b) = evt.value().parse::<u8>() {
+                                                new_id_pow_bits.set(b);
+                                            }
+                                        },
+                                        for preset in crate::util::pow_miner::IDENTITY_POW_PRESETS.iter() {
+                                            option { value: "{preset.bits}", "PoW: {preset.label}" }
+                                        }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "px-3 py-1.5 bg-accent hover:bg-accent-hover text-white text-xs font-medium rounded-lg disabled:opacity-50 flex-shrink-0",
+                                        disabled: *pow_mining.read() || new_id_name.read().trim().is_empty(),
+                                        onclick: move |_| {
+                                            let name = new_id_name.read().trim().to_string();
+                                            if name.is_empty() {
+                                                return;
+                                            }
+                                            let target = *new_id_pow_bits.peek();
+                                            let sk = ed25519_dalek::SigningKey::generate(&mut rand::thread_rng());
+                                            let vk = sk.verifying_key();
+                                            identity_action_error.set(None);
+                                            if target == 0 {
+                                                let profile = crate::board_data::IdentityProfile::new(name.clone(), sk);
+                                                BOARDS.with_mut(|b| b.remember_profile(profile));
+                                                persist_profiles();
+                                                new_id_name.set(String::new());
+                                                crate::components::app::toasts::show(format!("Identity \"{name}\" generated."));
+                                            } else {
+                                                let flag = std::rc::Rc::new(std::cell::Cell::new(false));
+                                                pow_cancel.set(flag.clone());
+                                                pow_mining.set(true);
+                                                wasm_bindgen_futures::spawn_local(async move {
+                                                    match crate::util::pow_miner::mine_identity_pow(vk, target, flag, move |prog| {
+                                                        pow_progress.set(prog);
+                                                    }).await {
+                                                        Ok((pow, bits)) => {
+                                                            let mut profile = crate::board_data::IdentityProfile::new(name.clone(), sk);
+                                                            profile.identity_pow = Some(pow);
+                                                            BOARDS.with_mut(|b| b.remember_profile(profile));
+                                                            persist_profiles();
+                                                            new_id_name.set(String::new());
+                                                            crate::components::app::toasts::show(format!("Identity \"{name}\" generated with {bits}-bit PoW."));
+                                                        }
+                                                        Err(e) => identity_action_error.set(Some(e)),
+                                                    }
+                                                    pow_mining.set(false);
+                                                });
+                                            }
+                                        },
+                                        "Generate"
+                                    }
+                                }
+                                div { class: "flex flex-wrap items-center gap-2 pt-1 border-t border-border/60",
+                                    button {
+                                        r#type: "button",
+                                        class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium rounded-lg transition-colors",
+                                        disabled: *pow_mining.read() || identity_action_busy.read().is_some(),
+                                        onclick: move |_| {
+                                            identity_action_error.set(None);
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                if let Err(e) = crate::components::app::viso_client::start_viso_identity_connect().await {
+                                                    identity_action_error.set(Some(e));
+                                                }
+                                            });
+                                        },
+                                        "Sign in / Generate with Viso"
+                                    }
+                                    a {
+                                        href: "{crate::components::app::ghostkey::ghostkey_create_url(\"/#/\")}",
+                                        target: "_blank",
+                                        rel: "noopener noreferrer",
+                                        class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs rounded-lg transition-colors",
+                                        "Get a GhostKey ↗"
+                                    }
+                                }
+                                details { class: "pt-1",
+                                    summary { class: "text-[11px] text-text-muted cursor-pointer hover:text-text",
+                                        "Viso site contract ID"
+                                    }
+                                    div { class: "mt-2 flex items-center gap-2",
+                                        input {
+                                            r#type: "text",
+                                            class: "flex-1 min-w-0 px-2.5 py-1 bg-surface border border-border rounded-lg text-[11px] font-mono text-text",
+                                            value: "{viso_id_draft}",
+                                            oninput: move |evt| viso_id_draft.set(evt.value()),
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "px-2.5 py-1 bg-surface hover:bg-surface-hover border border-border rounded-lg text-[11px] text-accent",
+                                            onclick: move |_| {
+                                                crate::components::app::set_viso_site_contract_id(viso_id_draft.read().clone());
+                                                crate::components::app::toasts::show("Viso site contract ID saved.");
+                                            },
+                                            "Save"
                                         }
                                     }
                                 }
