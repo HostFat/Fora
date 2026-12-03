@@ -44,7 +44,7 @@ test("identities and backup live in the device drawer", async ({
       .click();
   } else {
     await page
-      .getByRole("button", { name: "About FreeTalk Plaza" })
+      .getByRole("button", { name: "About Fora" })
       .click();
   }
   await expect(page.locator(".about-modal")).toBeVisible();

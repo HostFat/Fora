@@ -69,7 +69,7 @@ pub fn BoardSidebar() -> Element {
                     img {
                         src: asset!("/assets/plaza_logo.svg"),
                         class: "w-7 h-7",
-                        alt: "FreeTalk Plaza",
+                        alt: "Fora",
                     }
                 }
                 button {

@@ -1066,7 +1066,7 @@ pub static MEMBER_INFO_MODAL: GlobalSignal<MemberInfoModalSignal> =
 /// it and routes in place so the open topic and composer stay alive.
 pub static INTERCEPTED_JOIN_TOKEN: GlobalSignal<Option<String>> = Global::new(|| None);
 
-/// Whether the "About FreeTalk Plaza" panel is open.
+/// Whether the "About Fora" panel is open.
 pub static ABOUT_MODAL: GlobalSignal<bool> = Global::new(|| false);
 pub static EDIT_BOARD_MODAL: GlobalSignal<EditBoardModalSignal> =
     Global::new(|| EditBoardModalSignal { board: None });
@@ -1237,7 +1237,7 @@ const GIT_COMMIT: &str = env!("GIT_COMMIT_HASH");
 #[component]
 pub fn App() -> Element {
     info!(
-        "FreeTalk Plaza UI loaded - Built: {} | Commit: {}",
+        "Fora UI loaded - Built: {} | Commit: {}",
         BUILD_TIMESTAMP, GIT_COMMIT
     );
 
@@ -1636,7 +1636,7 @@ pub fn App() -> Element {
 }
 
 /// Compact classic-forum footer placed at the bottom of scrollable views:
-/// `[logo] FreeTalk Plaza · About · [Theme ▾]`.
+/// `[logo] Fora · About · [Theme ▾]`.
 #[component]
 pub fn AppFooter() -> Element {
     let mut open = use_signal(|| false);
@@ -1651,7 +1651,7 @@ pub fn AppFooter() -> Element {
                         class: "w-4 h-4 flex-shrink-0",
                         alt: "",
                     }
-                    span { class: "font-medium text-text", "FreeTalk Plaza" }
+                    span { class: "font-medium text-text", "Fora" }
                 }
                 span { class: "text-border", "–" }
                 button {
@@ -1787,7 +1787,7 @@ fn Home() -> Element {
                         class: "w-14 h-14 flex-shrink-0",
                         alt: "",
                     }
-                    h1 { class: "text-3xl font-semibold text-text", "FreeTalk Plaza" }
+                    h1 { class: "text-3xl font-semibold text-text", "Fora" }
                 }
                 p { class: "text-sm mt-1 mb-4", "Forums on Freenet" }
                 p { class: "text-xl", "Select a board above or create one" }

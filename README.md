@@ -1,14 +1,14 @@
-# FreeTalk Plaza
+# Fora
 
-Decentralized forums and end-to-end encrypted direct messages on **Freenet** — boards, categories, sectioned topics, private boards, portable identities, and 1:1 private chats stored in Freenet contracts with no central server.
+Decentralized forums and end-to-end encrypted direct messages on **Freenet** — boards, categories, sectioned topics, private boards, portable identities (local PoW, GhostKey, Viso), and 1:1 private chats stored in Freenet contracts with no central server.
 
-FreeTalk Plaza is a fork of [River](https://github.com/freenet/river) that replaces chat rooms with a full forum and private messaging stack on top of `freenet-stdlib 0.12`, Dioxus `0.7`, and Tailwind CSS `v4`.
+Fora *(formerly FreeTalk Plaza)* is a fork of [River](https://github.com/freenet/river) that replaces chat rooms with a full forum and private messaging stack on top of `freenet-stdlib 0.12`, Dioxus `0.7`, and Tailwind CSS `v4`.
 
 - **Live Freenet Web Container:** `BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW`
   (`https://freenet.org/open/#BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/`)
-- **Source & Issues:** [github.com/HostFat/FreeTalk-Plaza](https://github.com/HostFat/FreeTalk-Plaza)
+- **Source & Issues:** [github.com/HostFat/Fora](https://github.com/HostFat/Fora)
 
-> **Work in progress:** FreeTalk Plaza is under active development. Contract schema updates can re-key contracts; keep an encrypted backup of your identities and boards before major upgrades.
+> **Work in progress:** Fora is under active development. Contract schema updates can re-key contracts; keep an encrypted backup of your identities and boards before major upgrades.
 
 ---
 
@@ -138,4 +138,4 @@ Private boards, restricted categories, and DM conversations use hybrid **X25519 
 
 ## License
 
-FreeTalk Plaza is a fork of [River](https://github.com/freenet/river) and is distributed under the **GNU Lesser General Public License v3.0 (LGPL-3.0)**. See [LICENSE](LICENSE). The original River copyright and license notices are retained.
+Fora is a fork of [River](https://github.com/freenet/river) and is distributed under the **GNU Lesser General Public License v3.0 (LGPL-3.0)**. See [LICENSE](LICENSE). The original River copyright and license notices are retained.

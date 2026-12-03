@@ -705,7 +705,7 @@ pub fn parse_join_link(input: &str) -> Result<DmJoinLink, String> {
     let parts = if parts.first() == Some(&"dm") {
         parts
     } else {
-        return Err("This is not a FreeTalk Plaza DM link.".to_string());
+        return Err("This is not a Fora DM link.".to_string());
     };
     if parts.len() != 6 || parts[1] != "join" {
         return Err("The DM invite link is incomplete.".to_string());

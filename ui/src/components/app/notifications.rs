@@ -27,7 +27,7 @@ pub fn river_test_notification() {
         let options = NotificationOptions::new();
         options.set_body("If you see this, notifications are working!");
 
-        match Notification::new_with_options("FreeTalk Plaza Test Notification", &options) {
+        match Notification::new_with_options("Fora Test Notification", &options) {
             Ok(_notification) => {
                 web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(
                     "[Plaza] Test notification created successfully! You should see it now.",

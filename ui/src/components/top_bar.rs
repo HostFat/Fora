@@ -304,7 +304,7 @@ pub fn TopBar() -> Element {
                         button {
                             r#type: "button",
                             title: "About, build and backup",
-                            aria_label: "About FreeTalk Plaza",
+                            aria_label: "About Fora",
                             class: tab_class(false),
                             onclick: move |_| *ABOUT_MODAL.write() = true,
                             Ld { icon: LdInfo, size: 15, class: "text-accent" }

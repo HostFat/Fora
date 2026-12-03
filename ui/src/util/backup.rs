@@ -95,7 +95,7 @@ pub async fn export_bytes() -> Result<Vec<u8>, String> {
 pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, String> {
     let mut plain = open_backup(bytes, passphrase)?;
     let decoded = ciborium::from_reader::<BackupV1, _>(plain.as_slice())
-        .map_err(|error| format!("This is not a FreeTalk Plaza backup: {error}"));
+        .map_err(|error| format!("This is not a Fora backup: {error}"));
     plain.zeroize();
     let backup = decoded?;
     if backup.format == 0 || backup.format > 2 {
@@ -248,7 +248,7 @@ pub fn seal_backup(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>, String
 /// accepted.
 pub fn open_backup(bytes: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
     if !bytes.starts_with(BACKUP_MAGIC) {
-        return Err("This is not an encrypted FreeTalk Plaza backup.".to_string());
+        return Err("This is not an encrypted Fora backup.".to_string());
     }
     if bytes.len() < BACKUP_MAGIC.len() + SALT_LEN + NONCE_LEN + 16 {
         return Err("This backup file is incomplete.".to_string());

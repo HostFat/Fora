@@ -723,7 +723,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
             owner_sk,
             base_participants.clone(),
             "Welcome",
-            "Welcome to this FreeTalk Plaza discussion board.",
+            "Welcome to this Fora discussion board.",
             now_ms - 30_000,
             vec![(&other_member_sk, "Glad to be here!", now_ms - 20_000)],
             Vec::new(),

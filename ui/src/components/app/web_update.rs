@@ -226,12 +226,12 @@ pub fn WebUpdateModal() -> Element {
     let current = current_web_version();
     let version_detail = match (current, notice.new_version) {
         (Some(cur), Some(new_v)) => {
-            format!("A new version of FreeTalk Plaza (v{new_v}) is available on your node (you are currently running v{cur}).")
+            format!("A new version of Fora (v{new_v}) is available on your node (you are currently running v{cur}).")
         }
         (_, Some(new_v)) => {
-            format!("A new version of FreeTalk Plaza (v{new_v}) is available on your node.")
+            format!("A new version of Fora (v{new_v}) is available on your node.")
         }
-        _ => "A new version of FreeTalk Plaza is available on your node.".to_string(),
+        _ => "A new version of Fora is available on your node.".to_string(),
     };
 
     rsx! {

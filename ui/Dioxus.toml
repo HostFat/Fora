@@ -22,7 +22,7 @@ asset_dir = "assets"
 # manual build pass the same flag to `dx build`.
 
 # HTML title tag content
-title = "FreeTalk Plaza"
+title = "Fora"
 
 [web.watcher]
 

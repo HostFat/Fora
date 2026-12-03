@@ -1,4 +1,4 @@
-//! "About FreeTalk Plaza" panel: what the app is and the build/deployment
+//! "About Fora" panel: what the app is and the build/deployment
 //! details a user needs when reporting a problem. Identities and backups live
 //! in the device drawer so this panel stays informational.
 
@@ -67,7 +67,7 @@ pub fn AboutModal() -> Element {
                         alt: "",
                     }
                     div { class: "flex flex-col",
-                        span { class: "text-lg font-semibold text-text", "FreeTalk Plaza" }
+                        span { class: "text-lg font-semibold text-text", "Fora" }
                         span { class: "text-xs tracking-wide text-text-muted",
                             "Forums on Freenet"
                         }
@@ -149,11 +149,11 @@ pub fn AboutModal() -> Element {
                         p {
                             "Source code: "
                             a {
-                                href: "https://github.com/HostFat/FreeTalk-Plaza",
+                                href: "https://github.com/HostFat/Fora",
                                 target: "_blank",
                                 rel: "noopener noreferrer",
                                 class: "text-accent hover:underline break-all",
-                                "github.com/HostFat/FreeTalk-Plaza"
+                                "github.com/HostFat/Fora"
                             }
                         }
                         p {
@@ -167,7 +167,7 @@ pub fn AboutModal() -> Element {
                             }
                             " · "
                             a {
-                                href: "https://github.com/HostFat/FreeTalk-Plaza/issues",
+                                href: "https://github.com/HostFat/Fora/issues",
                                 target: "_blank",
                                 rel: "noopener noreferrer",
                                 class: "text-accent hover:underline",
@@ -182,7 +182,7 @@ pub fn AboutModal() -> Element {
                         class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text text-sm rounded-lg transition-colors",
                         onclick: move |_| {
                             let details = format!(
-                                "FreeTalk Plaza {VERSION}\nBuild #{COMMIT_COUNT} · {COMMIT} · {COMMIT_DATE}\nBuilt {BUILD_TIMESTAMP}\nNode {node}\nSite {site_label}"
+                                "Fora {VERSION}\nBuild #{COMMIT_COUNT} · {COMMIT} · {COMMIT_DATE}\nBuilt {BUILD_TIMESTAMP}\nNode {node}\nSite {site_label}"
                             );
                             crate::util::copy_to_clipboard(&details);
                             crate::components::app::toasts::show("Build details copied.");

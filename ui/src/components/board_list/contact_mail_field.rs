@@ -142,12 +142,12 @@ pub fn ContactMailField(
                         "Save contact"
                     }
                     p { class: "text-[11px] text-text-muted",
-                        "For reports and appeals. This is not a Plaza DM."
+                        "For reports and appeals. This is not a Fora DM."
                     }
                 }
             } else {
                 p { class: "text-[11px] text-text-muted mt-1",
-                    "Set by the board owner. This is not a Plaza DM."
+                    "Set by the board owner. This is not a Fora DM."
                 }
             }
         }

@@ -16,7 +16,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::VisibilityState;
 
-const APP_NAME: &str = "FreeTalk Plaza";
+const APP_NAME: &str = "Fora";
 
 /// Global signal tracking whether the document is currently visible
 pub static DOCUMENT_VISIBLE: GlobalSignal<bool> = Global::new(|| true);

@@ -1239,7 +1239,7 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
             div { class: "rounded-xl border border-border bg-panel p-4 space-y-2",
                 h3 { class: "text-sm font-semibold text-text", "Freenet Mail" }
                 p { class: "text-xs text-text-muted",
-                    "Freenet Mail is a separate app on Freenet. It has its own identity, recovery key and inbox. FreeTalk Plaza stores only the address; messages stay in Mail."
+                    "Freenet Mail is a separate app on Freenet. It has its own identity, recovery key and inbox. Fora stores only the address; messages stay in Mail."
                 }
                 a {
                     href: "{open}",
@@ -1355,9 +1355,9 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
             }
 
             div { class: "rounded-xl border border-border bg-panel p-4 space-y-2",
-                h3 { class: "text-sm font-semibold text-text", "What Plaza keeps" }
+                h3 { class: "text-sm font-semibold text-text", "What Fora keeps" }
                 p { class: "text-xs text-text-muted",
-                    "Only the address and the visibility choice. Plaza never asks for the Mail recovery key and does not read the inbox."
+                    "Only the address and the visibility choice. Fora never asks for the Mail recovery key and does not read the inbox."
                 }
             }
         }

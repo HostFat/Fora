@@ -1955,7 +1955,7 @@ fn ExportIdentityModal(is_active: Signal<bool>) -> Element {
                     "Export Identity"
                 }
                 p { class: "text-sm text-text-muted mb-3",
-                    "Copy this token and import it in another FreeTalk Plaza client to use the same identity."
+                    "Copy this token and import it in another Fora client to use the same identity."
                 }
                 p { class: "text-sm text-yellow-500 font-medium mb-3",
                     "Warning: This token contains your private key. Treat it like a password."
