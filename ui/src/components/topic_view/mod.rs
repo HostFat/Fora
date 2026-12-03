@@ -550,7 +550,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
 
     let Some(board_data) = board.read().clone() else {
         return rsx! {
-            div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", "Loading board…" }
+            div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", "Loading forum…" }
         };
     };
 
@@ -820,7 +820,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     if effective_post_pow > 0 {
                         span {
                             class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-surface border border-border text-text-muted font-mono",
-                            title: "Minimum reply PoW: {effective_post_pow} bits (board floor: {board_min_pow}b, topic override: {topic_override_pow}b)",
+                            title: "Minimum reply PoW: {effective_post_pow} bits (forum floor: {board_min_pow}b, topic override: {topic_override_pow}b)",
                             "PoW {effective_post_pow}b"
                         }
                     }
@@ -1008,7 +1008,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             "Dynamic Reply PoW (Self-Moderated Topic)"
                         }
                         p { class: "text-[11px] text-text-muted",
-                            "Raise or lower reply PoW at any time. Effective difficulty is max(board floor {board_min_pow}b, topic setting {topic_override_pow}b) = {effective_post_pow}b. Changes apply to new replies only."
+                            "Raise or lower reply PoW at any time. Effective difficulty is max(forum floor {board_min_pow}b, topic setting {topic_override_pow}b) = {effective_post_pow}b. Changes apply to new replies only."
                         }
                     }
                     div { class: "flex items-center gap-2 flex-wrap",
@@ -1024,7 +1024,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             option {
                                 value: "0",
                                 selected: *topic_pow_draft.read() == 0,
-                                "Board default ({board_min_pow}b)"
+                                "Forum default ({board_min_pow}b)"
                             }
                             for preset in crate::util::pow_miner::POST_POW_PRESETS.iter().filter(|p| p.bits > 0) {
                                 option {
@@ -1392,7 +1392,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     let delete_board = delete_board.clone();
                                                     crate::components::confirm_modal::ask_confirm(
                                                         "Delete topic?",
-                                                        "Delete this topic? It will be moved to the board trash and removed from the topic list.",
+                                                        "Delete this topic? It will be moved to the forum trash and removed from the topic list.",
                                                         "Delete topic",
                                                         move || {
                                                             spawn(async move {
@@ -1432,7 +1432,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         let tid = topic_key.clone();
                                         move |_| {
                                             let url = crate::util::freenet_open_url(&format!(
-                                                "/board/{bid}/topic/{tid}"
+                                                "/forum/{bid}/topic/{tid}"
                                             ));
                                             crate::util::copy_to_clipboard(&url);
                                             crate::components::app::toasts::show("Link copied");
@@ -1674,7 +1674,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     let delete_board = delete_board.clone();
                                                     crate::components::confirm_modal::ask_confirm(
                                                         "Delete topic?",
-                                                        "Delete this topic? It will be moved to the board trash and removed from the topic list.",
+                                                        "Delete this topic? It will be moved to the forum trash and removed from the topic list.",
                                                         "Delete topic",
                                                         move || {
                                                             spawn(async move {
@@ -2072,7 +2072,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                             let owner = owner;
                                                             crate::components::confirm_modal::ask_confirm(
                                                                 "Delete reply?",
-                                                                "Delete this reply? It will be moved to the board trash.",
+                                                                "Delete this reply? It will be moved to the forum trash.",
                                                                 "Delete reply",
                                                                 move || {
                                                                     spawn(async move {
@@ -2288,7 +2288,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                             onclick: move |_| {
                                                                 crate::components::confirm_modal::ask_confirm(
                                                                     "Delete reply?",
-                                                                    "Delete this reply? It will be moved to the board trash.",
+                                                                    "Delete this reply? It will be moved to the forum trash.",
                                                                     "Delete reply",
                                                                     move || {
                                                                         spawn(async move {
@@ -2416,7 +2416,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                                 mobile_post_menu.set(None);
                                                                                 crate::components::confirm_modal::ask_confirm(
                                                                                     "Delete reply?",
-                                                                                    "Delete this reply? It will be moved to the board trash.",
+                                                                                    "Delete this reply? It will be moved to the forum trash.",
                                                                                     "Delete reply",
                                                                                     move || {
                                                                                         spawn(async move {
@@ -2450,7 +2450,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
 
             if banned {
                 div { class: "bg-red-500/10 border border-red-500/30 rounded-xl p-4 text-sm text-icon-danger",
-                    "You are banned from this board. You can read the topic but not reply."
+                    "You are banned from this forum. You can read the topic but not reply."
                 }
             } else if suspended {
                 div { class: "bg-amber-500/10 border border-amber-500/30 rounded-xl p-4 text-sm text-icon-warn",

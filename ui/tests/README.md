@@ -38,17 +38,17 @@ system dependencies and runs Playwright inside the Nix shell, which provides
 
 | Board | Visible identity |
 |---|---|
-| `Public Discussion Board` | observer |
-| `Team Chat Board` | member; contains `General` (inherits auto-moderation) and `NoAuto` (policy off) |
-| `Your Private Board` | owner |
+| `Public Discussion Forum` | observer |
+| `Team Chat Forum` | member; contains `General` (inherits auto-moderation) and `NoAuto` (policy off) |
+| `Your Private Forum` | owner |
 | `Owner Key, Member Profile` | member on a device that also holds the owner key; owner controls must stay hidden |
-| `Missing Key Board` | private board with no local key; shows the “Board key missing” screen |
+| `Missing Key Forum` | private board with no local key; shows the “Forum key missing” screen |
 
 The test files:
 
 - `identity-controls.spec.ts` — crown, Manage, groups and sections follow the visible profile.
 - `section-policy.spec.ts` — the “Moderate replies” checkbox appears in `General` and is absent in `NoAuto`.
-- `board-navigation.spec.ts` — every fixture board opens instead of staying on “Loading board…”.
+- `board-navigation.spec.ts` — every fixture board opens instead of staying on “Loading forum…”.
 - `invite-recovery.spec.ts` — a damaged invite link shows the recovery field.
 - `mentions.spec.ts` — `@` autocomplete inserts a chip and clicking it opens the member info.
 - `notifications.spec.ts` — a board can be muted and restored from the notifications page.

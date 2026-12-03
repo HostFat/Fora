@@ -15,9 +15,9 @@ use wasm_bindgen_futures::spawn_local;
 /// UI shows; lifting the ban is a separate signed revocation.
 pub async fn ban_member(member_to_ban: MemberId, duration_days: Option<i64>) -> Result<(), String> {
     let (current_board, board_data) = {
-        let current = CURRENT_BOARD.read().owner_key.ok_or("No board selected")?;
+        let current = CURRENT_BOARD.read().owner_key.ok_or("No forum selected")?;
         let boards = BOARDS.read();
-        let data = boards.map.get(&current).ok_or("Board not found")?.clone();
+        let data = boards.map.get(&current).ok_or("Forum not found")?.clone();
         (current, data)
     };
     board_data.ensure_can_write()?;
@@ -26,7 +26,7 @@ pub async fn ban_member(member_to_ban: MemberId, duration_days: Option<i64>) -> 
     let founding_owner_id = MemberId::from(&current_board);
     let current_owner_id = board_data.current_owner_id();
     if member_to_ban == self_id || member_to_ban == current_owner_id {
-        return Err("You cannot ban yourself or the current board owner.".to_string());
+        return Err("You cannot ban yourself or the current forum owner.".to_string());
     }
 
     // The owner signs with the owner key; an admin signs as its profile.
@@ -219,17 +219,17 @@ pub async fn ban_member(member_to_ban: MemberId, duration_days: Option<i64>) -> 
 
 /// Lift a ban with a signed revocation. Only the board owner can do it.
 pub fn lift_ban(ban_id: BanId, banned_user: MemberId) -> Result<(), String> {
-    let current_board = CURRENT_BOARD.read().owner_key.ok_or("No board selected")?;
+    let current_board = CURRENT_BOARD.read().owner_key.ok_or("No forum selected")?;
     let (board_state, owner_sk) = {
         let boards = BOARDS.read();
         let data = boards
             .map
             .get(&current_board)
-            .ok_or("Board not found")?
+            .ok_or("Forum not found")?
             .clone();
         data.ensure_can_write()?;
         if !data.is_current_owner() {
-            return Err("Only the board owner can lift a ban".to_string());
+            return Err("Only the forum owner can lift a ban".to_string());
         }
         (data.board_state.clone(), data.owner_key().clone())
     };
@@ -378,7 +378,7 @@ pub fn BanButton(
                                     span { class: "font-semibold", "{nickname}" }
                                     " (ID: "
                                     code { class: "text-sm bg-surface px-1 rounded", "{member_to_ban}" }
-                                    ")? The member is removed from the board. You can lift the ban later from Admin → Banned."
+                                    ")? The member is removed from the forum. You can lift the ban later from Admin → Banned."
                                 }
                                 div { class: "flex flex-wrap items-center gap-2 mt-3 text-sm",
                                     span { class: "text-text-muted", "Duration" }

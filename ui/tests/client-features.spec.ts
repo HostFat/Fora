@@ -7,7 +7,7 @@ import {
 } from "./helpers";
 
 test("the client feature flag shows member IDs", async ({ page, isMobile }) => {
-  await openBoard(page, "Team Chat Board");
+  await openBoard(page, "Team Chat Forum");
   if (isMobile) {
     await openMobileMenu(page);
   }

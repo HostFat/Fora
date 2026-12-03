@@ -105,7 +105,7 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
             rsx! {
                 div { class: "flex-1 flex items-center justify-center p-4 overflow-y-auto",
                     div { class: "bg-panel border border-border rounded-xl p-6 max-w-md w-full",
-                        h1 { class: "text-xl font-semibold text-text mb-1", "Join this board" }
+                        h1 { class: "text-xl font-semibold text-text mb-1", "Join this forum" }
                         p { class: "text-sm text-text-muted mb-4",
                             "Choose the nickname other members will see."
                         }
@@ -143,16 +143,16 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                     }
                                     div { class: "flex flex-col",
                                         span { class: "text-sm text-text",
-                                            "Use a separate identity on this board (recommended for private boards)"
+                                            "Use a separate identity on this forum (recommended for private forums)"
                                         }
                                         span { class: "text-xs text-text-muted",
-                                            "A key derived from the profile signs here, so this board's member id cannot be linked to your other boards. Uncheck only when this is a public board where you want the same identity."
+                                            "A key derived from the profile signs here, so this forum's member id cannot be linked to your other forums. Uncheck only when this is a public forum where you want the same identity."
                                         }
                                     }
                                 }
                             }
                             p { class: "text-xs text-text-muted mb-3",
-                                "The board's privacy is not known before you join, so the separate identity is the safe default. A new identity is unlinkable. Note that the same nickname on a public board can still link you, and your node, IP address, timing and device can correlate activity."
+                                "The forum's privacy is not known before you join, so the separate identity is the safe default. A new identity is unlinkable. Note that the same nickname on a public forum can still link you, and your node, IP address, timing and device can correlate activity."
                             }
                         }
                         input {
@@ -201,13 +201,13 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                         }
                         if *joining.read() && !*timed_out.read() {
                             p { class: "text-xs text-text-muted mt-3",
-                                "Fetching the board state. You will be taken there as soon as it arrives."
+                                "Fetching the forum state. You will be taken there as soon as it arrives."
                             }
                         }
                         if *timed_out.read() {
                             div { class: "mt-3 space-y-2",
                                 p { class: "text-sm text-amber-400",
-                                    "The board did not arrive from your Freenet node. Check that the node has peers, then retry."
+                                    "The forum did not arrive from your Freenet node. Check that the node has peers, then retry."
                                 }
                                 p { class: "text-xs text-text-muted",
                                     {

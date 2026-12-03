@@ -324,7 +324,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                     }
                 } else {
                     p { class: "text-text-muted text-sm",
-                        "Only the board owner can change this setting."
+                        "Only the forum owner can change this setting."
                     }
                 }
             }
@@ -361,7 +361,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                                 let reason = format!("{:?}", report.reason);
                                 let topic = bs58::encode(report.topic_id.as_bytes()).into_string();
                                 let board_key = bs58::encode(board.owner_vk.as_bytes()).into_string();
-                                let link = format!("#/board/{board_key}/topic/{topic}");
+                                let link = format!("#/forum/{board_key}/topic/{topic}");
                                 rsx! {
                                     div { class: "bg-panel border border-border rounded-lg px-3 py-2",
                                         div { class: "flex flex-wrap items-center gap-3",
@@ -430,7 +430,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
                             {
                                 let topic = bs58::encode(topic_id.as_bytes()).into_string();
                                 let board_key = bs58::encode(board.owner_vk.as_bytes()).into_string();
-                                let link = format!("#/board/{board_key}/topic/{topic}");
+                                let link = format!("#/forum/{board_key}/topic/{topic}");
                                 let title = title.clone();
                                 let count = *count;
                                 rsx! {

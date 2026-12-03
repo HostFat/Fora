@@ -37,7 +37,7 @@ pub fn BoardNameField(board_vk: VerifyingKey, config: Configuration, is_owner: b
         let new_name = evt.value().to_string();
         if new_name.len() > max_board_name {
             crate::components::app::toasts::show_error(format!(
-                "The board name is too long: {}/{} bytes",
+                "The forum name is too long: {}/{} bytes",
                 new_name.len(),
                 max_board_name
             ));
@@ -72,7 +72,7 @@ pub fn BoardNameField(board_vk: VerifyingKey, config: Configuration, is_owner: b
             let sealed_name = if is_private {
                 let Some((secret, version)) = board_secret_opt else {
                     crate::components::app::toasts::show_error(
-                        "Cannot update a private board name without the board encryption key.",
+                        "Cannot update a private forum name without the forum encryption key.",
                     );
                     return;
                 };
@@ -113,13 +113,13 @@ pub fn BoardNameField(board_vk: VerifyingKey, config: Configuration, is_owner: b
                                 // Mark board as needing sync after name change (deferred)
                                 mark_needs_sync(owner_key);
                                 crate::components::app::toasts::show(
-                                    "Board name saved. Syncing with the network…",
+                                    "Forum name saved. Syncing with the network…",
                                 );
                             }
                             Err(e) => {
                                 error!("Failed to apply delta: {:?}", e);
                                 crate::components::app::toasts::show_error(format!(
-                                    "Board name: {e}"
+                                    "Forum name: {e}"
                                 ));
                             }
                         }
@@ -128,14 +128,14 @@ pub fn BoardNameField(board_vk: VerifyingKey, config: Configuration, is_owner: b
             });
         } else {
             error!("Board name is empty");
-            crate::components::app::toasts::show_error("A board name is required");
+            crate::components::app::toasts::show_error("A forum name is required");
         }
     };
 
     rsx! {
         div { class: "mb-4",
             div { class: "flex items-center justify-between mb-2",
-                label { class: "block text-sm font-medium text-text-muted", "Board Name" }
+                label { class: "block text-sm font-medium text-text-muted", "Forum Name" }
                 span {
                     class: if board_name.read().len() > max_board_name { "text-xs text-red-400" } else { "text-xs text-text-muted" },
                     "{board_name.read().len()}/{max_board_name} bytes"

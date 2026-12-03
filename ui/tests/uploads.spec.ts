@@ -11,7 +11,7 @@ const PIXEL_PNG = Buffer.from(
 test.fixme("choosing an image adds an attachment to the composer", async ({
   page,
 }) => {
-  await openSectionComposer(page, "Team Chat Board", "General");
+  await openSectionComposer(page, "Team Chat Forum", "General");
   await page.locator("#image-file-input").setInputFiles({
     name: "pixel.png",
     mimeType: "image/png",

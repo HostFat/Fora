@@ -8,7 +8,7 @@ test.describe("reactions", () => {
   }) => {
     test.skip(isMobile, "the fixture reaction tooltip is hover-only");
 
-    await openBoard(page, "Your Private Board");
+    await openBoard(page, "Your Private Forum");
     await page.getByText("Reaction topic", { exact: true }).first().click();
     await expect(
       page.getByRole("heading", { name: /Reaction topic/ }),

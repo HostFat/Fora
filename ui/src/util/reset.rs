@@ -15,7 +15,7 @@ pub fn confirm_and_reset(skip_legacy: bool) {
     };
     let confirmed = window
         .confirm_with_message(
-            "Clear all boards and uploaded image data from this device? The boards stay online. To come back you need the identity token of each board or an invitation.",
+            "Clear all forums and uploaded image data from this device? The forums stay online. To come back you need the identity token of each forum or an invitation.",
         )
         .ok()
         .unwrap_or(false);

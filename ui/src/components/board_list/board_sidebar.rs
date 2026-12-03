@@ -63,8 +63,8 @@ pub fn BoardSidebar() -> Element {
                 button {
                     r#type: "button",
                     class: "w-10 h-10 rounded-lg hover:bg-surface flex items-center justify-center transition-colors",
-                    title: "Expand boards sidebar",
-                    aria_label: "Expand boards sidebar",
+                    title: "Expand forums sidebar",
+                    aria_label: "Expand forums sidebar",
                     onclick: move |_| collapsed.set(false),
                     img {
                         src: asset!("/assets/fora_logo.svg"),
@@ -126,8 +126,8 @@ pub fn BoardSidebar() -> Element {
                     button {
                         r#type: "button",
                         class: "w-9 h-9 rounded-lg hover:bg-surface text-accent flex items-center justify-center transition-colors",
-                        title: "Explore Public Boards",
-                        aria_label: "Explore Public Boards",
+                        title: "Explore Public Forums",
+                        aria_label: "Explore Public Forums",
                         onclick: move |_| {
                             crate::components::device_drawer::close();
                             if let Some(win) = window() {
@@ -139,8 +139,8 @@ pub fn BoardSidebar() -> Element {
                     button {
                         r#type: "button",
                         class: "w-9 h-9 rounded-lg hover:bg-surface text-accent flex items-center justify-center transition-colors",
-                        title: "Create Board",
-                        aria_label: "Create Board",
+                        title: "Create Forum",
+                        aria_label: "Create Forum",
                         onclick: move |_| CREATE_BOARD_MODAL.write().show = true,
                         Ld { icon: LdPlus, size: 17 }
                     }
@@ -225,7 +225,7 @@ pub fn BoardSidebar() -> Element {
                         input {
                             r#type: "text",
                             class: "w-full pl-8 pr-7 py-1.5 rounded-lg bg-surface border border-border text-xs text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
-                            placeholder: "Filter boards or ID…",
+                            placeholder: "Filter forums or ID…",
                             value: "{search_query}",
                             oninput: move |evt| search_query.set(evt.value()),
                         }
@@ -233,7 +233,7 @@ pub fn BoardSidebar() -> Element {
                             button {
                                 r#type: "button",
                                 class: "absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-text",
-                                aria_label: "Clear board filter",
+                                aria_label: "Clear forum filter",
                                 onclick: move |_| search_query.set(String::new()),
                                 Ld { icon: LdX, size: 12 }
                             }
@@ -386,8 +386,8 @@ pub fn BoardSidebar() -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "w-6 h-6 rounded bg-surface hover:bg-surface-hover border border-border text-text flex items-center justify-center",
-                                                title: "Board Settings",
-                                                aria_label: "Board Settings",
+                                                title: "Forum Settings",
+                                                aria_label: "Forum Settings",
                                                 onclick: move |evt| {
                                                     evt.stop_propagation();
                                                     menu_board.set(None);
@@ -398,8 +398,8 @@ pub fn BoardSidebar() -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "w-6 h-6 rounded bg-surface hover:bg-surface-hover border border-border text-text flex items-center justify-center",
-                                                title: "Archive board",
-                                                aria_label: "Archive board",
+                                                title: "Archive forum",
+                                                aria_label: "Archive forum",
                                                 onclick: move |evt| {
                                                     evt.stop_propagation();
                                                     menu_board.set(None);
@@ -437,8 +437,8 @@ pub fn BoardSidebar() -> Element {
                                         button {
                                             r#type: "button",
                                             class: "p-1 rounded text-text-muted hover:text-text hover:bg-surface flex-shrink-0",
-                                            title: "Board options",
-                                            aria_label: "Board options",
+                                            title: "Forum options",
+                                            aria_label: "Forum options",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 editing_alias_board.set(None);
@@ -499,13 +499,13 @@ pub fn BoardSidebar() -> Element {
                 if active_filtered.is_empty() {
                     div { class: "px-3 py-6 text-xs text-text-muted text-center",
                         if !*BOARDS_LOADED.read() {
-                            "Loading boards…"
+                            "Loading forums…"
                         } else if !query.is_empty() {
-                            "No boards match \"{query}\"."
+                            "No forums match \"{query}\"."
                         } else if archived_total > 0 {
-                            "No active boards."
+                            "No active forums."
                         } else {
-                            "No boards yet."
+                            "No forums yet."
                         }
                     }
                 }
@@ -551,7 +551,7 @@ pub fn BoardSidebar() -> Element {
                                                 button {
                                                     r#type: "button",
                                                     class: "p-1 rounded hover:bg-panel text-accent",
-                                                    title: "Restore board",
+                                                    title: "Restore forum",
                                                     onclick: move |_| {
                                                         BOARDS.with_mut(|b| b.set_archived(board_key, false));
                                                         spawn(async {
@@ -582,21 +582,21 @@ pub fn BoardSidebar() -> Element {
                         }
                     },
                     Ld { icon: LdGlobe, size: 15, class: "text-accent flex-shrink-0" }
-                    span { class: "truncate", "Explore Public Boards" }
+                    span { class: "truncate", "Explore Public Forums" }
                 }
                 button {
                     r#type: "button",
                     class: "w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-text hover:text-accent hover:bg-surface transition-colors",
                     onclick: move |_| CREATE_BOARD_MODAL.write().show = true,
                     Ld { icon: LdPlus, size: 15, class: "text-accent flex-shrink-0" }
-                    span { class: "truncate", "Create Board" }
+                    span { class: "truncate", "Create Forum" }
                 }
                 button {
                     r#type: "button",
                     class: "w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-text-muted hover:text-text hover:bg-surface transition-colors",
                     onclick: move |_| *IMPORT_IDENTITY_MODAL.write() = true,
                     Ld { icon: LdDownload, size: 15, class: "text-accent flex-shrink-0" }
-                    span { class: "truncate", "Import identity or board" }
+                    span { class: "truncate", "Import identity or forum" }
                 }
             }
         }

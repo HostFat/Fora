@@ -231,15 +231,15 @@ fn TopicNotificationsView() -> Element {
                 button {
                     r#type: "button",
                     class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
-                    title: "Back to board",
+                    title: "Back to forum",
                     onclick: move |_| {
-                        let target = format!("/board/{board_id}");
+                        let target = format!("/forum/{board_id}");
                         if let Some(window) = web_sys::window() {
                             let _ = window.location().set_hash(&target);
                         }
                     },
                     crate::components::icons::BackHomeIcons { size: 14 }
-                    span { class: "hidden md:inline", "Board" }
+                    span { class: "hidden md:inline", "Forum" }
                 }
                 h1 { class: "text-lg font-semibold text-text ml-1 inline-flex items-center gap-2",
                     crate::components::icons::Ld {
@@ -308,7 +308,7 @@ fn TopicNotificationsView() -> Element {
             div { class: "flex-1 overflow-y-auto flex flex-col",
                 div { class: "{crate::components::app::READING_WIDTH.read().container_class()} py-4 sm:py-6 flex-1",
                     if mode == crate::board_data::NotificationMode::Muted {
-                        p { class: "text-text-muted text-sm", "Notifications are muted for this board." }
+                        p { class: "text-text-muted text-sm", "Notifications are muted for this forum." }
                     } else if unread.is_empty() {
                         p { class: "text-text-muted text-sm", "No unread topics." }
                     } else {

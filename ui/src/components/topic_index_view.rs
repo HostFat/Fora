@@ -130,13 +130,13 @@ pub fn TopicIndexView(
 
     let Some(board_data) = board.read().clone() else {
         return rsx! {
-            div { class: "max-w-4xl mx-auto px-4 py-8 text-text-muted", "Loading board…" }
+            div { class: "max-w-4xl mx-auto px-4 py-8 text-text-muted", "Loading forum…" }
         };
     };
     if board_data.board_state.mode != BoardModeV1::SectionedTopicIndex {
         return rsx! {
             div { class: "max-w-4xl mx-auto px-4 py-8 text-text-muted",
-                "This board uses the legacy message layout."
+                "This forum uses the legacy message layout."
             }
         };
     }
@@ -536,7 +536,7 @@ pub fn TopicIndexView(
                         rsx! {
                             if !child_rows.is_empty() {
                                 div {
-                                    h2 { class: "text-sm font-semibold text-text-muted uppercase tracking-wide mb-2", "Child Boards" }
+                                    h2 { class: "text-sm font-semibold text-text-muted uppercase tracking-wide mb-2", "Subforums" }
                                     div { class: "space-y-2.5",
                                         for child in child_rows.iter() {
                                             {
@@ -1073,7 +1073,7 @@ pub fn TopicIndexView(
                                                     title: "Copy link",
                                                     onclick: move |_| {
                                                         let url = crate::util::freenet_open_url(&format!(
-                                                            "/board/{bid_link}/topic/{tid_link}"
+                                                            "/forum/{bid_link}/topic/{tid_link}"
                                                         ));
                                                         crate::util::copy_to_clipboard(&url);
                                                         crate::components::app::toasts::show("Link copied");

@@ -5,7 +5,7 @@ test.describe("section auto-moderation policy", () => {
   test("a General section inheriting the board shows the checkbox unchecked", async ({
     page,
   }) => {
-    await openSectionComposer(page, "Team Chat Board", "General");
+    await openSectionComposer(page, "Team Chat Forum", "General");
     await page
       .getByRole("button", { name: /\+ Additional Options/ })
       .click();
@@ -18,7 +18,7 @@ test.describe("section auto-moderation policy", () => {
   });
 
   test("a section with the policy off has no checkbox", async ({ page }) => {
-    await openSectionComposer(page, "Team Chat Board", "NoAuto");
+    await openSectionComposer(page, "Team Chat Forum", "NoAuto");
     await page
       .getByRole("button", { name: /\+ Additional Options/ })
       .click();

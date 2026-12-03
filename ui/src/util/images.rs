@@ -908,10 +908,10 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
     };
 
     let Some(board_key) = CURRENT_BOARD.read().owner_key else {
-        return Err("No board selected".to_string());
+        return Err("No forum selected".to_string());
     };
     let Some(board) = BOARDS.read().map.get(&board_key).cloned() else {
-        return Err("Board data is not loaded".to_string());
+        return Err("Forum data is not loaded".to_string());
     };
     let self_vk = board.self_sk.verifying_key();
     let owner_vk = board.owner_key().verifying_key();
@@ -925,7 +925,7 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
         (board.owner_key().clone(), RetirementRole::OwnerCurrent)
     } else {
         return Err(
-            "Only the uploader or a board owner can retire the contract itself".to_string(),
+            "Only the uploader or a forum owner can retire the contract itself".to_string(),
         );
     };
 

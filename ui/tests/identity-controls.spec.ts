@@ -6,17 +6,17 @@ test.describe("owner controls follow the visible profile", () => {
     page,
     isMobile,
   }) => {
-    await openBoard(page, "Your Private Board");
+    await openBoard(page, "Your Private Forum");
 
     if (isMobile) {
       await openMobileMenu(page);
       await expect(
-        page.getByTitle("Board Owner").and(page.locator(":visible")).first(),
+        page.getByTitle("Forum Owner").and(page.locator(":visible")).first(),
       ).toBeVisible();
       await expect(page.getByRole("button", { name: /Manage/ })).toBeVisible();
       return;
     }
-    await expect(page.getByTitle("Board Owner")).toBeVisible();
+    await expect(page.getByTitle("Forum Owner")).toBeVisible();
     await expect(page.getByRole("button", { name: /Manage/ })).toBeVisible();
     await expect(
       page.getByRole("button", { name: "+ Section", exact: true }),
@@ -24,9 +24,9 @@ test.describe("owner controls follow the visible profile", () => {
   });
 
   test("a member profile does not inherit owner controls", async ({ page }) => {
-    await openBoard(page, "Team Chat Board");
+    await openBoard(page, "Team Chat Forum");
 
-    await expect(page.getByTitle("Board Owner")).toHaveCount(0);
+    await expect(page.getByTitle("Forum Owner")).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Manage/ })).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: "+ Section", exact: true }),
@@ -38,7 +38,7 @@ test.describe("owner controls follow the visible profile", () => {
   }) => {
     await openBoard(page, "Owner Key, Member Profile");
 
-    await expect(page.getByTitle("Board Owner")).toHaveCount(0);
+    await expect(page.getByTitle("Forum Owner")).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Manage/ })).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: "+ Section", exact: true }),

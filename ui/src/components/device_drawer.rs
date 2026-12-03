@@ -133,7 +133,7 @@ async fn restore_file(
     match crate::util::backup::import_bytes(&bytes, &passphrase).await {
         Ok(count) => {
             crate::util::backup::clear_selected_file(input_id);
-            crate::components::app::toasts::show(format!("Restored {count} board(s). Reloading…"));
+            crate::components::app::toasts::show(format!("Restored {count} forum(s). Reloading…"));
             crate::util::sleep(std::time::Duration::from_millis(800)).await;
             crate::util::reload_app(None);
             Ok(())
@@ -239,7 +239,7 @@ pub fn DeviceDrawerMobileView() -> Element {
                 button {
                     r#type: "button",
                     class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs font-medium transition-colors",
-                    title: "Back to board",
+                    title: "Back to forum",
                     onclick: move |_| close(),
                     crate::components::icons::BackHomeIcons { size: 14 }
                 }
@@ -333,10 +333,10 @@ fn DeviceDrawerBody(
                             if *identities_info_open.read() {
                                 div { class: "rounded-xl border border-border bg-panel p-3.5 text-xs text-text-muted space-y-2",
                                     p {
-                                        "A profile is a local key. Reusing it on several boards shows the same member on each; a separate profile keeps the boards unlinked."
+                                        "A profile is a local key. Reusing it on several forums shows the same member on each; a separate profile keeps the forums unlinked."
                                     }
                                     p {
-                                        "Two different profiles cannot be merged. Keys and nicknames are separate: using the same nickname on two boards can still link you even when keys differ. On a private board a derived key keeps the key link hidden."
+                                        "Two different profiles cannot be merged. Keys and nicknames are separate: using the same nickname on two forums can still link you even when keys differ. On a private forum a derived key keeps the key link hidden."
                                     }
                                 }
                             }
@@ -392,7 +392,7 @@ fn DeviceDrawerBody(
                                                 {
                                                     let rows = profile_boards(&profile);
                                                     if rows.is_empty() {
-                                                        "Not used by any board on this device.".to_string()
+                                                        "Not used by any forum on this device.".to_string()
                                                     } else {
                                                         let boards = rows
                                                             .iter()
@@ -417,14 +417,14 @@ fn DeviceDrawerBody(
 
                                     if BOARDS.read().profile_linkability(&profile).linked_across {
                                         p { class: "text-[11px] text-amber-300",
-                                            "This profile links public and private boards."
+                                            "This profile links public and private forums."
                                         }
                                     }
                                     if forget_confirm.read().as_deref()
                                         == Some(profile.id.as_str())
                                     {
                                         p { class: "text-[11px] text-amber-300",
-                                            "Boards that used this profile keep working, but no new derivation from it is possible. Press Forget again to confirm."
+                                            "Forums that used this profile keep working, but no new derivation from it is possible. Press Forget again to confirm."
                                         }
                                     }
 
@@ -513,12 +513,12 @@ fn DeviceDrawerBody(
                                                                 persist_and_reload();
                                                             } else {
                                                                 crate::components::app::toasts::show_error(
-                                                                    "Could not switch to that profile on this board.",
+                                                                    "Could not switch to that profile on this forum.",
                                                                 );
                                                             }
                                                         }
                                                     },
-                                                    "Use on this board"
+                                                    "Use on this forum"
                                                 }
                                             }
                                             button {
@@ -881,7 +881,7 @@ fn DeviceDrawerBody(
 
                             if BOARDS.read().profiles.is_empty() {
                                 p { class: "text-xs text-text-muted",
-                                    "No profiles yet. Create one with a board or an invite."
+                                    "No profiles yet. Create one with a forum or an invite."
                                 }
                             }
 
@@ -946,7 +946,7 @@ fn DeviceDrawerBody(
                                                         wasm_bindgen_futures::spawn_local(async {
                                                             match crate::components::app::dm_delegate::reset().await {
                                                                 Ok(()) => crate::components::app::toasts::show(
-                                                                    "DM delegate reset. Select a board to initialize the active profile.",
+                                                                    "DM delegate reset. Select a forum to initialize the active profile.",
                                                                 ),
                                                                 Err(error) => crate::components::app::toasts::show_error(
                                                                     format!("Could not reset the DM delegate: {error}"),
@@ -967,7 +967,7 @@ fn DeviceDrawerBody(
                             div { class: "rounded-xl border border-border bg-panel p-4 space-y-2",
                                 h3 { class: "text-sm font-semibold text-text", "Backup and restore" }
                                 p { class: "text-xs text-text-muted",
-                                    "The backup contains identities, private-board keys, DM identities and conversation keys, drafts and settings stored on this device. Board content stays on Freenet; uploaded image bytes and composer queues are not included."
+                                    "The backup contains identities, private-forum keys, DM identities and conversation keys, drafts and settings stored on this device. Forum content stays on Freenet; uploaded image bytes and composer queues are not included."
                                 }
                                 p { class: "text-xs text-text-muted",
                                     "The file is encrypted with the passphrase below. Without that passphrase the keys inside cannot be read."
@@ -977,7 +977,7 @@ fn DeviceDrawerBody(
                             div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
                                 h3 { class: "text-sm font-semibold text-text", "Save a copy" }
                                 p { class: "text-xs text-text-muted",
-                                    "Download a file with the identities, private-board keys, DM identities and DM conversation keys held by this browser."
+                                    "Download a file with the identities, private-forum keys, DM identities and DM conversation keys held by this browser."
                                 }
                                 label { class: "flex flex-col gap-1 text-xs text-text-muted",
                                     span { "Backup passphrase" }
@@ -1033,7 +1033,7 @@ fn DeviceDrawerBody(
                             div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
                                 h3 { class: "text-sm font-semibold text-text", "Restore from a file" }
                                 p { class: "text-xs text-text-muted",
-                                    "Boards and DM identities in the file are merged into this device. Existing boards with the same key are replaced by the copy in the backup."
+                                    "Forums and DM identities in the file are merged into this device. Existing forums with the same key are replaced by the copy in the backup."
                                 }
                                 label { class: "flex flex-col gap-1 text-xs text-text-muted",
                                     span { "Backup file" }
@@ -1105,11 +1105,11 @@ fn DeviceDrawerBody(
                             if CURRENT_BOARD.read().owner_key.is_some() {
                                 details { class: "rounded-xl border border-border bg-panel p-4",
                                     summary { class: "text-sm font-medium text-text cursor-pointer",
-                                        "Export single-board identity token"
+                                        "Export single-forum identity token"
                                     }
                                     div { class: "mt-3 flex flex-wrap items-center justify-between gap-3",
                                         p { class: "text-xs text-text-muted flex-1 min-w-0",
-                                            "Copy a portable identity token for only the currently open board to import it on another device."
+                                            "Copy a portable identity token for only the currently open forum to import it on another device."
                                         }
                                         button {
                                             r#type: "button",
@@ -1140,7 +1140,7 @@ fn DeviceDrawerBody(
 fn publish_mail_address(value: Option<String>) {
     let Some(ctx) = ActionContext::from_current_board() else {
         crate::components::app::toasts::show_error(
-            "Could not publish the mail address on this board.",
+            "Could not publish the mail address on this forum.",
         );
         return;
     };
@@ -1289,10 +1289,10 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
             }
 
             div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
-                h3 { class: "text-sm font-semibold text-text", "Show on this board" }
+                h3 { class: "text-sm font-semibold text-text", "Show on this forum" }
                 if let Some(board_key) = board_key {
                     p { class: "text-xs text-text-muted",
-                        "Board: {board_name}"
+                        "Forum: {board_name}"
                     }
                     div { class: "flex flex-wrap gap-2",
                         button {
@@ -1332,24 +1332,24 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
                                     address.read().clone(),
                                 )
                             },
-                            if is_private { "Board members" } else { "Public" }
+                            if is_private { "Forum members" } else { "Public" }
                         }
                     }
                     p { class: "text-xs text-text-muted",
                         if is_private {
-                            "Sealed with the board key: only members of this board can read it."
+                            "Sealed with the forum key: only members of this forum can read it."
                         } else {
-                            "Visible to anyone who can read this board. Board members only cannot be enforced on a public board."
+                            "Visible to anyone who can read this forum. Forum members only cannot be enforced on a public forum."
                         }
                     }
                     if let Some(published) = published {
                         p { class: "text-xs text-text",
-                            "Published on this board: {published}"
+                            "Published on this forum: {published}"
                         }
                     }
                 } else {
                     p { class: "text-xs text-text-muted",
-                        "Open a board to publish the address. It stays on this device until you choose a visibility."
+                        "Open a forum to publish the address. It stays on this device until you choose a visibility."
                     }
                 }
             }

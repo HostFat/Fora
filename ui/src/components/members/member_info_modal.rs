@@ -77,7 +77,7 @@ pub fn MemberInfoModal() -> Element {
                 div { class: "fixed inset-0 z-50 flex items-center justify-center",
                     div { class: "absolute inset-0 bg-black/50", onclick: handle_close_modal }
                     div { class: "relative bg-surface border border-border rounded-lg p-4 text-text-muted",
-                        "Board state not available"
+                        "Forum state not available"
                     }
                 }
             };
@@ -141,7 +141,7 @@ pub fn MemberInfoModal() -> Element {
                 div { class: "fixed inset-0 z-50 flex items-center justify-center p-4",
                     div { class: "absolute inset-0 bg-black/50", onclick: handle_close_modal }
                     div { class: "relative z-10 w-full max-w-sm bg-panel border border-border rounded-xl shadow-xl p-5 space-y-3",
-                        p { class: "text-sm text-icon-danger", "Member not found in board members list." }
+                        p { class: "text-sm text-icon-danger", "Member not found in forum members list." }
                         button {
                             r#type: "button",
                             class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover text-xs text-text",
@@ -204,7 +204,7 @@ pub fn MemberInfoModal() -> Element {
         // the joiner itself), resolve the invite-link creator (e.g. Owner/Admin)
         // from the board's invite tokens instead of showing the member's own name.
         let (invited_by, inviter_id) = match (member, is_owner) {
-            (_, true) => ("N/A (Board Owner)".to_string(), None),
+            (_, true) => ("N/A (Forum Owner)".to_string(), None),
             (Some(m), false) => {
                 let resolved_inviter_id = if m.member.invited_by == member_id {
                     if let (Some(proof), Some(owner_vk)) =
@@ -251,7 +251,7 @@ pub fn MemberInfoModal() -> Element {
                                 .current_owner(&ChatBoardParametersV1 { owner: *k })
                                 == resolved_inviter_id
                         }) {
-                            "Board Owner".to_string()
+                            "Forum Owner".to_string()
                         } else {
                             "Unknown".to_string()
                         }
@@ -353,7 +353,7 @@ pub fn MemberInfoModal() -> Element {
                                 span {
                                     class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-sm font-medium bg-accent-soft text-accent",
                                     Ld { icon: LdCrown, size: 14, class: "text-icon-warn" }
-                                    span { "Board Owner" }
+                                    span { "Forum Owner" }
                                 }
                             } else if is_admin {
                                 span {
@@ -491,7 +491,7 @@ pub fn MemberInfoModal() -> Element {
                                     }
                                 }
                                 p { class: "text-[11px] text-text-muted mt-1",
-                                    "Published by this member on this board. Freenet Mail is a separate app."
+                                    "Published by this member on this forum. Freenet Mail is a separate app."
                                 }
                             }
                         }
@@ -604,7 +604,7 @@ pub fn MemberInfoModal() -> Element {
                                                         r#type: "button",
                                                         class: "w-full text-left px-2.5 py-1.5 rounded-md bg-panel hover:bg-surface-hover border border-border/60 transition-colors",
                                                         onclick: move |_| {
-                                                            let target = format!("/board/{bid}/topic/{tid}");
+                                                            let target = format!("/forum/{bid}/topic/{tid}");
                                                             MEMBER_INFO_MODAL.with_mut(|signal| signal.member = None);
                                                             if let Some(window) = web_sys::window() {
                                                                 let _ = window.location().set_hash(&target);

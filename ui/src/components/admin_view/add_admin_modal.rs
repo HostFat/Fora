@@ -168,7 +168,7 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                                 }
                             }
                             div {
-                                p { class: "text-icon-warn font-semibold", "Admins get board-wide powers" }
+                                p { class: "text-icon-warn font-semibold", "Admins get forum-wide powers" }
                                 p { class: "text-text-muted text-sm mt-1",
                                     "Admins can create and edit categories, moderate posts and manage bans. The owner can remove an admin later; the removal is signed by the owner and is permanent for that member."
                                 }

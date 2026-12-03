@@ -54,7 +54,7 @@ fn open_public_board(owner_bytes: [u8; 32]) {
         .ok()
         .is_some_and(|vk| BOARDS.peek().map.contains_key(&vk));
     let target = if already_joined {
-        format!("/board/{b58}")
+        format!("/forum/{b58}")
     } else {
         format!("/view/{b58}")
     };
@@ -107,7 +107,7 @@ fn DirectoryBoardCard(
                             r#type: "button",
                             class: "block w-full text-left text-base sm:text-lg font-bold leading-snug text-text hover:text-accent hover:underline transition-colors",
                             title: "{entry.listing.name}",
-                            aria_label: "Open board {entry.listing.name}",
+                            aria_label: "Open forum {entry.listing.name}",
                             onclick: move |_| open_public_board(owner_bytes),
                             span { class: "line-clamp-2 break-words",
                                 "{entry.listing.name}"
@@ -161,14 +161,14 @@ fn DirectoryBoardCard(
                     button {
                         r#type: "button",
                         class: "inline-flex items-center justify-center p-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors",
-                        title: "Hide board from Explore",
-                        aria_label: "Hide board from Explore",
+                        title: "Hide forum from Explore",
+                        aria_label: "Hide forum from Explore",
                         onclick: {
                             let board_id_b58 = bs58::encode(owner_bytes).into_string();
                             let board_label = entry.listing.name.clone();
                             move |_| {
                                 hide_directory_board(board_id_b58.clone(), board_label.clone());
-                                crate::components::app::toasts::show("Board hidden from Explore.");
+                                crate::components::app::toasts::show("Forum hidden from Explore.");
                             }
                         },
                         Ld { icon: LdEyeOff, size: 14 }
@@ -242,7 +242,7 @@ pub fn ExploreView() -> Element {
     let back_target = CURRENT_BOARD
         .read()
         .owner_key
-        .map(|vk| format!("/board/{}", bs58::encode(vk.as_bytes()).into_string()))
+        .map(|vk| format!("/forum/{}", bs58::encode(vk.as_bytes()).into_string()))
         .unwrap_or_else(|| "/".to_string());
 
     let visible_entries: Vec<&DirectoryBoardEntryV1> = state
@@ -316,7 +316,7 @@ pub fn ExploreView() -> Element {
                     hide_directory_board(canonical_id, known_name);
                     blacklist_input.set(String::new());
                     blacklist_error.set(None);
-                    crate::components::app::toasts::show("Board added to blacklist.");
+                    crate::components::app::toasts::show("Forum added to blacklist.");
                 }
                 Err(err) => {
                     blacklist_error.set(Some(err));
@@ -347,7 +347,7 @@ pub fn ExploreView() -> Element {
                     }
                     h2 { class: "text-base sm:text-lg font-semibold text-text flex items-center gap-2 truncate",
                         Ld { icon: LdGlobe, size: 18, class: "text-accent flex-shrink-0" }
-                        span { class: "truncate", "Explore Public Boards" }
+                        span { class: "truncate", "Explore Public Forums" }
                     }
                     if total_listed > 0 {
                         span { class: "hidden sm:inline-flex px-2 py-0.5 rounded-full bg-surface border border-border text-xs text-text-muted",
@@ -359,7 +359,7 @@ pub fn ExploreView() -> Element {
                     button {
                         r#type: "button",
                         class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors flex-shrink-0",
-                        title: "Directory settings & hidden boards",
+                        title: "Directory settings & hidden forums",
                         aria_label: "Directory settings",
                         onclick: move |_| {
                             blacklist_error.set(None);
@@ -370,7 +370,7 @@ pub fn ExploreView() -> Element {
                         if hidden_count > 0 {
                             span {
                                 class: "px-1.5 py-0.2 rounded-full bg-panel border border-border text-[11px] text-text-muted",
-                                title: "{hidden_count} hidden board(s)",
+                                title: "{hidden_count} hidden forum(s)",
                                 "{hidden_count}"
                             }
                         }
@@ -408,7 +408,7 @@ pub fn ExploreView() -> Element {
                                 input {
                                     r#type: "text",
                                     class: "w-full pl-9 pr-8 py-1.5 rounded-lg bg-surface border border-border text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
-                                    placeholder: "Search public boards by name, description, or tag…",
+                                    placeholder: "Search public forums by name, description, or tag…",
                                     value: "{search_query}",
                                     oninput: move |evt| search_query.set(evt.value()),
                                 }
@@ -491,26 +491,26 @@ pub fn ExploreView() -> Element {
                     // Empty / loading states
                     if !synced && loading && total_raw == 0 {
                         div { class: "rounded-xl border border-border bg-panel p-8 text-center text-sm text-text-muted",
-                            "Loading public boards from Freenet…"
+                            "Loading public forums from Freenet…"
                         }
                     } else if total_raw == 0 {
                         div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-2",
-                            p { class: "text-base font-medium text-text", "No public boards listed yet" }
+                            p { class: "text-base font-medium text-text", "No public forums listed yet" }
                             p { class: "text-xs sm:text-sm text-text-muted max-w-md mx-auto",
-                                "Board owners can opt-in when creating a public board or anytime under Board Settings → Public Directory."
+                                "Forum owners can opt-in when creating a public forum or anytime under Forum Settings → Public Directory."
                             }
                         }
                     } else if total_listed == 0 {
                         div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-3",
-                            p { class: "text-base font-medium text-text", "All listed boards are currently hidden" }
+                            p { class: "text-base font-medium text-text", "All listed forums are currently hidden" }
                             p { class: "text-xs sm:text-sm text-text-muted max-w-md mx-auto",
-                                "You have {hidden_count} board(s) in your local blacklist."
+                                "You have {hidden_count} forum(s) in your local blacklist."
                             }
                             button {
                                 r#type: "button",
                                 class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-accent transition-colors",
                                 onclick: move |_| blacklist_modal_open.set(true),
-                                "Manage hidden boards"
+                                "Manage hidden forums"
                             }
                         }
                     } else if show_new_only {
@@ -519,15 +519,15 @@ pub fn ExploreView() -> Element {
                             div { class: "flex items-center justify-between gap-2",
                                 h3 { class: "text-sm font-semibold text-text flex items-center gap-1.5",
                                     Ld { icon: LdSparkles, size: 15, class: "text-accent" }
-                                    span { "Newest Listed Boards" }
+                                    span { "Newest Listed Forums" }
                                 }
                                 span { class: "text-xs text-text-muted",
-                                    "{newest_boards.len()} board(s)"
+                                    "{newest_boards.len()} forum(s)"
                                 }
                             }
                             if newest_boards.is_empty() {
                                 p { class: "text-sm text-text-muted py-6 text-center",
-                                    "No boards match your current filter."
+                                    "No forums match your current filter."
                                 }
                             } else {
                                 div { class: "grid grid-cols-1 lg:grid-cols-2 gap-3",
@@ -590,14 +590,14 @@ pub fn ExploreView() -> Element {
                                             span { "Active Now" }
                                         }
                                         p { class: "text-[11px] text-text-muted",
-                                            "Latest activity across listed public boards (up to 50)"
+                                            "Latest activity across listed public forums (up to 50)"
                                         }
                                     }
                                     span { class: "text-xs text-text-muted", "{active_now.len()}" }
                                 }
                                 if active_now.is_empty() {
                                     p { class: "text-xs text-text-muted py-4 text-center",
-                                        "No boards match your filter."
+                                        "No forums match your filter."
                                     }
                                 } else {
                                     div { class: "space-y-2.5",
@@ -639,7 +639,7 @@ pub fn ExploreView() -> Element {
                                 }
                                 if top_30d.is_empty() {
                                     p { class: "text-xs text-text-muted py-4 text-center",
-                                        "No boards match your filter."
+                                        "No forums match your filter."
                                     }
                                 } else {
                                     div { class: "space-y-2.5",
@@ -712,10 +712,10 @@ pub fn ExploreView() -> Element {
                                 }
                                 div { class: "min-w-0",
                                     p { class: "text-xs sm:text-sm font-medium text-text",
-                                        "Share activity on public boards by default"
+                                        "Share activity on public forums by default"
                                     }
                                     p { class: "text-xs text-text-muted mt-0.5",
-                                        "Applies unless overridden per board in Board Settings or the post composer. Sends at most one anonymous daily PoW ping; message text and your identity are never shared."
+                                        "Applies unless overridden per forum in Forum Settings or the post composer. Sends at most one anonymous daily PoW ping; message text and your identity are never shared."
                                     }
                                 }
                             }
@@ -726,7 +726,7 @@ pub fn ExploreView() -> Element {
                             div { class: "flex items-center justify-between gap-2",
                                 h4 { class: "text-sm font-semibold text-text inline-flex items-center gap-1.5",
                                     Ld { icon: LdEyeOff, size: 15, class: "text-accent" }
-                                    span { "Hidden boards (Blacklist)" }
+                                    span { "Hidden forums (Blacklist)" }
                                 }
                                 if hidden_count > 0 {
                                     span { class: "px-2 py-0.5 rounded-full bg-surface border border-border text-[11px] text-text-muted",
@@ -736,13 +736,13 @@ pub fn ExploreView() -> Element {
                             }
                             div { class: "space-y-2",
                                 label { class: "block text-xs font-medium text-text-muted",
-                                    "Add a board to hide by ID or link"
+                                    "Add a forum to hide by ID or link"
                                 }
                                 div { class: "flex items-center gap-2",
                                     input {
                                         r#type: "text",
                                         class: "flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-surface border border-border text-xs sm:text-sm text-text placeholder:text-text-muted font-mono focus:outline-none focus:border-accent",
-                                        placeholder: "Board ID (base58) or /board/… link",
+                                        placeholder: "Forum ID (base58) or /forum/… link",
                                         value: "{blacklist_input}",
                                         oninput: move |evt| {
                                             blacklist_input.set(evt.value());
@@ -773,7 +773,7 @@ pub fn ExploreView() -> Element {
                             div { class: "space-y-2",
                                 if hidden_boards.is_empty() {
                                     p { class: "text-xs sm:text-sm text-text-muted",
-                                        "No hidden boards. Click the eye-off icon on any board in Explore or paste its ID above."
+                                        "No hidden forums. Click the eye-off icon on any forum in Explore or paste its ID above."
                                     }
                                 } else {
                                     for (bid, saved_label) in hidden_boards.iter() {
@@ -787,7 +787,7 @@ pub fn ExploreView() -> Element {
                                             let display_label = live_name
                                                 .filter(|s| !s.is_empty())
                                                 .or_else(|| (!saved_label.is_empty()).then(|| saved_label.clone()))
-                                                .unwrap_or_else(|| "Hidden board".to_string());
+                                                .unwrap_or_else(|| "Hidden forum".to_string());
                                             let short_id = format_short_board_id(bid);
                                             rsx! {
                                                 div {
@@ -806,7 +806,7 @@ pub fn ExploreView() -> Element {
                                                         class: "px-2.5 py-1 rounded-lg bg-panel hover:bg-surface-hover border border-border text-xs font-medium text-accent transition-colors flex-shrink-0",
                                                         onclick: move |_| {
                                                             unhide_directory_board(&bid_remove);
-                                                            crate::components::app::toasts::show("Board restored to Explore.");
+                                                            crate::components::app::toasts::show("Forum restored to Explore.");
                                                         },
                                                         "Remove"
                                                     }

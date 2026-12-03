@@ -112,7 +112,7 @@ pub fn RolesSection() -> Element {
         return rsx! {
             div { class: "bg-surface rounded-lg p-4",
                 p { class: "text-text-muted text-sm",
-                    "Only the board owner and members with the access-management role can manage roles."
+                    "Only the forum owner and members with the access-management role can manage roles."
                 }
             }
         };
@@ -234,7 +234,7 @@ pub fn RolesSection() -> Element {
                 }
                 div { class: "w-full",
                     p { class: "text-xs text-text-muted mb-1",
-                        "Powers apply to these sections and their subsections. No selection = whole board."
+                        "Powers apply to these sections and their subsections. No selection = whole forum."
                     }
                     div { class: "max-h-32 overflow-y-auto border border-border rounded p-2 space-y-1",
                         if scope_options.is_empty() {
@@ -320,7 +320,7 @@ pub fn RolesSection() -> Element {
                         let can_move_posts = role.role.can_move_posts;
                         let role_scope_ids = role.role.scope.clone();
                         let scope_label = if role_scope_ids.is_empty() {
-                            "whole board".to_string()
+                            "whole forum".to_string()
                         } else {
                             role_scope_ids
                                 .iter()
@@ -360,7 +360,7 @@ pub fn RolesSection() -> Element {
                                         (can_move_posts, "move", "Can move topics"),
                                         (role.role.can_manage_trash, "trash", "Can view and restore trashed items"),
                                         (role.role.can_attach_images, "images", "Can attach images to posts"),
-                                        (role.role.can_retire_images, "retire", "Can retire images board-wide"),
+                                        (role.role.can_retire_images, "retire", "Can retire images forum-wide"),
                                     ] {
                                         if enabled {
                                             span {
@@ -466,7 +466,7 @@ pub fn RolesSection() -> Element {
                                             }
                                             label {
                                                 class: "flex items-center gap-1 text-xs text-text-muted",
-                                                title: "Members with this role can retire an image for the whole board, including images uploaded by others.",
+                                                title: "Members with this role can retire an image for the whole forum, including images uploaded by others.",
                                                 input {
                                                     r#type: "checkbox",
                                                     checked: role.role.can_retire_images,
@@ -480,7 +480,7 @@ pub fn RolesSection() -> Element {
                                                 "retire"
                                             }
                                             InfoHint {
-                                                text: "Members with this role can retire an image for the whole board, including images uploaded by others.".to_string(),
+                                                text: "Members with this role can retire an image for the whole forum, including images uploaded by others.".to_string(),
                                             }
                                         }
                                         {
@@ -531,7 +531,7 @@ pub fn RolesSection() -> Element {
                                         details {
                                             summary { class: "cursor-pointer select-none", "Scope: {scope_label}" }
                                             div { class: "mt-2 max-h-40 overflow-y-auto border border-border rounded p-2 space-y-1",
-                                                p { class: "text-xs text-text-muted", "No selection = whole board." }
+                                                p { class: "text-xs text-text-muted", "No selection = whole forum." }
                                                 for (scope_id, scope_name) in scope_options.iter() {
                                                     {
                                                         let id = *scope_id;
@@ -716,7 +716,7 @@ pub fn InviteLinksSection() -> Element {
         return rsx! {
             div { class: "bg-surface rounded-lg p-4",
                 p { class: "text-text-muted text-sm",
-                    "Only the board owner and members with the access-management role can create invite links."
+                    "Only the forum owner and members with the access-management role can create invite links."
                 }
             }
         };
@@ -732,7 +732,7 @@ pub fn InviteLinksSection() -> Element {
         .collect();
     let has_restricted_categories = !data.restricted_categories().is_empty();
     let roles_url = format!(
-        "/board/{}/admin/roles",
+        "/forum/{}/admin/roles",
         bs58::encode(data.owner_vk.as_bytes()).into_string()
     );
     let tokens = data
@@ -846,7 +846,7 @@ pub fn InviteLinksSection() -> Element {
         if let Some((_link, url, includes_keys, key_count)) = created_link.read().as_ref() {
             div { class: "bg-panel border border-accent/40 rounded-lg p-3 mb-3",
                 p { class: "text-sm text-text mb-1",
-                    "New link. Copy it now: the board stores the token, not the link."
+                    "New link. Copy it now: the forum stores the token, not the link."
                 }
                 if *includes_keys {
                     p { class: "text-xs text-yellow-400 mb-2",
@@ -876,7 +876,7 @@ pub fn InviteLinksSection() -> Element {
         }
 
         p { class: "text-text-muted text-xs mb-2",
-            "The full link is shown only right after you create it. The board stores the token, not the link: if you lose a link, revoke it and create a new one."
+            "The full link is shown only right after you create it. The forum stores the token, not the link: if you lose a link, revoke it and create a new one."
         }
 
         if tokens.is_empty() {

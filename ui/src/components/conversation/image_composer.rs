@@ -363,7 +363,7 @@ pub fn run_upload_record(
         let id = record.id.clone();
         attachments.with_mut(|list| {
             if let Some(slot) = list.iter_mut().find(|item| item.id == id) {
-                slot.state = ComposerAttachmentState::Failed("Board is not loaded.".to_string());
+                slot.state = ComposerAttachmentState::Failed("Forum is not loaded.".to_string());
             }
         });
         return;

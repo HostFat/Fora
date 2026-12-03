@@ -507,7 +507,7 @@ pub fn ComposeTopicModal(
                         auto_send.set(false);
                         open.set(false);
                     },
-                    "← Back to board"
+                    "← Back to forum"
                 }
             }
 
@@ -924,7 +924,7 @@ pub fn ComposeTopicModal(
                                                 "Minimum reply PoW for this self-moderated topic"
                                             }
                                             p { class: "text-[11px] text-text-muted",
-                                                "You can raise or lower this anytime after posting. Effective difficulty cannot drop below the board minimum ({board_min_post_pow}b)."
+                                                "You can raise or lower this anytime after posting. Effective difficulty cannot drop below the forum minimum ({board_min_post_pow}b)."
                                             }
                                         }
                                         select {
@@ -938,7 +938,7 @@ pub fn ComposeTopicModal(
                                             option {
                                                 value: "0",
                                                 selected: *initial_post_pow_bits.read() == 0,
-                                                "Board default ({board_min_post_pow}b)"
+                                                "Forum default ({board_min_post_pow}b)"
                                             }
                                             for preset in crate::util::pow_miner::POST_POW_PRESETS.iter().filter(|p| p.bits > board_min_post_pow) {
                                                 option {
@@ -1137,10 +1137,10 @@ pub fn ComposeTopicModal(
                                             }
                                             div { class: "flex flex-col",
                                                 span { class: "text-xs font-medium text-text",
-                                                    "Share activity on this board with Public Directory"
+                                                    "Share activity on this forum with Public Directory"
                                                 }
                                                 span { class: "text-[11px] text-text-muted",
-                                                    "Sends at most one anonymous daily PoW ping for this board (no message text or identity shared). Saved for this board."
+                                                    "Sends at most one anonymous daily PoW ping for this forum (no message text or identity shared). Saved for this forum."
                                                 }
                                             }
                                         }
@@ -1194,7 +1194,7 @@ pub fn ComposeTopicModal(
                         if required_creation_pow > 0 {
                             span {
                                 class: "px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-icon-warn font-medium",
-                                title: "This board requires client-side Proof-of-Work to create a new topic.",
+                                title: "This forum requires client-side Proof-of-Work to create a new topic.",
                                 "Requires {required_creation_pow}b PoW"
                             }
                         }

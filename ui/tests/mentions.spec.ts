@@ -5,7 +5,7 @@ test.describe("mentions", () => {
   test("the keyboard inserts the highlighted member without sending", async ({
     page,
   }) => {
-    await openSectionComposer(page, "Team Chat Board", "General");
+    await openSectionComposer(page, "Team Chat Forum", "General");
 
     const textarea = page.locator("#compose-topic-body");
     await textarea.fill("@");
@@ -24,7 +24,7 @@ test.describe("mentions", () => {
   test("autocomplete inserts a chip and clicking it opens the member", async ({
     page,
   }) => {
-    await openSectionComposer(page, "Team Chat Board", "General");
+    await openSectionComposer(page, "Team Chat Forum", "General");
 
     const textarea = page.locator("#compose-topic-body");
     await textarea.fill("@");

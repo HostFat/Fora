@@ -676,10 +676,10 @@ pub fn ReplyComposerView(
                                             }
                                             div { class: "flex flex-col",
                                                 span { class: "text-xs font-medium text-text",
-                                                    "Share activity on this board with Public Directory"
+                                                    "Share activity on this forum with Public Directory"
                                                 }
                                                 span { class: "text-[11px] text-text-muted",
-                                                    "Sends at most one anonymous daily PoW ping for this board (no message text or identity shared). Saved for this board."
+                                                    "Sends at most one anonymous daily PoW ping for this forum (no message text or identity shared). Saved for this forum."
                                                 }
                                             }
                                         }

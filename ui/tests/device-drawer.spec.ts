@@ -10,7 +10,7 @@ test("identities and backup live in the device drawer", async ({
   page,
   isMobile,
 }) => {
-  await openBoard(page, "Your Private Board");
+  await openBoard(page, "Your Private Forum");
 
   const drawer = await openDeviceDrawer(page, isMobile);
   await expect(drawer.getByRole("tab", { name: "Identities" })).toHaveAttribute(

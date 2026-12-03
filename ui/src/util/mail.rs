@@ -27,7 +27,7 @@ impl MailVisibility {
     pub fn label(self) -> &'static str {
         match self {
             Self::Hidden => "Hidden",
-            Self::Board => "Board members",
+            Self::Board => "Forum members",
             Self::Public => "Public",
         }
     }

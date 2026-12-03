@@ -157,7 +157,7 @@ pub(crate) fn show_notification(
         let Some(window) = web_sys::window() else {
             return;
         };
-        crate::util::reload_app(Some(&format!("/board/{board_id}/post/{post_id}")));
+        crate::util::reload_app(Some(&format!("/forum/{board_id}/post/{post_id}")));
         let _ = window.focus();
     }) as Box<dyn FnMut()>);
     notification.set_onclick(Some(callback.as_ref().unchecked_ref()));

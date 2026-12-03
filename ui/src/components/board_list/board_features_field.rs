@@ -47,7 +47,7 @@ fn apply_config_change(
         };
         let result = BOARDS.with_mut(|boards| {
             let Some(board_data) = boards.map.get_mut(&owner_key) else {
-                return Err("Board state not found for current board".to_string());
+                return Err("Forum state not found for current forum".to_string());
             };
             ComposableState::apply_delta(
                 &mut board_data.board_state,
@@ -59,14 +59,14 @@ fn apply_config_change(
         match result {
             Ok(()) => {
                 crate::components::app::toasts::show(
-                    "Board settings saved. Syncing with the network…",
+                    "Forum settings saved. Syncing with the network…",
                 );
                 mark_needs_sync(owner_key);
             }
             Err(error) => {
                 error!("Failed to change board features: {error}");
                 crate::components::app::toasts::show_error(format!(
-                    "Board settings: {error}"
+                    "Forum settings: {error}"
                 ));
             }
         }
@@ -148,7 +148,7 @@ pub fn BoardFeaturesField(
                 div {
                     span { class: "block text-sm font-medium text-text", "Reactions" }
                     span { class: "block text-xs text-text-muted",
-                        "Posts and replies accept emoji reactions. Turning it off hides the picker and every existing reaction; the actions stay in the board and come back when it is turned on again."
+                        "Posts and replies accept emoji reactions. Turning it off hides the picker and every existing reaction; the actions stay in the forum and come back when it is turned on again."
                     }
                 }
             }
@@ -196,14 +196,14 @@ pub fn BoardFeaturesField(
                 div {
                     h4 { class: "text-sm font-semibold text-text", "Entry Policy & Anti-Spam Proof-of-Work" }
                     p { class: "text-xs text-text-muted mt-0.5",
-                        "Choose who can join this board (invites, Identity PoW / Viso, or GhostKey-only) and whether posting requires BLAKE3 Proof-of-Work."
+                        "Choose who can join this forum (invites, Identity PoW / Viso, or GhostKey-only) and whether posting requires BLAKE3 Proof-of-Work."
                     }
                 }
 
                 // Unified entry policy dropdown
                 div { class: "space-y-1.5",
                     label { class: "block text-xs font-medium text-text",
-                        "Board entry policy"
+                        "Forum entry policy"
                     }
                     select {
                         class: "w-full sm:max-w-md px-2.5 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",
@@ -278,7 +278,7 @@ pub fn BoardFeaturesField(
                         if ghostkey_only_join {
                             "Only identities backed by a verified Freenet GhostKey certificate meeting the minimum USD value below can join."
                         } else if open_join_enabled {
-                            "Visitors opening this public board from Explore or a preview link can click Join Board directly if their identity meets the PoW or GhostKey bypass below."
+                            "Visitors opening this public forum from Explore or a preview link can click Join Forum directly if their identity meets the PoW or GhostKey bypass below."
                         } else {
                             "New members need an invite link from the owner or an authorized member."
                         }

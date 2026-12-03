@@ -43,7 +43,7 @@ pub fn ReadOnlyField(board_vk: VerifyingKey, config: Configuration, is_owner: bo
             };
             let result = BOARDS.with_mut(|boards| {
                 let Some(board_data) = boards.map.get_mut(&owner_key) else {
-                    return Err("Board state not found for current board".to_string());
+                    return Err("Forum state not found for current forum".to_string());
                 };
                 ComposableState::apply_delta(
                     &mut board_data.board_state,
@@ -56,14 +56,14 @@ pub fn ReadOnlyField(board_vk: VerifyingKey, config: Configuration, is_owner: bo
                 Ok(()) => {
                     info!("Read-only mode toggled");
                     crate::components::app::toasts::show(
-                        "Board mode saved. Syncing with the network…",
+                        "Forum mode saved. Syncing with the network…",
                     );
                     mark_needs_sync(owner_key);
                 }
                 Err(error) => {
                     error!("Failed to change read-only mode: {error}");
                     crate::components::app::toasts::show_error(format!(
-                        "Board mode: {error}"
+                        "Forum mode: {error}"
                     ));
                 }
             }
@@ -84,7 +84,7 @@ pub fn ReadOnlyField(board_vk: VerifyingKey, config: Configuration, is_owner: bo
                 div {
                     span { class: "block text-sm font-medium text-text", "Demo mode (read-only)" }
                     span { class: "block text-xs text-text-muted",
-                        "Only the owner and admins can post, edit, react or report. Everyone else reads the board. The switch stays off for normal boards."
+                        "Only the owner and admins can post, edit, react or report. Everyone else reads the forum. The switch stays off for normal forums."
                     }
                 }
             }

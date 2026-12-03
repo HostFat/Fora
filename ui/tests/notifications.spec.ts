@@ -6,7 +6,7 @@ test.describe("notification modes", () => {
     page,
     isMobile,
   }) => {
-    await openBoard(page, "Team Chat Board");
+    await openBoard(page, "Team Chat Forum");
     if (isMobile) {
       await openMobileMenu(page);
     }
@@ -16,12 +16,12 @@ test.describe("notification modes", () => {
     await expect(mode).toBeVisible();
     await mode.selectOption("muted");
     await expect(
-      page.getByText("Notifications are muted for this board."),
+      page.getByText("Notifications are muted for this forum."),
     ).toBeVisible();
 
     await mode.selectOption("mentions");
     await expect(
-      page.getByText("Notifications are muted for this board."),
+      page.getByText("Notifications are muted for this forum."),
     ).toHaveCount(0);
 
     await mode.selectOption("all");

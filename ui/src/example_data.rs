@@ -69,21 +69,21 @@ pub fn create_example_boards() -> Boards {
     let mut all_topics = Vec::new();
 
     // Board where you're just an observer (not a member)
-    let board1 = create_board("Public Discussion Board", SelfIs::Observer);
+    let board1 = create_board("Public Discussion Forum", SelfIs::Observer);
     all_sections.extend(board1.sections);
     all_topics.extend(board1.topics);
     map.insert(board1.owner_vk, board1.board_data);
 
     // Board where you're a member (used by autoscroll, editing, invite-interceptor,
     // mentions, poll, section-policy, notifications, client-features)
-    let board2 = create_board("Team Chat Board", SelfIs::Member);
+    let board2 = create_board("Team Chat Forum", SelfIs::Member);
     all_sections.extend(board2.sections);
     all_topics.extend(board2.topics);
     map.insert(board2.owner_vk, board2.board_data);
 
     // Board where you're the owner (used by identity-controls, reactions,
     // reaction-owners, touch-actions, device-drawer, mail-bridge)
-    let board3 = create_board("Your Private Board", SelfIs::Owner);
+    let board3 = create_board("Your Private Forum", SelfIs::Owner);
     all_sections.extend(board3.sections);
     all_topics.extend(board3.topics);
     map.insert(board3.owner_vk, board3.board_data);
@@ -98,7 +98,7 @@ pub fn create_example_boards() -> Boards {
 
     // A private board whose key is unavailable: the gate must show the
     // recovery screen instead of an endless loading spinner.
-    let mut board5 = create_board("Missing Key Board", SelfIs::Owner);
+    let mut board5 = create_board("Missing Key Forum", SelfIs::Owner);
     let signing_key = board5.board_data.self_sk.clone();
     board5
         .board_data
@@ -605,7 +605,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
     );
     board_state.sections.sections.push(general.clone());
 
-    let no_auto = if board_name == "Team Chat Board" {
+    let no_auto = if board_name == "Team Chat Forum" {
         let sec = new_section(
             owner_vk,
             owner_sk,
@@ -636,7 +636,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
     let mut general_activity = Vec::new();
     let mut seeded_topics = Vec::new();
 
-    if board_name == "Team Chat Board" {
+    if board_name == "Team Chat Forum" {
         // 1. Autoscroll topic with 25 replies so #message-scroll overflows & pins to bottom
         let autoscroll_replies: Vec<(&SigningKey, String, i64)> = (1..=25)
             .map(|i| {
@@ -680,7 +680,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
             &other_member_sk,
             base_participants.clone(),
             "Invite link",
-            "Click here to test the interceptor: [Join the board](/#/join/not-a-valid-token)",
+            "Click here to test the interceptor: [Join the forum](/#/join/not-a-valid-token)",
             now_ms - 50_000,
             Vec::new(),
             Vec::new(),
@@ -690,7 +690,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
             general_activity.push(act);
         }
         seeded_topics.push((owner_vk, t_invite.topic_id, t_invite.state));
-    } else if board_name == "Your Private Board" {
+    } else if board_name == "Your Private Forum" {
         // Reaction topic with 👍 from both owner (You) and other member + 1 reply
         let t_react = build_seeded_topic(
             owner_vk,
@@ -723,7 +723,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
             owner_sk,
             base_participants.clone(),
             "Welcome",
-            "Welcome to this Fora discussion board.",
+            "Welcome to this Fora discussion forum.",
             now_ms - 30_000,
             vec![(&other_member_sk, "Glad to be here!", now_ms - 20_000)],
             Vec::new(),
@@ -760,10 +760,10 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
     }
 
     if let Err(err) = board_state.normalize(&board_params) {
-        panic!("Failed to normalize board state '{board_name}': {err}");
+        panic!("Failed to normalize forum state '{board_name}': {err}");
     }
     if let Err(err) = board_state.verify(&board_state, &board_params) {
-        panic!("Failed to verify board state '{board_name}': {err}");
+        panic!("Failed to verify forum state '{board_name}': {err}");
     }
 
     let parameters = ChatBoardParametersV1 { owner: owner_vk };
@@ -862,7 +862,7 @@ mod tests {
                 );
                 assert!(
                     verification_result.is_ok(),
-                    "Board {} failed to verify: {:?}",
+                    "Forum {} failed to verify: {:?}",
                     bs58::encode(owner_vk.as_bytes()).into_string(),
                     verification_result.err()
                 );

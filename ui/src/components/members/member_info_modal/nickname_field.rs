@@ -294,7 +294,7 @@ pub fn NicknameField(member_info: AuthorizedMemberInfo) -> Element {
                             "Request change"
                         }
                         span { class: "text-xs text-text-muted",
-                            "Nicknames are set by the board owner and admins."
+                            "Nicknames are set by the forum owner and admins."
                         }
                     }
                 } else {

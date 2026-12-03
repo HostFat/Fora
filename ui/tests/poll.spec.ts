@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { openSectionComposer } from "./helpers";
 
 test("a poll can be created, voted, and edited", async ({ page }) => {
-  await openSectionComposer(page, "Team Chat Board", "General");
+  await openSectionComposer(page, "Team Chat Forum", "General");
   await page
     .getByPlaceholder("Add a title...", { exact: true })
     .fill("Poll test");

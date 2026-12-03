@@ -176,7 +176,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKe
                                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
                                 value: "{auto_mode}",
                                 onchange: move |event| auto_mode.set(event.value()),
-                                option { value: "inherit", "Inherit board" }
+                                option { value: "inherit", "Inherit forum" }
                                 option { value: "on", "On" }
                                 option { value: "off", "Off" }
                             }
@@ -216,7 +216,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKe
                         div {
                             label { class: "block text-sm font-medium text-text mb-2", "Visible to" }
                             p { class: "text-xs text-text-muted mb-2",
-                                "Leave this empty so everyone on the board can read and post."
+                                "Leave this empty so everyone on the forum can read and post."
                             }
                             div { class: "flex flex-wrap gap-2",
                                 for (id, role_name) in roles.clone() {
@@ -253,7 +253,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKe
                     }
                     if private_board {
                         p { class: "text-xs text-text-muted",
-                            "On a private board the name is sealed. Description and icon are not written into the public record."
+                            "On a private forum the name is sealed. Description and icon are not written into the public record."
                         }
                     }
                     if let Some(message) = error.read().as_ref() {

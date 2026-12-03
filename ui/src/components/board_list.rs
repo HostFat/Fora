@@ -130,11 +130,11 @@ pub(super) fn collect_board_entries() -> Vec<BoardListEntry> {
                 .display
                 .name;
             let original_name = if board_data.spectator && board_data.is_awaiting_initial_sync() {
-                "Read-only board — loading…".to_string()
+                "Read-only forum — loading…".to_string()
             } else {
                 match unseal_bytes_with_secrets(sealed_name, &board_data.secrets) {
                     Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
-                    Err(_) => format!("Private board — key missing ({}…)", &board_id[..6]),
+                    Err(_) => format!("Private forum — key missing ({}…)", &board_id[..6]),
                 }
             };
             let local_alias = aliases
@@ -195,14 +195,14 @@ pub(super) fn navigate_to_board(board_key: ed25519_dalek::VerifyingKey) {
     crate::components::device_drawer::close();
     let board_id = bs58::encode(board_key.as_bytes()).into_string();
     if let Some(win) = window() {
-        let _ = win.location().set_hash(&format!("/board/{}", board_id));
+        let _ = win.location().set_hash(&format!("/forum/{}", board_id));
     }
     mark_current_board_as_read();
     spawn(async move {
         if let Err(e) = save_boards_to_delegate().await {
             error!("Failed to save current board selection: {}", e);
             crate::components::app::toasts::show_error(format!(
-                "The board selection was not saved: {e}"
+                "The forum selection was not saved: {e}"
             ));
         }
     });
@@ -240,7 +240,7 @@ fn remove_board_from_device(board_key: ed25519_dalek::VerifyingKey) {
     if was_current {
         crate::components::app::select_board(None);
     }
-    crate::components::app::toasts::show("Board removed from this device.");
+    crate::components::app::toasts::show("Forum removed from this device.");
     wasm_bindgen_futures::spawn_local(async {
         if let Err(error) = save_boards_to_delegate().await {
             error!("Failed to save boards after removing one: {error}");
@@ -370,7 +370,7 @@ pub fn BoardList() -> Element {
     let current_board_name = current_entry
         .as_ref()
         .map(|e| e.display_name.clone())
-        .unwrap_or_else(|| "Select or Create Board".to_string());
+        .unwrap_or_else(|| "Select or Create Forum".to_string());
     let active_all: Vec<_> = items.iter().filter(|e| !e.archived).cloned().collect();
     let archived_all: Vec<_> = items.iter().filter(|e| e.archived).cloned().collect();
     let active_count = active_all.len();
@@ -483,7 +483,7 @@ pub fn BoardList() -> Element {
                     if other_unread_total > 0 {
                         span {
                             class: "px-1.5 py-0.2 rounded-full bg-accent text-white text-[10px] font-semibold flex-shrink-0",
-                            title: "{other_unread_total} unread topic(s) in other boards",
+                            title: "{other_unread_total} unread topic(s) in other forums",
                             "{other_unread_total}"
                         }
                     }
@@ -508,12 +508,12 @@ pub fn BoardList() -> Element {
                 )) = active_identity
                 {
                     {
-                        let nav_board = format!("/board/{active_board_id}");
-                        let nav_messages = format!("/board/{active_board_id}/messages");
-                        let nav_notifications = format!("/board/{active_board_id}/notifications");
-                        let nav_search = format!("/board/{active_board_id}/search");
-                        let nav_members = format!("/board/{active_board_id}/members");
-                        let nav_admin = format!("/board/{active_board_id}/admin");
+                        let nav_board = format!("/forum/{active_board_id}");
+                        let nav_messages = format!("/forum/{active_board_id}/messages");
+                        let nav_notifications = format!("/forum/{active_board_id}/notifications");
+                        let nav_search = format!("/forum/{active_board_id}/search");
+                        let nav_members = format!("/forum/{active_board_id}/members");
+                        let nav_admin = format!("/forum/{active_board_id}/admin");
                         let unread_dms =
                             crate::components::app::dm_inbox_contract::total_unread_dms();
                         let sync_err_msg = match active_sync_status {
@@ -527,8 +527,8 @@ pub fn BoardList() -> Element {
                                 button {
                                     r#type: "button",
                                     class: "relative flex items-center justify-center w-9 h-9 rounded-full hover:bg-surface transition-colors",
-                                    title: if active_is_syncing { "Syncing… (open menu)" } else { "Account & board menu" },
-                                    aria_label: "Account and board menu",
+                                    title: if active_is_syncing { "Syncing… (open menu)" } else { "Account & forum menu" },
+                                    aria_label: "Account and forum menu",
                                     onclick: move |event| {
                                         event.stop_propagation();
                                         is_open.set(false);
@@ -584,7 +584,7 @@ pub fn BoardList() -> Element {
                                                 div { class: "flex items-center gap-1 min-w-0",
                                                     span { class: "text-sm font-semibold text-text truncate", "{active_nickname}" }
                                                     if active_is_owner {
-                                                        span { class: "flex-shrink-0 inline-flex items-center", title: "Board Owner",
+                                                        span { class: "flex-shrink-0 inline-flex items-center", title: "Forum Owner",
                                                             Ld { icon: LdCrown, size: 14, class: "text-icon-warn" }
                                                         }
                                                     } else if active_is_admin {
@@ -595,7 +595,7 @@ pub fn BoardList() -> Element {
                                                 }
                                                 span { class: "block text-[11px] text-text-muted",
                                                     if active_is_owner {
-                                                        "Board Owner · Identities ›"
+                                                        "Forum Owner · Identities ›"
                                                     } else if active_is_admin {
                                                         "Admin · Identities ›"
                                                     } else {
@@ -635,7 +635,7 @@ pub fn BoardList() -> Element {
                                                 }
                                             },
                                             Ld { icon: LdHome, size: 16, class: "text-accent" }
-                                            span { "Board" }
+                                            span { "Forum" }
                                         }
                                         button {
                                             r#type: "button",
@@ -791,7 +791,7 @@ pub fn BoardList() -> Element {
                         // Compact dropdown header with desktop Sidebar switcher toggle
                         div { class: "px-3 sm:px-4 py-2 border-b border-border/80 bg-surface/40 flex items-center justify-between gap-2",
                             span { class: "text-xs font-semibold text-text-muted",
-                                "Your boards ({active_count})"
+                                "Your forums ({active_count})"
                             }
                             button {
                                 r#type: "button",
@@ -818,7 +818,7 @@ pub fn BoardList() -> Element {
                                     input {
                                         r#type: "text",
                                         class: "w-full pl-8 pr-7 py-1.5 rounded-lg bg-surface border border-border text-xs sm:text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
-                                        placeholder: "Filter boards by name, local label, or ID…",
+                                        placeholder: "Filter forums by name, local label, or ID…",
                                         value: "{search_query}",
                                         oninput: move |evt| search_query.set(evt.value()),
                                     }
@@ -1001,8 +1001,8 @@ pub fn BoardList() -> Element {
                                                         button {
                                                             r#type: "button",
                                                             class: "w-7 h-7 rounded-md bg-surface hover:bg-surface-hover border border-border text-text transition-colors flex items-center justify-center",
-                                                            title: "Board Settings",
-                                                            aria_label: "Board Settings",
+                                                            title: "Forum Settings",
+                                                            aria_label: "Forum Settings",
                                                             onclick: move |event| {
                                                                 event.stop_propagation();
                                                                 menu_board.set(None);
@@ -1014,8 +1014,8 @@ pub fn BoardList() -> Element {
                                                         button {
                                                             r#type: "button",
                                                             class: "w-7 h-7 rounded-md bg-surface hover:bg-surface-hover border border-border text-text transition-colors flex items-center justify-center",
-                                                            title: "Archive board",
-                                                            aria_label: "Archive board",
+                                                            title: "Archive forum",
+                                                            aria_label: "Archive forum",
                                                             onclick: move |event| {
                                                                 event.stop_propagation();
                                                                 menu_board.set(None);
@@ -1056,8 +1056,8 @@ pub fn BoardList() -> Element {
                                                     button {
                                                         r#type: "button",
                                                         class: "px-2 py-1.5 rounded-md text-text-muted hover:text-text hover:bg-surface flex-shrink-0 transition-colors inline-flex items-center justify-center",
-                                                        title: "Board options",
-                                                        aria_label: "Board options",
+                                                        title: "Forum options",
+                                                        aria_label: "Forum options",
                                                         onclick: move |event| {
                                                             event.stop_propagation();
                                                             editing_alias_board.set(None);
@@ -1116,13 +1116,13 @@ pub fn BoardList() -> Element {
                             if active_items.is_empty() {
                                 div { class: "px-6 py-6 text-sm text-text-muted text-center",
                                     if !*BOARDS_LOADED.read() {
-                                        "Loading boards…"
+                                        "Loading forums…"
                                     } else if !query.is_empty() {
-                                        "No boards match \"{query}\"."
+                                        "No forums match \"{query}\"."
                                     } else if archived_count > 0 {
-                                        "No active boards — open Archived below to view archived boards."
+                                        "No active forums — open Archived below to view archived forums."
                                     } else {
-                                        "No boards yet"
+                                        "No forums yet"
                                     }
                                 }
                             }
@@ -1194,8 +1194,8 @@ pub fn BoardList() -> Element {
                                                                 button {
                                                                     r#type: "button",
                                                                     class: "w-7 h-7 rounded-md bg-panel hover:bg-surface-hover border border-border text-text transition-colors flex items-center justify-center",
-                                                                    title: "Board Settings",
-                                                                    aria_label: "Board Settings",
+                                                                    title: "Forum Settings",
+                                                                    aria_label: "Forum Settings",
                                                                     onclick: move |event| {
                                                                         event.stop_propagation();
                                                                         menu_board.set(None);
@@ -1208,8 +1208,8 @@ pub fn BoardList() -> Element {
                                                                 button {
                                                                     r#type: "button",
                                                                     class: "w-7 h-7 rounded-md bg-panel hover:bg-surface-hover border border-border text-text transition-colors flex items-center justify-center",
-                                                                    title: "Restore board",
-                                                                    aria_label: "Restore board",
+                                                                    title: "Restore forum",
+                                                                    aria_label: "Restore forum",
                                                                     onclick: move |event| {
                                                                         event.stop_propagation();
                                                                         menu_board.set(None);
@@ -1251,8 +1251,8 @@ pub fn BoardList() -> Element {
                                                             button {
                                                                 r#type: "button",
                                                                 class: "px-2 py-1.5 rounded-md text-text-muted hover:text-text hover:bg-surface flex-shrink-0 transition-colors inline-flex items-center justify-center",
-                                                                title: "Board options",
-                                                                aria_label: "Board options",
+                                                                title: "Forum options",
+                                                                aria_label: "Forum options",
                                                                 onclick: move |event| {
                                                                     event.stop_propagation();
                                                                     menu_board.set(Some(board_key));
@@ -1282,7 +1282,7 @@ pub fn BoardList() -> Element {
                                     }
                                 },
                                 Ld { size: 18, icon: LdGlobe, class: "text-accent flex-shrink-0" }
-                                span { "Explore Public Boards" }
+                                span { "Explore Public Forums" }
                             }
                             button {
                                 r#type: "button",
@@ -1292,7 +1292,7 @@ pub fn BoardList() -> Element {
                                     is_open.set(false);
                                 },
                                 Ld { size: 18, icon: LdPlus, class: "text-accent flex-shrink-0" }
-                                span { "Create Board" }
+                                span { "Create Forum" }
                             }
                             button {
                                 r#type: "button",
@@ -1302,7 +1302,7 @@ pub fn BoardList() -> Element {
                                     is_open.set(false);
                                 },
                                 Ld { size: 18, icon: LdDownload, class: "text-accent flex-shrink-0" }
-                                span { "Import identity or board" }
+                                span { "Import identity or forum" }
                             }
                         }
                     }
@@ -1328,10 +1328,10 @@ pub fn BoardList() -> Element {
                             onclick: move |event| event.stop_propagation(),
                             div { class: "space-y-1.5",
                                 h3 { class: "text-base font-semibold text-text",
-                                    "Remove board from this device?"
+                                    "Remove forum from this device?"
                                 }
                                 p { class: "text-xs sm:text-sm text-text-muted",
-                                    "This removes your local copy and keys for this board from this device. Your membership stays on the network, so make sure you backed up your identity token before continuing."
+                                    "This removes your local copy and keys for this forum from this device. Your membership stays on the network, so make sure you backed up your identity token before continuing."
                                 }
                             }
                             div { class: "space-y-2",

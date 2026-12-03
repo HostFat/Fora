@@ -878,7 +878,7 @@ pub fn navigate_to_messages_page() {
     if let Some(owner) = CURRENT_BOARD.read().owner_key {
         let board_id = bs58::encode(owner.as_bytes()).into_string();
         if let Some(win) = web_sys::window() {
-            let _ = win.location().set_hash(&format!("/board/{board_id}/messages"));
+            let _ = win.location().set_hash(&format!("/forum/{board_id}/messages"));
         }
     }
 }
@@ -1411,7 +1411,7 @@ async fn publish_own_inbox_policy(
 /// the user's personal `dm-inbox-contract`.
 pub async fn set_inbox_private_boards_only(enabled: bool) -> Result<(), String> {
     let (board_owner, own_sk) =
-        current_own_inbox_identity().ok_or_else(|| "No active board identity found".to_string())?;
+        current_own_inbox_identity().ok_or_else(|| "No active forum identity found".to_string())?;
     let recipient_vk = own_sk.verifying_key();
     let contract_id = *inbox_key(recipient_vk).id();
     let prev_gen = DM_INBOXES
@@ -2096,12 +2096,12 @@ pub async fn ensure_dm_with_member(
         let owner = CURRENT_BOARD
             .read()
             .owner_key
-            .ok_or_else(|| "No board selected".to_string())?;
+            .ok_or_else(|| "No forum selected".to_string())?;
         let boards = BOARDS.read();
         let data = boards
             .map
             .get(&owner)
-            .ok_or_else(|| "Board not found".to_string())?
+            .ok_or_else(|| "Forum not found".to_string())?
             .clone()
             .with_merged_topics();
         (owner, data)

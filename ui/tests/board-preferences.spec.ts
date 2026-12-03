@@ -14,7 +14,7 @@ test.describe("board list preferences", () => {
     const before = (await boardNames(page)).filter(([, archived]) => !archived);
     expect(before.length).toBeGreaterThan(1);
 
-    await page.getByText("Select or Create Board", { exact: true }).click();
+    await page.getByText("Select or Create Forum", { exact: true }).click();
     const row0 = page.locator('[data-board-drag-idx="0"]');
     const row1 = page.locator('[data-board-drag-idx="1"]');
     const handle = row1.getByTitle("Drag to reorder");
@@ -45,14 +45,14 @@ test.describe("board list preferences", () => {
   test("a board can be archived and restored", async ({ page }) => {
     await openApp(page);
     const target = (await boardNames(page))[0][0];
-    await page.getByText("Select or Create Board", { exact: true }).click();
+    await page.getByText("Select or Create Forum", { exact: true }).click();
 
     let row = page
       .locator("[data-board-drag-idx]")
       .filter({ hasText: target })
       .first();
-    await row.getByTitle("Board options").click();
-    await row.getByTitle("Archive board").click();
+    await row.getByTitle("Forum options").click();
+    await row.getByTitle("Archive forum").click();
     const archiveToggle = page.getByRole("button", { name: /Archive \(1\)/ });
     await expect(archiveToggle).toBeVisible();
 
@@ -64,8 +64,8 @@ test.describe("board list preferences", () => {
       .locator("div.w-full.flex.items-center")
       .filter({ hasText: target })
       .first();
-    await row.getByTitle("Board options").click();
-    await row.getByTitle("Restore board").click();
+    await row.getByTitle("Forum options").click();
+    await row.getByTitle("Restore forum").click();
     state = await boardNames(page);
     expect(state.find(([name]) => name === target)?.[1]).toBe(false);
   });
@@ -76,18 +76,18 @@ test.describe("board list preferences", () => {
     await openApp(page);
     await page.evaluate(() => window.__foraTest.clearBoards());
     await expect(
-      page.getByText("Select or Create Board", { exact: true }),
+      page.getByText("Select or Create Forum", { exact: true }),
     ).toBeVisible({ timeout: 5_000 });
-    await page.getByText("Select or Create Board", { exact: true }).click();
-    await expect(page.getByText("Loading boards…")).toBeVisible();
+    await page.getByText("Select or Create Forum", { exact: true }).click();
+    await expect(page.getByText("Loading forums…")).toBeVisible();
   });
 
   test("a private board without a key shows the recovery screen", async ({
     page,
   }) => {
-    await openBoard(page, "Missing Key Board");
+    await openBoard(page, "Missing Key Forum");
     await expect(
-      page.getByText("Board key missing", { exact: true }),
+      page.getByText("Forum key missing", { exact: true }),
     ).toBeVisible();
   });
 });

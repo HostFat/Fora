@@ -149,19 +149,19 @@ fn with_manager_board<T>(
     f: impl FnOnce(&BoardData, SigningKey, VerifyingKey, Option<MemberId>) -> Result<T, String>,
 ) -> Result<T, String> {
     let (board_key, data) = {
-        let current_board = CURRENT_BOARD.read().owner_key.ok_or("No board selected")?;
+        let current_board = CURRENT_BOARD.read().owner_key.ok_or("No forum selected")?;
         let boards = BOARDS.read();
         let data = boards
             .map
             .get(&current_board)
-            .ok_or("Board not found")?
+            .ok_or("Forum not found")?
             .clone();
         (current_board, data)
     };
     let self_id = MemberId::from(&data.self_sk.verifying_key());
     data.ensure_can_write()?;
     if !data.is_current_owner() && !data.board_state.roles.can_manage_access(&self_id) {
-        return Err("You are not allowed to manage access on this board".to_string());
+        return Err("You are not allowed to manage access on this forum".to_string());
     }
     let (signing_key, signer) = data.management_signer();
     f(&data, signing_key, board_key, signer)
@@ -172,12 +172,12 @@ fn with_admin_board<T>(
     f: impl FnOnce(&BoardData, SigningKey, VerifyingKey, Option<MemberId>) -> Result<T, String>,
 ) -> Result<T, String> {
     let (board_key, data) = {
-        let current_board = CURRENT_BOARD.read().owner_key.ok_or("No board selected")?;
+        let current_board = CURRENT_BOARD.read().owner_key.ok_or("No forum selected")?;
         let boards = BOARDS.read();
         let data = boards
             .map
             .get(&current_board)
-            .ok_or("Board not found")?
+            .ok_or("Forum not found")?
             .clone();
         (current_board, data)
     };
@@ -186,7 +186,7 @@ fn with_admin_board<T>(
     if !data.is_current_owner()
         && !fora_core::board_state::roles::is_board_admin(&data.board_state, &self_id)
     {
-        return Err("Only the board owner or an admin can define roles".to_string());
+        return Err("Only the forum owner or an admin can define roles".to_string());
     }
     let (signing_key, signer) = data.management_signer();
     f(&data, signing_key, board_key, signer)
@@ -221,18 +221,18 @@ fn with_owner_board<T>(
     f: impl FnOnce(&BoardData, SigningKey, VerifyingKey) -> Result<T, String>,
 ) -> Result<T, String> {
     let (board_key, data) = {
-        let current_board = CURRENT_BOARD.read().owner_key.ok_or("No board selected")?;
+        let current_board = CURRENT_BOARD.read().owner_key.ok_or("No forum selected")?;
         let boards = BOARDS.read();
         let data = boards
             .map
             .get(&current_board)
-            .ok_or("Board not found")?
+            .ok_or("Forum not found")?
             .clone();
         (current_board, data)
     };
     data.ensure_can_write()?;
     if !data.is_current_owner() {
-        return Err("Only the board owner can define roles".to_string());
+        return Err("Only the forum owner can define roles".to_string());
     }
     f(&data, data.owner_key().clone(), board_key)
 }

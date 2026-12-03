@@ -125,18 +125,18 @@ pub fn TopBar() -> Element {
     // Target hashes for the tab links. The links prevent the browser's default
     // navigation and set the hash instead: inside the Freenet gateway's sandboxed
     // iframe a real anchor navigation reloads the whole app (white flash).
-    let nav_posts = format!("/board/{board_id}");
-    let nav_messages = format!("/board/{board_id}/messages");
-    let nav_members = format!("/board/{board_id}/members");
-    let nav_search = format!("/board/{board_id}/search");
-    let nav_notifications = format!("/board/{board_id}/notifications");
-    let nav_admin = format!("/board/{board_id}/admin");
+    let nav_posts = format!("/forum/{board_id}");
+    let nav_messages = format!("/forum/{board_id}/messages");
+    let nav_members = format!("/forum/{board_id}/members");
+    let nav_search = format!("/forum/{board_id}/search");
+    let nav_notifications = format!("/forum/{board_id}/notifications");
+    let nav_admin = format!("/forum/{board_id}/admin");
     let unread_dms = crate::components::app::dm_inbox_contract::total_unread_dms();
 
     // Highlight the tab matching the current hash route.
     let active_hash = CURRENT_HASH.read().trim_start_matches('#').to_string();
     let board_active = active_hash == nav_posts
-        || (active_hash.starts_with(&format!("/board/{board_id}"))
+        || (active_hash.starts_with(&format!("/forum/{board_id}"))
             && !active_hash.contains("/admin")
             && !active_hash.contains("/members")
             && !active_hash.contains("/messages")
@@ -182,7 +182,7 @@ pub fn TopBar() -> Element {
                         "{self_nickname}"
                     }
                     if is_owner {
-                        span { class: "flex-shrink-0 inline-flex items-center", title: "Board Owner",
+                        span { class: "flex-shrink-0 inline-flex items-center", title: "Forum Owner",
                             Ld { icon: LdCrown, size: 15, class: "text-icon-warn" }
                         }
                     } else if is_admin {
@@ -201,7 +201,7 @@ pub fn TopBar() -> Element {
                         button {
                             r#type: "button",
                             class: tab_class(board_active),
-                            title: "View Board",
+                            title: "View Forum",
                             onclick: move |ev: MouseEvent| {
                                 ev.prevent_default();
                                 if let Some(win) = web_sys::window() {
@@ -209,7 +209,7 @@ pub fn TopBar() -> Element {
                                 }
                             },
                             Ld { icon: LdHome, size: 15, class: tab_icon_class(board_active) }
-                            span { "Board" }
+                            span { "Forum" }
                         }
                         // Direct messages
                         button {
@@ -259,7 +259,7 @@ pub fn TopBar() -> Element {
                         // Search button
                         button {
                             r#type: "button",
-                            title: "Search this board",
+                            title: "Search this forum",
                             class: tab_class(search_active),
                             onclick: move |ev: MouseEvent| {
                                 ev.prevent_default();
@@ -344,7 +344,7 @@ pub fn TopBar() -> Element {
                             }
                             if open_join {
                                 span { class: "text-text-muted text-xs",
-                                    "Join this board to post ({req_summary})."
+                                    "Join this forum to post ({req_summary})."
                                 }
                             } else {
                                 span { class: "text-text-muted text-xs",
@@ -359,7 +359,7 @@ pub fn TopBar() -> Element {
                                 onclick: move |_| {
                                     crate::components::open_join_modal::open(owner_vk);
                                 },
-                                "Join Board"
+                                "Join Forum"
                             }
                         }
                     }
@@ -381,7 +381,7 @@ pub fn TopBar() -> Element {
                     Some("You are suspended and cannot post.".to_string())
                 }
                 Err(SendMessageError::UserBanned) => {
-                    Some("You have been banned from this board.".to_string())
+                    Some("You have been banned from this forum.".to_string())
                 }
             };
             banner.map(|msg| rsx! {

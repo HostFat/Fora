@@ -221,7 +221,7 @@ impl BoardData {
         category_id: &MessageId,
     ) -> Result<CategorySecretsDelta, String> {
         if !self.is_current_owner() {
-            return Err("Only the board owner can rotate a category key".to_string());
+            return Err("Only the forum owner can rotate a category key".to_string());
         }
         let category = self
             .restricted_categories()
@@ -506,7 +506,7 @@ impl BoardData {
                 Ok(secret) => self.set_secret(secret, version),
                 Err(error) => {
                     dioxus::logger::tracing::warn!(
-                        "Failed to decrypt board secret v{}: {}",
+                        "Failed to decrypt forum secret v{}: {}",
                         version,
                         error
                     );
@@ -617,7 +617,7 @@ impl BoardData {
                 Ok(secret) => self.set_secret(secret, version),
                 Err(error) => {
                     dioxus::logger::tracing::warn!(
-                        "Could not open PQ board secret v{}: {}",
+                        "Could not open PQ forum secret v{}: {}",
                         version,
                         error
                     );
@@ -940,7 +940,7 @@ impl BoardData {
                 Ok(record) => sealed.push(record),
                 Err(error) => {
                     dioxus::logger::tracing::warn!(
-                        "Could not seal the board secret for {}: {}",
+                        "Could not seal the forum secret for {}: {}",
                         member_id,
                         error
                     );

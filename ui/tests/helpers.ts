@@ -3,21 +3,21 @@ import { expect, Page } from "@playwright/test";
 export async function openApp(page: Page) {
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(
-    page.getByText("Select or Create Board", { exact: true }),
+    page.getByText("Select or Create Forum", { exact: true }),
   ).toBeVisible({ timeout: 30_000 });
 }
 
 /** Open a board from the selector. The fixture board names are stable. */
 export async function openBoard(page: Page, name: string) {
   await openApp(page);
-  await page.getByText("Select or Create Board", { exact: true }).click();
+  await page.getByText("Select or Create Forum", { exact: true }).click();
   const item = page.getByRole("button", { name, exact: true });
   await expect(item).toBeVisible({ timeout: 10_000 });
   await item.click();
   await expect(page.getByText(name, { exact: true }).first()).toBeVisible({
     timeout: 20_000,
   });
-  await expect(page.getByText("Loading board…", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Loading forum…", { exact: true })).toHaveCount(0);
 }
 
 /** Open a board, select a section card, and open the New Topic composer modal. */
@@ -45,7 +45,7 @@ export async function openSectionComposer(
 
 /** Open the mobile top-right account and board navigation menu. */
 export async function openMobileMenu(page: Page) {
-  await page.getByRole("button", { name: "Account and board menu" }).click();
+  await page.getByRole("button", { name: "Account and forum menu" }).click();
 }
 
 /** Open the "This device" drawer (desktop slide-over or mobile inline view). */
@@ -74,7 +74,7 @@ export async function closeDeviceDrawer(
   isMobile: boolean,
 ) {
   if (isMobile) {
-    await drawer.getByTitle("Back to board").click();
+    await drawer.getByTitle("Back to forum").click();
   } else {
     await drawer.getByRole("button", { name: "Close" }).click();
   }

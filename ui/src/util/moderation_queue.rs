@@ -7,7 +7,7 @@ use fora_core::board_state::ChatBoardStateV1Delta;
 /// Owner-only: require approval for posts by members without an approved post.
 pub fn set_approval_required(ctx: &ActionContext, required: bool) -> Result<(), String> {
     if !ctx.is_current_owner() {
-        return Err("Only the board owner can change this setting".to_string());
+        return Err("Only the forum owner can change this setting".to_string());
     }
     if ctx
         .board_state

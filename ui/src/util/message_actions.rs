@@ -126,7 +126,7 @@ pub async fn set_nickname(ctx: ActionContext, member_id: MemberId, nickname: Str
     let preferred_nickname = if ctx.is_private {
         let Some((key, secret_version)) = ctx.secret_opt else {
             crate::components::app::toasts::show_error(
-                "Could not update nickname: the board key is missing",
+                "Could not update nickname: the forum key is missing",
             );
             return;
         };
@@ -175,7 +175,7 @@ pub async fn set_mail_address(ctx: ActionContext, address: Option<String>) {
             if ctx.is_private {
                 let Some((key, secret_version)) = ctx.secret_opt else {
                     crate::components::app::toasts::show_error(
-                        "Could not update the mail address: the board key is missing",
+                        "Could not update the mail address: the forum key is missing",
                     );
                     return;
                 };
@@ -204,7 +204,7 @@ pub async fn set_mail_address(ctx: ActionContext, address: Option<String>) {
         }
         Err(_) => {
             crate::components::app::toasts::show_error(
-                "Could not update the mail address on this board.",
+                "Could not update the mail address on this forum.",
             );
         }
     }

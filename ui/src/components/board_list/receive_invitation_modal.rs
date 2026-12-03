@@ -90,7 +90,7 @@ fn render_pending_subscription_state() -> Element {
     rsx! {
         div {
             class: "text-center py-4",
-            p { class: "mb-4 text-text", "Preparing to subscribe to board..." }
+            p { class: "mb-4 text-text", "Preparing to subscribe to forum..." }
             div { class: "w-full h-2 bg-surface rounded-full overflow-hidden",
                 div { class: "h-full bg-accent animate-pulse w-1/2" }
             }
@@ -103,7 +103,7 @@ fn render_subscribing_state() -> Element {
     rsx! {
         div {
             class: "text-center py-4",
-            p { class: "mb-4 text-text", "Subscribing to board..." }
+            p { class: "mb-4 text-text", "Subscribing to forum..." }
             div { class: "w-full h-2 bg-surface rounded-full overflow-hidden",
                 div { class: "h-full bg-blue-500 animate-pulse w-2/3" }
             }
@@ -116,7 +116,7 @@ fn render_error_state(error: &str, board_key: VerifyingKey) -> Element {
     rsx! {
         div {
             class: "bg-red-500/10 border border-red-500/20 rounded-lg p-4",
-            p { class: "mb-4 text-red-400", "Failed to retrieve board: {error}" }
+            p { class: "mb-4 text-red-400", "Failed to retrieve forum: {error}" }
             div {
                 class: "flex gap-3",
                 button {
@@ -159,7 +159,7 @@ fn render_subscribed_state(board_key: VerifyingKey) -> Element {
             pending.map.remove(&board_key);
         });
         info!(
-            "Invitation accepted, navigating to board {:?}",
+            "Invitation accepted, navigating to forum {:?}",
             MemberId::from(board_key)
         );
     });
@@ -208,7 +208,7 @@ fn check_membership_status(inv: &Invitation, current_boards: &Boards) -> (bool, 
 /// Renders the UI when the user is already a member of the board
 fn render_already_member() -> Element {
     rsx! {
-        p { class: "text-text mb-4", "You are already a member of this board with your current key." }
+        p { class: "text-text mb-4", "You are already a member of this forum with your current key." }
         button {
             class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white font-medium rounded-lg transition-colors",
             onmounted: move |cx| {
@@ -232,7 +232,7 @@ fn render_restore_access_option(inv: Invitation) -> Element {
     let invitee = inv.invitee.clone();
 
     rsx! {
-        p { class: "text-text mb-2", "This invitation is for a member that already exists in the board." }
+        p { class: "text-text mb-2", "This invitation is for a member that already exists in the forum." }
         p { class: "text-text-muted mb-4", "If you lost access to your previous key, you can use this invitation to restore access with your current key." }
         div {
             class: "flex gap-3",
@@ -292,8 +292,8 @@ fn NewInvitationView(inv: Invitation) -> Element {
     let mut nickname = use_signal(|| default_nickname);
 
     rsx! {
-        p { class: "text-text mb-2", "You have been invited to join a new board." }
-        p { class: "text-text-muted mb-4", "Choose a nickname to use in this board:" }
+        p { class: "text-text mb-2", "You have been invited to join a new forum." }
+        p { class: "text-text-muted mb-4", "Choose a nickname to use in this forum:" }
 
         div { class: "mb-4",
             input {
@@ -356,7 +356,7 @@ fn accept_invitation(inv: Invitation, nickname: String) {
     };
 
     info!(
-        "Adding board to pending invites: {:?}",
+        "Adding forum to pending invites: {:?}",
         MemberId::from(board_owner)
     );
 
@@ -394,13 +394,13 @@ fn accept_invitation(inv: Invitation, nickname: String) {
     match result {
         Ok(_) => {
             info!("Successfully requested board state for invitation");
-            crate::components::app::toasts::show("Invitation accepted. Joining the board…");
+            crate::components::app::toasts::show("Invitation accepted. Joining the forum…");
         }
         Err(e) => {
             // Log detailed error information
             error!("Failed to request board state for invitation: {}", e);
             error!(
-                "Error details: invitation for board with owner key: {:?}",
+                "Error details: invitation for forum with owner key: {:?}",
                 MemberId::from(board_owner)
             );
             crate::components::app::toasts::show_error(format!(

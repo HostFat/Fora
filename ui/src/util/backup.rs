@@ -102,7 +102,7 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
         return Err(format!("Unsupported backup format {}", backup.format));
     }
     dioxus::logger::tracing::info!(
-        "Backup decoded: {} boards, boards_loaded={}",
+        "Backup decoded: {} forums, boards_loaded={}",
         backup.boards.map.len(),
         *crate::components::app::BOARDS_LOADED.read()
     );
@@ -174,11 +174,11 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
         crate::components::app::chat_delegate::stored_boards_contain(&imported_keys).await?;
     if !persisted {
         return Err(
-            "The backup was written but the delegate does not contain every board".to_string(),
+            "The backup was written but the delegate does not contain every forum".to_string(),
         );
     }
     dioxus::logger::tracing::info!(
-        "Backup saved; BOARDS has {} boards",
+        "Backup saved; FORUMS has {} forums",
         BOARDS.read().map.len()
     );
 
@@ -204,12 +204,12 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
             fora_dm_core::delegate::DmDelegateResponseMsg::Ok => {}
             fora_dm_core::delegate::DmDelegateResponseMsg::Error { message } => {
                 return Err(format!(
-                    "Boards restored, but the DM backup failed: {message}"
+                    "Forums restored, but the DM backup failed: {message}"
                 ));
             }
             other => {
                 return Err(format!(
-                    "Boards restored, but the DM import returned: {other:?}"
+                    "Forums restored, but the DM import returned: {other:?}"
                 ));
             }
         }

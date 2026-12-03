@@ -88,7 +88,7 @@ pub fn BoardSettingsContent(
     rsx! {
         for key in [board_key_str] {
         div { key: "{key}", class: "{wrapper_class}",
-            h1 { class: "text-xl font-semibold text-text mb-4", "Board Settings" }
+            h1 { class: "text-xl font-semibold text-text mb-4", "Forum Settings" }
 
             BoardNameField {
                 board_vk,
@@ -127,7 +127,7 @@ pub fn BoardSettingsContent(
                         div {
                             h2 { class: "text-sm font-semibold text-text", "Public Directory (Explore)" }
                             p { class: "text-xs text-text-muted",
-                                "Opt-in to display this public board's metadata in Explore. Only the board name, description, and tag are published."
+                                "Opt-in to display this public forum's metadata in Explore. Only the forum name, description, and tag are published."
                             }
                         }
                         if existing_listing.is_some() {
@@ -211,7 +211,7 @@ pub fn BoardSettingsContent(
                                             .name
                                             .as_public_bytes()
                                             .and_then(|raw| String::from_utf8(raw.to_vec()).ok())
-                                            .unwrap_or_else(|| "Public Board".to_string());
+                                            .unwrap_or_else(|| "Public Forum".to_string());
                                         (b.owner_key().clone(), name)
                                     });
                                     let Some((owner_sk, board_name)) = board_info else {
@@ -258,7 +258,7 @@ pub fn BoardSettingsContent(
                                     onclick: move |_| {
                                         crate::components::confirm_modal::ask_confirm(
                                             "Remove from Public Directory?",
-                                            "This board will no longer appear in Explore Public Boards. You can re-list it anytime.",
+                                            "This forum will no longer appear in Explore Public Forums. You can re-list it anytime.",
                                             "Remove",
                                             move || {
                                                 let owner_sk = BOARDS
@@ -274,7 +274,7 @@ pub fn BoardSettingsContent(
                                                     match crate::components::app::directory_contract::delist_board(owner_sk).await {
                                                         Ok(()) => {
                                                             crate::components::app::toasts::show(
-                                                                "Board removed from Public Directory.",
+                                                                "Forum removed from Public Directory.",
                                                             );
                                                         }
                                                         Err(err) => {
@@ -364,7 +364,7 @@ pub fn BoardSettingsContent(
                                 div { class: "flex flex-col",
                                     div { class: "flex items-center gap-1.5 flex-wrap",
                                         span { class: "text-xs sm:text-sm font-medium text-text",
-                                            "Share my activity on this board with Public Directory"
+                                            "Share my activity on this forum with Public Directory"
                                         }
                                         if has_dir_override {
                                             span { class: "px-1.5 py-0.2 rounded-full bg-surface border border-border text-[10px] text-text-muted",
@@ -373,7 +373,7 @@ pub fn BoardSettingsContent(
                                         }
                                     }
                                     span { class: "text-xs text-text-muted",
-                                        "Overrides the global Explore default for this board only. Sends at most one anonymous daily PoW ping when you post if this board is listed; message text and your identity are never shared."
+                                        "Overrides the global Explore default for this forum only. Sends at most one anonymous daily PoW ping when you post if this forum is listed; message text and your identity are never shared."
                                     }
                                 }
                             }
@@ -417,7 +417,7 @@ pub fn BoardSettingsContent(
                             label {
                                 class: "block text-xs font-medium text-text-muted mb-1",
                                 title: "Ed25519 public key (Curve25519 elliptic curve)",
-                                "Board Public Key"
+                                "Forum Public Key"
                             }
                             input {
                                 r#type: "text",
@@ -493,11 +493,11 @@ pub fn BoardSettingsContent(
                                             if is_owner {
                                                 button {
                                                     class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border rounded-lg text-text-muted hover:text-text text-xs transition-colors flex items-center gap-1.5",
-                                                    title: "Rotate board secret - generates a new encryption key for future messages",
+                                                    title: "Rotate forum secret - generates a new encryption key for future messages",
                                                     onclick: move |_| {
                                                         crate::components::confirm_modal::ask_confirm(
-                                                            "Rotate board encryption key?",
-                                                            "Generate a new encryption key for future messages in this board? Older messages remain readable with previous keys, and the new key will sync to board members.",
+                                                            "Rotate forum encryption key?",
+                                                            "Generate a new encryption key for future messages in this forum? Older messages remain readable with previous keys, and the new key will sync to forum members.",
                                                             "Rotate key",
                                                             move || {
                                                                 info!("Rotating secret for board");
@@ -579,18 +579,18 @@ pub fn BoardSettingsContent(
                                                 .to_string_lossy()
                                         })
                                     })
-                                    .unwrap_or_else(|| "Board".to_string());
+                                    .unwrap_or_else(|| "Forum".to_string());
                                 if is_modal {
                                     EDIT_BOARD_MODAL.write().board = None;
                                 }
                                 *crate::components::app::REMOVE_BOARD_MODAL.write() =
                                     Some((board_vk, name));
                             },
-                            "Remove board from this device"
+                            "Remove forum from this device"
                         }
                         div {
                             p { class: "text-xs text-text-muted mb-1.5",
-                                "Clear every board and image stored on this device. Boards stay online."
+                                "Clear every forum and image stored on this device. Forums stay online."
                             }
                             button {
                                 class: "px-3.5 py-1.5 border border-red-500/50 text-red-400 hover:bg-red-500/10 rounded-lg transition-colors text-xs",

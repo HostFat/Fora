@@ -45,7 +45,7 @@ async function waitForTopicRoute(
       async () => {
         const hash = await (await appFrame(page)).evaluate(() => location.hash);
         const match = hash.match(
-          /#\/board\/[^/]+\/topic\/([1-9A-HJ-NP-Za-km-z]+)/,
+          /#\/forum\/[^/]+\/topic\/([1-9A-HJ-NP-Za-km-z]+)/,
         );
         if (match) topicId = match[1];
         return Boolean(match);
@@ -59,7 +59,7 @@ async function waitForTopicRoute(
 async function gotoRoot(page: import("@playwright/test").Page) {
   await page.goto(`${BASE}#/enable-topics`);
   await expect(
-    page.frameLocator("iframe").getByText(/Select or Create Board/).first(),
+    page.frameLocator("iframe").getByText(/Select or Create Forum/).first(),
   ).toBeVisible({ timeout: 30_000 });
 }
 
@@ -74,26 +74,26 @@ async function createBoard(
     .locator('div[role="button"]')
     .filter({
       has: app.getByText(
-        /Select or Create Board|TopicBoard|PrivateTopics|MemberTopics|ApprovalBoard|BanBoard|PollBoard|StructureBoard|ContinueBoard|ReportBoard|SearchBoard/,
+        /Select or Create Forum|TopicBoard|PrivateTopics|MemberTopics|ApprovalBoard|BanBoard|PollBoard|StructureBoard|ContinueBoard|ReportBoard|SearchBoard/,
         { exact: true },
       ),
     })
     .first();
   await trigger.click();
-  await app.getByRole("button", { name: "Create Board", exact: true }).click();
-  await app.getByPlaceholder("Enter board name").fill(name);
+  await app.getByRole("button", { name: "Create Forum", exact: true }).click();
+  await app.getByPlaceholder("Enter forum name").fill(name);
   await app.getByPlaceholder("Enter your nickname").fill(nickname);
   if (privateBoard) {
     await app.getByRole("checkbox").first().check();
   }
-  await app.getByRole("button", { name: "Create Board", exact: true }).click();
+  await app.getByRole("button", { name: "Create Forum", exact: true }).click();
 
   let key = "";
   await expect
     .poll(
       async () => {
         const hash = await (await appFrame(page)).evaluate(() => location.hash);
-        const match = hash.match(/#\/board\/([1-9A-HJ-NP-Za-km-z]+)/);
+        const match = hash.match(/#\/forum\/([1-9A-HJ-NP-Za-km-z]+)/);
         if (match) key = match[1];
         return Boolean(match);
       },
@@ -125,7 +125,7 @@ test("a member joins a sectioned board and replies", async ({ page }) => {
   test.setTimeout(300_000);
   await page.goto(`${withSections(BASE)}#/enable-sections`);
   const app = page.frameLocator("iframe");
-  await expect(app.getByText(/Select or Create Board/).first()).toBeVisible({
+  await expect(app.getByText(/Select or Create Forum/).first()).toBeVisible({
     timeout: 30_000,
   });
   const suffix = Date.now().toString(36);
@@ -150,7 +150,7 @@ test("a member joins a sectioned board and replies", async ({ page }) => {
   ).toBeVisible({ timeout: 60_000 });
   const topicId = await waitForTopicRoute(page);
 
-  await page.goto(`${withSections(BASE)}#/board/${boardKey}/admin/roles`);
+  await page.goto(`${withSections(BASE)}#/forum/${boardKey}/admin/roles`);
   await app.getByRole("button", { name: "Roles", exact: true }).click();
   await app.getByPlaceholder("New role name").fill("Members");
   await app.getByRole("button", { name: "Create", exact: true }).click();
@@ -160,7 +160,7 @@ test("a member joins a sectioned board and replies", async ({ page }) => {
   await expect(app.getByText(/Syncing\./)).toHaveCount(0, { timeout: 30_000 });
   await page.waitForTimeout(3_000);
 
-  await page.goto(`${withSections(BASE)}#/board/${boardKey}/admin/links`);
+  await page.goto(`${withSections(BASE)}#/forum/${boardKey}/admin/links`);
   await app.getByRole("button", { name: "Invite links" }).click();
   const role = app.getByRole("combobox").first();
   await expect(role.locator("option", { hasText: "Members" })).toHaveCount(1, {
@@ -175,7 +175,7 @@ test("a member joins a sectioned board and replies", async ({ page }) => {
 
   await page.goto(inviteLink);
   await expect(
-    app.getByRole("heading", { name: "Join this board" }),
+    app.getByRole("heading", { name: "Join this forum" }),
   ).toBeVisible({ timeout: 30_000 });
   await app.getByPlaceholder("Your nickname").fill(memberName);
   await app.getByRole("button", { name: "Join" }).click();
@@ -186,7 +186,7 @@ test("a member joins a sectioned board and replies", async ({ page }) => {
   await page.waitForTimeout(6_000);
 
   await page.goto(
-    `${withSections(BASE)}#/board/${boardKey}/topic/${topicId}`,
+    `${withSections(BASE)}#/forum/${boardKey}/topic/${topicId}`,
   );
   await expect(
     app.getByRole("heading", { name: "Member section topic" }),
@@ -205,7 +205,7 @@ test("a member joins a General section topic", async ({ page }) => {
   test.setTimeout(300_000);
   await page.goto(`${withSections(BASE)}#/enable-sections`);
   const app = page.frameLocator("iframe");
-  await expect(app.getByText(/Select or Create Board/).first()).toBeVisible({
+  await expect(app.getByText(/Select or Create Forum/).first()).toBeVisible({
     timeout: 30_000,
   });
   const suffix = Date.now().toString(36);
@@ -228,7 +228,7 @@ test("a member joins a General section topic", async ({ page }) => {
   ).toBeVisible({ timeout: 60_000 });
   const topicId = await waitForTopicRoute(page);
 
-  await page.goto(`${withSections(BASE)}#/board/${boardKey}/admin/roles`);
+  await page.goto(`${withSections(BASE)}#/forum/${boardKey}/admin/roles`);
   await app.getByRole("button", { name: "Roles", exact: true }).click();
   await app.getByPlaceholder("New role name").fill("Members");
   await app.getByRole("button", { name: "Create", exact: true }).click();
@@ -237,7 +237,7 @@ test("a member joins a General section topic", async ({ page }) => {
   });
   await page.waitForTimeout(3_000);
 
-  await page.goto(`${withSections(BASE)}#/board/${boardKey}/admin/links`);
+  await page.goto(`${withSections(BASE)}#/forum/${boardKey}/admin/links`);
   await app.getByRole("button", { name: "Invite links" }).click();
   const role = app.getByRole("combobox").first();
   await expect(role.locator("option", { hasText: "Members" })).toHaveCount(1, {
@@ -252,7 +252,7 @@ test("a member joins a General section topic", async ({ page }) => {
 
   await page.goto(inviteLink);
   await expect(
-    app.getByRole("heading", { name: "Join this board" }),
+    app.getByRole("heading", { name: "Join this forum" }),
   ).toBeVisible({ timeout: 30_000 });
   await app.getByPlaceholder("Your nickname").fill(memberName);
   await app.getByRole("button", { name: "Join" }).click();
@@ -262,7 +262,7 @@ test("a member joins a General section topic", async ({ page }) => {
   await page.waitForTimeout(6_000);
 
   await page.goto(
-    `${withSections(BASE)}#/board/${boardKey}/topic/${topicId}`,
+    `${withSections(BASE)}#/forum/${boardKey}/topic/${topicId}`,
   );
   await expect(
     app.getByRole("heading", { name: "General member topic" }),
@@ -274,7 +274,7 @@ test("a member joins a topic created after a role", async ({ page }) => {
   test.setTimeout(300_000);
   await page.goto(`${withSections(BASE)}#/enable-sections`);
   const app = page.frameLocator("iframe");
-  await expect(app.getByText(/Select or Create Board/).first()).toBeVisible({
+  await expect(app.getByText(/Select or Create Forum/).first()).toBeVisible({
     timeout: 30_000,
   });
   const suffix = Date.now().toString(36);
@@ -283,7 +283,7 @@ test("a member joins a topic created after a role", async ({ page }) => {
   const memberName = `RoleFirstUser-${suffix}`;
   const boardKey = await createBoard(page, boardName, ownerName);
 
-  await page.goto(`${withSections(BASE)}#/board/${boardKey}/admin/roles`);
+  await page.goto(`${withSections(BASE)}#/forum/${boardKey}/admin/roles`);
   await app.getByRole("button", { name: "Roles", exact: true }).click();
   await app.getByPlaceholder("New role name").fill("Members");
   await app.getByRole("button", { name: "Create", exact: true }).click();
@@ -292,7 +292,7 @@ test("a member joins a topic created after a role", async ({ page }) => {
   });
   await page.waitForTimeout(3_000);
 
-  await page.goto(`${withSections(BASE)}#/board/${boardKey}`);
+  await page.goto(`${withSections(BASE)}#/forum/${boardKey}`);
   await app.getByPlaceholder("Title").fill("Role first topic");
   await app.getByPlaceholder("Write the first message…").fill("Role first body");
   await app.getByRole("button", { name: "Create topic" }).click();
@@ -303,12 +303,12 @@ test("a member joins a topic created after a role", async ({ page }) => {
   // Reload the topic's own URL. The shell mirrors the app route into the
   // address bar asynchronously, so an immediate `page.reload()` can race it
   // and reopen the board page instead.
-  await page.goto(`${withSections(BASE)}#/board/${boardKey}/topic/${topicId}`);
+  await page.goto(`${withSections(BASE)}#/forum/${boardKey}/topic/${topicId}`);
   await expect(
     app.getByRole("heading", { name: "Role first topic" }),
   ).toBeVisible({ timeout: 30_000 });
 
-  await page.goto(`${withSections(BASE)}#/board/${boardKey}/admin/links`);
+  await page.goto(`${withSections(BASE)}#/forum/${boardKey}/admin/links`);
   await app.getByRole("button", { name: "Invite links" }).click();
   const role = app.getByRole("combobox").first();
   await expect(role.locator("option", { hasText: "Members" })).toHaveCount(1, {
@@ -323,7 +323,7 @@ test("a member joins a topic created after a role", async ({ page }) => {
 
   await page.goto(inviteLink);
   await expect(
-    app.getByRole("heading", { name: "Join this board" }),
+    app.getByRole("heading", { name: "Join this forum" }),
   ).toBeVisible({ timeout: 30_000 });
   await app.getByPlaceholder("Your nickname").fill(memberName);
   await app.getByRole("button", { name: "Join" }).click();
@@ -333,7 +333,7 @@ test("a member joins a topic created after a role", async ({ page }) => {
   await page.waitForTimeout(6_000);
 
   await page.goto(
-    `${withSections(BASE)}#/board/${boardKey}/topic/${topicId}`,
+    `${withSections(BASE)}#/forum/${boardKey}/topic/${topicId}`,
   );
   await page.waitForTimeout(6_000);
   await expect(
@@ -345,7 +345,7 @@ test("a sectioned board creates a child index contract", async ({ page }) => {
   test.setTimeout(240_000);
   await page.goto(`${withSections(BASE)}#/enable-sections`);
   const app = page.frameLocator("iframe");
-  await expect(app.getByText(/Select or Create Board/).first()).toBeVisible({
+  await expect(app.getByText(/Select or Create Forum/).first()).toBeVisible({
     timeout: 30_000,
   });
   const suffix = Date.now().toString(36);
@@ -376,19 +376,19 @@ test("a sectioned board creates a child index contract", async ({ page }) => {
   await app.getByRole("button", { name: "Reply", exact: true }).click();
   await expect(app.getByText("Section reply")).toBeVisible({ timeout: 60_000 });
 
-  await page.goto(`${withSections(BASE)}#/board/${boardKey}`);
+  await page.goto(`${withSections(BASE)}#/forum/${boardKey}`);
   await expect(app.getByText("Section topic")).toBeVisible({ timeout: 60_000 });
   await page.goto(
-    `${withSections(BASE)}#/board/${boardKey}/topic/${topicId}`,
+    `${withSections(BASE)}#/forum/${boardKey}/topic/${topicId}`,
   );
   await expect(app.getByText("Section reply")).toBeVisible({ timeout: 60_000 });
 
-  await page.goto(`${withSections(BASE)}#/board/${boardKey}/search`);
+  await page.goto(`${withSections(BASE)}#/forum/${boardKey}/search`);
   await app.getByPlaceholder("Search titles and previews").fill("Section topic");
   await expect(app.getByText("Section topic")).toBeVisible({ timeout: 30_000 });
 
   // Move the topic from Shard section to another section.
-  await page.goto(`${withSections(BASE)}#/board/${boardKey}`);
+  await page.goto(`${withSections(BASE)}#/forum/${boardKey}`);
   await app.getByPlaceholder("New section name").fill("Target section");
   await app.getByRole("button", { name: "Create section" }).click();
   await expect(app.locator("option", { hasText: "Target section" })).toHaveCount(
@@ -398,7 +398,7 @@ test("a sectioned board creates a child index contract", async ({ page }) => {
   await expect(app.getByText(/Syncing\./)).toHaveCount(0, { timeout: 30_000 });
   await page.waitForTimeout(3_000);
   await page.goto(
-    `${withSections(BASE)}#/board/${boardKey}/topic/${topicId}`,
+    `${withSections(BASE)}#/forum/${boardKey}/topic/${topicId}`,
   );
   const moveSelect = app
     .locator("select")
@@ -411,14 +411,14 @@ test("a sectioned board creates a child index contract", async ({ page }) => {
     app.locator("span", { hasText: "Target section" }).first(),
   ).toBeVisible({ timeout: 60_000 });
   await page.goto(
-    `${withSections(BASE)}#/board/${boardKey}/topic/${topicId}`,
+    `${withSections(BASE)}#/forum/${boardKey}/topic/${topicId}`,
   );
   await expect(
     app.locator("span", { hasText: "Target section" }).first(),
   ).toBeVisible({ timeout: 60_000 });
 
   // A second topic in Shard can merge into the moved topic in Target.
-  await page.goto(`${withSections(BASE)}#/board/${boardKey}`);
+  await page.goto(`${withSections(BASE)}#/forum/${boardKey}`);
   const sectionSelect = app.getByRole("combobox").first();
   await sectionSelect.selectOption({ label: "Shard section" });
   await app.getByPlaceholder("Title").fill("Merge source");
@@ -437,7 +437,7 @@ test("a sectioned board creates a child index contract", async ({ page }) => {
   await page.waitForTimeout(4_000);
   await expect(app.getByText(/Merged into/)).toBeVisible({ timeout: 60_000 });
   await page.goto(
-    `${withSections(BASE)}#/board/${boardKey}/topic/${mergeSourceId}`,
+    `${withSections(BASE)}#/forum/${boardKey}/topic/${mergeSourceId}`,
   );
   await expect(app.getByText(/Merged into/)).toBeVisible({ timeout: 60_000 });
 });
@@ -458,13 +458,13 @@ test("a topic and its replies live in a separate contract", async ({ page }) => 
   await app.getByPlaceholder("Title").fill("Hello topics");
   await app
     .getByPlaceholder("Write the first message…")
-    .fill("The board keeps only the title and the index.");
+    .fill("The forum keeps only the title and the index.");
   await app.getByRole("button", { name: "Create topic" }).click();
 
   await expect(app.getByText("Hello topics")).toBeVisible({ timeout: 60_000 });
   await expect(app.locator("span").filter({ hasText: "Announcements" }).first()).toBeVisible({ timeout: 30_000 });
   await expect(
-    app.getByText("The board keeps only the title and the index."),
+    app.getByText("The forum keeps only the title and the index."),
   ).toBeVisible({ timeout: 30_000 });
 
   const topicId = await waitForTopicRoute(page);
@@ -478,27 +478,27 @@ test("a topic and its replies live in a separate contract", async ({ page }) => 
   await page.waitForTimeout(3_000);
 
   // Reload the topic by id: the reply must come back from the topic contract.
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/topic/${topicId}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`);
   await expect(app.getByText("Hello topics")).toBeVisible({ timeout: 60_000 });
   await expect(app.getByText("First reply")).toBeVisible({ timeout: 60_000 });
 
   // A reply draft is stored with the board and comes back after a reload.
   await app.getByPlaceholder("Write a reply…").fill("A draft that survives");
   await page.waitForTimeout(4_000);
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/topic/${topicId}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`);
   await expect(app.getByPlaceholder("Write a reply…")).toHaveValue(
     "A draft that survives",
     { timeout: 60_000 },
   );
 
   // The board index shows the activity hint.
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}`);
   await expect(app.getByText("Hello topics")).toBeVisible({ timeout: 60_000 });
   await expect(app.getByText(/1 replies/)).toBeVisible({ timeout: 60_000 });
 
   // Author edits the topic and the reply; both survive a reload.
   await page.goto(
-    `${withTopics(BASE)}#/board/${boardKey}/topic/${topicId}`,
+    `${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`,
   );
   await expect(app.getByText("Hello topics")).toBeVisible({ timeout: 60_000 });
   await app.getByRole("button", { name: "Edit topic", exact: true }).click();
@@ -522,7 +522,7 @@ test("a topic and its replies live in a separate contract", async ({ page }) => 
   await page.waitForTimeout(3_000);
 
   await page.goto(
-    `${withTopics(BASE)}#/board/${boardKey}/topic/${topicId}`,
+    `${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`,
   );
   await expect(app.getByText("Hello topics edited")).toBeVisible({
     timeout: 60_000,
@@ -536,7 +536,7 @@ test("a topic and its replies live in a separate contract", async ({ page }) => 
 
   // Owner moderation: pin and close are reflected in both contracts.
   await page.goto(
-    `${withTopics(BASE)}#/board/${boardKey}/topic/${topicId}`,
+    `${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`,
   );
   await expect(app.getByText("Hello topics edited")).toBeVisible({
     timeout: 60_000,
@@ -545,11 +545,11 @@ test("a topic and its replies live in a separate contract", async ({ page }) => 
   await expect(app.getByText("Pinned")).toBeVisible({ timeout: 30_000 });
   await expect(app.getByText(/Syncing\./)).toHaveCount(0, { timeout: 30_000 });
   await page.waitForTimeout(2_000);
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}`);
   await expect(app.getByText("Pinned")).toBeVisible({ timeout: 60_000 });
 
   await page.goto(
-    `${withTopics(BASE)}#/board/${boardKey}/topic/${topicId}`,
+    `${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`,
   );
   await expect(app.getByText("Hello topics edited")).toBeVisible({
     timeout: 60_000,
@@ -562,7 +562,7 @@ test("a topic and its replies live in a separate contract", async ({ page }) => 
 
   // Hide removes the topic from the index.
   await app.getByRole("button", { name: "Hide", exact: true }).click();
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}`);
   await expect(app.getByText("Hello topics")).toHaveCount(0, {
     timeout: 60_000,
   });
@@ -587,7 +587,7 @@ test("a private topic keeps its text sealed", async ({ page }) => {
   await app.getByRole("button", { name: "Reply", exact: true }).click();
   await expect(app.getByText("Sealed reply")).toBeVisible({ timeout: 60_000 });
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/topic/${topicId}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`);
   await expect(app.getByText("Sealed topic")).toBeVisible({ timeout: 60_000 });
   await expect(
     app.getByText("This text must stay encrypted in the contract."),
@@ -602,7 +602,7 @@ test("a board member can create a topic", async ({ page }) => {
   const boardKey = await createBoard(page, "MemberTopics", "MemberOwner");
 
   // A role is needed so the invite link has something to grant.
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/admin/roles`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/admin/roles`);
   await app.getByRole("button", { name: "Roles", exact: true }).click();
   await app.getByPlaceholder("New role name").fill("Members");
   await app.getByRole("button", { name: "Create", exact: true }).click();
@@ -612,7 +612,7 @@ test("a board member can create a topic", async ({ page }) => {
   await expect(app.getByText(/Syncing\./)).toHaveCount(0, { timeout: 30_000 });
   await page.waitForTimeout(3_000);
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/admin/links`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/admin/links`);
   await app.getByRole("button", { name: "Invite links" }).click();
   const role = app.getByRole("combobox").first();
   await expect(role).toBeVisible({ timeout: 30_000 });
@@ -629,7 +629,7 @@ test("a board member can create a topic", async ({ page }) => {
 
   await page.goto(inviteLink);
   await expect(
-    app.getByRole("heading", { name: "Join this board" }),
+    app.getByRole("heading", { name: "Join this forum" }),
   ).toBeVisible({ timeout: 30_000 });
   await app.getByPlaceholder("Your nickname").fill("TopicMember");
   await app.getByRole("button", { name: "Join" }).click();
@@ -637,7 +637,7 @@ test("a board member can create a topic", async ({ page }) => {
     timeout: 60_000,
   });
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}`);
   await expect(app.getByText("New topic")).toBeVisible({ timeout: 60_000 });
   // New topic boards are section-sharded by default: the member starts in
   // General and the section points at its child contract.
@@ -672,7 +672,7 @@ test("the owner approves a pending reply", async ({ page }) => {
 
   // Turn the approval queue on before creating the topic, so the topic policy
   // carries approval_required.
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/admin/moderation`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/admin/moderation`);
   await app.getByRole("button", { name: "Moderation" }).click();
   await app.getByRole("button", { name: "Approval queue is off" }).click();
   await expect(
@@ -683,7 +683,7 @@ test("the owner approves a pending reply", async ({ page }) => {
 
   // Create the role before the topic so the topic's authority snapshot knows
   // the role that the invite link will grant.
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/admin/roles`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/admin/roles`);
   await app.getByRole("button", { name: "Roles", exact: true }).click();
   await app.getByPlaceholder("New role name").fill("Members");
   await app.getByRole("button", { name: "Create", exact: true }).click();
@@ -693,7 +693,7 @@ test("the owner approves a pending reply", async ({ page }) => {
   await expect(app.getByText(/Syncing\./)).toHaveCount(0, { timeout: 30_000 });
   await page.waitForTimeout(3_000);
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}`);
   await app.getByPlaceholder("Title").fill("Approval topic");
   await app
     .getByPlaceholder("Write the first message…")
@@ -702,7 +702,7 @@ test("the owner approves a pending reply", async ({ page }) => {
   await expect(app.getByText("Approval topic")).toBeVisible({ timeout: 60_000 });
   const topicId = await waitForTopicRoute(page);
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/admin/links`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/admin/links`);
   await app.getByRole("button", { name: "Invite links" }).click();
   const role = app.getByRole("combobox").first();
   await expect(role).toBeVisible({ timeout: 30_000 });
@@ -720,7 +720,7 @@ test("the owner approves a pending reply", async ({ page }) => {
   // client still holds the owner key, so it can approve from the same page.
   await page.goto(inviteLink);
   await expect(
-    app.getByRole("heading", { name: "Join this board" }),
+    app.getByRole("heading", { name: "Join this forum" }),
   ).toBeVisible({ timeout: 30_000 });
   await app.getByPlaceholder("Your nickname").fill(memberName);
   await app.getByRole("button", { name: "Join" }).click();
@@ -730,7 +730,7 @@ test("the owner approves a pending reply", async ({ page }) => {
   await expect(app.getByText(/Syncing\./)).toHaveCount(0, { timeout: 60_000 });
   await page.waitForTimeout(6_000);
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/topic/${topicId}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`);
   await expect(app.getByText("Approval topic")).toBeVisible({ timeout: 60_000 });
   await expect(app.getByPlaceholder("Write a reply…")).toBeVisible({
     timeout: 60_000,
@@ -762,7 +762,7 @@ test("a ban propagates to an existing topic", async ({ page }) => {
   const memberName = `BanMember-${suffix}`;
   const boardKey = await createBoard(page, boardName, ownerName);
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/admin/roles`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/admin/roles`);
   await app.getByRole("button", { name: "Roles", exact: true }).click();
   await app.getByPlaceholder("New role name").fill("Members");
   await app.getByRole("button", { name: "Create", exact: true }).click();
@@ -772,7 +772,7 @@ test("a ban propagates to an existing topic", async ({ page }) => {
   await expect(app.getByText(/Syncing\./)).toHaveCount(0, { timeout: 30_000 });
   await page.waitForTimeout(3_000);
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}`);
   await app.getByPlaceholder("Title").fill("Ban topic");
   await app
     .getByPlaceholder("Write the first message…")
@@ -781,7 +781,7 @@ test("a ban propagates to an existing topic", async ({ page }) => {
   await expect(app.getByText("Ban topic")).toBeVisible({ timeout: 60_000 });
   const topicId = await waitForTopicRoute(page);
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/admin/links`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/admin/links`);
   await app.getByRole("button", { name: "Invite links" }).click();
   const role = app.getByRole("combobox").first();
   await expect(role).toBeVisible({ timeout: 30_000 });
@@ -797,7 +797,7 @@ test("a ban propagates to an existing topic", async ({ page }) => {
 
   await page.goto(inviteLink);
   await expect(
-    app.getByRole("heading", { name: "Join this board" }),
+    app.getByRole("heading", { name: "Join this forum" }),
   ).toBeVisible({ timeout: 30_000 });
   await app.getByPlaceholder("Your nickname").fill(memberName);
   await app.getByRole("button", { name: "Join" }).click();
@@ -808,7 +808,7 @@ test("a ban propagates to an existing topic", async ({ page }) => {
   await expect(app.getByText(/Syncing\./)).toHaveCount(0, { timeout: 60_000 });
   await page.waitForTimeout(4_000);
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/topic/${topicId}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`);
   await expect(app.getByText("Ban topic")).toBeVisible({ timeout: 60_000 });
   await app.getByPlaceholder("Write a reply…").fill("Before the ban");
   await app.getByRole("button", { name: "Reply", exact: true }).click();
@@ -817,7 +817,7 @@ test("a ban propagates to an existing topic", async ({ page }) => {
   // Ban from the owner profile, then switch back to the member to verify the
   // propagated authority on the topic.
   await switchProfile(page, ownerName);
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/admin/banned`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/admin/banned`);
   await app.getByRole("button", { name: "Banned", exact: true }).click();
   const memberSelect = app.getByRole("combobox").last();
   await expect(memberSelect).toBeVisible({ timeout: 30_000 });
@@ -834,7 +834,7 @@ test("a ban propagates to an existing topic", async ({ page }) => {
   // authority propagation pass; give that pass time before reopening.
   await page.waitForTimeout(10_000);
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/topic/${topicId}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`);
   await expect(app.getByText("Banned author")).toBeVisible({ timeout: 60_000 });
 });
 
@@ -853,7 +853,7 @@ async function switchProfile(
     .filter({ has: app.getByText(name, { exact: true }) })
     .first();
   await expect(row).toBeVisible({ timeout: 30_000 });
-  const use = row.getByRole("button", { name: "Use on this board" });
+  const use = row.getByRole("button", { name: "Use on this forum" });
   if (await use.count()) {
     await use.click();
     await expect(app.getByText("Identity switched.")).toBeVisible({
@@ -899,7 +899,7 @@ test("reactions and polls survive a reload", async ({ page }) => {
     timeout: 30_000,
   });
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/topic/${topicId}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`);
   await expect(app.getByRole("button", { name: /👍.*1/ })).toBeVisible({
     timeout: 60_000,
   });
@@ -926,25 +926,25 @@ test("move, merge and split keep the index consistent", async ({ page }) => {
   await app.getByRole("button", { name: "Create topic" }).click();
   await expect(app.getByRole("heading", { name: "Move me", exact: true })).toBeVisible({ timeout: 60_000 });
   const moveHash = await (await appFrame(page)).evaluate(() => location.hash);
-  const moveMatch = moveHash.match(/#\/board\/[^/]+\/topic\/([1-9A-HJ-NP-Za-km-z]+)/);
+  const moveMatch = moveHash.match(/#\/forum\/[^/]+\/topic\/([1-9A-HJ-NP-Za-km-z]+)/);
   expect(moveMatch).not.toBeNull();
   const moveTopicId = moveMatch![1];
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}`);
   await app.getByPlaceholder("Title").fill("Destination");
   await app.getByPlaceholder("Write the first message…").fill("Destination topic");
   await app.getByRole("button", { name: "Create topic" }).click();
   await expect(app.getByRole("heading", { name: "Destination", exact: true })).toBeVisible({ timeout: 60_000 });
   const destHash = await (await appFrame(page)).evaluate(() => location.hash);
   const destMatch = destHash.match(
-    /#\/board\/[^/]+\/topic\/([1-9A-HJ-NP-Za-km-z]+)/,
+    /#\/forum\/[^/]+\/topic\/([1-9A-HJ-NP-Za-km-z]+)/,
   );
   expect(destMatch).not.toBeNull();
   const destinationTopicId = destMatch![1];
 
   // Move the first topic to News from its owner controls.
   await page.goto(
-    `${withTopics(BASE)}#/board/${boardKey}/topic/${moveTopicId}`,
+    `${withTopics(BASE)}#/forum/${boardKey}/topic/${moveTopicId}`,
   );
   await expect(app.getByRole("heading", { name: "Move me", exact: true })).toBeVisible({ timeout: 60_000 });
   const moveSelect = app.locator("select").first();
@@ -960,7 +960,7 @@ test("move, merge and split keep the index consistent", async ({ page }) => {
   await expect(app.getByText(/Syncing\./)).toHaveCount(0, { timeout: 30_000 });
   await page.waitForTimeout(6_000);
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}`);
   const moveRow = app
     .locator("button")
     .filter({ has: app.getByText("Move me", { exact: true }) })
@@ -969,7 +969,7 @@ test("move, merge and split keep the index consistent", async ({ page }) => {
 
   // Merge the moved topic into Destination.
   await page.goto(
-    `${withTopics(BASE)}#/board/${boardKey}/topic/${moveTopicId}`,
+    `${withTopics(BASE)}#/forum/${boardKey}/topic/${moveTopicId}`,
   );
   const mergeSelect = app
     .locator("select")
@@ -980,7 +980,7 @@ test("move, merge and split keep the index consistent", async ({ page }) => {
   await expect(app.getByText(/Merged into/)).toBeVisible({ timeout: 30_000 });
 
   // Split a reply in Destination into a new topic.
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}`);
   await app
     .locator("button")
     .filter({ has: app.getByText("Destination", { exact: true }) })
@@ -1020,7 +1020,7 @@ test("a long topic continues in a new part", async ({ page }) => {
   await expect(app.getByText(/Syncing\./)).toHaveCount(0, { timeout: 30_000 });
   await page.waitForTimeout(3_000);
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/topic/${topicId}`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`);
   await expect(app.getByText("Part 2.")).toBeVisible({ timeout: 60_000 });
   await expect(app.getByText("Second part reply")).toBeVisible({
     timeout: 60_000,
@@ -1050,7 +1050,7 @@ test("a topic report reaches the moderation queue", async ({ page }) => {
   await app.getByRole("button", { name: "Report", exact: true }).first().click();
   await page.waitForTimeout(3_000);
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/admin/moderation`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/admin/moderation`);
   await app.getByRole("button", { name: "Moderation" }).click();
   await expect(app.getByText("Topic reports (1)")).toBeVisible({
     timeout: 30_000,
@@ -1066,7 +1066,7 @@ test("a sectioned report reaches the moderation queue", async ({ page }) => {
   test.setTimeout(300_000);
   await page.goto(`${withSections(BASE)}#/enable-sections`);
   const app = page.frameLocator("iframe");
-  await expect(app.getByText(/Select or Create Board/).first()).toBeVisible({
+  await expect(app.getByText(/Select or Create Forum/).first()).toBeVisible({
     timeout: 30_000,
   });
   const suffix = Date.now().toString(36);
@@ -1095,7 +1095,7 @@ test("a sectioned report reaches the moderation queue", async ({ page }) => {
   await app.getByRole("button", { name: "Report", exact: true }).first().click();
   await page.waitForTimeout(4_000);
 
-  await page.goto(`${withSections(BASE)}#/board/${boardKey}/admin/moderation`);
+  await page.goto(`${withSections(BASE)}#/forum/${boardKey}/admin/moderation`);
   await app.getByRole("button", { name: "Moderation" }).click();
   await expect(app.getByText("Topic reports (1)")).toBeVisible({
     timeout: 30_000,
@@ -1113,7 +1113,7 @@ test("a full section index spills into a second page", async ({ page }) => {
   const url = withPagedSections(BASE, pageSize);
   await page.goto(`${url}#/`);
   const app = page.frameLocator("iframe");
-  await expect(app.getByText(/Select or Create Board/).first()).toBeVisible({
+  await expect(app.getByText(/Select or Create Forum/).first()).toBeVisible({
     timeout: 30_000,
   });
   const frame = await appFrame(page);
@@ -1126,7 +1126,7 @@ test("a full section index spills into a second page", async ({ page }) => {
       { timeout: 30_000 },
     )
     .toBe(pageSize.toString());
-  await expect(app.getByText(/Select or Create Board/).first()).toBeVisible({
+  await expect(app.getByText(/Select or Create Forum/).first()).toBeVisible({
     timeout: 30_000,
   });
   const suffix = Date.now().toString(36);
@@ -1153,7 +1153,7 @@ test("a full section index spills into a second page", async ({ page }) => {
     const current = await appFrame(page);
     await current.evaluate((hash) => {
       location.hash = hash;
-    }, `#/board/${boardKey}`);
+    }, `#/forum/${boardKey}`);
   };
 
   // The first page holds `pageSize` topics. The next one creates page 1.
@@ -1202,7 +1202,7 @@ test("a full section index spills into a second page", async ({ page }) => {
     .toBe("1");
 
   // A reload loads only page 0; older pages wait for "Load older topics".
-  await page.goto(`${url}#/board/${boardKey}`);
+  await page.goto(`${url}#/forum/${boardKey}`);
   await page.reload();
   await expect(option).toHaveAttribute("data-pages", "2", { timeout: 60_000 });
   await expect(option).toHaveAttribute("data-page-size", pageSize.toString(), {
@@ -1267,7 +1267,7 @@ test("the index search finds a topic by title and preview", async ({ page }) => 
     timeout: 60_000,
   });
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/search`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/search`);
   await app.getByPlaceholder("Search titles and previews").fill("Searchable");
   await expect(app.getByText("Searchable title")).toBeVisible({ timeout: 30_000 });
   await app.getByText("Searchable title").click();
@@ -1275,7 +1275,7 @@ test("the index search finds a topic by title and preview", async ({ page }) => 
     timeout: 60_000,
   });
 
-  await page.goto(`${withTopics(BASE)}#/board/${boardKey}/search`);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/search`);
   await app.getByPlaceholder("Search titles and previews").fill("needles");
   await expect(app.getByText("Searchable title")).toBeVisible({ timeout: 30_000 });
 });

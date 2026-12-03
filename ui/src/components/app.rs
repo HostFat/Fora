@@ -92,45 +92,45 @@ pub enum Route {
     ViewOnly { board_id: String },
     #[route("/view/:board_id/topic/:topic_id")]
     ViewOnlyTopic { board_id: String, topic_id: String },
-    #[route("/board/:board_id")]
+    #[route("/forum/:board_id")]
     Posts { board_id: String },
-    #[route("/board/:board_id/post/:post_id")]
+    #[route("/forum/:board_id/post/:post_id")]
     Post { board_id: String, post_id: String },
-    #[route("/board/:board_id/topic/:topic_id")]
+    #[route("/forum/:board_id/topic/:topic_id")]
     Topic { board_id: String, topic_id: String },
-    #[route("/board/:board_id/category/:category_id")]
+    #[route("/forum/:board_id/category/:category_id")]
     PostsInCategory { board_id: String, category_id: String },
-    #[route("/board/:board_id/conversation")]
+    #[route("/forum/:board_id/conversation")]
     ConversationView { board_id: String },
-    #[route("/board/:board_id/admin")]
+    #[route("/forum/:board_id/admin")]
     Admin { board_id: String },
-    #[route("/board/:board_id/admin/banned")]
+    #[route("/forum/:board_id/admin/banned")]
     AdminBanned { board_id: String },
-    #[route("/board/:board_id/admin/moderation")]
+    #[route("/forum/:board_id/admin/moderation")]
     AdminModeration { board_id: String },
-    #[route("/board/:board_id/admin/structure")]
+    #[route("/forum/:board_id/admin/structure")]
     AdminStructure { board_id: String },
-    #[route("/board/:board_id/admin/audit")]
+    #[route("/forum/:board_id/admin/audit")]
     AdminAudit { board_id: String },
-    #[route("/board/:board_id/purge/:post_id")]
+    #[route("/forum/:board_id/purge/:post_id")]
     AdminPurge { board_id: String, post_id: String },
-    #[route("/board/:board_id/admin/roles")]
+    #[route("/forum/:board_id/admin/roles")]
     AdminRoles { board_id: String },
-    #[route("/board/:board_id/admin/links")]
+    #[route("/forum/:board_id/admin/links")]
     AdminLinks { board_id: String },
-    #[route("/board/:board_id/admin/ownership")]
+    #[route("/forum/:board_id/admin/ownership")]
     AdminOwnership { board_id: String },
-    #[route("/board/:board_id/admin/settings")]
+    #[route("/forum/:board_id/admin/settings")]
     AdminSettings { board_id: String },
-    #[route("/board/:board_id/members")]
+    #[route("/forum/:board_id/members")]
     Members { board_id: String },
-    #[route("/board/:board_id/messages")]
+    #[route("/forum/:board_id/messages")]
     Messages { board_id: String },
-    #[route("/board/:board_id/search")]
+    #[route("/forum/:board_id/search")]
     Search { board_id: String },
-    #[route("/board/:board_id/notifications")]
+    #[route("/forum/:board_id/notifications")]
     Notifications { board_id: String },
-    #[route("/board/:board_id/member/:member_key")]
+    #[route("/forum/:board_id/member/:member_key")]
     Profile {
         board_id: String,
         member_key: String,
@@ -700,14 +700,16 @@ pub fn unhide_directory_board(board_id_b58: &str) {
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_HIDDEN_BOARDS);
 }
 
-/// Extract and validate a canonical base58 board owner key from either a raw
-/// base58 board ID or a URL/hash containing `/board/<id>` or `/view/<id>`.
+/// Extract and validate a canonical base58 forum owner key from either a raw
+/// base58 forum ID or a URL/hash containing `/forum/<id>`, `/board/<id>`, or `/view/<id>`.
 pub fn parse_board_id_for_blacklist(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Enter a board ID.".to_string());
+        return Err("Enter a forum ID.".to_string());
     }
-    let candidate = if let Some(idx) = trimmed.find("/board/") {
+    let candidate = if let Some(idx) = trimmed.find("/forum/") {
+        &trimmed[idx + "/forum/".len()..]
+    } else if let Some(idx) = trimmed.find("/board/") {
         &trimmed[idx + "/board/".len()..]
     } else if let Some(idx) = trimmed.find("/view/") {
         &trimmed[idx + "/view/".len()..]
@@ -721,12 +723,12 @@ pub fn parse_board_id_for_blacklist(raw: &str) -> Result<String, String> {
         .trim();
     let bytes = bs58::decode(candidate)
         .into_vec()
-        .map_err(|_| "Invalid board ID (not valid base58).".to_string())?;
+        .map_err(|_| "Invalid forum ID (not valid base58).".to_string())?;
     let raw_key: [u8; 32] = bytes
         .try_into()
-        .map_err(|_| "Invalid board ID (expected 32-byte board key).".to_string())?;
+        .map_err(|_| "Invalid forum ID (expected 32-byte forum key).".to_string())?;
     let vk = VerifyingKey::from_bytes(&raw_key)
-        .map_err(|_| "Invalid board ID (not a valid Ed25519 public key).".to_string())?;
+        .map_err(|_| "Invalid forum ID (not a valid Ed25519 public key).".to_string())?;
     Ok(bs58::encode(vk.as_bytes()).into_string())
 }
 
@@ -1448,7 +1450,7 @@ pub fn App() -> Element {
                     let guest_route = hash.starts_with("#/join/")
                         || hash.starts_with("#/view/")
                         || hash.starts_with("#/invite/");
-                    guest_route || hash.contains(&format!("/board/{}", board_id))
+                    guest_route || hash.contains(&format!("/forum/{}", board_id))
                 } else {
                     false
                 }
@@ -1462,7 +1464,7 @@ pub fn App() -> Element {
                     board_id
                 );
                 if let Some(window) = window() {
-                    let target_hash = format!("#/board/{}", board_id);
+                    let target_hash = format!("#/forum/{}", board_id);
                     // On initial root/empty hash redirect, replace history in-place
                     // so we do not push a conflicting iframe history entry.
                     let is_root_hash = window
@@ -1507,7 +1509,7 @@ pub fn App() -> Element {
 
             if !boards_needing_sync.is_empty() {
                 info!(
-                    "User changes detected for {} boards, triggering synchronization",
+                    "User changes detected for {} forums, triggering synchronization",
                     boards_needing_sync.len()
                 );
 
@@ -1588,7 +1590,7 @@ pub fn App() -> Element {
                 // Development warning, dismissible to maximize reading height.
                 if !*WIP_BANNER_DISMISSED.read() {
                     div { class: "flex-shrink-0 flex items-center justify-center gap-2 bg-amber-500/10 border-y border-amber-500/30 px-3 py-0.5 text-center text-[11px] text-amber-200",
-                        span { "Work in progress: features and data can break without notice, there is no support. Avoid creating boards you plan to keep long term." }
+                        span { "Work in progress: features and data can break without notice, there is no support. Avoid creating forums you plan to keep long term." }
                         button {
                             r#type: "button",
                             class: "px-1.5 text-amber-200/80 hover:text-amber-100 rounded",
@@ -1790,7 +1792,7 @@ fn Home() -> Element {
                     h1 { class: "text-3xl font-semibold text-text", "Fora" }
                 }
                 p { class: "text-sm mt-1 mb-4", "Forums on Freenet" }
-                p { class: "text-xl", "Select a board above or create one" }
+                p { class: "text-xl", "Select a forum above or create one" }
                 p { class: "text-sm mt-2", "Topics will appear here" }
                 button {
                     r#type: "button",
@@ -1804,7 +1806,7 @@ fn Home() -> Element {
                         icon: dioxus_free_icons::icons::ld_icons::LdGlobe,
                         size: 16,
                     }
-                    span { "Explore Public Boards" }
+                    span { "Explore Public Forums" }
                 }
             }
             AppFooter {}
@@ -1893,7 +1895,7 @@ fn EnableSections() -> Element {
     });
     rsx! {
         div { class: "min-h-screen flex items-center justify-center p-6 text-text-muted",
-            "Enabling section boards…"
+            "Enabling section forums…"
         }
     }
 }
@@ -1927,7 +1929,7 @@ fn EnableSectionsPage(page_size: u32) -> Element {
     });
     rsx! {
         div { class: "min-h-screen flex items-center justify-center p-6 text-text-muted",
-            "Enabling section boards."
+            "Enabling section forums."
         }
     }
 }
@@ -1949,7 +1951,7 @@ fn EnableTopics() -> Element {
     });
     rsx! {
         div { class: "min-h-screen flex items-center justify-center p-6 text-text-muted",
-            "Enabling topic boards…"
+            "Enabling topic forums…"
         }
     }
 }
@@ -2025,15 +2027,15 @@ fn ViewOnly(board_id: String) -> Element {
         started.set(true);
         let board_id = effect_board_id.clone();
         let Ok(bytes) = bs58::decode(&board_id).into_vec() else {
-            problem.set(Some("This board link is not valid.".to_string()));
+            problem.set(Some("This forum link is not valid.".to_string()));
             return;
         };
         let Ok(raw) = <[u8; 32]>::try_from(bytes.as_slice()) else {
-            problem.set(Some("This board link is not valid.".to_string()));
+            problem.set(Some("This forum link is not valid.".to_string()));
             return;
         };
         let Ok(owner_key) = ed25519_dalek::VerifyingKey::from_bytes(&raw) else {
-            problem.set(Some("This board link is not valid.".to_string()));
+            problem.set(Some("This forum link is not valid.".to_string()));
             return;
         };
         match crate::util::spectator::open_spectator_board(owner_key) {
@@ -2053,7 +2055,7 @@ fn ViewOnly(board_id: String) -> Element {
             BoardGate { board_id: board_id.clone(), BoardPosts { board_id } }
         } else {
             div { class: "flex items-center justify-center min-h-screen p-6",
-                p { class: "text-text-muted", "Opening the board in read-only mode..." }
+                p { class: "text-text-muted", "Opening the forum in read-only mode..." }
             }
         }
     }
@@ -2075,15 +2077,15 @@ fn ViewOnlyTopic(board_id: String, topic_id: String) -> Element {
         started.set(true);
         let board_id = effect_board_id.clone();
         let Ok(bytes) = bs58::decode(&board_id).into_vec() else {
-            problem.set(Some("This board link is not valid.".to_string()));
+            problem.set(Some("This forum link is not valid.".to_string()));
             return;
         };
         let Ok(raw) = <[u8; 32]>::try_from(bytes.as_slice()) else {
-            problem.set(Some("This board link is not valid.".to_string()));
+            problem.set(Some("This forum link is not valid.".to_string()));
             return;
         };
         let Ok(owner_key) = ed25519_dalek::VerifyingKey::from_bytes(&raw) else {
-            problem.set(Some("This board link is not valid.".to_string()));
+            problem.set(Some("This forum link is not valid.".to_string()));
             return;
         };
         match crate::util::spectator::open_spectator_board(owner_key) {
@@ -2201,9 +2203,9 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
         if key_missing() {
             return rsx! {
                 div { class: "flex-1 flex flex-col items-center justify-center p-8 text-center",
-                    p { class: "text-xl text-text-muted mb-2", "Board key missing" }
+                    p { class: "text-xl text-text-muted mb-2", "Forum key missing" }
                     p { class: "text-text-muted mb-6 text-sm max-w-md",
-                        "This private board is stored on this device, but the active profile cannot open it. Switch to a profile that joined this board, or ask a key holder to share the key."
+                        "This private forum is stored on this device, but the active profile cannot open it. Switch to a profile that joined this forum, or ask a key holder to share the key."
                     }
                     div { class: "flex gap-2",
                         button {
@@ -2234,14 +2236,14 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
     rsx! {
         div { class: "flex-1 flex flex-col items-center justify-center p-8 text-center",
             if boards_loaded {
-                p { class: "text-xl text-text-muted mb-2", "Board not found" }
+                p { class: "text-xl text-text-muted mb-2", "Forum not found" }
                 p { class: "text-text-muted mb-6 text-sm",
-                    "This board is not stored on this device. If you were invited, open the invitation link again."
+                    "This forum is not stored on this device. If you were invited, open the invitation link again."
                 }
             } else {
-                p { class: "text-xl text-text-muted mb-2", "Loading board…" }
+                p { class: "text-xl text-text-muted mb-2", "Loading forum…" }
                 p { class: "text-text-muted mb-6 text-sm",
-                    "Waiting for the board state. It appears in the list above as soon as it is loaded."
+                    "Waiting for the forum state. It appears in the list above as soon as it is loaded."
                 }
 
             }
@@ -2270,7 +2272,7 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
                 "Reset local data"
             }
             p { class: "text-xs text-text-muted mt-3 max-w-md",
-                "Clears the boards and image data stored on this device. The boards stay online; you need their identity token to come back."
+                "Clears the forums and image data stored on this device. The forums stay online; you need their identity token to come back."
             }
         }
     }
@@ -2769,7 +2771,7 @@ mod ui_prefs_tests {
 
         assert_eq!(parse_board_id_for_blacklist(&b58).unwrap(), b58);
         assert_eq!(
-            parse_board_id_for_blacklist(&format!("https://example.org/#/board/{b58}/category/xyz"))
+            parse_board_id_for_blacklist(&format!("https://example.org/#/forum/{b58}/category/xyz"))
                 .unwrap(),
             b58
         );

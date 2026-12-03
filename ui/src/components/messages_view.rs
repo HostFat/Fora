@@ -619,15 +619,15 @@ pub fn MessagesView() -> Element {
                     button {
                         r#type: "button",
                         class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
-                        title: "Back to board",
+                        title: "Back to forum",
                         onclick: move |_| {
-                            let target = format!("/board/{back_board_id}");
+                            let target = format!("/forum/{back_board_id}");
                             if let Some(window) = web_sys::window() {
                                 let _ = window.location().set_hash(&target);
                             }
                         },
                         BackHomeIcons { size: 14 }
-                        span { class: "hidden md:inline", "Board" }
+                        span { class: "hidden md:inline", "Forum" }
                     }
                     h2 { class: "text-lg font-semibold text-text flex items-center gap-2",
                         Ld { icon: LdMessageSquare, size: 18, class: "text-accent" }
@@ -729,11 +729,11 @@ pub fn MessagesView() -> Element {
                                     "relative w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors disabled:opacity-60"
                                 },
                                 title: if private_boards_only {
-                                    "Private boards only: ON (click to allow anyone)"
+                                    "Private forums only: ON (click to allow anyone)"
                                 } else {
-                                    "Private boards only: OFF (click to restrict DMs to shared private boards)"
+                                    "Private forums only: OFF (click to restrict DMs to shared private forums)"
                                 },
-                                aria_label: "Toggle private boards only DM inbox policy",
+                                aria_label: "Toggle private forums only DM inbox policy",
                                 onclick: move |_| {
                                     open_conv_menu.set(None);
                                     if *updating_policy.peek() {
@@ -746,7 +746,7 @@ pub fn MessagesView() -> Element {
                                             Ok(()) => {
                                                 if next {
                                                     crate::components::app::toasts::show(
-                                                        "DM inbox locked to private boards only",
+                                                        "DM inbox locked to private forums only",
                                                     );
                                                 } else {
                                                     crate::components::app::toasts::show(

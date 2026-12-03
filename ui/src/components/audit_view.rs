@@ -146,7 +146,7 @@ pub fn AuditView() -> Element {
         div { class: "bg-surface rounded-lg p-4",
             h2 { class: "text-lg font-semibold text-text mb-3", "Moderation history" }
             p { class: "text-text-muted text-xs mb-3",
-                "Built from the signed records in board state. Records without a timestamp appear at the end."
+                "Built from the signed records in forum state. Records without a timestamp appear at the end."
             }
             if entries.is_empty() {
                 p { class: "text-text-muted text-sm", "Nothing yet." }
@@ -186,7 +186,7 @@ pub fn LocalDeviceMediaSection() -> Element {
         div { class: "rounded-xl border border-border bg-panel p-4 space-y-2",
             h3 { class: "text-sm font-semibold text-text", "Blocked images on this device" }
             p { class: "text-text-muted text-xs mb-3",
-                "Hashes this device refuses to download or show, independent of any board."
+                "Hashes this device refuses to download or show, independent of any forum."
             }
             if blocked_hashes.is_empty() {
                 p { class: "text-text-muted text-sm", "No blocked images." }
@@ -262,7 +262,7 @@ pub fn LocalDeviceMediaSection() -> Element {
                 let unused = crate::util::owned_images::unreferenced(60 * 60 * 1000).len();
                 rsx! {
                     p { class: "text-text-muted text-xs mb-3",
-                        "Images this device uploaded that no board references anymore."
+                        "Images this device uploaded that no forum references anymore."
                     }
                     if unused == 0 {
                         p { class: "text-text-muted text-sm", "Nothing to clean up." }
@@ -305,13 +305,13 @@ pub fn LocalDeviceMediaSection() -> Element {
         div { class: "bg-surface rounded-lg p-4 mt-4",
             h2 { class: "text-lg font-semibold text-text mb-1", "Storage on this device" }
             p { class: "text-text-muted text-xs mb-3",
-                "Estimated from the local copy. The network keeps its own copy of the boards."
+                "Estimated from the local copy. The network keeps its own copy of the forums."
             }
             {
                 let sizes = crate::util::storage::sizes();
                 rsx! {
                     dl { class: "grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm",
-                        dt { class: "text-text-muted", "Board map" }
+                        dt { class: "text-text-muted", "Forum map" }
                         dd { class: "text-text text-right", "{crate::util::storage::format_bytes(sizes.boards)}" }
                         dt { class: "text-text-muted", "Image index" }
                         dd { class: "text-text text-right",

@@ -110,7 +110,7 @@ enum MemberTag {
 impl MemberTag {
     fn tooltip(self) -> &'static str {
         match self {
-            MemberTag::Owner => "Board Owner",
+            MemberTag::Owner => "Forum Owner",
             MemberTag::Admin => "Admin",
             MemberTag::SelfUser => "You",
             MemberTag::InvitedByYou => "Invited by You",
@@ -782,15 +782,15 @@ pub fn MembersView() -> Element {
                     button {
                         r#type: "button",
                         class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
-                        title: "Back to board",
+                        title: "Back to forum",
                         onclick: move |_| {
-                            let target = format!("/board/{back_board_id}");
+                            let target = format!("/forum/{back_board_id}");
                             if let Some(window) = web_sys::window() {
                                 let _ = window.location().set_hash(&target);
                             }
                         },
                         BackHomeIcons { size: 14 }
-                        span { class: "hidden md:inline", "Board" }
+                        span { class: "hidden md:inline", "Forum" }
                     }
                     h2 { class: "text-lg font-semibold text-text flex items-center gap-1.5",
                         Ld { icon: LdUsers, size: 18, class: "text-accent" }
@@ -1643,13 +1643,13 @@ pub fn MembersView() -> Element {
                                     p { class: "text-sm text-text",
                                         "Are you sure you want to ban "
                                         span { class: "font-semibold", "{name}" }
-                                        "? They will be removed from the board. You can lift the ban later from Manage → Banned."
+                                        "? They will be removed from the forum. You can lift the ban later from Manage → Banned."
                                     }
                                 } else {
                                     p { class: "text-sm text-text",
                                         "Are you sure you want to ban all "
                                         span { class: "font-semibold", "{target_count}" }
-                                        " selected members? They will be removed from the board. You can lift bans later from Manage → Banned."
+                                        " selected members? They will be removed from the forum. You can lift bans later from Manage → Banned."
                                     }
                                 }
                                 div { class: "flex flex-wrap items-center gap-2 text-sm",
@@ -2006,7 +2006,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                     let boards = BOARDS.read();
                     if boards.map.contains_key(&owner_key) {
                         error_msg.set(Some(
-                            "You already have an identity for this board.".to_string(),
+                            "You already have an identity for this forum.".to_string(),
                         ));
                         return;
                     }
@@ -2124,7 +2124,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                 let contract_id = *crate::util::owner_vk_to_contract_key(&owner_key).id();
                 SYNC_INFO.with_mut(|sync_info| sync_info.register_new_board(owner_key));
                 info!(
-                    "Import: requesting board state for {:?} from contract {}",
+                    "Import: requesting forum state for {:?} from contract {}",
                     MemberId::from(&owner_key),
                     contract_id
                 );
@@ -2172,7 +2172,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                 });
 
                 success_msg.set(Some(
-                    "Identity imported! Syncing board state...".to_string(),
+                    "Identity imported! Syncing forum state...".to_string(),
                 ));
                 error_msg.set(None);
             }
@@ -2188,13 +2188,13 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                                 match crate::util::spectator::open_spectator_board(owner) {
                                     Ok(()) => {
                                         success_msg.set(Some(
-                                            "Board opened read-only. Import its identity token to write.".to_string(),
+                                            "Forum opened read-only. Import its identity token to write.".to_string(),
                                         ));
                                         error_msg.set(None);
                                     }
                                     Err(error) => {
                                         error_msg.set(Some(format!(
-                                            "Could not open the board: {error}"
+                                            "Could not open the forum: {error}"
                                         )));
                                         success_msg.set(None);
                                     }
@@ -2202,7 +2202,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                             }
                             Err(_) => {
                                 error_msg.set(Some(format!(
-                                    "Invalid identity token or board ID: {e}"
+                                    "Invalid identity token or forum ID: {e}"
                                 )));
                                 success_msg.set(None);
                             }
@@ -2210,7 +2210,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                     }
                     _ => {
                         error_msg.set(Some(format!(
-                            "Invalid identity token or board ID: {e}"
+                            "Invalid identity token or forum ID: {e}"
                         )));
                         success_msg.set(None);
                     }
@@ -2232,10 +2232,10 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                 class: "bg-panel border border-border rounded-xl shadow-lg p-6 max-w-lg w-full mx-4",
                 onclick: move |e| e.stop_propagation(),
                 h3 { class: "text-lg font-semibold text-text mb-4",
-                    "Import identity or board"
+                    "Import identity or forum"
                 }
                 p { class: "text-sm text-text-muted mb-3",
-                    "Paste an identity token to restore a board with its keys, or a board ID (owner public key) to open it read-only."
+                    "Paste an identity token to restore a forum with its keys, or a forum ID (owner public key) to open it read-only."
                 }
                 div { class: "mb-3 p-3 rounded-lg bg-surface border border-border text-xs text-text-muted space-y-2",
                     div {
@@ -2245,7 +2245,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                         " → "
                         span { class: "font-medium text-text", "Backup" }
                         " → "
-                        span { class: "font-medium text-text", "Export single-board identity token" }
+                        span { class: "font-medium text-text", "Export single-forum identity token" }
                         " → "
                         span { class: "font-medium text-text", "Export ID" }
                         ". "
@@ -2254,21 +2254,21 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                         }
                     }
                     div {
-                        span { class: "font-semibold text-text", "Where to find a Board ID (read-only): " }
+                        span { class: "font-semibold text-text", "Where to find a Forum ID (read-only): " }
                         "Open "
-                        span { class: "font-medium text-text", "Board Settings" }
+                        span { class: "font-medium text-text", "Forum Settings" }
                         " → "
                         span { class: "font-medium text-text", "Technical & Danger zone" }
                         " → "
-                        span { class: "font-medium text-text", "Board Public Key" }
+                        span { class: "font-medium text-text", "Forum Public Key" }
                         ", or copy the key right after "
-                        code { class: "font-mono text-text", "#/board/" }
+                        code { class: "font-mono text-text", "#/forum/" }
                         " in the browser URL."
                     }
                 }
                 textarea {
                     class: "w-full h-40 bg-surface border border-border rounded-lg p-3 text-xs font-mono text-text resize-none",
-                    placeholder: "-----BEGIN FORA IDENTITY-----\n...\n-----END FORA IDENTITY-----\n\nor a board ID such as 7TbmNiTz9qvQaPvFHP4JUjJhCaM7aUFxL7A9SUp3qunj",
+                    placeholder: "-----BEGIN FORA IDENTITY-----\n...\n-----END FORA IDENTITY-----\n\nor a forum ID such as 7TbmNiTz9qvQaPvFHP4JUjJhCaM7aUFxL7A9SUp3qunj",
                     value: "{token_input}",
                     oninput: move |e| token_input.set(e.value()),
                 }

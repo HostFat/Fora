@@ -67,7 +67,7 @@ pub fn ContactMailField(
             })
         });
         let Some((owner_sk, board_state_clone, is_private, secret)) = signing else {
-            crate::components::app::toasts::show_error("Board state not available.");
+            crate::components::app::toasts::show_error("Forum state not available.");
             return;
         };
 
@@ -76,7 +76,7 @@ pub fn ContactMailField(
                 Some((secret, version)) => Some(seal_bytes(value.as_bytes(), &secret, version)),
                 None => {
                     crate::components::app::toasts::show_error(
-                        "Cannot save contact mail on a private board without the encryption key.",
+                        "Cannot save contact mail on a private forum without the encryption key.",
                     );
                     return;
                 }
@@ -108,10 +108,10 @@ pub fn ContactMailField(
         });
         if applied {
             crate::components::app::toasts::show(
-                "Board Mail contact saved. Syncing with the network…",
+                "Forum Mail contact saved. Syncing with the network…",
             );
         } else {
-            crate::components::app::toasts::show_error("Could not save the board Mail contact.");
+            crate::components::app::toasts::show_error("Could not save the forum Mail contact.");
         }
     };
 
@@ -147,7 +147,7 @@ pub fn ContactMailField(
                 }
             } else {
                 p { class: "text-[11px] text-text-muted mt-1",
-                    "Set by the board owner. This is not a Fora DM."
+                    "Set by the forum owner. This is not a Fora DM."
                 }
             }
         }

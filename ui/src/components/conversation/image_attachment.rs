@@ -125,8 +125,8 @@ pub fn ImageAttachment(
             return;
         };
         crate::components::confirm_modal::ask_confirm_with_input(
-            "Retire image for board?",
-            "This hides the image for everyone on this board and syncs the moderation decision to the network.",
+            "Retire image for forum?",
+            "This hides the image for everyone on this forum and syncs the moderation decision to the network.",
             "Retire image",
             "Reason (optional)",
             "Retired by a moderator",
@@ -279,7 +279,7 @@ pub fn ImageAttachment(
                             button {
                                 r#type: "button",
                                 class: "px-2 py-1.5 text-xs text-red-400 hover:bg-red-500/10 border border-border rounded-lg",
-                                title: "Hide this image for everyone on the board and block its hash",
+                                title: "Hide this image for everyone on the forum and block its hash",
                                 onclick: retire,
                                 "Retire"
                             }
@@ -288,7 +288,7 @@ pub fn ImageAttachment(
                             button {
                                 r#type: "button",
                                 class: "px-2 py-1.5 text-xs text-red-400 hover:bg-red-500/10 border border-border rounded-lg",
-                                title: "Empty the image contract itself (uploader and board owners)",
+                                title: "Empty the image contract itself (uploader and forum owners)",
                                 onclick: retire_contract,
                                 "Retire blob"
                             }

@@ -111,7 +111,7 @@ pub async fn request_permission() -> bool {
 pub fn mark_initial_sync_complete(board_key: &VerifyingKey) {
     INITIAL_SYNC_COMPLETE.write().insert(*board_key);
     info!(
-        "Marked initial sync complete for board: {:?}",
+        "Marked initial sync complete for forum: {:?}",
         MemberId::from(*board_key)
     );
 }

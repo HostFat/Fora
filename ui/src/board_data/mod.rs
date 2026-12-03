@@ -597,13 +597,13 @@ impl BoardData {
             .iter()
             .find(|member| member.member.member_vk == vk)
             .cloned()
-            .ok_or("That profile is not a member of this board")?;
+            .ok_or("That profile is not a member of this forum")?;
         if self
             .board_state
             .ownership
             .is_deactivated_now(&member.member.id())
         {
-            return Err("That profile is deactivated on this board".to_string());
+            return Err("That profile is deactivated on this forum".to_string());
         }
         // Keep owner authority when switching away from the owner profile;
         // otherwise settings and trash actions sign with the new member key.
@@ -699,9 +699,9 @@ impl BoardData {
     /// management all go through this instead of repeating the checks.
     pub fn ensure_can_write(&self) -> Result<(), String> {
         self.can_participate().map_err(|error| match error {
-            SendMessageError::UserBanned => "You are banned from this board".to_string(),
-            SendMessageError::UserSuspended => "You are suspended from this board".to_string(),
-            SendMessageError::UserNotMember => "You are not a member of this board".to_string(),
+            SendMessageError::UserBanned => "You are banned from this forum".to_string(),
+            SendMessageError::UserSuspended => "You are suspended from this forum".to_string(),
+            SendMessageError::UserNotMember => "You are not a member of this forum".to_string(),
         })
     }
 
@@ -1100,12 +1100,12 @@ impl BoardData {
 
         // Only allow rotation for private boards
         if !self.is_private() {
-            return Err("Cannot rotate secret for public board".to_string());
+            return Err("Cannot rotate secret for public forum".to_string());
         }
 
         // Only the board owner can rotate secrets
         if !self.is_current_owner() {
-            return Err("Only board owner can rotate secrets".to_string());
+            return Err("Only forum owner can rotate secrets".to_string());
         }
 
         // Get current version and increment
@@ -1185,7 +1185,7 @@ impl BoardData {
                     crate::util::ecies::try_encrypt_secret_for_member(&new_secret, &member_vk)
                 else {
                     dioxus::logger::tracing::warn!(
-                        "Skipping rotated board secret for member with invalid public key"
+                        "Skipping rotated forum secret for member with invalid public key"
                     );
                     continue;
                 };
@@ -1319,7 +1319,7 @@ impl BoardData {
                     crate::util::ecies::try_encrypt_secret_for_member(board_secret, &member_vk)
                 else {
                     dioxus::logger::tracing::warn!(
-                        "Skipping board secret for member with invalid public key"
+                        "Skipping forum secret for member with invalid public key"
                     );
                     continue;
                 };
@@ -1364,7 +1364,7 @@ impl BoardData {
                     )
                 else {
                     dioxus::logger::tracing::warn!(
-                        "Skipping historical board secret for member with invalid public key"
+                        "Skipping historical forum secret for member with invalid public key"
                     );
                     continue;
                 };

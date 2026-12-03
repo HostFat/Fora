@@ -20,15 +20,15 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
     /// Tabs live in the URL so a refresh lands on the same one.
     fn navigate_admin_tab(board_id: &str, tab: &str) {
         let path = match tab {
-            "bans" => format!("/board/{board_id}/admin/banned"),
-            "roles" => format!("/board/{board_id}/admin/roles"),
-            "links" => format!("/board/{board_id}/admin/links"),
-            "ownership" => format!("/board/{board_id}/admin/ownership"),
-            "settings" => format!("/board/{board_id}/admin/settings"),
-            "moderation" => format!("/board/{board_id}/admin/moderation"),
-            "structure" => format!("/board/{board_id}/admin/structure"),
-            "audit" => format!("/board/{board_id}/admin/audit"),
-            _ => format!("/board/{board_id}/admin"),
+            "bans" => format!("/forum/{board_id}/admin/banned"),
+            "roles" => format!("/forum/{board_id}/admin/roles"),
+            "links" => format!("/forum/{board_id}/admin/links"),
+            "ownership" => format!("/forum/{board_id}/admin/ownership"),
+            "settings" => format!("/forum/{board_id}/admin/settings"),
+            "moderation" => format!("/forum/{board_id}/admin/moderation"),
+            "structure" => format!("/forum/{board_id}/admin/structure"),
+            "audit" => format!("/forum/{board_id}/admin/audit"),
+            _ => format!("/forum/{board_id}/admin"),
         };
         if let Some(win) = web_sys::window() {
             let _ = win.location().set_hash(&path);
@@ -137,7 +137,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
     if current_board_data.read().is_none() {
         return rsx! {
             div { class: "flex-1 flex items-center justify-center p-4",
-                p { class: "text-text-muted", "Select a board to manage" }
+                p { class: "text-text-muted", "Select a forum to manage" }
             }
         };
     }
@@ -145,7 +145,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
     if !show_all() {
         return rsx! {
             div { class: "flex-1 flex items-center justify-center p-4",
-                p { class: "text-text-muted", "Only the board owner and admins can open this page." }
+                p { class: "text-text-muted", "Only the forum owner and admins can open this page." }
             }
         };
     }
@@ -167,15 +167,15 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                 button {
                     r#type: "button",
                     class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
-                    title: "Back to board",
+                    title: "Back to forum",
                     onclick: move |_| {
-                        let target = format!("/board/{back_board_id}");
+                        let target = format!("/forum/{back_board_id}");
                         if let Some(window) = web_sys::window() {
                             let _ = window.location().set_hash(&target);
                         }
                     },
                     crate::components::icons::BackHomeIcons { size: 14 }
-                    span { class: "hidden md:inline", "Board" }
+                    span { class: "hidden md:inline", "Forum" }
                 }
                 h1 { class: "text-xl sm:text-2xl font-bold text-text inline-flex items-center gap-2",
                     crate::components::icons::Ld {
@@ -223,8 +223,8 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                     if *is_owner.read() {
                         button {
                             r#type: "button",
-                            title: "Board Settings",
-                            aria_label: "Board Settings",
+                            title: "Forum Settings",
+                            aria_label: "Forum Settings",
                             class: if is_settings_tab {
                                 "px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm bg-accent text-white font-medium inline-flex items-center justify-center transition-colors"
                             } else {
@@ -273,7 +273,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
 
                     if admins.read().is_empty() {
                         div { class: "bg-surface rounded-lg p-4 text-text-muted text-sm",
-                            "No admins have been added yet. The board owner has full admin privileges by default."
+                            "No admins have been added yet. The forum owner has full admin privileges by default."
                         }
                     } else {
                         div { class: "space-y-2",
@@ -339,7 +339,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                                                                 crate::components::confirm_modal::ask_confirm(
                                                                     "Remove administrator?",
                                                                     format!(
-                                                                        "Remove {target_name} from board administrators? They will lose admin privileges across this board."
+                                                                        "Remove {target_name} from forum administrators? They will lose admin privileges across this forum."
                                                                     ),
                                                                     "Remove admin",
                                                                     move || {

@@ -35,7 +35,7 @@ pub async fn join_public_board_open(
         let board = boards
             .map
             .get(&owner_vk)
-            .ok_or_else(|| "Board not loaded yet.".to_string())?;
+            .ok_or_else(|| "Forum not loaded yet.".to_string())?;
         (
             board.board_state.clone(),
             board.board_state.configuration.configuration.clone(),
@@ -43,10 +43,10 @@ pub async fn join_public_board_open(
     };
 
     if config.privacy_mode != PrivacyMode::Public {
-        return Err("Open join is only available on public boards.".to_string());
+        return Err("Open join is only available on public forums.".to_string());
     }
     if !config.open_join_enabled {
-        return Err("Open join is not enabled on this board.".to_string());
+        return Err("Open join is not enabled on this forum.".to_string());
     }
     if nickname.len() > config.max_nickname_size {
         return Err(format!(
@@ -98,14 +98,14 @@ pub async fn join_public_board_open(
     BOARDS.with_mut(|boards| {
         boards.remember_profile(profile);
         let Some(board) = boards.map.get_mut(&owner_vk) else {
-            apply_err = Some("Board disappeared while joining.".to_string());
+            apply_err = Some("Forum disappeared while joining.".to_string());
             return;
         };
         if let Err(e) = board
             .board_state
             .apply_delta(&parent_state, &params, &Some(delta))
         {
-            apply_err = Some(format!("Failed to join board: {e}"));
+            apply_err = Some(format!("Failed to join forum: {e}"));
             return;
         }
         board.spectator = false;

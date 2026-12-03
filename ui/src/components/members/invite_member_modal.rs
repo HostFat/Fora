@@ -75,7 +75,7 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
 
                 Ok::<Invitation, String>(invitation)
             } else {
-                Err("No board selected".to_string())
+                Err("No forum selected".to_string())
             }
         }
     });
@@ -115,7 +115,7 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
                                         Err(_) => sealed_name.to_string_lossy(),
                                     }
                                 })
-                                .unwrap_or_else(|| "this chat board".to_string());
+                                .unwrap_or_else(|| "this chat forum".to_string());
 
                             let invite_code = invitation.to_encoded_string();
                             let invite_url = build_invitation_url(&invite_code);

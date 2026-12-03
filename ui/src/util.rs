@@ -1135,7 +1135,7 @@ pub fn invite_provenance_summary(
             if let Some(nick) = board.display_nickname(id) {
                 return nick;
             }
-            return "Board Owner".to_string();
+            return "Forum Owner".to_string();
         }
         board
             .display_nickname(id)
@@ -1271,17 +1271,17 @@ mod share_url_tests {
     fn build_reload_urls_preserves_sandbox_when_framed_on_contract_path() {
         let (shell, fallback) = build_reload_urls(
             "/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/",
-            "#/board/abc",
+            "#/forum/abc",
             1700000000,
             true,
         );
         assert_eq!(
             shell,
-            "/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?_reload=1700000000#/board/abc"
+            "/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?_reload=1700000000#/forum/abc"
         );
         assert_eq!(
             fallback,
-            "/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?__sandbox=1&_reload=1700000000#/board/abc"
+            "/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/?__sandbox=1&_reload=1700000000#/forum/abc"
         );
     }
 

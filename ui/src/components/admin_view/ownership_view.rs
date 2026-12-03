@@ -38,7 +38,7 @@ fn start_transfer(
         return;
     }
     if !confirmed {
-        error.set(Some("Tick the confirmation to hand the board over".to_string()));
+        error.set(Some("Tick the confirmation to hand the forum over".to_string()));
         return;
     }
 
@@ -52,7 +52,7 @@ fn start_transfer(
         // target's membership arrived, and the contract verifies the transfer
         // against the state it is given.
         let Some(ctx) = ActionContext::from_current_board() else {
-            error.set(Some("The board context is not available".to_string()));
+            error.set(Some("The forum context is not available".to_string()));
             busy.set(false);
             return;
         };
@@ -75,7 +75,7 @@ fn start_transfer(
                     .map(|member| member.member.member_vk)
             })
         else {
-            error.set(Some("The chosen member is not on this board".to_string()));
+            error.set(Some("The chosen member is not on this forum".to_string()));
             busy.set(false);
             return;
         };
@@ -122,7 +122,7 @@ fn start_transfer(
             }
         }
         let Some(ctx) = ActionContext::from_current_board() else {
-            error.set(Some("The board context is gone after the promotion".to_string()));
+            error.set(Some("The forum context is gone after the promotion".to_string()));
             busy.set(false);
             return;
         };
@@ -331,7 +331,7 @@ fn save_succession_timelock(
     error.set(None);
     wasm_bindgen_futures::spawn_local(async move {
         let Some(ctx) = ActionContext::from_current_board() else {
-            error.set(Some("The board context is not available".to_string()));
+            error.set(Some("The forum context is not available".to_string()));
             busy.set(false);
             return;
         };
@@ -409,7 +409,7 @@ fn cast_succession_vote(
     error.set(None);
     wasm_bindgen_futures::spawn_local(async move {
         let Some(ctx) = ActionContext::from_current_board() else {
-            error.set(Some("The board context is not available".to_string()));
+            error.set(Some("The forum context is not available".to_string()));
             busy.set(false);
             return;
         };
@@ -444,7 +444,7 @@ fn cast_succession_vote(
             })
             .or_else(|| ctx.board_state.ownership.owner_key_of(&target))
         else {
-            error.set(Some("The chosen admin key is not available on this board".to_string()));
+            error.set(Some("The chosen admin key is not available on this forum".to_string()));
             busy.set(false);
             return;
         };
@@ -593,7 +593,7 @@ pub fn OwnershipView() -> Element {
     let board = ActionContext::from_current_board();
     let Some(ctx) = board else {
         return rsx! {
-            div { class: "bg-surface rounded-lg p-4 text-text-muted", "No board selected." }
+            div { class: "bg-surface rounded-lg p-4 text-text-muted", "No forum selected." }
         };
     };
 
@@ -699,7 +699,7 @@ pub fn OwnershipView() -> Element {
             div { class: "bg-surface rounded-lg p-4",
                 h2 { class: "text-lg font-semibold text-text mb-1", "Ownership" }
                 p { class: "text-text-muted text-sm",
-                    "The owner can hand the board to an administrator. The board, its messages and its settings stay in place; the new owner gets every owner power and can transfer again."
+                    "The owner can hand the forum to an administrator. The forum, its messages and its settings stay in place; the new owner gets every owner power and can transfer again."
                 }
                 p { class: "text-text-muted text-sm mt-2",
                     "Current owner: "
@@ -715,10 +715,10 @@ pub fn OwnershipView() -> Element {
 
             if is_owner {
                 div { class: "bg-surface rounded-lg p-4 space-y-3",
-                    h3 { class: "text-text font-medium", "Transfer this board" }
+                    h3 { class: "text-text font-medium", "Transfer this forum" }
                     if candidates.is_empty() {
                         p { class: "text-text-muted text-sm",
-                            "No member can receive the board: the only member with a key is the current owner."
+                            "No member can receive the forum: the only member with a key is the current owner."
                         }
                     } else {
                         p { class: "text-text-muted text-xs",
@@ -750,7 +750,7 @@ pub fn OwnershipView() -> Element {
                                     checked: *outcome.read() == OutgoingOwnerAction::Deactivate,
                                     onchange: move |_| outcome.set(OutgoingOwnerAction::Deactivate),
                                 }
-                                "I deactivate my key on this board (shown as a deactivated user)"
+                                "I deactivate my key on this forum (shown as a deactivated user)"
                             }
                         }
                         label { class: "flex items-center gap-2 text-sm text-text",
@@ -759,7 +759,7 @@ pub fn OwnershipView() -> Element {
                                 checked: *confirmed.read(),
                                 onchange: move |event| confirmed.set(event.checked()),
                             }
-                            "I understand the new owner can transfer the board again and can remove me."
+                            "I understand the new owner can transfer the forum again and can remove me."
                         }
                         div { class: "flex flex-col gap-2",
                             for (id, name, is_admin) in candidates.iter() {
@@ -993,7 +993,7 @@ pub fn OwnershipView() -> Element {
             div { class: "bg-surface rounded-lg p-4",
                 h3 { class: "text-text font-medium mb-2", "History" }
                 if history.is_empty() {
-                    p { class: "text-text-muted text-sm", "The founding owner still holds the board." }
+                    p { class: "text-text-muted text-sm", "The founding owner still holds the forum." }
                 } else {
                     div { class: "space-y-2 text-sm",
                         for entry in history.iter() {

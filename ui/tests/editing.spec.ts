@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { openSectionComposer } from "./helpers";
 
 test("a member can edit and delete their own topic", async ({ page }) => {
-  await openSectionComposer(page, "Team Chat Board", "General");
+  await openSectionComposer(page, "Team Chat Forum", "General");
   await page
     .getByPlaceholder("Add a title...", { exact: true })
     .fill("Edit delete test");

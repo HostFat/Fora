@@ -75,7 +75,7 @@ pub fn AboutModal() -> Element {
                 }
 
                 div { class: "px-6 py-5 space-y-3 text-sm text-text-muted",
-                    p { "Boards, categories, topics and posts live in Freenet contracts, so no server holds them and no account is needed." }
+                    p { "Forums, categories, topics and posts live in Freenet contracts, so no server holds them and no account is needed." }
                     p { class: "text-icon-warn",
                         "Development preview: things can break and data can be lost without notice. Do not rely on it for long-term content."
                     }
@@ -118,7 +118,7 @@ pub fn AboutModal() -> Element {
                         div { class: "flex flex-1 flex-col",
                             span { class: "text-sm font-medium text-text", "Identities and backup" }
                             span { class: "text-xs text-text-muted",
-                                "Profiles, private-board keys and the local backup file."
+                                "Profiles, private-forum keys and the local backup file."
                             }
                         }
                         span { class: "text-text-muted text-lg", "›" }
@@ -130,17 +130,17 @@ pub fn AboutModal() -> Element {
                         }
                         div { class: "mt-2 space-y-2 text-xs text-text-muted",
                             p {
-                                "The app bundle and each board contract are separate. A new build updates the web container state, so the site id above stays the same while the version and commit change."
+                                "The app bundle and each forum contract are separate. A new build updates the web container state, so the site id above stays the same while the version and commit change."
                             }
                             ul { class: "list-disc pl-4 space-y-1",
                                 li {
-                                    "A board contract key comes from its wasm plus the board owner. Changing the board contract creates a new key; this client records the migration and the owner sends a signed upgrade pointer to the old contract."
+                                    "A forum contract key comes from its wasm plus the forum owner. Changing the forum contract creates a new key; this client records the migration and the owner sends a signed upgrade pointer to the old contract."
                                 }
                                 li {
                                     "Profile and owner keys are local and are not part of the contract key, so they survive a rekey."
                                 }
                                 li {
-                                    "Download a backup before deploying. After deploying, open the app once as the owner, let the sync chip settle, and check that the board opens from the new key."
+                                    "Download a backup before deploying. After deploying, open the app once as the owner, let the sync chip settle, and check that the forum opens from the new key."
                                 }
                             }
                         }

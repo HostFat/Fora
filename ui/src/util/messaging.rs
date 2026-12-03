@@ -90,14 +90,14 @@ pub fn revoke_admin(member_id: MemberId) -> Result<(), String> {
         let current_board_read = CURRENT_BOARD.read();
         let boards_read = BOARDS.read();
 
-        let current_board = current_board_read.owner_key.ok_or("No board selected")?;
+        let current_board = current_board_read.owner_key.ok_or("No forum selected")?;
         let board_data = boards_read
             .map
             .get(&current_board)
-            .ok_or("Board not found")?;
+            .ok_or("Forum not found")?;
 
         if !board_data.is_current_owner() {
-            return Err("Only the board owner can remove an admin".to_string());
+            return Err("Only the forum owner can remove an admin".to_string());
         }
 
         let appointed_at = board_data

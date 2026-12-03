@@ -212,15 +212,15 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                 button {
                     r#type: "button",
                     class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
-                    title: "Back to board",
+                    title: "Back to forum",
                     onclick: move |_| {
-                        let target = format!("/board/{board_id}");
+                        let target = format!("/forum/{board_id}");
                         if let Some(window) = web_sys::window() {
                             let _ = window.location().set_hash(&target);
                         }
                     },
                     crate::components::icons::BackHomeIcons { size: 14 }
-                    span { class: "hidden md:inline", "Board" }
+                    span { class: "hidden md:inline", "Forum" }
                 }
                 h1 { class: "text-lg font-semibold text-text ml-1", "{nickname}" }
             }

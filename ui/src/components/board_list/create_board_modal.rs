@@ -23,12 +23,12 @@ pub fn CreateBoardModal() -> Element {
 
         let name = board_name.read().clone();
         if name.trim().is_empty() {
-            error_msg.set(Some("Board name cannot be empty".to_string()));
+            error_msg.set(Some("Forum name cannot be empty".to_string()));
             return;
         }
         if name.len() > 100 {
             error_msg.set(Some(
-                "The board name must be at most 100 bytes; non-Latin text uses more bytes per character."
+                "The forum name must be at most 100 bytes; non-Latin text uses more bytes per character."
                     .to_string(),
             ));
             return;
@@ -98,7 +98,7 @@ pub fn CreateBoardModal() -> Element {
             crate::board_data::BoardIdentityMode::Same
         };
         info!(
-            "🔵 Creating {} board with nickname: {}",
+            "🔵 Creating {} forum with nickname: {}",
             if private { "private" } else { "public" },
             nick
         );
@@ -121,7 +121,7 @@ pub fn CreateBoardModal() -> Element {
         info!("🔵 Navigating to new board...");
         let board_id = bs58::encode(new_board_key.as_bytes()).into_string();
         if let Some(win) = window() {
-            let _ = win.location().set_hash(&format!("/board/{}", board_id));
+            let _ = win.location().set_hash(&format!("/forum/{}", board_id));
         }
         info!("🔵 Navigation triggered");
 
@@ -131,7 +131,7 @@ pub fn CreateBoardModal() -> Element {
         info!("🔵 Board marked for sync");
         if should_list {
             crate::components::app::toasts::show(
-                "Board created. Publishing board & public directory listing…",
+                "Forum created. Publishing forum & public directory listing…",
             );
             crate::util::safe_spawn_local(async move {
                 match crate::components::app::directory_contract::publish_board_listing(
@@ -144,18 +144,18 @@ pub fn CreateBoardModal() -> Element {
                 {
                     Ok(()) => {
                         crate::components::app::toasts::show(
-                            "Board listed in Public Directory (Explore).",
+                            "Forum listed in Public Directory (Explore).",
                         );
                     }
                     Err(err) => {
                         crate::components::app::toasts::show_error(format!(
-                            "Could not list board in Public Directory: {err}"
+                            "Could not list forum in Public Directory: {err}"
                         ));
                     }
                 }
             });
         } else {
-            crate::components::app::toasts::show("Board created. Publishing it now…");
+            crate::components::app::toasts::show("Forum created. Publishing it now…");
         }
 
         // Reset and close modal
@@ -198,7 +198,7 @@ pub fn CreateBoardModal() -> Element {
 
                 // Header
                 div { class: "px-6 py-4 border-b border-border flex-shrink-0",
-                    h2 { class: "text-lg font-semibold text-text", "Create New Board" }
+                    h2 { class: "text-lg font-semibold text-text", "Create New Forum" }
                 }
 
                 // Body
@@ -212,7 +212,7 @@ pub fn CreateBoardModal() -> Element {
 
                     div {
                         div { class: "flex items-center justify-between mb-1",
-                            label { class: "block text-sm font-medium text-text", "Board Name" }
+                            label { class: "block text-sm font-medium text-text", "Forum Name" }
                             span {
                                 class: if board_name.read().len() > 100 { "text-xs text-red-400" } else { "text-xs text-text-muted" },
                                 "{board_name.read().len()}/100 bytes"
@@ -222,7 +222,7 @@ pub fn CreateBoardModal() -> Element {
                             class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent",
                             dir: "auto",
                             value: "{board_name}",
-                            placeholder: "Enter board name",
+                            placeholder: "Enter forum name",
                             oninput: move |evt| board_name.set(evt.value().to_string())
                         }
                     }
@@ -259,7 +259,7 @@ pub fn CreateBoardModal() -> Element {
                                     div { class: "flex flex-col",
                                         span { class: "text-sm text-text", "Unlinkable identity here" }
                                         span { class: "text-xs text-text-muted",
-                                            "A key derived from the profile signs on this board. The key link to your other boards is hidden."
+                                            "A key derived from the profile signs on this forum. The key link to your other forums is hidden."
                                         }
                                     }
                                 }
@@ -274,14 +274,14 @@ pub fn CreateBoardModal() -> Element {
                                     div { class: "flex flex-col",
                                         span { class: "text-sm text-text", "Same identity here (linkable)" }
                                         span { class: "text-xs text-amber-300",
-                                            "The profile's root key signs here, so anyone who sees it on a public board can link this private board to you."
+                                            "The profile's root key signs here, so anyone who sees it on a public forum can link this private forum to you."
                                         }
                                     }
                                 }
                             }
                         }
                         p { class: "text-xs text-text-muted mt-1",
-                            "A derived identity hides the key link, but the same nickname on a public board can still link you. Your node, IP address, timing and device can also correlate activity."
+                            "A derived identity hides the key link, but the same nickname on a public forum can still link you. Your node, IP address, timing and device can also correlate activity."
                         }
                     }
 
@@ -316,9 +316,9 @@ pub fn CreateBoardModal() -> Element {
                             },
                         }
                         div { class: "flex flex-col",
-                            span { class: "text-sm text-text", "Private board" }
+                            span { class: "text-sm text-text", "Private forum" }
                             span { class: "text-xs text-text-muted",
-                                "The board name and posts are encrypted: only invited members can read them."
+                                "The forum name and posts are encrypted: only invited members can read them."
                             }
                         }
                     }
@@ -335,7 +335,7 @@ pub fn CreateBoardModal() -> Element {
                                 div { class: "flex flex-col",
                                     span { class: "text-sm text-text", "List in Public Directory (Explore)" }
                                     span { class: "text-xs text-text-muted",
-                                        "Optional. Publishes only the board name, description, and tag so others can discover it. You can remove it anytime in Board Settings."
+                                        "Optional. Publishes only the forum name, description, and tag so others can discover it. You can remove it anytime in Forum Settings."
                                     }
                                 }
                             }
@@ -400,7 +400,7 @@ pub fn CreateBoardModal() -> Element {
                     button {
                         class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm font-medium rounded-lg transition-colors",
                         onclick: create_board,
-                        "Create Board"
+                        "Create Forum"
                     }
                 }
             }

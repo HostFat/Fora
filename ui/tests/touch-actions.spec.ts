@@ -6,7 +6,7 @@ test("reply actions are directly reachable on mobile", async ({
   isMobile,
 }) => {
   test.skip(!isMobile, "touch-only behavior");
-  await openBoard(page, "Your Private Board");
+  await openBoard(page, "Your Private Forum");
   await page.getByText("Reaction topic", { exact: true }).first().click();
 
   await expect(

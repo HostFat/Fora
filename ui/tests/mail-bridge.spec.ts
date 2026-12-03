@@ -5,7 +5,7 @@ test("the device drawer stores a Freenet Mail address and links to the app", asy
   page,
   isMobile,
 }) => {
-  await openBoard(page, "Your Private Board");
+  await openBoard(page, "Your Private Forum");
   const drawer = await openDeviceDrawer(page, isMobile);
   await drawer
     .getByText("Freenet Mail (active profile)", { exact: true })
@@ -29,7 +29,7 @@ test("the device drawer stores a Freenet Mail address and links to the app", asy
     drawer.getByRole("button", { name: "Hidden" }),
   ).toBeVisible();
   // The fixture board is public, so the publish option is Public. A private
-  // board offers "Board members" instead.
+  // board offers "Forum members" instead.
   await expect(
     drawer.getByRole("button", { name: "Public", exact: true }),
   ).toBeVisible();

@@ -28,7 +28,7 @@ test("an OS notification is created when permission is granted", async ({
     });
   });
 
-  await openBoard(page, "Team Chat Board");
+  await openBoard(page, "Team Chat Forum");
   await page.waitForFunction(() => Boolean(window.__foraTest));
   await page.evaluate(() =>
     window.__foraTest.notify("Fora test", "A new reply arrived"),
@@ -63,7 +63,7 @@ test("clicking the notification opens the target post", async ({ page }) => {
       FakeNotification;
   });
 
-  await openBoard(page, "Team Chat Board");
+  await openBoard(page, "Team Chat Forum");
   await page.waitForFunction(() => Boolean(window.__foraTest));
   await page.evaluate(() =>
     window.__foraTest.notify("Open this", "The target post"),
@@ -75,7 +75,7 @@ test("clicking the notification opens the target post", async ({ page }) => {
       // The callback reloads the frame, which destroys the JS context.
     });
 
-  await page.waitForURL(/board\/test-board\/post\/test-post/, {
+  await page.waitForURL(/forum\/test-forum\/post\/test-post/, {
     timeout: 10_000,
   });
 });

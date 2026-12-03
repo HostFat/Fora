@@ -35,7 +35,7 @@ pub fn ImageLimitsField(
                 .map(|board| (board.owner_key().clone(), board.board_state.clone()))
         });
         let Some((self_sk, parent_state)) = signing_data else {
-            error_message.set(Some("Board state not found".to_string()));
+            error_message.set(Some("Forum state not found".to_string()));
             return;
         };
 
@@ -57,7 +57,7 @@ pub fn ImageLimitsField(
             };
             let result = BOARDS.with_mut(|boards| {
                 let Some(board_data) = boards.map.get_mut(&owner_key) else {
-                    return Err("Board state not found".to_string());
+                    return Err("Forum state not found".to_string());
                 };
                 ComposableState::apply_delta(
                     &mut board_data.board_state,

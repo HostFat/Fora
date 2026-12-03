@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { openBoard } from "./helpers";
 
 test("tapping the reaction count opens the owner list", async ({ page }) => {
-  await openBoard(page, "Your Private Board");
+  await openBoard(page, "Your Private Forum");
   await page.getByText("Reaction topic", { exact: true }).first().click();
 
   const count = page

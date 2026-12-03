@@ -64,7 +64,7 @@ pub fn OpenJoinModal() -> Element {
         boards.map.get(&owner_vk).map(|b| {
             let cfg = &b.board_state.configuration.configuration;
             let name = String::from_utf8_lossy(
-                cfg.display.name.as_public_bytes().unwrap_or(b"Public board"),
+                cfg.display.name.as_public_bytes().unwrap_or(b"Public forum"),
             )
             .to_string();
             (
@@ -144,9 +144,9 @@ pub fn OpenJoinModal() -> Element {
                         h3 { class: "text-base font-semibold text-text truncate", "Join {board_name}" }
                         p { class: "text-xs text-text-muted mt-0.5",
                             if ghostkey_only {
-                                "GhostKey-only board — requires a valid GhostKey certificate ≥ ${required_gk_usd}."
+                                "GhostKey-only forum — requires a valid GhostKey certificate ≥ ${required_gk_usd}."
                             } else if min_pow == 0 {
-                                "Open public board — no identity PoW required."
+                                "Open public forum — no identity PoW required."
                             } else if let Some(usd) = gk_min_usd {
                                 "Requires {min_pow}-bit identity PoW (or Viso ante ≥ {min_pow}b), or GhostKey ≥ ${usd}."
                             } else {
@@ -167,7 +167,7 @@ pub fn OpenJoinModal() -> Element {
                 div { class: "px-5 py-4 space-y-4 overflow-y-auto",
                     if min_post_pow > 0 {
                         div { class: "rounded-lg bg-surface border border-border/80 px-3 py-2 text-xs text-text-muted",
-                            "Note: this board also requires a {min_post_pow}-bit PoW per topic/reply."
+                            "Note: this forum also requires a {min_post_pow}-bit PoW per topic/reply."
                         }
                     }
 
@@ -289,7 +289,7 @@ pub fn OpenJoinModal() -> Element {
                                         disabled: is_busy,
                                         onchange: move |evt| include_ghostkey.set(evt.checked()),
                                     }
-                                    span { "Attach GhostKey attestation (links this board to your GhostKey fingerprint)" }
+                                    span { "Attach GhostKey attestation (links this forum to your GhostKey fingerprint)" }
                                 }
                             }
                             if prof.viso_proof.is_some() {
@@ -536,7 +536,7 @@ pub fn OpenJoinModal() -> Element {
                                                 p
                                             }
                                         };
-                                        busy_label.set(Some("Joining board…".to_string()));
+                                        busy_label.set(Some("Joining forum…".to_string()));
                                         match join_public_board_open(
                                             owner_vk,
                                             profile,
@@ -547,7 +547,7 @@ pub fn OpenJoinModal() -> Element {
                                         .await
                                         {
                                             Ok(()) => {
-                                                crate::components::app::toasts::show("Joined board! You can now post.");
+                                                crate::components::app::toasts::show("Joined forum! You can now post.");
                                                 close();
                                             }
                                             Err(e) => error.set(Some(e)),
@@ -561,7 +561,7 @@ pub fn OpenJoinModal() -> Element {
                             } else if active_profile.is_none() && min_pow > 0 {
                                 "Mine {min_pow}b & Join"
                             } else {
-                                "Join Board"
+                                "Join Forum"
                             }
                         }
                     }

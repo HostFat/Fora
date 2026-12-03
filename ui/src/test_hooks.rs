@@ -91,7 +91,7 @@ pub fn install() {
             &title.as_string().unwrap_or_default(),
             &body.as_string().unwrap_or_default(),
             "fora-test",
-            "test-board",
+            "test-forum",
             "test-post",
         );
     }) as Box<dyn FnMut(JsValue, JsValue)>);

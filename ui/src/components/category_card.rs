@@ -433,7 +433,7 @@ pub fn CategoryCard(
                                     class: "w-full px-2 py-1 bg-surface border border-border rounded text-sm text-text",
                                     value: "{edit_auto_mode}",
                                     onchange: move |e| edit_auto_mode.set(e.value()),
-                                    option { value: "inherit", "Inherit board" }
+                                    option { value: "inherit", "Inherit forum" }
                                     option { value: "on", "On" }
                                     option { value: "off", "Off" }
                                 }
@@ -525,7 +525,7 @@ pub fn CategoryCard(
             // Child boards inside the section card (home page)
             if !is_group && !child_boards.is_empty() {
                 div { class: "px-4 pb-3 flex flex-wrap items-center gap-2 text-xs text-text-muted",
-                    span { "Child Boards:" }
+                    span { "Subforums:" }
                     for (child_id, child_name) in child_boards.iter() {
                         if let Some(handler) = on_child_click.as_ref() {
                             button {
