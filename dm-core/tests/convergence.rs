@@ -23,10 +23,7 @@ fn fixture() -> Fixture {
         1_000,
     );
     Fixture {
-        params: DmParamsV1 {
-            protocol_version: PROTOCOL_VERSION,
-            contract_secret: [7u8; 32],
-        },
+        params: DmParamsV1::root([7u8; 32]),
         creator_identity,
         creator_device,
         state,
@@ -873,4 +870,150 @@ fn max_plaintext_message_with_aead_tag_is_accepted_and_beyond_is_rejected() {
         .verify(&fixture.params)
         .expect_err("verify_messages must also reject ciphertext > MAX_MESSAGE_CIPHERTEXT_BYTES");
     assert!(verify_err.contains("too large"), "{verify_err}");
+}
+
+#[test]
+fn continuation_parts_converge_and_enforce_part_invariants() {
+    let mut f = fixture();
+    let token = [44u8; 32];
+    let _inv = invite(&mut f, [45u8; 32], token, 1_100);
+    let peer_identity = SigningKey::generate(&mut OsRng);
+    let peer_device = SigningKey::generate(&mut OsRng);
+    let peer_dev_rec = DmDevice {
+        device_id: device_id(&peer_device),
+        signing_key: peer_device.verifying_key().to_bytes(),
+        x25519_pk: [6u8; 32],
+        kem_ek: vec![8u8; 1184],
+        created_at: 1_200,
+        revoked_at: None,
+    };
+    let peer_member = AuthorizedDmMember::new(
+        DmMember {
+            identity: identity_id(&peer_identity),
+            version: 0,
+            role: DmRole::Member,
+            joined_at: 1_200,
+            devices: vec![AuthorizedDmDevice::new(peer_dev_rec, &peer_identity)],
+            left_at: None,
+            conversation_id: f.state.meta.conversation_id,
+            join_token: Some(token),
+        },
+        &peer_identity,
+    );
+    f.state
+        .apply_delta(
+            &f.params,
+            &DmStateDeltaV1 {
+                members: Some(vec![peer_member]),
+                ..Default::default()
+            },
+        )
+        .expect("peer joins");
+
+    // Advance root generation to part 1 using `generation_sign_bytes` (same path as DM delegate).
+    let mut gen = DmGenerationV1 {
+        generation: 1,
+        previous_contract: Some([10u8; 32]),
+        next_contract: Some([11u8; 32]),
+        closed_at: Some(2_000),
+        signer: device_id(&f.creator_device),
+        signature: ed25519_dalek::Signature::from_bytes(&[0u8; 64]),
+    };
+    let sig_bytes = generation_sign_bytes(&gen);
+    use ed25519_dalek::Signer;
+    gen.signature = f.creator_device.sign(&sig_bytes);
+    f.state
+        .apply_delta(
+            &f.params,
+            &DmStateDeltaV1 {
+                generation: Some(gen),
+                ..Default::default()
+            },
+        )
+        .expect("advance active part");
+    assert_eq!(f.state.active_part(), 1);
+
+    // Create part 1 deterministically from conversation_id.
+    let part1_params = DmParamsV1::for_part(f.state.meta.conversation_id, 1);
+    let mut part1_a = f.state.new_continuation_part();
+    let mut part1_b = f.state.new_continuation_part();
+    part1_a.verify(&part1_params).expect("part1 verifies");
+
+    let m_creator = AuthorizedDmMessage::new(
+        DmMessage {
+            id: [0u8; 32],
+            author: identity_id(&f.creator_identity),
+            device: device_id(&f.creator_device),
+            key_version: 0,
+            created_at: 2_100,
+            content_type: CONTENT_TYPE_TEXT,
+            ciphertext: b"hello from creator".to_vec(),
+            nonce: [1u8; 24],
+            reply_to: None,
+            declared_len: 18,
+        },
+        &f.creator_device,
+    );
+    let m_peer = AuthorizedDmMessage::new(
+        DmMessage {
+            id: [0u8; 32],
+            author: identity_id(&peer_identity),
+            device: device_id(&peer_device),
+            key_version: 0,
+            created_at: 2_200,
+            content_type: CONTENT_TYPE_TEXT,
+            ciphertext: b"hello from peer".to_vec(),
+            nonce: [2u8; 24],
+            reply_to: None,
+            declared_len: 15,
+        },
+        &peer_device,
+    );
+
+    // Commutative & idempotent merge on continuation part 1.
+    part1_a
+        .apply_delta(
+            &part1_params,
+            &DmStateDeltaV1 {
+                messages: Some(vec![m_creator.clone()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    part1_b
+        .apply_delta(
+            &part1_params,
+            &DmStateDeltaV1 {
+                messages: Some(vec![m_peer.clone()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut ab = part1_a.clone();
+    ab.merge(&part1_params, &part1_b).unwrap();
+    let mut ba = part1_b.clone();
+    ba.merge(&part1_params, &part1_a).unwrap();
+    assert_eq!(ab, ba);
+    assert_eq!(ab.messages.messages.len(), 2);
+
+    // Continuation part rejects read cursors.
+    let read_entry = AuthorizedDmRead::new(
+        DmReadEntry {
+            member: identity_id(&f.creator_identity),
+            device: device_id(&f.creator_device),
+            last_message: m_creator.message.id,
+            version: 1,
+            updated_at: 2_300,
+        },
+        &f.creator_device,
+    );
+    assert!(ab
+        .apply_delta(
+            &part1_params,
+            &DmStateDeltaV1 {
+                read: Some(vec![read_entry]),
+                ..Default::default()
+            },
+        )
+        .is_err());
 }

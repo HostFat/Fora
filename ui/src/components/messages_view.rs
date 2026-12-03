@@ -588,7 +588,7 @@ pub fn MessagesView() -> Element {
                     s[..8.min(s.len())].to_string()
                 });
             let peer_avatar = peer_avatar_for_conversation(*cid, conv, my_dm_id);
-            for msg in conv.state.messages.messages.iter() {
+            for msg in conv.all_messages().iter() {
                 if !dm_inbox_contract::is_message_visible(*cid, msg, my_dm_id) {
                     continue;
                 }
@@ -1352,13 +1352,14 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
     let mut composer_emoji_open = use_signal(|| false);
     let mut header_menu_open = use_signal(|| false);
     let mut did_initial_scroll = use_signal(|| false);
+    let mut loading_older = use_signal(|| false);
 
     // Decrypt messages into the shared RAM cache and mark the open conversation read.
     use_effect(move || {
         let _len = dm_contract::DM_CONVERSATIONS
             .read()
             .get(&contract_id)
-            .map(|c| c.state.messages.messages.len())
+            .map(|c| c.total_message_count())
             .unwrap_or(0);
         dm_inbox_contract::mark_conversation_read(contract_id);
         spawn(async move {
@@ -1373,7 +1374,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
         let _msg_count = dm_contract::DM_CONVERSATIONS
             .read()
             .get(&contract_id)
-            .map(|c| c.state.messages.messages.len())
+            .map(|c| c.total_message_count())
             .unwrap_or(0);
         let _decrypted_count = dm_contract::DM_PLAINTEXT_CACHE.read().len();
 
@@ -1419,7 +1420,8 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
         };
     };
 
-    let all_messages = conversation.state.messages.messages.clone();
+    let all_messages = conversation.all_messages();
+    let has_older_parts = conversation.has_unloaded_older_parts();
     let my_dm_id = dm_delegate::active_identity_for_ops();
     let pending_deleted_msg = match *PENDING_DM_DELETE.read() {
         Some(PendingDmDelete::Message { msg_id, .. }) => Some(msg_id),
@@ -1660,6 +1662,26 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                 open_reaction_picker.set(None);
                 header_menu_open.set(false);
             },
+            if has_older_parts {
+                div { class: "flex justify-center mb-3",
+                    button {
+                        r#type: "button",
+                        class: "px-3 py-1.5 rounded-full text-xs font-medium bg-surface border border-border text-text-muted hover:text-text hover:bg-panel transition-colors disabled:opacity-50",
+                        disabled: *loading_older.read(),
+                        onclick: move |_| {
+                            if *loading_older.peek() {
+                                return;
+                            }
+                            loading_older.set(true);
+                            spawn(async move {
+                                let _ = dm_contract::load_older_part(contract_id).await;
+                                loading_older.set(false);
+                            });
+                        },
+                        {if *loading_older.read() { t("Loading...") } else { t("Load more") }}
+                    }
+                }
+            }
             if visible_messages.is_empty() {
                 p { class: "text-sm text-text-muted", {t("No messages yet. Say hello.")} }
             }

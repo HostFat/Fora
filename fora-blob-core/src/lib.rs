@@ -8,13 +8,16 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Hard safety bound enforced by the contract itself, independent of the board
-/// limits: an image, or one chunk of a larger one, never exceeds this.
-pub const MAX_BLOB_BYTES: usize = 8 * 1024 * 1024;
-
 /// Payload pieces: a larger image is split into chunks of this size, each in
 /// its own contract, and a manifest lists them.
 pub const CHUNK_BYTES: usize = 1024 * 1024;
+
+/// Hard safety bound enforced by the contract itself, independent of the board
+/// limits: a single blob contract (or one chunk of a larger image) never
+/// exceeds 1 MiB, keeping every contract comfortably within Freenet transfer
+/// and cache limits. Larger images (up to `MAX_CHUNKS * CHUNK_BYTES`) use a
+/// manifest referencing 1 MiB chunk contracts.
+pub const MAX_BLOB_BYTES: usize = CHUNK_BYTES;
 
 /// Upper bound on the chunks of one image. Twenty chunks cover the 20 MiB
 /// animated ceiling.
@@ -831,6 +834,46 @@ mod tests {
             merge_states(&ab, &ab, &parameters).expect("fixpoint"),
             ab
         );
+    }
+
+    #[test]
+    fn single_blob_caps_at_one_mib_while_manifest_allows_larger_images() {
+        let (uploader, founding, current, _) = keys();
+        let oversized = vec![0xABu8; MAX_BLOB_BYTES + 1];
+        let params = BlobParametersV1::new(
+            sha256(&oversized),
+            uploader.verifying_key(),
+            founding.verifying_key(),
+            current.verifying_key(),
+        );
+        let state = BlobStateV1::live(&params, "image/png".to_string(), 100, 100, oversized)
+            .sign_live(&params, &uploader);
+        assert!(state.validate(&params).is_err());
+
+        // The exact same total size split across two 1 MiB-bounded chunks passes.
+        let chunks = vec![
+            ChunkRef {
+                instance: [1u8; 32],
+                sha256: [2u8; 32],
+                bytes: CHUNK_BYTES as u32,
+            },
+            ChunkRef {
+                instance: [3u8; 32],
+                sha256: [4u8; 32],
+                bytes: 1,
+            },
+        ];
+        let m_params = manifest_params(&chunks);
+        let m_state = BlobStateV1::manifest(
+            &m_params,
+            "image/png".to_string(),
+            100,
+            100,
+            chunks,
+        )
+        .sign_live(&m_params, &uploader);
+        m_state.validate(&m_params).expect("chunked manifest passes");
+        assert_eq!(m_state.stored_len(), MAX_BLOB_BYTES + 1);
     }
 }
 

@@ -27,9 +27,17 @@ pub const MAX_KEM_CIPHERTEXT_BYTES: usize = 2048;
 pub const MAX_KEM_EK_BYTES: usize = 2048;
 pub const MAX_STATE_BYTES: usize = 1_048_576;
 pub const MAX_NAME_BYTES: usize = 256;
+/// Maximum continuation part index for a long DM conversation (`part = 0..=MAX_DM_PARTS`).
+pub const MAX_DM_PARTS: u32 = 1024;
 
 const DM_SIGN_DOMAIN: &[u8] = b"fora-dm-sig-v2\0";
 const DM_META_SIGN_DOMAIN: &[u8] = b"fora-dm-meta-v1\0";
+/// Domain-separated derivation for deterministic continuation part secrets (`part > 0`).
+pub const DM_PART_SECRET_CONTEXT: &str = "fora-dm-part-secret-v1";
+
+pub fn dm_part_secret(conversation_id: &[u8; 32]) -> [u8; 32] {
+    blake3::derive_key(DM_PART_SECRET_CONTEXT, conversation_id)
+}
 
 pub const CONTENT_TYPE_TEXT: u16 = 1;
 pub const CONTENT_TYPE_SYSTEM: u16 = 2;
@@ -167,6 +175,29 @@ pub fn token_hash(token: &[u8; 32]) -> [u8; 32] {
 pub struct DmParamsV1 {
     pub protocol_version: u16,
     pub contract_secret: [u8; 32],
+    /// Part index of a paginated conversation; 0 for the root conversation contract.
+    #[serde(default)]
+    pub part: u32,
+}
+
+impl DmParamsV1 {
+    pub fn root(contract_secret: [u8; 32]) -> Self {
+        Self {
+            protocol_version: PROTOCOL_VERSION,
+            contract_secret,
+            part: 0,
+        }
+    }
+
+    /// Deterministic parameters for a continuation message part (`part > 0`),
+    /// derivable by both participants from `state.meta.conversation_id`.
+    pub fn for_part(conversation_id: [u8; 32], part: u32) -> Self {
+        Self {
+            protocol_version: PROTOCOL_VERSION,
+            contract_secret: dm_part_secret(&conversation_id),
+            part,
+        }
+    }
 }
 
 impl Default for DmParamsV1 {
@@ -174,6 +205,7 @@ impl Default for DmParamsV1 {
         Self {
             protocol_version: PROTOCOL_VERSION,
             contract_secret: [0u8; 32],
+            part: 0,
         }
     }
 }
@@ -541,6 +573,14 @@ fn unsigned_generation(value: &DmGenerationV1) -> DmGenerationV1 {
     copy
 }
 
+/// Domain-separated canonical bytes covered by a device's `DmGenerationV1::signature`.
+/// Allows clients to sign a generation/part pointer via `DmDelegateRequestMsg::SignDevice`.
+pub fn generation_sign_bytes(value: &DmGenerationV1) -> Vec<u8> {
+    let mut bytes = DM_SIGN_DOMAIN.to_vec();
+    let _ = ciborium::ser::into_writer(&unsigned_generation(value), &mut bytes);
+    bytes
+}
+
 pub type DmKeyHorizon = (u32, i64, DmIdentityId, DmDeviceId);
 pub type DmMessageHorizon = (i64, DmMessageId);
 
@@ -819,9 +859,72 @@ impl DmStateV1 {
         total.min((u32::MAX - 1) as u64) as u32
     }
 
+    /// Highest active conversation part tracked in `part == 0`'s signed generation pointer.
+    pub fn active_part(&self) -> u32 {
+        self.generation.generation.min(MAX_DM_PARTS)
+    }
+
+    /// True when this part is full (reached `MAX_MESSAGES` or 85% of `MAX_STATE_BYTES`)
+    /// and new messages should rotate into `part + 1`.
+    pub fn needs_next_part(&self) -> bool {
+        if self.messages.messages.len() >= MAX_MESSAGES {
+            return true;
+        }
+        encode(self)
+            .map(|bytes| bytes.len() >= (MAX_STATE_BYTES * 85) / 100)
+            .unwrap_or(false)
+    }
+
+    /// Build the initial self-verifying state for a continuation message part (`part > 0`)
+    /// from the root conversation state (`part == 0`).
+    ///
+    /// Keeps `meta`, `meta_signature`, `members`, and only the invites required to verify
+    /// non-creator members (`verify_member_invites`), while leaving `keys`, `messages`,
+    /// `read`, and `generation` empty.
+    pub fn new_continuation_part(&self) -> Self {
+        let non_creator_members: Vec<&DmMember> = self
+            .members
+            .members
+            .iter()
+            .map(|m| &m.member)
+            .filter(|m| !matches!(m.role, DmRole::Creator))
+            .collect();
+        let needed_invites: Vec<DmInvite> = self
+            .invites
+            .invites
+            .iter()
+            .filter(|invite| {
+                non_creator_members.iter().any(|member| {
+                    invite.used_by == Some(member.identity)
+                        || member
+                            .join_token
+                            .is_some_and(|token| token_hash(&token) == invite.token_hash)
+                })
+            })
+            .cloned()
+            .collect();
+        let mut part_state = Self {
+            meta: self.meta.clone(),
+            members: self.members.clone(),
+            invites: DmInvitesV1 {
+                invites: needed_invites,
+            },
+            keys: DmKeysV1::default(),
+            messages: DmMessagesV1::default(),
+            read: DmReadV1::default(),
+            generation: DmGenerationV1::default(),
+            meta_signature: self.meta_signature,
+        };
+        part_state.meta.state_version = part_state.derived_state_version();
+        part_state
+    }
+
     pub fn verify(&self, params: &DmParamsV1) -> Result<(), String> {
         if params.protocol_version != PROTOCOL_VERSION {
             return Err("unsupported protocol version".to_string());
+        }
+        if params.part > MAX_DM_PARTS {
+            return Err("dm part index out of range".to_string());
         }
         if self.meta.state_version == u32::MAX {
             return Err("state version exhausted".to_string());
@@ -833,12 +936,28 @@ impl DmStateV1 {
         }
         self.verify_members()?;
         self.verify_meta()?;
+        if params.part > 0 {
+            if params.contract_secret != dm_part_secret(&self.meta.conversation_id) {
+                return Err(
+                    "continuation part contract_secret does not match conversation_id".to_string(),
+                );
+            }
+            if !self.keys.keys.is_empty() {
+                return Err("continuation part must not store sealed keys".to_string());
+            }
+            if !self.read.entries.is_empty() {
+                return Err("continuation part must not store read cursors".to_string());
+            }
+        }
         self.verify_invites()?;
         self.verify_member_invites()?;
         self.verify_keys()?;
         self.verify_messages()?;
         self.verify_read()?;
         self.verify_generation()?;
+        if self.generation.generation > MAX_DM_PARTS {
+            return Err("generation exceeds MAX_DM_PARTS".to_string());
+        }
         if self.meta.state_version != self.derived_state_version() {
             return Err("state version does not match derived version".to_string());
         }

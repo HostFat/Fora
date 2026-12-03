@@ -438,7 +438,7 @@ pub fn clear_conversation(contract_id: ContractInstanceId) {
         let is_empty_or_unsynced = dm_contract::DM_CONVERSATIONS
             .peek()
             .get(&contract_id)
-            .is_some_and(|conv| !conv.synced || conv.state.messages.messages.is_empty());
+            .is_some_and(|conv| !conv.synced || conv.total_message_count() == 0);
         !has_peer_or_board && is_empty_or_unsynced
     };
     let latest_msg = dm_contract::DM_CONVERSATIONS
@@ -743,9 +743,7 @@ pub fn conversation_belongs_to_current_board(contract_id: ContractInstanceId) ->
 
 /// Latest activity timestamp among visible messages (or conversation creation time).
 pub fn latest_activity_for_conversation(conv: &dm_contract::DmConversation) -> i64 {
-    conv.state
-        .messages
-        .messages
+    conv.all_messages()
         .iter()
         .map(|m| m.message.created_at)
         .max()
@@ -758,9 +756,7 @@ pub fn latest_visible_activity_for_conversation(
     conv: &dm_contract::DmConversation,
 ) -> i64 {
     let my_id = dm_delegate::active_identity_for_ops();
-    conv.state
-        .messages
-        .messages
+    conv.all_messages()
         .iter()
         .filter(|m| is_message_visible(contract_id, m, my_id))
         .map(|m| m.message.created_at)

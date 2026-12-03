@@ -68,14 +68,85 @@ pub fn is_reaction_control_message_peek(msg: &fora_dm_core::AuthorizedDmMessage)
 }
 
 #[derive(Clone)]
-pub struct DmConversation {
+pub struct DmPartState {
     pub key: ContractKey,
     pub params: DmParamsV1,
     pub state: DmStateV1,
     pub synced: bool,
 }
 
+#[derive(Clone)]
+pub struct DmConversation {
+    pub key: ContractKey,
+    pub params: DmParamsV1,
+    pub state: DmStateV1,
+    pub synced: bool,
+    /// Continuation message parts (`part > 0`) loaded for this conversation.
+    pub parts: std::collections::BTreeMap<u32, DmPartState>,
+}
+
+impl DmConversation {
+    /// Highest active part index recorded in `part == 0`'s generation pointer.
+    pub fn active_part(&self) -> u32 {
+        self.state.active_part()
+    }
+
+    /// Total number of messages currently loaded across root (`part 0`) and continuation parts.
+    pub fn total_message_count(&self) -> usize {
+        if self.parts.is_empty() {
+            return self.state.messages.messages.len();
+        }
+        self.state.messages.messages.len()
+            + self
+                .parts
+                .values()
+                .map(|p| p.state.messages.messages.len())
+                .sum::<usize>()
+    }
+
+    /// Merged, deduplicated, canonically ordered messages across `part 0` and all loaded `part > 0`.
+    pub fn all_messages(&self) -> Vec<fora_dm_core::AuthorizedDmMessage> {
+        if self.parts.is_empty() {
+            return self.state.messages.messages.clone();
+        }
+        let mut seen = HashSet::new();
+        let mut out = Vec::with_capacity(self.total_message_count());
+        for msg in &self.state.messages.messages {
+            if seen.insert(msg.message.id) {
+                out.push(msg.clone());
+            }
+        }
+        for part in self.parts.values() {
+            for msg in &part.state.messages.messages {
+                if seen.insert(msg.message.id) {
+                    out.push(msg.clone());
+                }
+            }
+        }
+        out.sort_by_key(|m| (m.message.created_at, m.message.id));
+        out
+    }
+
+    /// Highest unloaded continuation part (`1..=active_part`), if any.
+    pub fn next_older_part_to_load(&self) -> Option<u32> {
+        let active = self.active_part();
+        if active == 0 {
+            return None;
+        }
+        (1..=active).rev().find(|p| !self.parts.contains_key(p))
+    }
+
+    pub fn has_unloaded_older_parts(&self) -> bool {
+        self.next_older_part_to_load().is_some()
+    }
+}
+
 pub static DM_CONVERSATIONS: GlobalSignal<HashMap<ContractInstanceId, DmConversation>> =
+    Global::new(HashMap::new);
+
+/// Reverse index from a continuation part contract ID (`part > 0`) back to
+/// `(root_contract_id, part_number)` for routing Freenet responses.
+static DM_PART_INDEX: GlobalSignal<HashMap<ContractInstanceId, (ContractInstanceId, u32)>> =
     Global::new(HashMap::new);
 
 /// In-memory (RAM-only, never persisted in plaintext) cache of decrypted DM
@@ -221,10 +292,7 @@ pub async fn create_conversation_with_invite(
         other => return Err(format!("unexpected CreateInvite response: {other:?}")),
     };
 
-    let params = DmParamsV1 {
-        protocol_version: DM_PROTOCOL_VERSION,
-        contract_secret,
-    };
+    let params = DmParamsV1::root(contract_secret);
     state
         .apply_delta(
             &params,
@@ -273,6 +341,7 @@ pub async fn create_conversation_with_invite(
                 params: params.clone(),
                 state: state.clone(),
                 synced: false,
+                parts: std::collections::BTreeMap::new(),
             },
         );
     });
@@ -342,17 +411,11 @@ pub async fn create_conversation_with_meta(
         other => return Err(format!("unexpected CreateConversation response: {other:?}")),
     };
     state.meta_signature = Some(sign_conversation_meta(identity, &state).await?);
-    if let Err(error) = state.verify(&DmParamsV1 {
-        protocol_version: DM_PROTOCOL_VERSION,
-        contract_secret,
-    }) {
+    let params = DmParamsV1::root(contract_secret);
+    if let Err(error) = state.verify(&params) {
         return Err(format!("creator state does not verify: {error}"));
     }
 
-    let params = DmParamsV1 {
-        protocol_version: DM_PROTOCOL_VERSION,
-        contract_secret,
-    };
     let contract_key = contract_key_for(&params);
     let contract_id = *contract_key.id();
     let key_bytes: [u8; 32] = contract_id
@@ -388,6 +451,7 @@ pub async fn create_conversation_with_meta(
                 params: params.clone(),
                 state: state.clone(),
                 synced: false,
+                parts: std::collections::BTreeMap::new(),
             },
         );
     });
@@ -484,7 +548,110 @@ pub async fn publish_delta(
 }
 
 fn is_dm_key(key: &ContractKey) -> bool {
-    DM_CONVERSATIONS.read().contains_key(key.id())
+    DM_CONVERSATIONS.read().contains_key(key.id()) || DM_PART_INDEX.read().contains_key(key.id())
+}
+
+/// Ensure continuation `part > 0` for `root_id` is registered and fetched/subscribed.
+pub async fn ensure_part_loaded(
+    root_id: ContractInstanceId,
+    part: u32,
+) -> Result<(), String> {
+    if part == 0 || part > fora_dm_core::MAX_DM_PARTS {
+        return Ok(());
+    }
+    let conversation_id = DM_CONVERSATIONS
+        .peek()
+        .get(&root_id)
+        .map(|c| c.state.meta.conversation_id)
+        .filter(|id| *id != [0u8; 32])
+        .ok_or_else(|| "DM conversation metadata not synced yet".to_string())?;
+    let part_params = DmParamsV1::for_part(conversation_id, part);
+    let part_key = contract_key_for(&part_params);
+    let part_id = *part_key.id();
+
+    let already_synced = DM_CONVERSATIONS
+        .peek()
+        .get(&root_id)
+        .and_then(|c| c.parts.get(&part))
+        .map(|p| p.synced)
+        .unwrap_or(false);
+    if already_synced {
+        return Ok(());
+    }
+
+    DM_PART_INDEX.with_mut(|idx| {
+        idx.insert(part_id, (root_id, part));
+    });
+    DM_CONVERSATIONS.with_mut(|conversations| {
+        if let Some(conv) = conversations.get_mut(&root_id) {
+            conv.parts.entry(part).or_insert_with(|| DmPartState {
+                key: part_key,
+                params: part_params.clone(),
+                state: DmStateV1::default(),
+                synced: false,
+            });
+        }
+    });
+
+    send_contract_request(ContractRequest::Get {
+        key: part_id,
+        return_contract_code: false,
+        subscribe: true,
+        blocking_subscribe: false,
+    })
+    .await
+}
+
+/// Load the next older unloaded continuation part for `root_id`, if any.
+pub async fn load_older_part(root_id: ContractInstanceId) -> Result<(), String> {
+    let next_part = DM_CONVERSATIONS
+        .peek()
+        .get(&root_id)
+        .and_then(|c| c.next_older_part_to_load());
+    if let Some(part) = next_part {
+        ensure_part_loaded(root_id, part).await?;
+    }
+    Ok(())
+}
+
+async fn fetch_part_by_key(part_id: ContractInstanceId) -> Result<(), String> {
+    send_contract_request(ContractRequest::Get {
+        key: part_id,
+        return_contract_code: false,
+        subscribe: true,
+        blocking_subscribe: false,
+    })
+    .await
+}
+
+fn apply_state_to_dm(
+    params: &DmParamsV1,
+    target_state: &mut DmStateV1,
+    target_synced: &mut bool,
+    incoming: DmStateV1,
+) -> bool {
+    if let Err(error) = incoming.verify(params) {
+        dioxus::logger::tracing::warn!("Ignoring invalid DM state: {error}");
+        return false;
+    }
+    if target_state.meta.conversation_id == incoming.meta.conversation_id
+        && !target_state.members.members.is_empty()
+    {
+        if let Err(error) = target_state.merge(params, &incoming) {
+            dioxus::logger::tracing::warn!(
+                "DM state merge failed ({error}); keeping merged/remote state"
+            );
+            if incoming.messages.messages.len() >= target_state.messages.messages.len()
+                && incoming.members.members.len() >= target_state.members.members.len()
+            {
+                *target_state = incoming;
+            }
+        }
+    } else {
+        *target_state = incoming;
+    }
+    *target_synced = true;
+    true
 }
 
 pub fn is_dm_contract_response(response: &ContractResponse) -> bool {
@@ -498,46 +665,45 @@ pub fn is_dm_contract_response(response: &ContractResponse) -> bool {
     }
 }
 
-/// Route a contract response that belongs to a DM conversation.
+/// Route a contract response that belongs to a DM conversation (root `part 0` or continuation `part > 0`).
 pub async fn handle_contract_response(response: ContractResponse) -> Result<(), String> {
     match response {
         ContractResponse::GetResponse { key, state, .. } => {
             if !is_dm_key(&key) {
                 return Ok(());
             }
-            let state = decode_state(state.as_ref())
+            let decoded = decode_state(state.as_ref())
                 .map_err(|error| format!("decode DM state: {error}"))?;
+            let part_target = DM_PART_INDEX.peek().get(key.id()).copied();
+            let mut auto_load_active: Option<(ContractInstanceId, u32)> = None;
             DM_CONVERSATIONS.with_mut(|conversations| {
-                if let Some(conversation) = conversations.get_mut(key.id()) {
-                    if let Err(error) = state.verify(&conversation.params) {
-                        dioxus::logger::tracing::warn!(
-                            "Ignoring invalid DM state from GetResponse: {error}"
-                        );
-                        return;
-                    }
-                    if conversation.state.meta.conversation_id == state.meta.conversation_id
-                        && !conversation.state.members.members.is_empty()
-                    {
-                        if let Err(error) = conversation.state.merge(&conversation.params, &state) {
-                            dioxus::logger::tracing::warn!(
-                                "DM GetResponse merge failed ({error}); keeping merged/remote state"
+                if let Some((root_id, part_num)) = part_target {
+                    if let Some(conv) = conversations.get_mut(&root_id) {
+                        if let Some(part_state) = conv.parts.get_mut(&part_num) {
+                            apply_state_to_dm(
+                                &part_state.params,
+                                &mut part_state.state,
+                                &mut part_state.synced,
+                                decoded,
                             );
-                            // Prefer the remote state only if it has at least as many messages
-                            // and members so a stale Get never wipes out locally sent messages.
-                            if state.messages.messages.len()
-                                >= conversation.state.messages.messages.len()
-                                && state.members.members.len()
-                                    >= conversation.state.members.members.len()
-                            {
-                                conversation.state = state;
-                            }
                         }
-                    } else {
-                        conversation.state = state;
                     }
-                    conversation.synced = true;
+                } else if let Some(conversation) = conversations.get_mut(key.id()) {
+                    apply_state_to_dm(
+                        &conversation.params,
+                        &mut conversation.state,
+                        &mut conversation.synced,
+                        decoded,
+                    );
+                    let active = conversation.active_part();
+                    if active > 0 && !conversation.parts.contains_key(&active) {
+                        auto_load_active = Some((*key.id(), active));
+                    }
                 }
             });
+            if let Some((root_id, active_part)) = auto_load_active {
+                let _ = ensure_part_loaded(root_id, active_part).await;
+            }
         }
         ContractResponse::PutResponse { key } => {
             mark_synced(&key);
@@ -549,45 +715,37 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             if !is_dm_key(&key) {
                 return Ok(());
             }
-            // Apply the incoming delta/state immediately so messages arrive in
-            // real time without an extra full-contract Get round-trip.
+            let part_target = DM_PART_INDEX.peek().get(key.id()).copied();
             let mut applied = false;
+            let mut auto_load_active: Option<(ContractInstanceId, u32)> = None;
             DM_CONVERSATIONS.with_mut(|conversations| {
-                let Some(conversation) = conversations.get_mut(key.id()) else {
-                    return;
-                };
+                let (params, state_ref, synced_ref): (&DmParamsV1, &mut DmStateV1, &mut bool) =
+                    if let Some((root_id, part_num)) = part_target {
+                        let Some(conv) = conversations.get_mut(&root_id) else {
+                            return;
+                        };
+                        let Some(part_state) = conv.parts.get_mut(&part_num) else {
+                            return;
+                        };
+                        (&part_state.params, &mut part_state.state, &mut part_state.synced)
+                    } else {
+                        let Some(conv) = conversations.get_mut(key.id()) else {
+                            return;
+                        };
+                        (&conv.params, &mut conv.state, &mut conv.synced)
+                    };
                 match &update {
                     UpdateData::State(bytes) if !bytes.as_ref().is_empty() => {
                         if let Ok(incoming) = decode_state(bytes.as_ref()) {
-                            if incoming.verify(&conversation.params).is_ok() {
-                                if conversation.state.meta.conversation_id
-                                    == incoming.meta.conversation_id
-                                    && !conversation.state.members.members.is_empty()
-                                {
-                                    if conversation
-                                        .state
-                                        .merge(&conversation.params, &incoming)
-                                        .is_ok()
-                                    {
-                                        conversation.synced = true;
-                                        applied = true;
-                                    }
-                                } else {
-                                    conversation.state = incoming;
-                                    conversation.synced = true;
-                                    applied = true;
-                                }
+                            if apply_state_to_dm(params, state_ref, synced_ref, incoming) {
+                                applied = true;
                             }
                         }
                     }
                     UpdateData::Delta(bytes) if !bytes.as_ref().is_empty() => {
                         if let Ok(delta) = decode_delta(bytes.as_ref()) {
-                            if conversation
-                                .state
-                                .apply_delta(&conversation.params, &delta)
-                                .is_ok()
-                            {
-                                conversation.synced = true;
+                            if state_ref.apply_delta(params, &delta).is_ok() {
+                                *synced_ref = true;
                                 applied = true;
                             }
                         }
@@ -596,51 +754,52 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         let mut ok = false;
                         if !state.as_ref().is_empty() {
                             if let Ok(incoming) = decode_state(state.as_ref()) {
-                                if incoming.verify(&conversation.params).is_ok() {
-                                    if conversation.state.meta.conversation_id
-                                        == incoming.meta.conversation_id
-                                        && !conversation.state.members.members.is_empty()
-                                    {
-                                        if conversation
-                                            .state
-                                            .merge(&conversation.params, &incoming)
-                                            .is_ok()
-                                        {
-                                            ok = true;
-                                        }
-                                    } else {
-                                        conversation.state = incoming;
-                                        ok = true;
-                                    }
+                                if apply_state_to_dm(params, state_ref, synced_ref, incoming) {
+                                    ok = true;
                                 }
                             }
                         }
                         if !delta.as_ref().is_empty() {
                             if let Ok(d) = decode_delta(delta.as_ref()) {
-                                if conversation
-                                    .state
-                                    .apply_delta(&conversation.params, &d)
-                                    .is_ok()
-                                {
+                                if state_ref.apply_delta(params, &d).is_ok() {
                                     ok = true;
                                 }
                             }
                         }
                         if ok {
-                            conversation.synced = true;
+                            *synced_ref = true;
                             applied = true;
                         }
                     }
                     _ => {}
                 }
+                if part_target.is_none() {
+                    if let Some(conv) = conversations.get(key.id()) {
+                        let active = conv.active_part();
+                        if active > 0 && !conv.parts.contains_key(&active) {
+                            auto_load_active = Some((*key.id(), active));
+                        }
+                    }
+                }
             });
             if !applied {
-                fetch_conversation(*key.id()).await?;
+                if part_target.is_some() {
+                    fetch_part_by_key(*key.id()).await?;
+                } else {
+                    fetch_conversation(*key.id()).await?;
+                }
+            }
+            if let Some((root_id, active_part)) = auto_load_active {
+                let _ = ensure_part_loaded(root_id, active_part).await;
             }
         }
         ContractResponse::SubscribeResponse { key, subscribed } => {
             if subscribed && is_dm_key(&key) {
-                fetch_conversation(*key.id()).await?;
+                if DM_PART_INDEX.peek().contains_key(key.id()) {
+                    fetch_part_by_key(*key.id()).await?;
+                } else {
+                    fetch_conversation(*key.id()).await?;
+                }
             }
         }
         _ => {}
@@ -649,8 +808,15 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
 }
 
 fn mark_synced(key: &ContractKey) {
+    let part_target = DM_PART_INDEX.peek().get(key.id()).copied();
     DM_CONVERSATIONS.with_mut(|conversations| {
-        if let Some(conversation) = conversations.get_mut(key.id()) {
+        if let Some((root_id, part_num)) = part_target {
+            if let Some(conv) = conversations.get_mut(&root_id) {
+                if let Some(part_state) = conv.parts.get_mut(&part_num) {
+                    part_state.synced = true;
+                }
+            }
+        } else if let Some(conversation) = conversations.get_mut(key.id()) {
             conversation.synced = true;
         }
     });
@@ -848,16 +1014,14 @@ pub async fn join_conversation_with_meta(
 ) -> Result<(), String> {
     let code_hash = WasmAsset::DmContract.code_hash();
     let contract_key = ContractKey::from_id_and_code(contract_id, code_hash);
-    let params = DmParamsV1 {
-        protocol_version: DM_PROTOCOL_VERSION,
-        contract_secret: [0u8; 32],
-    };
+    let params = DmParamsV1::root([0u8; 32]);
     DM_CONVERSATIONS.with_mut(|conversations| {
         conversations.entry(contract_id).or_insert_with(|| DmConversation {
             key: contract_key,
             params: params.clone(),
             state: DmStateV1::default(),
             synced: false,
+            parts: std::collections::BTreeMap::new(),
         });
     });
 
@@ -1141,13 +1305,191 @@ async fn encrypt_and_send_dm(
     DM_PLAINTEXT_CACHE.with_mut(|cache| {
         cache.insert(msg_id, plaintext_copy);
     });
-    publish_delta(
-        contract_id,
-        DmStateDeltaV1 {
+    publish_message_with_rotation(contract_id, identity, device.device_id, message).await
+}
+
+async fn sign_generation_with_device(
+    identity: fora_dm_core::DmIdentityId,
+    device_id: fora_dm_core::DmDeviceId,
+    gen: &fora_dm_core::DmGenerationV1,
+) -> Result<ed25519_dalek::Signature, String> {
+    match dm_delegate::send_request(DmDelegateRequestMsg::SignDevice {
+        identity,
+        device_id,
+        bytes: fora_dm_core::generation_sign_bytes(gen),
+    })
+    .await?
+    {
+        DmDelegateResponseMsg::Signature { signature } => Ok(signature),
+        DmDelegateResponseMsg::Error { message } => Err(message),
+        other => Err(format!("unexpected SignDevice response for DM generation: {other:?}")),
+    }
+}
+
+/// Publish a DM message to the active conversation part, automatically opening
+/// `part + 1` and updating `part 0`'s signed generation pointer once the active
+/// part reaches `MAX_MESSAGES` or 85% of `MAX_STATE_BYTES`.
+async fn publish_message_with_rotation(
+    root_id: ContractInstanceId,
+    identity: fora_dm_core::DmIdentityId,
+    device_id: fora_dm_core::DmDeviceId,
+    message: fora_dm_core::AuthorizedDmMessage,
+) -> Result<(), String> {
+    let (active_part, needs_rotation, root_state, prev_contract_bytes) = {
+        let convs = DM_CONVERSATIONS.peek();
+        let conv = convs
+            .get(&root_id)
+            .ok_or_else(|| "unknown DM conversation".to_string())?;
+        let active = conv.active_part();
+        let (target_state, prev_key) = if active == 0 {
+            (&conv.state, conv.key)
+        } else if let Some(part) = conv.parts.get(&active) {
+            (&part.state, part.key)
+        } else {
+            (&conv.state, conv.key)
+        };
+        let prev_bytes: [u8; 32] = prev_key
+            .id()
+            .as_bytes()
+            .try_into()
+            .unwrap_or([0u8; 32]);
+        (
+            active,
+            target_state.needs_next_part() && active < fora_dm_core::MAX_DM_PARTS,
+            conv.state.clone(),
+            prev_bytes,
+        )
+    };
+
+    if needs_rotation {
+        let next_part = active_part + 1;
+        let part_params = DmParamsV1::for_part(root_state.meta.conversation_id, next_part);
+        let part_key = contract_key_for(&part_params);
+        let part_id = *part_key.id();
+        let mut part_state = root_state.new_continuation_part();
+        part_state
+            .apply_delta(
+                &part_params,
+                &DmStateDeltaV1 {
+                    messages: Some(vec![message]),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| format!("prepare DM part {next_part}: {e}"))?;
+
+        let code = load_contract_code(WasmAsset::DmContract).await?;
+        DM_PART_INDEX.with_mut(|idx| {
+            idx.insert(part_id, (root_id, next_part));
+        });
+        DM_CONVERSATIONS.with_mut(|conversations| {
+            if let Some(conv) = conversations.get_mut(&root_id) {
+                conv.parts.insert(
+                    next_part,
+                    DmPartState {
+                        key: part_key,
+                        params: part_params.clone(),
+                        state: part_state.clone(),
+                        synced: false,
+                    },
+                );
+            }
+        });
+
+        let contract = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
+            code,
+            Parameters::from(to_cbor_vec(&part_params)),
+        )));
+        send_contract_request(ContractRequest::Put {
+            contract,
+            state: WrappedState::new(to_cbor_vec(&part_state)),
+            related_contracts: Default::default(),
+            subscribe: true,
+            blocking_subscribe: false,
+        })
+        .await?;
+
+        let next_bytes: [u8; 32] = part_id.as_bytes().try_into().unwrap_or([0u8; 32]);
+        let mut gen = fora_dm_core::DmGenerationV1 {
+            generation: next_part,
+            previous_contract: Some(prev_contract_bytes),
+            next_contract: Some(next_bytes),
+            closed_at: Some(chrono::Utc::now().timestamp_millis()),
+            signer: device_id,
+            signature: ed25519_dalek::Signature::from_bytes(&[0u8; 64]),
+        };
+        gen.signature = sign_generation_with_device(identity, device_id, &gen).await?;
+        publish_delta(
+            root_id,
+            DmStateDeltaV1 {
+                generation: Some(gen),
+                ..Default::default()
+            },
+        )
+        .await?;
+        return Ok(());
+    }
+
+    if active_part == 0 {
+        return publish_delta(
+            root_id,
+            DmStateDeltaV1 {
+                messages: Some(vec![message]),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+
+    // Active part > 0: publish directly to the continuation part contract, syncing
+    // any newer member/device records from `part 0` alongside the message.
+    let part_params = DmParamsV1::for_part(root_state.meta.conversation_id, active_part);
+    let part_key = contract_key_for(&part_params);
+    let part_id = *part_key.id();
+    let (next_state, delta_bytes) = {
+        let convs = DM_CONVERSATIONS.peek();
+        let conv = convs
+            .get(&root_id)
+            .ok_or_else(|| "unknown DM conversation".to_string())?;
+        let mut current_part_state = conv
+            .parts
+            .get(&active_part)
+            .map(|p| p.state.clone())
+            .filter(|s| !s.members.members.is_empty())
+            .unwrap_or_else(|| root_state.new_continuation_part());
+        let needs_member_sync = current_part_state.members != root_state.members;
+        let delta = DmStateDeltaV1 {
+            members: needs_member_sync.then(|| root_state.members.members.clone()),
             messages: Some(vec![message]),
             ..Default::default()
-        },
-    )
+        };
+        current_part_state
+            .apply_delta(&part_params, &delta)
+            .map_err(|e| format!("apply DM part {active_part} delta: {e}"))?;
+        let bytes = encode(&delta).map_err(|e| format!("encode DM part delta: {e}"))?;
+        (current_part_state, bytes)
+    };
+
+    DM_PART_INDEX.with_mut(|idx| {
+        idx.insert(part_id, (root_id, active_part));
+    });
+    DM_CONVERSATIONS.with_mut(|conversations| {
+        if let Some(conv) = conversations.get_mut(&root_id) {
+            conv.parts.insert(
+                active_part,
+                DmPartState {
+                    key: part_key,
+                    params: part_params,
+                    state: next_state,
+                    synced: false,
+                },
+            );
+        }
+    });
+
+    send_contract_request(ContractRequest::Update {
+        key: part_key,
+        data: UpdateData::Delta(delta_bytes.into()),
+    })
     .await
 }
 
@@ -1212,10 +1554,8 @@ pub async fn decrypt_and_cache_conversation(contract_id: ContractInstanceId) {
         convs
             .get(&contract_id)
             .map(|c| {
-                let visible_ids: HashSet<fora_dm_core::DmMessageId> = c
-                    .state
-                    .messages
-                    .messages
+                let all_msgs = c.all_messages();
+                let visible_ids: HashSet<fora_dm_core::DmMessageId> = all_msgs
                     .iter()
                     .filter(|m| {
                         crate::components::app::dm_inbox_contract::is_message_visible_peek(
@@ -1226,10 +1566,8 @@ pub async fn decrypt_and_cache_conversation(contract_id: ContractInstanceId) {
                     })
                     .map(|m| m.message.id)
                     .collect();
-                c.state
-                    .messages
-                    .messages
-                    .iter()
+                all_msgs
+                    .into_iter()
                     .filter(|m| {
                         if cache.contains_key(&m.message.id)
                             || in_flight.contains(&m.message.id)
@@ -1255,7 +1593,6 @@ pub async fn decrypt_and_cache_conversation(contract_id: ContractInstanceId) {
                         }
                         false
                     })
-                    .cloned()
                     .collect()
             })
             .unwrap_or_default()
@@ -1293,6 +1630,7 @@ pub async fn load_conversations() -> Result<(), String> {
     };
     if identity_changed {
         DM_CONVERSATIONS.with_mut(|conversations| conversations.clear());
+        DM_PART_INDEX.with_mut(|idx| idx.clear());
         DM_DECRYPT_IN_FLIGHT.with_mut(|set| set.clear());
         DM_DECRYPT_FAILED.with_mut(|set| set.clear());
         *crate::components::messages_view::DM_SELECTED.write() = None;
@@ -1312,12 +1650,10 @@ pub async fn load_conversations() -> Result<(), String> {
                     contract_id,
                     DmConversation {
                         key,
-                        params: DmParamsV1 {
-                            protocol_version: DM_PROTOCOL_VERSION,
-                            contract_secret: [0u8; 32],
-                        },
+                        params: DmParamsV1::root([0u8; 32]),
                         state: DmStateV1::default(),
                         synced: false,
+                        parts: std::collections::BTreeMap::new(),
                     },
                 );
             });
@@ -1335,6 +1671,9 @@ pub async fn load_conversations() -> Result<(), String> {
 pub async fn remove_conversation(contract_id: ContractInstanceId) -> Result<(), String> {
     DM_CONVERSATIONS.with_mut(|conversations| {
         conversations.remove(&contract_id);
+    });
+    DM_PART_INDEX.with_mut(|idx| {
+        idx.retain(|_, (root, _)| *root != contract_id);
     });
     #[cfg(feature = "no-sync")]
     {

@@ -204,7 +204,7 @@ impl ContractInterface for Contract {
 /// Revision marker: a bump changes the wasm hash and therefore the contract key.
 #[no_mangle]
 pub extern "C" fn fora_dm_contract_revision() -> u32 {
-    3
+    4
 }
 
 #[cfg(test)]
@@ -220,10 +220,7 @@ mod tests {
     fn contract_enforces_sizes_fixpoint_and_incremental_delta() {
         let creator_id_sk = SigningKey::from_bytes(&[1u8; 32]);
         let creator_dev_sk = SigningKey::from_bytes(&[2u8; 32]);
-        let params = DmParamsV1 {
-            protocol_version: PROTOCOL_VERSION,
-            contract_secret: [9u8; 32],
-        };
+        let params = DmParamsV1::root([9u8; 32]);
         let params_bytes = encode(&params).unwrap();
 
         // Oversized raw parameters / state / delta / summary rejected.
@@ -358,6 +355,72 @@ mod tests {
             Parameters::from(params_bytes),
             State::from(state_b_bytes),
             StateSummary::from(vec![0u8; MAX_STATE_BYTES + 1]),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn continuation_part_validates_and_rejects_mismatched_secret_or_keys() {
+        let creator_id_sk = SigningKey::from_bytes(&[11u8; 32]);
+        let creator_dev_sk = SigningKey::from_bytes(&[12u8; 32]);
+        let conv_id = [42u8; 32];
+        let root_state = DmStateV1::new(
+            conv_id,
+            &creator_id_sk,
+            &creator_dev_sk,
+            [3u8; 32],
+            vec![4u8; 64],
+            1_000,
+        );
+
+        let part1_params = DmParamsV1::for_part(conv_id, 1);
+        let part1_params_bytes = encode(&part1_params).unwrap();
+        let mut part1_state = root_state.new_continuation_part();
+        let msg = AuthorizedDmMessage::new(
+            DmMessage {
+                id: [0u8; 32],
+                author: identity_id(&creator_id_sk),
+                device: device_id(&creator_dev_sk),
+                key_version: 0,
+                created_at: 2_000,
+                content_type: CONTENT_TYPE_TEXT,
+                ciphertext: b"part-1-msg".to_vec(),
+                nonce: [7u8; 24],
+                reply_to: None,
+                declared_len: 10,
+            },
+            &creator_dev_sk,
+        );
+        part1_state
+            .apply_delta(
+                &part1_params,
+                &DmStateDeltaV1 {
+                    messages: Some(vec![msg]),
+                    ..Default::default()
+                },
+            )
+            .expect("apply part 1 message");
+        let part1_bytes = encode(&part1_state).unwrap();
+        assert_eq!(
+            Contract::validate_state(
+                Parameters::from(part1_params_bytes),
+                State::from(part1_bytes.clone()),
+                RelatedContracts::default(),
+            )
+            .expect("valid part 1"),
+            ValidateResult::Valid
+        );
+
+        // Wrong contract_secret for part > 0 is rejected.
+        let wrong_params = DmParamsV1 {
+            protocol_version: PROTOCOL_VERSION,
+            contract_secret: [99u8; 32],
+            part: 1,
+        };
+        assert!(Contract::validate_state(
+            Parameters::from(encode(&wrong_params).unwrap()),
+            State::from(part1_bytes),
+            RelatedContracts::default(),
         )
         .is_err());
     }
