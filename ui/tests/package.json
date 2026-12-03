@@ -1,5 +1,5 @@
 {
-  "name": "plaza-ui-tests",
+  "name": "fora-ui-tests",
   "private": true,
   "scripts": {
     "test": "playwright test",

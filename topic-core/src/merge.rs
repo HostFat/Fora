@@ -7,21 +7,21 @@ use crate::{
 };
 use ed25519_dalek::SigningKey;
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::admin::{AdminsV1, AuthorizedAdmin};
-use plaza_core::board_state::ban::{BanRevocationsV1, BansV1};
-use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-use plaza_core::board_state::invites::{join_message, AuthorizedInviteToken};
-use plaza_core::board_state::member::{AuthorizedMember, MemberId, MembersV1};
-use plaza_core::board_state::member_moderation::{AuthorizedSuspension, SuspensionsV1};
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::ownership::OwnershipV1;
-use plaza_core::board_state::rate_limit::{system_time_from_ms, system_time_ms};
-use plaza_core::board_state::roles::{
+use fora_core::board_state::admin::{AdminsV1, AuthorizedAdmin};
+use fora_core::board_state::ban::{BanRevocationsV1, BansV1};
+use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+use fora_core::board_state::invites::{join_message, AuthorizedInviteToken};
+use fora_core::board_state::member::{AuthorizedMember, MemberId, MembersV1};
+use fora_core::board_state::member_moderation::{AuthorizedSuspension, SuspensionsV1};
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::ownership::OwnershipV1;
+use fora_core::board_state::rate_limit::{system_time_from_ms, system_time_ms};
+use fora_core::board_state::roles::{
     resolve_signer_key, AuthorityProof, AuthorizedRole, AuthorizedRoleAssignment, RoleId, RolesV1,
 };
-use plaza_core::board_state::ChatBoardParametersV1;
-use plaza_core::util::verify_struct;
-use plaza_core::ChatBoardStateV1;
+use fora_core::board_state::ChatBoardParametersV1;
+use fora_core::util::verify_struct;
+use fora_core::ChatBoardStateV1;
 use std::collections::{BTreeMap, HashSet};
 use std::time::SystemTime;
 
@@ -264,7 +264,7 @@ pub(crate) fn verify_participant_certificate(
             .verify_signature(&cfg_owner_key)
             .map_err(|error| format!("invalid open-join configuration signature: {error}"))?;
         cfg.validate()?;
-        if cfg.privacy_mode != plaza_core::board_state::privacy::PrivacyMode::Public {
+        if cfg.privacy_mode != fora_core::board_state::privacy::PrivacyMode::Public {
             return Err("open join is only allowed on public boards".to_string());
         }
         if !cfg.open_join_enabled {
@@ -819,7 +819,7 @@ pub(crate) fn merge_admins(
     }
     let mut revocations: BTreeMap<
         MemberId,
-        plaza_core::board_state::admin::AuthorizedAdminRevocation,
+        fora_core::board_state::admin::AuthorizedAdminRevocation,
     > = BTreeMap::new();
     for revocation in left.revoked.iter().chain(right.revoked.iter()) {
         let id = revocation.id();
@@ -1065,7 +1065,7 @@ pub(crate) fn verify_posts_rate_limit_state(
         }
     }
     for times in by_author.values() {
-        if plaza_core::board_state::rate_limit::exceeds_window(times, window, limit) {
+        if fora_core::board_state::rate_limit::exceeds_window(times, window, limit) {
             return Err("the author exceeded the topic rate limit".to_string());
         }
     }

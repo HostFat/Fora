@@ -62,7 +62,7 @@ pub fn AboutModal() -> Element {
 
                 div { class: "flex items-center gap-3 px-6 py-5 border-b border-border",
                     img {
-                        src: asset!("/assets/plaza_logo.svg"),
+                        src: asset!("/assets/fora_logo.svg"),
                         class: "w-12 h-12",
                         alt: "",
                     }

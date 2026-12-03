@@ -5,11 +5,11 @@
 //! inside Freenet's sandbox CSP without needing `new Worker(Blob)`.
 
 use ed25519_dalek::VerifyingKey;
-use plaza_core::board_state::identity_proof::{
+use fora_core::board_state::identity_proof::{
     grind_identity_pow_chunk, grind_post_pow_chunk, IdentityPowV1, MAX_IDENTITY_POW_BITS,
     MAX_POST_POW_BITS,
 };
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 use std::cell::Cell;
 use std::rc::Rc;
 

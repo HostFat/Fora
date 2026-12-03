@@ -12,14 +12,14 @@ use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
     UpdateData, WrappedContract, WrappedState,
 };
-use plaza_core::board_state::admin::AuthorizedAdmin;
-use plaza_core::board_state::member::{AuthorizedMember, MemberId, MembersV1};
-use plaza_core::board_state::member_shards::{
+use fora_core::board_state::admin::AuthorizedAdmin;
+use fora_core::board_state::member::{AuthorizedMember, MemberId, MembersV1};
+use fora_core::board_state::member_shards::{
     member_shard_bucket, merge_into_members, MemberProofV1, MemberShardDeltaV1, MemberShardEntryV1,
     MemberShardParametersV1, MemberShardStateV1, MEMBER_SHARD_COUNT,
 };
-use plaza_core::board_state::ownership::AuthorizedOwnerTransfer;
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::board_state::ownership::AuthorizedOwnerTransfer;
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
 use std::collections::{HashMap, HashSet};
 
 use crate::components::app::send_client_request;
@@ -32,7 +32,7 @@ const UNSYNCED_RETRY_COOLDOWN_MS: i64 = 10_000;
 const MAX_CACHED_MEMBER_SHARDS: usize = 32;
 
 fn now_ms() -> i64 {
-    plaza_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+    fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }
 
 fn evict_member_shards(protect: ContractInstanceId) {

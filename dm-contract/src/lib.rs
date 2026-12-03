@@ -5,7 +5,7 @@
 
 use ciborium::ser::into_writer;
 use freenet_stdlib::prelude::*;
-use plaza_dm_core::{
+use fora_dm_core::{
     decode_delta, decode_params, decode_state, decode_summary, encode, DmStateSummaryV1, DmStateV1,
     MAX_STATE_BYTES,
 };
@@ -203,7 +203,7 @@ impl ContractInterface for Contract {
 
 /// Revision marker: a bump changes the wasm hash and therefore the contract key.
 #[no_mangle]
-pub extern "C" fn plaza_dm_contract_revision() -> u32 {
+pub extern "C" fn fora_dm_contract_revision() -> u32 {
     3
 }
 
@@ -211,7 +211,7 @@ pub extern "C" fn plaza_dm_contract_revision() -> u32 {
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use plaza_dm_core::{
+    use fora_dm_core::{
         device_id, identity_id, AuthorizedDmMessage, DmMessage, DmParamsV1, DmStateDeltaV1,
         CONTENT_TYPE_TEXT, PROTOCOL_VERSION,
     };

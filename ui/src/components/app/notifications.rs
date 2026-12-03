@@ -3,7 +3,7 @@
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 use std::collections::HashSet;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -14,12 +14,12 @@ use web_sys::{Notification, NotificationOptions, NotificationPermission};
 #[wasm_bindgen]
 pub fn river_test_notification() {
     web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(
-        "[Plaza] Testing notification system...",
+        "[Fora] Testing notification system...",
     ));
 
     let permission = get_permission();
     web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(&format!(
-        "[Plaza] Current permission: {:?}",
+        "[Fora] Current permission: {:?}",
         permission
     )));
 
@@ -30,35 +30,35 @@ pub fn river_test_notification() {
         match Notification::new_with_options("Fora Test Notification", &options) {
             Ok(_notification) => {
                 web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(
-                    "[Plaza] Test notification created successfully! You should see it now.",
+                    "[Fora] Test notification created successfully! You should see it now.",
                 ));
             }
             Err(e) => {
                 web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!(
-                    "[Plaza] Failed to create test notification: {:?}",
+                    "[Fora] Failed to create test notification: {:?}",
                     e
                 )));
             }
         }
     } else if permission == NotificationPermission::Default {
         web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(
-            "[Plaza] Permission not yet granted. Requesting permission...",
+            "[Fora] Permission not yet granted. Requesting permission...",
         ));
         wasm_bindgen_futures::spawn_local(async {
             let granted = request_permission().await;
             if granted {
                 web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(
-                    "[Plaza] Permission granted! Run riverTestNotification() again to test.",
+                    "[Fora] Permission granted! Run riverTestNotification() again to test.",
                 ));
             } else {
                 web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(
-                    "[Plaza] Permission denied or dismissed.",
+                    "[Fora] Permission denied or dismissed.",
                 ));
             }
         });
     } else {
         web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(
-            "[Plaza] Notifications are denied. Please enable them in browser settings.",
+            "[Fora] Notifications are denied. Please enable them in browser settings.",
         ));
     }
 }

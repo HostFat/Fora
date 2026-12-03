@@ -4,10 +4,10 @@ use dioxus::logger::tracing::*;
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-use plaza_core::board_state::identity_proof::{MAX_IDENTITY_POW_BITS, MAX_POST_POW_BITS};
-use plaza_core::board_state::privacy::PrivacyMode;
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+use fora_core::board_state::identity_proof::{MAX_IDENTITY_POW_BITS, MAX_POST_POW_BITS};
+use fora_core::board_state::privacy::PrivacyMode;
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 use wasm_bindgen_futures::spawn_local;
 
 fn apply_config_change(

@@ -4,7 +4,7 @@ use crate::components::app::{BOARDS, CURRENT_BOARD};
 use crate::util::ecies::unseal_bytes_with_secrets;
 use crate::util::format_utc_as_local_time;
 use dioxus::prelude::*;
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 use std::collections::HashMap;
 use std::time::UNIX_EPOCH;
 use wasm_bindgen_futures::spawn_local;
@@ -79,7 +79,7 @@ pub fn AuditView() -> Element {
                 name(&warning.warning.target),
                 warning.warning.reason.label(),
                 name(
-                    &warning.signer_id(&plaza_core::board_state::ChatBoardParametersV1 {
+                    &warning.signer_id(&fora_core::board_state::ChatBoardParametersV1 {
                         owner: board.owner_vk,
                     })
                 )

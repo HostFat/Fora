@@ -55,7 +55,7 @@ pub async fn move_topic(
         .latest_action(header.header.id(), TopicActionKind::Move)
         .map(|entry| entry.action.generation + 1)
         .unwrap_or(1);
-    let action = plaza_topic_core::TopicActionV1 {
+    let action = fora_topic_core::TopicActionV1 {
         kind: TopicActionKind::Move,
         target: header.header.id(),
         payload,
@@ -63,8 +63,8 @@ pub async fn move_topic(
         created_at: now,
         signer,
     };
-    let authorized = plaza_topic_core::AuthorizedTopicActionV1 {
-        signature: plaza_core::util::sign_struct(&action, owner_key),
+    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
+        signature: fora_core::util::sign_struct(&action, owner_key),
         action,
         signer_key: Some(owner_key.verifying_key()),
         authority: None,
@@ -105,7 +105,7 @@ pub async fn move_topic(
         created_at: now,
     };
     let authorized_flag = AuthorizedTopicFlagV1 {
-        signature: plaza_core::util::sign_struct(&flag, owner_key),
+        signature: fora_core::util::sign_struct(&flag, owner_key),
         flag,
         signer: Some(signer),
         signer_key: Some(owner_key.verifying_key()),
@@ -176,7 +176,7 @@ pub async fn merge_topic(
         .latest_action(header.header.id(), TopicActionKind::Merge)
         .map(|entry| entry.action.generation + 1)
         .unwrap_or(1);
-    let action = plaza_topic_core::TopicActionV1 {
+    let action = fora_topic_core::TopicActionV1 {
         kind: TopicActionKind::Merge,
         target: header.header.id(),
         payload: SealedBytes::public(destination.as_bytes().to_vec()),
@@ -184,8 +184,8 @@ pub async fn merge_topic(
         created_at: now,
         signer,
     };
-    let authorized = plaza_topic_core::AuthorizedTopicActionV1 {
-        signature: plaza_core::util::sign_struct(&action, owner_key),
+    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
+        signature: fora_core::util::sign_struct(&action, owner_key),
         action,
         signer_key: Some(owner_key.verifying_key()),
         authority: None,
@@ -226,7 +226,7 @@ pub async fn merge_topic(
         created_at: now,
     };
     let authorized_flag = AuthorizedTopicFlagV1 {
-        signature: plaza_core::util::sign_struct(&flag, owner_key),
+        signature: fora_core::util::sign_struct(&flag, owner_key),
         flag,
         signer: Some(signer),
         signer_key: Some(owner_key.verifying_key()),
@@ -277,7 +277,7 @@ pub async fn split_reply(
         .latest_action(reply_id, TopicActionKind::Split)
         .map(|entry| entry.action.generation + 1)
         .unwrap_or(1);
-    let action = plaza_topic_core::TopicActionV1 {
+    let action = fora_topic_core::TopicActionV1 {
         kind: TopicActionKind::Split,
         target: reply_id,
         payload: SealedBytes::public(new_topic.as_bytes().to_vec()),
@@ -285,8 +285,8 @@ pub async fn split_reply(
         created_at: now,
         signer,
     };
-    let authorized = plaza_topic_core::AuthorizedTopicActionV1 {
-        signature: plaza_core::util::sign_struct(&action, owner_key),
+    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
+        signature: fora_core::util::sign_struct(&action, owner_key),
         action,
         signer_key: Some(owner_key.verifying_key()),
         authority: None,
@@ -356,7 +356,7 @@ pub async fn report_post(
         generation,
     };
     let authorized = AuthorizedTopicReportV1 {
-        signature: plaza_core::util::sign_struct(&report, &board.self_sk),
+        signature: fora_core::util::sign_struct(&report, &board.self_sk),
         report,
         signer_key: Some(signer_vk),
         proof,
@@ -422,7 +422,7 @@ pub async fn resolve_report(
         generation,
     };
     let authorized = AuthorizedTopicReportResolutionV1 {
-        signature: plaza_core::util::sign_struct(&resolution, &signer_sk),
+        signature: fora_core::util::sign_struct(&resolution, &signer_sk),
         resolution,
         signer_key: Some(signer_sk.verifying_key()),
         authority: authority.clone().map(Box::new),
@@ -463,7 +463,7 @@ pub struct NewSection {
     pub color: String,
     pub parent: Option<MessageId>,
     pub is_group: bool,
-    pub allowed_roles: Vec<plaza_core::board_state::roles::RoleId>,
+    pub allowed_roles: Vec<fora_core::board_state::roles::RoleId>,
     pub hidden: bool,
     pub images_allowed: bool,
     pub auto_moderated_topics: Option<bool>,
@@ -478,7 +478,7 @@ pub struct SectionUpdate {
     pub icon: Option<String>,
     pub color: String,
     pub parent: Option<MessageId>,
-    pub allowed_roles: Option<Vec<plaza_core::board_state::roles::RoleId>>,
+    pub allowed_roles: Option<Vec<fora_core::board_state::roles::RoleId>>,
     pub hidden: Option<bool>,
     pub images_allowed: Option<bool>,
     pub auto_moderated_topics: Option<Option<bool>>,
@@ -547,7 +547,7 @@ pub async fn create_section_with_options(
     if name.is_empty() {
         return Err("the section needs a name".to_string());
     }
-    if name.chars().count() > plaza_core::board_state::sections::MAX_SECTION_NAME {
+    if name.chars().count() > fora_core::board_state::sections::MAX_SECTION_NAME {
         return Err("the section name is too long".to_string());
     }
     let description = draft.description.and_then(|value| {
@@ -556,14 +556,14 @@ pub async fn create_section_with_options(
     });
     if description
         .as_ref()
-        .is_some_and(|value| value.chars().count() > plaza_core::board_state::sections::MAX_SECTION_DESCRIPTION)
+        .is_some_and(|value| value.chars().count() > fora_core::board_state::sections::MAX_SECTION_DESCRIPTION)
     {
         return Err("the section description is too long".to_string());
     }
     let icon = draft
         .icon
         .as_deref()
-        .and_then(plaza_core::board_state::content::normalize_icon);
+        .and_then(fora_core::board_state::content::normalize_icon);
     let color = {
         let trimmed = draft.color.trim();
         if trimmed.is_empty() {
@@ -654,7 +654,7 @@ pub async fn create_section_with_options(
             let owner_sk = board.owner_key();
             let page_size = crate::components::app::section_contract::current_topic_page_size();
             Some(
-                plaza_core::board_state::pages::AuthorizedTopicPageListV1::new(
+                fora_core::board_state::pages::AuthorizedTopicPageListV1::new(
                     id,
                     Vec::new(),
                     page_size,
@@ -716,7 +716,7 @@ pub async fn update_section(
     if name.is_empty() {
         return Err("the section needs a name".to_string());
     }
-    if name.chars().count() > plaza_core::board_state::sections::MAX_SECTION_NAME {
+    if name.chars().count() > fora_core::board_state::sections::MAX_SECTION_NAME {
         return Err("the section name is too long".to_string());
     }
     let description = update.description.and_then(|value| {
@@ -725,14 +725,14 @@ pub async fn update_section(
     });
     if description
         .as_ref()
-        .is_some_and(|value| value.chars().count() > plaza_core::board_state::sections::MAX_SECTION_DESCRIPTION)
+        .is_some_and(|value| value.chars().count() > fora_core::board_state::sections::MAX_SECTION_DESCRIPTION)
     {
         return Err("the section description is too long".to_string());
     }
     let icon = update
         .icon
         .as_deref()
-        .and_then(plaza_core::board_state::content::normalize_icon);
+        .and_then(fora_core::board_state::content::normalize_icon);
     let color = {
         let trimmed = update.color.trim();
         if trimmed.is_empty() {
@@ -935,7 +935,7 @@ pub(super) fn authority_from_board(
     board: &BoardData,
     is_owner: bool,
     member_ids: &HashSet<MemberId>,
-) -> Result<plaza_topic_core::TopicAuthorityV1, String> {
+) -> Result<fora_topic_core::TopicAuthorityV1, String> {
     let now = system_time_ms(get_current_system_time());
     let policy = TopicPolicyV1 {
         read_only: board.board_state.configuration.configuration.read_only,
@@ -1004,7 +1004,7 @@ pub(super) fn authority_from_board(
         &mut merged_members,
     );
     merged_board_state.members = merged_members;
-    let tree = plaza_topic_core::AuthorityTreeV1::from_board(&merged_board_state);
+    let tree = fora_topic_core::AuthorityTreeV1::from_board(&merged_board_state);
     let content_hash = tree.content_hash();
     let digest = tree.root(0).digest;
     let signed_root = board
@@ -1020,7 +1020,7 @@ pub(super) fn authority_from_board(
                 let mut root =
                     tree.root(system_time_ms(get_current_system_time()));
                 root.content_hash = content_hash;
-                plaza_topic_core::AuthorizedAuthorityRootV1::new(root, board.owner_key())
+                fora_topic_core::AuthorizedAuthorityRootV1::new(root, board.owner_key())
             })
         });
     // A ban also needs the banner's key to verify its signature. When the
@@ -1068,7 +1068,7 @@ pub(super) fn authority_from_board(
             // proofs, invite tokens of referenced members, active moderation/
             // access-management roles, or any section ACL on the board so large
             // boards with dozens of cosmetic roles do not bloat every topic.
-            let mut needed_roles: HashSet<plaza_core::board_state::roles::RoleId> = HashSet::new();
+            let mut needed_roles: HashSet<fora_core::board_state::roles::RoleId> = HashSet::new();
             for proof in &proofs {
                 for r in &proof.status.roles {
                     needed_roles.insert(r.role.id);
@@ -1125,7 +1125,7 @@ pub(super) fn authority_from_board(
             (
                 Some(root),
                 proofs,
-                plaza_core::board_state::roles::RolesV1 {
+                fora_core::board_state::roles::RolesV1 {
                     roles: compact_roles,
                     assignments: Vec::new(),
                 },
@@ -1146,7 +1146,7 @@ pub(super) fn authority_from_board(
                 board.board_state.suspensions.clone(),
             )
         };
-    Ok(plaza_topic_core::TopicAuthorityV1 {
+    Ok(fora_topic_core::TopicAuthorityV1 {
         ownership: board.board_state.ownership.clone(),
         admins: board.board_state.admin.clone(),
         roles,

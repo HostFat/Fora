@@ -24,13 +24,13 @@ use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdFlag, LdImage, LdImageOff, LdInfo, LdLink, LdPencil, LdQuote, LdReply, LdTrash2,
 };
-use plaza_core::board_state::content::{PollContentV1, PollResultsVisibility};
-use plaza_core::board_state::images::ImageRef;
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::reports::ReportReason;
-use plaza_core::board_state::topics::TopicFlagKind;
-use plaza_topic_core::TopicPostContentV1;
+use fora_core::board_state::content::{PollContentV1, PollResultsVisibility};
+use fora_core::board_state::images::ImageRef;
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::reports::ReportReason;
+use fora_core::board_state::topics::TopicFlagKind;
+use fora_topic_core::TopicPostContentV1;
 use std::collections::{BTreeMap, HashMap};
 
 const REACTIONS: [&str; 2] = ["👍", "❤️"];
@@ -609,7 +609,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let is_owner = !crate::components::app::view_as_member()
         && !board_data.spectator
         && board_data.is_active_owner();
-    let now_ms = plaza_core::board_state::rate_limit::system_time_ms(
+    let now_ms = fora_core::board_state::rate_limit::system_time_ms(
         crate::util::get_current_system_time(),
     );
     let is_banned_on_board = |member: MemberId| {

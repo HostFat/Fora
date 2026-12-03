@@ -4,8 +4,8 @@ use crate::board_data::BoardData;
 use crate::components::app::{BOARDS, CURRENT_BOARD};
 use crate::util::access;
 use dioxus::prelude::*;
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::roles::RoleId;
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::roles::RoleId;
 
 fn nickname_of(data: &BoardData, id: MemberId) -> String {
     data.display_nickname(id).unwrap_or_else(|| format!("{id}"))
@@ -95,7 +95,7 @@ pub fn RolesSection() -> Element {
     let mut role_close = use_signal(|| false);
     let mut role_pin = use_signal(|| false);
     let mut role_move = use_signal(|| false);
-    let mut role_scope = use_signal(|| Vec::<plaza_core::board_state::message::MessageId>::new());
+    let mut role_scope = use_signal(|| Vec::<fora_core::board_state::message::MessageId>::new());
     let mut assign_search = use_signal(std::collections::HashMap::<RoleId, String>::new);
     let mut error = use_signal(|| None::<String>);
 
@@ -136,7 +136,7 @@ pub fn RolesSection() -> Element {
 
     // Sections and groups available as moderation scope. Selecting a group
     // covers all of its sections through the section hierarchy.
-    let scope_options: Vec<(plaza_core::board_state::message::MessageId, String)> = data
+    let scope_options: Vec<(fora_core::board_state::message::MessageId, String)> = data
         .board_state
         .sections
         .sections
@@ -702,7 +702,7 @@ pub fn InviteLinksSection() -> Element {
     let mut link_includes_keys = use_signal(|| false);
     let mut created_link = use_signal(|| None::<(String, String, bool, usize)>);
     let mut copied = use_signal(|| false);
-    let mut editing_label = use_signal(|| None::<plaza_core::board_state::invites::TokenId>);
+    let mut editing_label = use_signal(|| None::<fora_core::board_state::invites::TokenId>);
     let mut label_edit = use_signal(String::new);
     let mut error = use_signal(|| None::<String>);
 
@@ -897,7 +897,7 @@ pub fn InviteLinksSection() -> Element {
                             &data.board_state,
                             &mut merged_members,
                         );
-                        let uses = plaza_core::board_state::invites::members_joined_via(
+                        let uses = fora_core::board_state::invites::members_joined_via(
                             &merged_members.members,
                             &token_id,
                         ).len();

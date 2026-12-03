@@ -16,9 +16,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const COMMITTED_WASM: &str = "ui/public/contracts/plaza_delegate.wasm";
+const COMMITTED_WASM: &str = "ui/public/contracts/fora_delegate.wasm";
 const REGISTRY: &str = "legacy_delegates.toml";
-const COMMITTED_DM_WASM: &str = "ui/public/contracts/plaza_dm_delegate.wasm";
+const COMMITTED_DM_WASM: &str = "ui/public/contracts/fora_dm_delegate.wasm";
 const DM_REGISTRY: &str = "legacy_dm_delegates.toml";
 
 /// Binaryen `wasm-opt` major version pinned to match `flake.lock`.
@@ -164,94 +164,94 @@ struct WasmTarget {
 
 const WASM_TARGETS: &[WasmTarget] = &[
     WasmTarget {
-        package: "plaza-contract",
-        manifest_dir: "plaza-contract",
-        wasm_file: "plaza_contract.wasm",
-        destinations: &["ui/public/contracts/plaza_contract.wasm"],
-        watch_paths: &["plaza-contract", "common"],
+        package: "fora-contract",
+        manifest_dir: "fora-contract",
+        wasm_file: "fora_contract.wasm",
+        destinations: &["ui/public/contracts/fora_contract.wasm"],
+        watch_paths: &["fora-contract", "common"],
     },
     WasmTarget {
-        package: "plaza-delegate",
-        manifest_dir: "plaza-delegate",
-        wasm_file: "plaza_delegate.wasm",
-        destinations: &["ui/public/contracts/plaza_delegate.wasm"],
-        watch_paths: &["plaza-delegate", "common/src/chat_delegate.rs"],
+        package: "fora-delegate",
+        manifest_dir: "fora-delegate",
+        wasm_file: "fora_delegate.wasm",
+        destinations: &["ui/public/contracts/fora_delegate.wasm"],
+        watch_paths: &["fora-delegate", "common/src/chat_delegate.rs"],
     },
     WasmTarget {
-        package: "plaza-dm-delegate",
+        package: "fora-dm-delegate",
         manifest_dir: "dm-delegate",
-        wasm_file: "plaza_dm_delegate.wasm",
-        destinations: &["ui/public/contracts/plaza_dm_delegate.wasm"],
+        wasm_file: "fora_dm_delegate.wasm",
+        destinations: &["ui/public/contracts/fora_dm_delegate.wasm"],
         watch_paths: &["dm-delegate", "dm-core"],
     },
     WasmTarget {
-        package: "plaza-dm-contract",
+        package: "fora-dm-contract",
         manifest_dir: "dm-contract",
-        wasm_file: "plaza_dm_contract.wasm",
-        destinations: &["ui/public/contracts/plaza_dm_contract.wasm"],
+        wasm_file: "fora_dm_contract.wasm",
+        destinations: &["ui/public/contracts/fora_dm_contract.wasm"],
         watch_paths: &["dm-contract", "dm-core"],
     },
     WasmTarget {
-        package: "plaza-dm-inbox-contract",
+        package: "fora-dm-inbox-contract",
         manifest_dir: "dm-inbox-contract",
-        wasm_file: "plaza_dm_inbox_contract.wasm",
-        destinations: &["ui/public/contracts/plaza_dm_inbox_contract.wasm"],
+        wasm_file: "fora_dm_inbox_contract.wasm",
+        destinations: &["ui/public/contracts/fora_dm_inbox_contract.wasm"],
         watch_paths: &["dm-inbox-contract", "common/src/dm_inbox.rs"],
     },
     WasmTarget {
-        package: "plaza-topic-contract",
+        package: "fora-topic-contract",
         manifest_dir: "topic-contract",
-        wasm_file: "plaza_topic_contract.wasm",
-        destinations: &["ui/public/contracts/plaza_topic_contract.wasm"],
+        wasm_file: "fora_topic_contract.wasm",
+        destinations: &["ui/public/contracts/fora_topic_contract.wasm"],
         watch_paths: &["topic-contract", "topic-core", "common"],
     },
     WasmTarget {
-        package: "plaza-section-contract",
+        package: "fora-section-contract",
         manifest_dir: "section-contract",
-        wasm_file: "plaza_section_contract.wasm",
-        destinations: &["ui/public/contracts/plaza_section_contract.wasm"],
+        wasm_file: "fora_section_contract.wasm",
+        destinations: &["ui/public/contracts/fora_section_contract.wasm"],
         watch_paths: &["section-contract", "common"],
     },
     WasmTarget {
-        package: "plaza-activity-contract",
+        package: "fora-activity-contract",
         manifest_dir: "activity-contract",
-        wasm_file: "plaza_activity_contract.wasm",
-        destinations: &["ui/public/contracts/plaza_activity_contract.wasm"],
+        wasm_file: "fora_activity_contract.wasm",
+        destinations: &["ui/public/contracts/fora_activity_contract.wasm"],
         watch_paths: &["activity-contract", "common"],
     },
     WasmTarget {
-        package: "plaza-moderation-contract",
+        package: "fora-moderation-contract",
         manifest_dir: "moderation-contract",
-        wasm_file: "plaza_moderation_contract.wasm",
-        destinations: &["ui/public/contracts/plaza_moderation_contract.wasm"],
+        wasm_file: "fora_moderation_contract.wasm",
+        destinations: &["ui/public/contracts/fora_moderation_contract.wasm"],
         watch_paths: &["moderation-contract", "common"],
     },
     WasmTarget {
-        package: "plaza-profile-contract",
+        package: "fora-profile-contract",
         manifest_dir: "profile-contract",
-        wasm_file: "plaza_profile_contract.wasm",
-        destinations: &["ui/public/contracts/plaza_profile_contract.wasm"],
+        wasm_file: "fora_profile_contract.wasm",
+        destinations: &["ui/public/contracts/fora_profile_contract.wasm"],
         watch_paths: &["profile-contract", "common"],
     },
     WasmTarget {
-        package: "plaza-member-contract",
+        package: "fora-member-contract",
         manifest_dir: "member-contract",
-        wasm_file: "plaza_member_contract.wasm",
-        destinations: &["ui/public/contracts/plaza_member_contract.wasm"],
+        wasm_file: "fora_member_contract.wasm",
+        destinations: &["ui/public/contracts/fora_member_contract.wasm"],
         watch_paths: &["member-contract", "common"],
     },
     WasmTarget {
-        package: "plaza-blob",
-        manifest_dir: "plaza-blob",
-        wasm_file: "plaza_blob.wasm",
-        destinations: &["ui/public/contracts/blob_contract.wasm"],
-        watch_paths: &["plaza-blob", "plaza-blob-core"],
+        package: "fora-blob",
+        manifest_dir: "fora-blob",
+        wasm_file: "fora_blob.wasm",
+        destinations: &["ui/public/contracts/fora_blob.wasm"],
+        watch_paths: &["fora-blob", "fora-blob-core"],
     },
     WasmTarget {
-        package: "plaza-directory-contract",
+        package: "fora-directory-contract",
         manifest_dir: "directory-contract",
-        wasm_file: "plaza_directory_contract.wasm",
-        destinations: &["ui/public/contracts/plaza_directory_contract.wasm"],
+        wasm_file: "fora_directory_contract.wasm",
+        destinations: &["ui/public/contracts/fora_directory_contract.wasm"],
         watch_paths: &["directory-contract", "directory-core"],
     },
 ];
@@ -327,7 +327,7 @@ fn target_needs_rebuild(root: &Path, target: &WasmTarget) -> bool {
 fn matches_only_filter(target: &WasmTarget, filter: &str) -> bool {
     let normalized = filter.trim().to_ascii_lowercase();
     let pkg = target.package.to_ascii_lowercase();
-    let short = pkg.strip_prefix("plaza-").unwrap_or(&pkg);
+    let short = pkg.strip_prefix("fora-").unwrap_or(&pkg);
     normalized == pkg
         || normalized == short
         || normalized == target.manifest_dir.to_ascii_lowercase()

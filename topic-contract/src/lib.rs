@@ -10,7 +10,7 @@
 
 use ciborium::ser::into_writer;
 use freenet_stdlib::prelude::*;
-use plaza_topic_core::{
+use fora_topic_core::{
     decode_delta, decode_page_delta, decode_page_state, decode_page_summary, decode_params,
     decode_state, decode_summary, encode, TopicActionKind, TopicPageStateV1, TopicPageSummaryV1,
     TopicStateSummaryV1, TopicStateV1, MAX_TOPIC_PAGE_BYTES, MAX_TOPIC_STATE_BYTES,
@@ -329,7 +329,7 @@ impl ContractInterface for Contract {
 
 /// Revision marker: a bump changes the wasm hash and therefore the contract key.
 #[no_mangle]
-pub extern "C" fn plaza_topic_contract_revision() -> u32 {
+pub extern "C" fn fora_topic_contract_revision() -> u32 {
     2
 }
 
@@ -337,9 +337,9 @@ pub extern "C" fn plaza_topic_contract_revision() -> u32 {
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId};
-    use plaza_core::board_state::privacy::SealedBytes;
-    use plaza_topic_core::{
+    use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+    use fora_core::board_state::privacy::SealedBytes;
+    use fora_topic_core::{
         AuthorizedParticipantV1, AuthorizedTopicPageHeaderV1, AuthorizedTopicPageSealV1,
         AuthorizedTopicPolicyV1, AuthorizedTopicPostV1, ParticipantCertificateV1,
         ParticipantRecordV1, TopicAuthorityV1, TopicGenerationV1, TopicPageDeltaV1,

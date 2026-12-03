@@ -41,8 +41,8 @@ use dioxus::logger::tracing::{debug, error, info};
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::client_api::{ClientRequest, WebApi};
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::message::MessageId;
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::message::MessageId;
 use std::rc::Rc;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::window;
@@ -197,7 +197,7 @@ fn load_reading_width() -> ReadingWidth {
     {
         if let Some(val) = web_sys::window()
             .and_then(|w| w.local_storage().ok().flatten())
-            .and_then(|s| s.get_item("plaza-reading-width").ok().flatten())
+            .and_then(|s| s.get_item("fora-reading-width").ok().flatten())
         {
             return ReadingWidth::from_storage_value(&val);
         }
@@ -209,7 +209,7 @@ fn save_reading_width_to_local_storage(width: ReadingWidth) {
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = storage.set_item("plaza-reading-width", width.storage_value());
+            let _ = storage.set_item("fora-reading-width", width.storage_value());
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -320,7 +320,7 @@ fn load_app_theme() -> AppTheme {
     {
         if let Some(val) = web_sys::window()
             .and_then(|w| w.local_storage().ok().flatten())
-            .and_then(|s| s.get_item("plaza-theme").ok().flatten())
+            .and_then(|s| s.get_item("fora-theme").ok().flatten())
         {
             return AppTheme::from_code(&val);
         }
@@ -332,7 +332,7 @@ fn save_app_theme_to_local_storage(theme: AppTheme) {
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = storage.set_item("plaza-theme", theme.code());
+            let _ = storage.set_item("fora-theme", theme.code());
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -384,14 +384,14 @@ fn save_page_size_to_local_storage(key: &str, value: usize) {
 pub fn set_topics_per_page(value: usize) {
     let clamped = normalize_page_size(value).unwrap_or(20);
     *TOPICS_PER_PAGE.write() = clamped;
-    save_page_size_to_local_storage("plaza-topics-per-page", clamped);
+    save_page_size_to_local_storage("fora-topics-per-page", clamped);
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_TOPICS_PER_PAGE);
 }
 
 pub fn set_replies_per_page(value: usize) {
     let clamped = normalize_page_size(value).unwrap_or(20);
     *REPLIES_PER_PAGE.write() = clamped;
-    save_page_size_to_local_storage("plaza-replies-per-page", clamped);
+    save_page_size_to_local_storage("fora-replies-per-page", clamped);
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_REPLIES_PER_PAGE);
 }
 
@@ -435,7 +435,7 @@ fn load_board_switcher_layout() -> BoardSwitcherLayout {
     {
         if let Some(val) = web_sys::window()
             .and_then(|w| w.local_storage().ok().flatten())
-            .and_then(|s| s.get_item("plaza-board-switcher-layout").ok().flatten())
+            .and_then(|s| s.get_item("fora-board-switcher-layout").ok().flatten())
         {
             return BoardSwitcherLayout::from_storage_value(&val);
         }
@@ -447,7 +447,7 @@ fn save_board_switcher_layout_to_local_storage(layout: BoardSwitcherLayout) {
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = storage.set_item("plaza-board-switcher-layout", layout.storage_value());
+            let _ = storage.set_item("fora-board-switcher-layout", layout.storage_value());
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -467,7 +467,7 @@ fn load_board_aliases() -> std::collections::BTreeMap<String, String> {
     {
         if let Some(raw) = web_sys::window()
             .and_then(|w| w.local_storage().ok().flatten())
-            .and_then(|s| s.get_item("plaza-board-aliases").ok().flatten())
+            .and_then(|s| s.get_item("fora-board-aliases").ok().flatten())
         {
             if let Ok(map) = freenet_stdlib::prelude::serde_json::from_str::<
                 std::collections::BTreeMap<String, String>,
@@ -485,7 +485,7 @@ fn save_board_aliases_to_local_storage(aliases: &std::collections::BTreeMap<Stri
     {
         if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
             if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(aliases) {
-                let _ = storage.set_item("plaza-board-aliases", &json);
+                let _ = storage.set_item("fora-board-aliases", &json);
             }
         }
     }
@@ -526,7 +526,7 @@ fn load_share_directory_activity() -> bool {
     {
         if let Some(window) = web_sys::window() {
             if let Ok(Some(storage)) = window.local_storage() {
-                if let Ok(Some(val)) = storage.get_item("plaza-share-directory-activity") {
+                if let Ok(Some(val)) = storage.get_item("fora-share-directory-activity") {
                     return val != "0" && val != "false";
                 }
             }
@@ -541,7 +541,7 @@ fn save_share_directory_activity_to_local_storage(enabled: bool) {
         if let Some(window) = web_sys::window() {
             if let Ok(Some(storage)) = window.local_storage() {
                 let _ = storage.set_item(
-                    "plaza-share-directory-activity",
+                    "fora-share-directory-activity",
                     if enabled { "1" } else { "0" },
                 );
             }
@@ -558,7 +558,7 @@ fn load_directory_activity_board_overrides() -> std::collections::BTreeMap<Strin
     {
         if let Some(window) = web_sys::window() {
             if let Ok(Some(storage)) = window.local_storage() {
-                if let Ok(Some(raw)) = storage.get_item("plaza-directory-activity-overrides") {
+                if let Ok(Some(raw)) = storage.get_item("fora-directory-activity-overrides") {
                     if let Ok(map) = freenet_stdlib::prelude::serde_json::from_str::<
                         std::collections::BTreeMap<String, bool>,
                     >(&raw)
@@ -580,7 +580,7 @@ fn save_directory_activity_board_overrides_to_local_storage(
         if let Some(window) = web_sys::window() {
             if let Ok(Some(storage)) = window.local_storage() {
                 if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(overrides) {
-                    let _ = storage.set_item("plaza-directory-activity-overrides", &json);
+                    let _ = storage.set_item("fora-directory-activity-overrides", &json);
                 }
             }
         }
@@ -647,7 +647,7 @@ fn load_directory_hidden_boards() -> std::collections::BTreeMap<String, String> 
     {
         if let Some(window) = web_sys::window() {
             if let Ok(Some(storage)) = window.local_storage() {
-                if let Ok(Some(raw)) = storage.get_item("plaza-directory-hidden-boards") {
+                if let Ok(Some(raw)) = storage.get_item("fora-directory-hidden-boards") {
                     if let Ok(map) = freenet_stdlib::prelude::serde_json::from_str::<
                         std::collections::BTreeMap<String, String>,
                     >(&raw)
@@ -669,7 +669,7 @@ fn save_directory_hidden_boards_to_local_storage(
         if let Some(window) = web_sys::window() {
             if let Ok(Some(storage)) = window.local_storage() {
                 if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(hidden) {
-                    let _ = storage.set_item("plaza-directory-hidden-boards", &json);
+                    let _ = storage.set_item("fora-directory-hidden-boards", &json);
                 }
             }
         }
@@ -884,7 +884,7 @@ fn load_viso_site_contract_id() -> String {
     {
         if let Some(val) = web_sys::window()
             .and_then(|w| w.local_storage().ok().flatten())
-            .and_then(|s| s.get_item("plaza-viso-site-id").ok().flatten())
+            .and_then(|s| s.get_item("fora-viso-site-id").ok().flatten())
         {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
@@ -899,7 +899,7 @@ fn save_viso_site_contract_id_to_local_storage(id: &str) {
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = storage.set_item("plaza-viso-site-id", id);
+            let _ = storage.set_item("fora-viso-site-id", id);
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -980,11 +980,11 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
     }
     if merged.topics_per_page != current.topics_per_page {
         *TOPICS_PER_PAGE.write() = merged.topics_per_page;
-        save_page_size_to_local_storage("plaza-topics-per-page", merged.topics_per_page);
+        save_page_size_to_local_storage("fora-topics-per-page", merged.topics_per_page);
     }
     if merged.replies_per_page != current.replies_per_page {
         *REPLIES_PER_PAGE.write() = merged.replies_per_page;
-        save_page_size_to_local_storage("plaza-replies-per-page", merged.replies_per_page);
+        save_page_size_to_local_storage("fora-replies-per-page", merged.replies_per_page);
     }
     if merged.share_directory_activity != current.share_directory_activity {
         *SHARE_DIRECTORY_ACTIVITY.write() = merged.share_directory_activity;
@@ -1021,9 +1021,9 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
 
 pub static APP_THEME: GlobalSignal<AppTheme> = Global::new(load_app_theme);
 pub static TOPICS_PER_PAGE: GlobalSignal<usize> =
-    Global::new(|| load_page_size("plaza-topics-per-page", 20));
+    Global::new(|| load_page_size("fora-topics-per-page", 20));
 pub static REPLIES_PER_PAGE: GlobalSignal<usize> =
-    Global::new(|| load_page_size("plaza-replies-per-page", 20));
+    Global::new(|| load_page_size("fora-replies-per-page", 20));
 pub static SHARE_DIRECTORY_ACTIVITY: GlobalSignal<bool> =
     Global::new(load_share_directory_activity);
 pub static DIRECTORY_ACTIVITY_BOARD_OVERRIDES: GlobalSignal<
@@ -1105,7 +1105,7 @@ pub static SYNC_TICK: GlobalSignal<u64> = Global::new(|| 0);
 /// Images of one message in the full-screen viewer, and the open index.
 #[derive(Clone, PartialEq)]
 pub struct LightboxState {
-    pub images: Vec<plaza_core::board_state::images::ImageRef>,
+    pub images: Vec<fora_core::board_state::images::ImageRef>,
     pub index: usize,
 }
 
@@ -1325,11 +1325,11 @@ pub fn App() -> Element {
             .get(&owner)
             .map(|board| {
                 let self_vk = board.self_sk.verifying_key();
-                let self_id = plaza_core::board_state::member::MemberId::from(&self_vk);
+                let self_id = fora_core::board_state::member::MemberId::from(&self_vk);
                 // Only non-owner members live in member shard buckets.
                 let member_id = (self_vk != board.current_owner_key()).then_some(self_id);
                 let sectioned = board.board_state.mode
-                    == plaza_core::board_state::BoardModeV1::SectionedTopicIndex;
+                    == fora_core::board_state::BoardModeV1::SectionedTopicIndex;
                 (Some(self_id), member_id, sectioned)
             })
             .unwrap_or((None, None, false));
@@ -1343,12 +1343,12 @@ pub fn App() -> Element {
             }
             if let Some(profile_id) = self_profile_id {
                 let bucket =
-                    plaza_core::board_state::profiles::profile_shard_bucket(&profile_id);
+                    fora_core::board_state::profiles::profile_shard_bucket(&profile_id);
                 let _ = crate::components::app::profile_contract::load_profile_shard(owner, bucket)
                     .await;
             }
             if let Some(member_id) = self_member_id {
-                let bucket = plaza_core::board_state::member_shards::member_shard_bucket(&member_id);
+                let bucket = fora_core::board_state::member_shards::member_shard_bucket(&member_id);
                 let _ = crate::components::app::member_contract::load_member_shard(owner, bucket)
                     .await;
             }
@@ -1359,7 +1359,7 @@ pub fn App() -> Element {
                 return;
             };
             if board.board_state.mode
-                != plaza_core::board_state::BoardModeV1::SectionedTopicIndex
+                != fora_core::board_state::BoardModeV1::SectionedTopicIndex
             {
                 return;
             }
@@ -1557,7 +1557,7 @@ pub fn App() -> Element {
 
     rsx! {
         // Favicon
-        Link { rel: "icon", r#type: "image/svg+xml", href: asset!("/assets/plaza_logo.svg") }
+        Link { rel: "icon", r#type: "image/svg+xml", href: asset!("/assets/fora_logo.svg") }
         // Stylesheets
         Stylesheet { href: asset!("/assets/styles.css") }
 
@@ -1647,7 +1647,7 @@ pub fn AppFooter() -> Element {
             div { class: "flex flex-wrap items-center justify-center gap-2",
                 span { class: "inline-flex items-center gap-1.5 text-text-muted",
                     img {
-                        src: asset!("/assets/plaza_logo.svg"),
+                        src: asset!("/assets/fora_logo.svg"),
                         class: "w-4 h-4 flex-shrink-0",
                         alt: "",
                     }
@@ -1783,7 +1783,7 @@ fn Home() -> Element {
             div { class: "flex-1 flex flex-col items-center justify-center px-6 py-10 text-text-muted",
                 div { class: "flex items-center gap-3",
                     img {
-                        src: asset!("/assets/plaza_logo.svg"),
+                        src: asset!("/assets/fora_logo.svg"),
                         class: "w-14 h-14 flex-shrink-0",
                         alt: "",
                     }
@@ -1836,7 +1836,7 @@ fn TestReset() -> Element {
                     {
                         if let Some(window) = web_sys::window() {
                             if let Ok(Some(storage)) = window.local_storage() {
-                                let _ = storage.set_item("plaza-skip-legacy", "1");
+                                let _ = storage.set_item("fora-skip-legacy", "1");
                             }
                         }
                     }

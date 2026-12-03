@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
 
 // Topic-contract vertical slice against the local node. Run with:
-//   $env:PLAZA_REAL_NODE_URL = "http://127.0.0.1:7509/v1/contract/web/<id>/index.html"
+//   $env:FORA_REAL_NODE_URL = "http://127.0.0.1:7509/v1/contract/web/<id>/index.html"
 //   npx playwright test -c playwright.real-node.config.ts topics.spec.ts
-const BASE = process.env.PLAZA_REAL_NODE_URL ?? "";
+const BASE = process.env.FORA_REAL_NODE_URL ?? "";
 const RESET_KEY = "GmaDrppBC7P5ARKV8g3djiwP89vz1jLK23V2GBjuAEGB";
 const BOARD_NAME = "TopicBoard";
 

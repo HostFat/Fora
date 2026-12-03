@@ -91,7 +91,7 @@ fn get_current_board_name() -> Option<String> {
     let board_data = boards.map.get(&owner_key)?;
 
     if board_data.board_state.configuration.configuration.privacy_mode
-        == plaza_core::board_state::privacy::PrivacyMode::Private
+        == fora_core::board_state::privacy::PrivacyMode::Private
     {
         return None;
     }
@@ -189,11 +189,11 @@ fn on_visibility_change() {
 /// Plaza's logo, embedded so the shell receives a self-contained `data:` URI.
 /// The shell rejects `http:` favicons, which is what a page URL becomes on a
 /// local node, and accepts `data:` on any scheme.
-const PLAZA_LOGO_SVG: &str = include_str!("../../../assets/plaza_logo.svg");
+const FORA_LOGO_SVG: &str = include_str!("../../../assets/fora_logo.svg");
 
 /// Give the in-iframe tab and the parent shell the plaza logo.
 fn set_favicon() {
-    let encoded = String::from(js_sys::encode_uri_component(PLAZA_LOGO_SVG));
+    let encoded = String::from(js_sys::encode_uri_component(FORA_LOGO_SVG));
     let href = format!("data:image/svg+xml,{encoded}");
     let Some(window) = web_sys::window() else {
         return;

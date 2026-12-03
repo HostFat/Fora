@@ -2,7 +2,7 @@
 resolver = "2"
 
 [package]
-name = "plaza-dm-delegate"
+name = "fora-dm-delegate"
 version = "0.1.3"
 edition = "2021"
 license = "LGPL-3.0"
@@ -16,7 +16,7 @@ blake3 = { version = "1.5.3", features = ["serde"] }
 chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
 ml-kem = { version = "0.3.4", default-features = false }
 freenet-stdlib = { version = "0.12.1", features = ["contract"] }
-plaza-dm-core = { path = "../dm-core" }
+fora-dm-core = { path = "../dm-core" }
 
 [lib]
 crate-type = ["cdylib", "rlib"]

@@ -10,7 +10,7 @@ use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
 };
-use plaza_core::board_state::report_feed::{
+use fora_core::board_state::report_feed::{
     ModerationParametersV1, ReportFeedDeltaV1, ReportFeedStateV1, ReportFeedSummaryV1,
 };
 
@@ -196,24 +196,24 @@ impl ContractInterface for ModerationContract {
 }
 
 #[no_mangle]
-pub extern "C" fn plaza_moderation_contract_revision() -> u32 {
-    plaza_core::CONTRACT_REVISION
+pub extern "C" fn fora_moderation_contract_revision() -> u32 {
+    fora_core::CONTRACT_REVISION
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId};
-    use plaza_core::board_state::member_shards::{MemberProofV1, MemberShardEntryV1};
-    use plaza_core::board_state::message::MessageId;
-    use plaza_core::board_state::privacy::SealedBytes;
-    use plaza_core::board_state::reports::ReportReason;
-    use plaza_core::board_state::topics::{
+    use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+    use fora_core::board_state::member_shards::{MemberProofV1, MemberShardEntryV1};
+    use fora_core::board_state::message::MessageId;
+    use fora_core::board_state::privacy::SealedBytes;
+    use fora_core::board_state::reports::ReportReason;
+    use fora_core::board_state::topics::{
         AuthorizedTopicReportResolutionV1, AuthorizedTopicReportV1, TopicReportResolutionV1,
         TopicReportV1,
     };
-    use plaza_core::util::sign_struct;
+    use fora_core::util::sign_struct;
 
     macro_rules! cbor {
         ($value:expr) => {{

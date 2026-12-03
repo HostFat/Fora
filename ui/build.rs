@@ -216,26 +216,26 @@ fn format_bytes(bytes: &[u8; 32]) -> String {
 /// Precompute BLAKE3 code hashes of all 12 contract and delegate WASM files in
 /// `ui/public/contracts/` at build time so the UI can derive `ContractKey`,
 /// `CodeHash`, and `DelegateKey` synchronously without embedding ~7.7 MiB of
-/// WASM bytecode inside `plaza-ui_bg.wasm`.
+/// WASM bytecode inside `fora-ui_bg.wasm`.
 fn generate_wasm_hashes() {
     let manifest_dir =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let contracts_dir = manifest_dir.join("public").join("contracts");
 
     let assets: &[(&str, &str)] = &[
-        ("BOARD_CONTRACT_CODE_HASH", "plaza_contract.wasm"),
-        ("BLOB_CONTRACT_CODE_HASH", "blob_contract.wasm"),
-        ("DM_CONTRACT_CODE_HASH", "plaza_dm_contract.wasm"),
-        ("DM_INBOX_CONTRACT_CODE_HASH", "plaza_dm_inbox_contract.wasm"),
-        ("TOPIC_CONTRACT_CODE_HASH", "plaza_topic_contract.wasm"),
-        ("SECTION_CONTRACT_CODE_HASH", "plaza_section_contract.wasm"),
-        ("ACTIVITY_CONTRACT_CODE_HASH", "plaza_activity_contract.wasm"),
-        ("MODERATION_CONTRACT_CODE_HASH", "plaza_moderation_contract.wasm"),
-        ("PROFILE_CONTRACT_CODE_HASH", "plaza_profile_contract.wasm"),
-        ("MEMBER_CONTRACT_CODE_HASH", "plaza_member_contract.wasm"),
-        ("DIRECTORY_CONTRACT_CODE_HASH", "plaza_directory_contract.wasm"),
-        ("CHAT_DELEGATE_CODE_HASH", "plaza_delegate.wasm"),
-        ("DM_DELEGATE_CODE_HASH", "plaza_dm_delegate.wasm"),
+        ("BOARD_CONTRACT_CODE_HASH", "fora_contract.wasm"),
+        ("BLOB_CONTRACT_CODE_HASH", "fora_blob.wasm"),
+        ("DM_CONTRACT_CODE_HASH", "fora_dm_contract.wasm"),
+        ("DM_INBOX_CONTRACT_CODE_HASH", "fora_dm_inbox_contract.wasm"),
+        ("TOPIC_CONTRACT_CODE_HASH", "fora_topic_contract.wasm"),
+        ("SECTION_CONTRACT_CODE_HASH", "fora_section_contract.wasm"),
+        ("ACTIVITY_CONTRACT_CODE_HASH", "fora_activity_contract.wasm"),
+        ("MODERATION_CONTRACT_CODE_HASH", "fora_moderation_contract.wasm"),
+        ("PROFILE_CONTRACT_CODE_HASH", "fora_profile_contract.wasm"),
+        ("MEMBER_CONTRACT_CODE_HASH", "fora_member_contract.wasm"),
+        ("DIRECTORY_CONTRACT_CODE_HASH", "fora_directory_contract.wasm"),
+        ("CHAT_DELEGATE_CODE_HASH", "fora_delegate.wasm"),
+        ("DM_DELEGATE_CODE_HASH", "fora_dm_delegate.wasm"),
     ];
 
     let mut out = String::from(

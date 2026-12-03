@@ -8,8 +8,8 @@ use crate::components::app::{BOARDS, BOARDS_LOADED};
 use crate::util::images::{put_raw_blob, BlobCopy};
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::ReadableExt;
-use plaza_core::board_state::images::ImageRef;
-use plaza_core::chat_delegate::{
+use fora_core::board_state::images::ImageRef;
+use fora_core::chat_delegate::{
     ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -245,7 +245,7 @@ pub fn plaintext_for(instance: &[u8; 32]) -> Option<(Vec<u8>, String)> {
         .iter()
         .find(|entry| entry.image.instance == *instance)?
         .clone();
-    let state: plaza_blob_core::BlobStateV1 =
+    let state: fora_blob_core::BlobStateV1 =
         ciborium::from_reader(&owned.state[..]).ok()?;
     if !state.chunks.is_empty() || state.data.is_empty() {
         return None;

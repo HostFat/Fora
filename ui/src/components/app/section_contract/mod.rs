@@ -29,25 +29,25 @@ use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
     UpdateData, WrappedContract, WrappedState,
 };
-use plaza_core::board_state::admin::AdminsV1;
-use plaza_core::board_state::ban::{AuthorizedBanRevocation, AuthorizedUserBan};
-use plaza_core::board_state::invites::{AuthorizedInviteToken, InviteTokensDelta};
-use plaza_core::board_state::member::{AuthorizedMember, MemberId, MembersDelta};
-use plaza_core::board_state::member_moderation::{AuthorizedSuspension, SuspensionsDelta};
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::pages::{
+use fora_core::board_state::admin::AdminsV1;
+use fora_core::board_state::ban::{AuthorizedBanRevocation, AuthorizedUserBan};
+use fora_core::board_state::invites::{AuthorizedInviteToken, InviteTokensDelta};
+use fora_core::board_state::member::{AuthorizedMember, MemberId, MembersDelta};
+use fora_core::board_state::member_moderation::{AuthorizedSuspension, SuspensionsDelta};
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::pages::{
     AuthorizedTopicPageListV1, DEFAULT_TOPIC_PAGE_SIZE, MAX_TOPIC_PAGE_SIZE,
 };
-use plaza_core::board_state::roles::{AuthorizedRole, AuthorizedRoleAssignment, RolesDelta};
-use plaza_core::board_state::section_pages::{
+use fora_core::board_state::roles::{AuthorizedRole, AuthorizedRoleAssignment, RolesDelta};
+use fora_core::board_state::section_pages::{
     ownership_referenced_members, AuthorizedSectionPageHeaderV1, AuthorizedSectionPageSealV1,
     SectionPageDeltaV1, SectionPageHeaderV1, SectionPageStateV1,
 };
-use plaza_core::board_state::sections::{
+use fora_core::board_state::sections::{
     AuthorizedSectionV1, SectionId, SectionParametersV1, SectionsDelta,
 };
-use plaza_core::board_state::topics::{AuthorizedTopicActivityV1, TopicIndexDelta, TopicIndexV1};
-use plaza_core::board_state::{
+use fora_core::board_state::topics::{AuthorizedTopicActivityV1, TopicIndexDelta, TopicIndexV1};
+use fora_core::board_state::{
     BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta,
 };
 use serde::{Deserialize, Serialize};
@@ -59,7 +59,7 @@ use crate::components::app::chat_delegate::{send_delegate_request, SECTION_BOARD
 use crate::components::app::send_client_request;
 use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
 use crate::util::to_cbor_vec;
-use plaza_core::chat_delegate::{ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg};
+use fora_core::chat_delegate::{ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg};
 
 /// State stored for a section contract: page 0 is the full manifest; extra
 /// pages (`page > 0`) use the compact `SectionPageStateV1` format.
@@ -154,7 +154,7 @@ pub(crate) fn current_topic_page_size() -> u32 {
 }
 
 fn now_ms() -> i64 {
-    plaza_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+    fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }
 
 static SECTION_SAVE_SCHEDULED: AtomicBool = AtomicBool::new(false);
@@ -642,8 +642,8 @@ pub fn merged_index(owner: VerifyingKey, parent: &TopicIndexV1) -> TopicIndexV1 
 }
 
 fn merge_entries(
-    dst: &mut Vec<plaza_core::board_state::topics::AuthorizedTopicEntryV1>,
-    src: &[plaza_core::board_state::topics::AuthorizedTopicEntryV1],
+    dst: &mut Vec<fora_core::board_state::topics::AuthorizedTopicEntryV1>,
+    src: &[fora_core::board_state::topics::AuthorizedTopicEntryV1],
 ) {
     for entry in src {
         match dst
@@ -914,7 +914,7 @@ pub async fn create_section_board(
     child.sections = sections.chain_only(&section_id);
     child.topics = TopicIndexV1::default();
     child.authority_root = Default::default();
-    child.topic_pages = plaza_core::board_state::pages::TopicPageListV1(topic_pages);
+    child.topic_pages = fora_core::board_state::pages::TopicPageListV1(topic_pages);
     child.invites = Default::default();
     child.member_info = Default::default();
     // Only retain the tiny subset of members/invites/roles required to verify
@@ -931,9 +931,9 @@ pub async fn create_section_board(
             assignments: Vec::new(),
         };
         add_token_roles(parent, &invites, &mut roles);
-        child.members = plaza_core::board_state::member::MembersV1 { members };
-        child.invites = plaza_core::board_state::invites::InviteTokensV1 { tokens: invites };
-        child.roles = plaza_core::board_state::roles::RolesV1 {
+        child.members = fora_core::board_state::member::MembersV1 { members };
+        child.invites = fora_core::board_state::invites::InviteTokensV1 { tokens: invites };
+        child.roles = fora_core::board_state::roles::RolesV1 {
             roles: roles.roles,
             assignments: roles.assignments,
         };

@@ -14,7 +14,7 @@ pub const KEY_VERSION_PREFIX: &str = "river:v1";
 include!(concat!(env!("OUT_DIR"), "/wasm_hashes.rs"));
 
 /// Every contract and delegate WASM artifact served under `contracts/` and
-/// lazily fetched on demand instead of being embedded in `plaza-ui_bg.wasm`.
+/// lazily fetched on demand instead of being embedded in `fora-ui_bg.wasm`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WasmAsset {
     BoardContract,
@@ -51,19 +51,19 @@ impl WasmAsset {
 
     pub const fn filename(self) -> &'static str {
         match self {
-            Self::BoardContract => "plaza_contract.wasm",
-            Self::BlobContract => "blob_contract.wasm",
-            Self::DmContract => "plaza_dm_contract.wasm",
-            Self::DmInboxContract => "plaza_dm_inbox_contract.wasm",
-            Self::TopicContract => "plaza_topic_contract.wasm",
-            Self::SectionContract => "plaza_section_contract.wasm",
-            Self::ActivityContract => "plaza_activity_contract.wasm",
-            Self::ModerationContract => "plaza_moderation_contract.wasm",
-            Self::ProfileContract => "plaza_profile_contract.wasm",
-            Self::MemberContract => "plaza_member_contract.wasm",
-            Self::DirectoryContract => "plaza_directory_contract.wasm",
-            Self::ChatDelegate => "plaza_delegate.wasm",
-            Self::DmDelegate => "plaza_dm_delegate.wasm",
+            Self::BoardContract => "fora_contract.wasm",
+            Self::BlobContract => "fora_blob.wasm",
+            Self::DmContract => "fora_dm_contract.wasm",
+            Self::DmInboxContract => "fora_dm_inbox_contract.wasm",
+            Self::TopicContract => "fora_topic_contract.wasm",
+            Self::SectionContract => "fora_section_contract.wasm",
+            Self::ActivityContract => "fora_activity_contract.wasm",
+            Self::ModerationContract => "fora_moderation_contract.wasm",
+            Self::ProfileContract => "fora_profile_contract.wasm",
+            Self::MemberContract => "fora_member_contract.wasm",
+            Self::DirectoryContract => "fora_directory_contract.wasm",
+            Self::ChatDelegate => "fora_delegate.wasm",
+            Self::DmDelegate => "fora_dm_delegate.wasm",
         }
     }
 
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn all_wasm_assets_load_verify_and_match_stdlib_keys() {
-        let sample_params = Parameters::from(b"plaza-test-params-v1".to_vec());
+        let sample_params = Parameters::from(b"fora-test-params-v1".to_vec());
         let empty_params = Parameters::from(Vec::<u8>::new());
 
         for asset in WasmAsset::ALL {
@@ -356,27 +356,27 @@ mod tests {
     #[test]
     fn wasm_asset_url_resolves_web_container_and_fallback_paths() {
         assert_eq!(
-            wasm_asset_url_from_pathname("/v1/contract/web/AbCd1234/", "plaza_contract.wasm"),
-            "/v1/contract/web/AbCd1234/contracts/plaza_contract.wasm"
+            wasm_asset_url_from_pathname("/v1/contract/web/AbCd1234/", "fora_contract.wasm"),
+            "/v1/contract/web/AbCd1234/contracts/fora_contract.wasm"
         );
         assert_eq!(
-            wasm_asset_url_from_pathname("/v1/contract/web/AbCd1234", "plaza_delegate.wasm"),
-            "/v1/contract/web/AbCd1234/contracts/plaza_delegate.wasm"
+            wasm_asset_url_from_pathname("/v1/contract/web/AbCd1234", "fora_delegate.wasm"),
+            "/v1/contract/web/AbCd1234/contracts/fora_delegate.wasm"
         );
         assert_eq!(
             wasm_asset_url_from_pathname(
                 "/v2/contract/web/XyZ987/index.html",
-                "blob_contract.wasm"
+                "fora_blob.wasm"
             ),
-            "/v2/contract/web/XyZ987/contracts/blob_contract.wasm"
+            "/v2/contract/web/XyZ987/contracts/fora_blob.wasm"
         );
         assert_eq!(
-            wasm_asset_url_from_pathname("/", "plaza_contract.wasm"),
-            "contracts/plaza_contract.wasm"
+            wasm_asset_url_from_pathname("/", "fora_contract.wasm"),
+            "contracts/fora_contract.wasm"
         );
         assert_eq!(
-            wasm_asset_url_from_pathname("", "plaza_contract.wasm"),
-            "contracts/plaza_contract.wasm"
+            wasm_asset_url_from_pathname("", "fora_contract.wasm"),
+            "contracts/fora_contract.wasm"
         );
     }
 }

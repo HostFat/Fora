@@ -16,10 +16,10 @@ use freenet_stdlib::prelude::{
     ContractContainer, ContractKey, ContractWasmAPIVersion, Parameters, WrappedContract,
     WrappedState,
 };
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
-use plaza_core::board_state::privacy::{PrivacyMode, SealedBytes};
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
+use fora_core::board_state::privacy::{PrivacyMode, SealedBytes};
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
 use x25519_dalek::PublicKey as X25519PublicKey;
 
 pub async fn handle_get_response(

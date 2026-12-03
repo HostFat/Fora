@@ -4,7 +4,7 @@
 use crate::components::app::{Route, BOARDS, CURRENT_BOARD};
 use crate::util::format_utc_as_local_time;
 use dioxus::prelude::*;
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 use std::str::FromStr;
 
 #[component]
@@ -155,7 +155,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                     .board_state
                     .suspensions
                     .active_until(target, chrono::Utc::now().timestamp_millis());
-                let all_roles: Vec<(plaza_core::board_state::roles::RoleId, String)> = board
+                let all_roles: Vec<(fora_core::board_state::roles::RoleId, String)> = board
                     .board_state
                     .roles
                     .roles
@@ -163,7 +163,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                     .filter(|r| !r.role.deleted)
                     .map(|r| (r.role.id, r.role.name.clone()))
                     .collect();
-                let assigned_ids: std::collections::HashSet<plaza_core::board_state::roles::RoleId> =
+                let assigned_ids: std::collections::HashSet<fora_core::board_state::roles::RoleId> =
                     all_roles
                         .iter()
                         .filter(|(rid, _)| {

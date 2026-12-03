@@ -7,7 +7,7 @@ use crate::util::mail::{self, MailVisibility};
 use crate::util::message_actions::ActionContext;
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DeviceTab {
@@ -1038,13 +1038,13 @@ fn DeviceDrawerBody(
                                 label { class: "flex flex-col gap-1 text-xs text-text-muted",
                                     span { "Backup file" }
                                     input {
-                                        id: "{id_prefix}-plaza-backup-file",
+                                        id: "{id_prefix}-fora-backup-file",
                                         r#type: "file",
                                         accept: ".cbor",
                                         class: "block w-full text-xs text-text-muted",
                                         onchange: move |_| {
                                             backup_error.set(None);
-                                            let input_id = format!("{id_prefix}-plaza-backup-file");
+                                            let input_id = format!("{id_prefix}-fora-backup-file");
                                             let name = crate::util::backup::peek_selected_file(&input_id)
                                                 .map(|file| file.name());
                                             backup_name.set(name);
@@ -1077,7 +1077,7 @@ fn DeviceDrawerBody(
                                     onclick: move |_| {
                                         backup_error.set(None);
                                         let passphrase = restore_passphrase.read().clone();
-                                        let input_id = format!("{id_prefix}-plaza-backup-file");
+                                        let input_id = format!("{id_prefix}-fora-backup-file");
                                         wasm_bindgen_futures::spawn_local(async move {
                                             match crate::util::backup::peek_selected_file(&input_id) {
                                                 Some(file) => match restore_file(file, passphrase, &input_id).await {

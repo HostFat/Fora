@@ -417,6 +417,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "fora-directory-contract"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "ed25519-dalek",
+ "fora-directory-core",
+ "freenet-stdlib",
+ "serde",
+]
+
+[[package]]
+name = "fora-directory-core"
+version = "0.1.3"
+dependencies = [
+ "blake3",
+ "ciborium",
+ "ed25519-dalek",
+ "serde",
+]
+
+[[package]]
 name = "freenet-macros"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -811,27 +832,6 @@ checksum = "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7"
 dependencies = [
  "der",
  "spki",
-]
-
-[[package]]
-name = "plaza-directory-contract"
-version = "0.1.0"
-dependencies = [
- "ciborium",
- "ed25519-dalek",
- "freenet-stdlib",
- "plaza-directory-core",
- "serde",
-]
-
-[[package]]
-name = "plaza-directory-core"
-version = "0.1.3"
-dependencies = [
- "blake3",
- "ciborium",
- "ed25519-dalek",
- "serde",
 ]
 
 [[package]]

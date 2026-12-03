@@ -496,6 +496,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "fora-core"
+version = "0.1.3"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "bs58",
+ "ciborium",
+ "data-encoding",
+ "ed25519-dalek",
+ "freenet-scaffold",
+ "freenet-scaffold-macro",
+ "freenet-stdlib",
+ "getrandom",
+ "ghostkey_lib",
+ "serde",
+ "serde_bytes",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "fora-profile-contract"
+version = "0.1.0"
+dependencies = [
+ "ciborium",
+ "ed25519-dalek",
+ "fora-core",
+ "freenet-stdlib",
+]
+
+[[package]]
 name = "freenet-macros"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -981,36 +1011,6 @@ checksum = "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7"
 dependencies = [
  "der 0.7.10",
  "spki 0.7.3",
-]
-
-[[package]]
-name = "plaza-core"
-version = "0.1.3"
-dependencies = [
- "base64 0.22.1",
- "blake3",
- "bs58",
- "ciborium",
- "data-encoding",
- "ed25519-dalek",
- "freenet-scaffold",
- "freenet-scaffold-macro",
- "freenet-stdlib",
- "getrandom",
- "ghostkey_lib",
- "serde",
- "serde_bytes",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "plaza-profile-contract"
-version = "0.1.0"
-dependencies = [
- "ciborium",
- "ed25519-dalek",
- "freenet-stdlib",
- "plaza-core",
 ]
 
 [[package]]

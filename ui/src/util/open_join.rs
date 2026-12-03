@@ -9,11 +9,11 @@ use crate::util::get_current_system_time;
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId, MembersDelta};
-use plaza_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
-use plaza_core::board_state::privacy::{PrivacyMode, SealedBytes};
-use plaza_core::board_state::rate_limit::system_time_ms;
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::board_state::member::{AuthorizedMember, Member, MemberId, MembersDelta};
+use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
+use fora_core::board_state::privacy::{PrivacyMode, SealedBytes};
+use fora_core::board_state::rate_limit::system_time_ms;
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 
 /// Join a public board that has `open_join_enabled = true`, upgrading the local
 /// spectator `BoardData` into a full member and syncing the signed delta +

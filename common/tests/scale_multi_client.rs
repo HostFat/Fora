@@ -4,49 +4,49 @@
 //! the subscriber and section counts.
 //!
 //! Run in release:
-//! `cargo test -p plaza-core --test scale_multi_client --release -- --ignored --nocapture`
+//! `cargo test -p fora-core --test scale_multi_client --release -- --ignored --nocapture`
 
 use ed25519_dalek::SigningKey;
 use freenet_scaffold::ComposableState;
 use freenet_stdlib::prelude::ContractInstanceId;
-use plaza_core::board_state::activity::{
+use fora_core::board_state::activity::{
     ActivityDeltaV1, ActivityEntryV1, ActivityParametersV1, ActivityStateV1, MAX_ACTIVITY_ENTRIES,
 };
-use plaza_core::board_state::authority::{
+use fora_core::board_state::authority::{
     AuthorizedAuthorityRootV1, AuthorityRootStateV1, AuthorityTreeV1,
 };
-use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId};
-use plaza_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
-use plaza_core::board_state::member_shards::{
+use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
+use fora_core::board_state::member_shards::{
     member_shard_bucket, MemberProofV1, MemberShardDeltaV1, MemberShardEntryV1,
     MemberShardParametersV1, MemberShardStateV1, MEMBER_SHARD_COUNT,
 };
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::privacy::SealedBytes;
-use plaza_core::board_state::profiles::{
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::privacy::SealedBytes;
+use fora_core::board_state::profiles::{
     profile_shard_bucket, ProfileDeltaV1, ProfileEntryV1, ProfileShardParametersV1,
     ProfileStateV1, PROFILE_SHARD_COUNT,
 };
-use plaza_core::board_state::report_feed::{
+use fora_core::board_state::report_feed::{
     ModerationParametersV1, ReportFeedDeltaV1, ReportFeedStateV1, MAX_REPORT_FEED,
 };
-use plaza_core::board_state::reports::ReportReason;
-use plaza_core::board_state::section_pages::{
+use fora_core::board_state::reports::ReportReason;
+use fora_core::board_state::section_pages::{
     AuthorizedSectionPageHeaderV1, AuthorizedSectionPageSealV1, SectionPageDeltaV1,
     SectionPageHeaderV1, SectionPageStateV1,
 };
-use plaza_core::board_state::sections::{AuthorizedSectionV1, SectionParametersV1, SectionV1};
-use plaza_core::board_state::topics::{
+use fora_core::board_state::sections::{AuthorizedSectionV1, SectionParametersV1, SectionV1};
+use fora_core::board_state::topics::{
     AuthorizedTopicActivityV1, AuthorizedTopicEntryV1, AuthorizedTopicFlagV1,
     AuthorizedTopicReportResolutionV1, AuthorizedTopicReportV1, TopicActivityV1,
     TopicEntryV1, TopicFlagKind, TopicFlagV1, TopicIndexDelta, TopicIndexV1,
     TopicReportResolutionV1, TopicReportV1,
 };
-use plaza_core::board_state::{
+use fora_core::board_state::{
     BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta,
 };
-use plaza_core::util::sign_struct;
+use fora_core::util::sign_struct;
 use std::hint::black_box;
 use std::time::{Instant, SystemTime};
 

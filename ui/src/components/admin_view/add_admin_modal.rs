@@ -4,9 +4,9 @@ use crate::util::get_current_system_time;
 use dioxus::logger::tracing::{error, info};
 use dioxus::prelude::*;
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::admin::{Admin, AdminsDelta, AuthorizedAdmin};
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::board_state::admin::{Admin, AdminsDelta, AuthorizedAdmin};
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 
 #[component]
 pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
@@ -113,7 +113,7 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
             members: if materialized.is_empty() {
                 None
             } else {
-                Some(plaza_core::board_state::member::MembersDelta::new(
+                Some(fora_core::board_state::member::MembersDelta::new(
                     materialized,
                 ))
             },

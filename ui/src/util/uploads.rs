@@ -3,7 +3,7 @@
 
 use crate::board_data::{BoardData, PendingUpload};
 use crate::util::images::upload_image;
-use plaza_core::board_state::images::{ImageRef, ImageThumbnail};
+use fora_core::board_state::images::{ImageRef, ImageThumbnail};
 
 pub async fn upload_pending(
     board: &BoardData,

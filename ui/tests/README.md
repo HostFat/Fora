@@ -12,7 +12,7 @@ From the repository root:
 pwsh ./test-e2e.ps1
 ```
 
-Playwright runs `serve-example.mjs`: it builds `plaza-ui` with
+Playwright runs `serve-example.mjs`: it builds `fora-ui` with
 `example-data,no-sync`, serves the static bundle on port 8082, runs the tests
 and stops the server. Building before serving avoids running against a stale
 wasm bundle. If a server is already listening on 8082, it is reused.
@@ -66,7 +66,7 @@ container. It is not part of CI because it needs the node, a board and a valid
 invite.
 
 ```powershell
-$env:PLAZA_REAL_NODE_URL = "http://127.0.0.1:7509/v1/contract/web/<contract-id>/index.html"
+$env:FORA_REAL_NODE_URL = "http://127.0.0.1:7509/v1/contract/web/<contract-id>/index.html"
 npx playwright test -c playwright.real-node.config.ts
 ```
 

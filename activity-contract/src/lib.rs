@@ -9,7 +9,7 @@ use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
 };
-use plaza_core::board_state::activity::{
+use fora_core::board_state::activity::{
     ActivityDeltaV1, ActivityParametersV1, ActivityStateV1, ActivitySummaryV1,
 };
 
@@ -197,19 +197,19 @@ impl ContractInterface for ActivityContract {
 }
 
 #[no_mangle]
-pub extern "C" fn plaza_activity_contract_revision() -> u32 {
-    plaza_core::CONTRACT_REVISION
+pub extern "C" fn fora_activity_contract_revision() -> u32 {
+    fora_core::CONTRACT_REVISION
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use plaza_core::board_state::activity::ActivityEntryV1;
-    use plaza_core::board_state::member::MemberId;
-    use plaza_core::board_state::message::MessageId;
-    use plaza_core::board_state::topics::{AuthorizedTopicActivityV1, TopicActivityV1};
-    use plaza_core::util::sign_struct;
+    use fora_core::board_state::activity::ActivityEntryV1;
+    use fora_core::board_state::member::MemberId;
+    use fora_core::board_state::message::MessageId;
+    use fora_core::board_state::topics::{AuthorizedTopicActivityV1, TopicActivityV1};
+    use fora_core::util::sign_struct;
 
     macro_rules! cbor {
         ($value:expr) => {{

@@ -3,9 +3,9 @@ use crate::util::ecies::{seal_bytes, unseal_bytes_with_secrets};
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-use plaza_core::board_state::privacy::SealedBytes;
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+use fora_core::board_state::privacy::SealedBytes;
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 
 /// Owner-editable Freenet Mail contact for the board. Visible read-only to
 /// members; only the owner can save it.

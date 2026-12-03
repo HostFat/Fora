@@ -11,7 +11,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use freenet_stdlib::client_api::{ClientRequest, DelegateRequest};
 use freenet_stdlib::prelude::{ApplicationMessage, CodeHash, DelegateKey, InboundDelegateMsg};
 use futures::channel::oneshot;
-use plaza_core::board_state::identity_proof::{
+use fora_core::board_state::identity_proof::{
     ghostkey_bind_message, GhostKeyProofV1, VerifiedGhostKey,
 };
 use serde::{Deserialize, Serialize};

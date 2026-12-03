@@ -13,7 +13,7 @@ use crate::components::board_list::edit_board_modal::BoardSettingsContent;
 use crate::components::moderation_view::ModerationView;
 use crate::util::format_short_member_id;
 use dioxus::prelude::*;
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 
 #[component]
 pub fn AdminView(#[props(default)] tab: String) -> Element {

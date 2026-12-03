@@ -1,14 +1,14 @@
 use crate::*;
 use ed25519_dalek::SigningKey;
-use plaza_core::board_state::ban::{BanRevocationsV1, BansV1};
-use plaza_core::board_state::images::ImageRef;
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::member_moderation::SuspensionsV1;
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::privacy::SealedBytes;
-use plaza_core::board_state::roles::{AuthorizedRole, AuthorizedRoleAssignment, RolesV1};
-use plaza_core::util::sign_struct;
-use plaza_core::ChatBoardStateV1;
+use fora_core::board_state::ban::{BanRevocationsV1, BansV1};
+use fora_core::board_state::images::ImageRef;
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::member_moderation::SuspensionsV1;
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::privacy::SealedBytes;
+use fora_core::board_state::roles::{AuthorizedRole, AuthorizedRoleAssignment, RolesV1};
+use fora_core::util::sign_struct;
+use fora_core::ChatBoardStateV1;
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
@@ -33,7 +33,7 @@ mod scale_bench {
         state
     }
 
-    /// `cargo test -p plaza-topic-core --release --lib -- --ignored --nocapture`
+    /// `cargo test -p fora-topic-core --release --lib -- --ignored --nocapture`
     #[test]
     #[ignore = "scale benchmark; run in release"]
     fn scale_topic_benchmark() {
@@ -200,13 +200,13 @@ mod incremental_tests {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use plaza_core::board_state::ban::{AuthorizedUserBan, UserBan};
-    use plaza_core::board_state::member::{AuthorizedMember, Member};
-    use plaza_core::board_state::member_moderation::{
+    use fora_core::board_state::ban::{AuthorizedUserBan, UserBan};
+    use fora_core::board_state::member::{AuthorizedMember, Member};
+    use fora_core::board_state::member_moderation::{
         AuthorizedSuspension, SuspensionV1,
     };
-    use plaza_core::board_state::reports::ReportReason;
-    use plaza_core::board_state::roles::{Role, RoleAssignment};
+    use fora_core::board_state::reports::ReportReason;
+    use fora_core::board_state::roles::{Role, RoleAssignment};
     use std::time::Duration;
 
     pub(crate) fn owner() -> SigningKey {
@@ -675,12 +675,12 @@ pub(crate) mod tests {
 mod phase1_extra_tests {
     use super::tests::*;
     use super::*;
-    use plaza_core::board_state::admin::{Admin, AuthorizedAdmin};
-    use plaza_core::board_state::invites::{
+    use fora_core::board_state::admin::{Admin, AuthorizedAdmin};
+    use fora_core::board_state::invites::{
         join_message, AuthorizedInviteToken, InviteToken, JoinProof,
     };
-    use plaza_core::board_state::member::{AuthorizedMember, Member};
-    use plaza_core::board_state::roles::{
+    use fora_core::board_state::member::{AuthorizedMember, Member};
+    use fora_core::board_state::roles::{
         AuthorizedRole, AuthorizedRoleAssignment, Role, RoleAssignment,
     };
     use std::time::SystemTime;
@@ -862,8 +862,8 @@ mod phase1_policy_tests {
             animated: false,
             nsfw: false,
             thumb: None,
-            placement: plaza_core::board_state::images::ImagePlacement::After,
-            align: plaza_core::board_state::images::ImageAlign::Center,
+            placement: fora_core::board_state::images::ImagePlacement::After,
+            align: fora_core::board_state::images::ImageAlign::Center,
         }
     }
 
@@ -962,7 +962,7 @@ mod phase1_policy_tests {
 #[cfg(test)]
 mod member_topic_tests {
     use super::tests::*;
-    use plaza_core::board_state::configuration::{
+    use fora_core::board_state::configuration::{
         AuthorizedConfigurationV1, Configuration,
     };
     use std::time::SystemTime;
@@ -1099,7 +1099,7 @@ mod approval_tests {
 #[cfg(test)]
 mod propagation_tests {
     use super::tests::*;
-    use plaza_core::board_state::ban::{AuthorizedUserBan, UserBan};
+    use fora_core::board_state::ban::{AuthorizedUserBan, UserBan};
 
     #[test]
     fn a_propagated_ban_blocks_later_posts() {
@@ -1137,7 +1137,7 @@ mod propagation_tests {
 mod role_propagation_tests {
     use super::tests::*;
     use super::*;
-    use plaza_core::board_state::roles::{
+    use fora_core::board_state::roles::{
         AuthorizedRole, AuthorizedRoleAssignment, Role, RoleAssignment,
     };
     use std::time::SystemTime;
@@ -1192,7 +1192,7 @@ mod role_propagation_tests {
 mod reaction_tests {
     use super::tests::*;
     use super::*;
-    use plaza_core::board_state::ban::{AuthorizedUserBan, UserBan};
+    use fora_core::board_state::ban::{AuthorizedUserBan, UserBan};
 
     fn state_with_post() -> (TopicStateV1, MessageId) {
         let mut state = base_state();
@@ -1605,8 +1605,8 @@ mod purge_tombstone_and_total_merge_tests {
 mod pow_tests {
     use super::tests::*;
     use super::*;
-    use plaza_core::board_state::identity_proof::grind_post_pow_sync;
-    use plaza_core::board_state::member::{AuthorizedMember, Member};
+    use fora_core::board_state::identity_proof::grind_post_pow_sync;
+    use fora_core::board_state::member::{AuthorizedMember, Member};
 
     fn post_with_pow(
         sk: &SigningKey,
@@ -1662,7 +1662,7 @@ mod pow_tests {
             signer: MemberId::from(&sk.verifying_key()),
         };
         AuthorizedTopicActionV1 {
-            signature: plaza_core::util::sign_struct(&action, sk),
+            signature: fora_core::util::sign_struct(&action, sk),
             action,
             signer_key: Some(sk.verifying_key()),
             authority: None,

@@ -15,9 +15,9 @@ use dioxus_free_icons::icons::ld_icons::{
     LdTrash2, LdX,
 };
 use freenet_stdlib::prelude::ContractInstanceId;
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::ChatBoardParametersV1;
-use plaza_dm_core::{DmIdentityId, DmMessageId};
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::ChatBoardParametersV1;
+use fora_dm_core::{DmIdentityId, DmMessageId};
 use std::collections::{HashMap, HashSet};
 
 const DM_DEFAULT_REACTIONS: [&str; 2] = ["👍", "❤️"];
@@ -200,14 +200,14 @@ fn peer_avatar_for_conversation(
 /// `MAX_DM_REACTIONS_PER_MESSAGE` (3) active emojis per message.
 fn aggregate_dm_reactions(
     contract_id: ContractInstanceId,
-    all_messages: &[plaza_dm_core::AuthorizedDmMessage],
+    all_messages: &[fora_dm_core::AuthorizedDmMessage],
     my_dm_id: Option<DmIdentityId>,
 ) -> HashMap<DmMessageId, Vec<(String, Vec<DmIdentityId>)>> {
     let blocked_at = dm_inbox_contract::blocked_at_for_conversation(contract_id);
-    let mut events: Vec<&plaza_dm_core::AuthorizedDmMessage> = all_messages
+    let mut events: Vec<&fora_dm_core::AuthorizedDmMessage> = all_messages
         .iter()
         .filter(|m| {
-            if m.message.content_type != plaza_dm_core::CONTENT_TYPE_SYSTEM
+            if m.message.content_type != fora_dm_core::CONTENT_TYPE_SYSTEM
                 || m.message.reply_to.is_none()
             {
                 return false;

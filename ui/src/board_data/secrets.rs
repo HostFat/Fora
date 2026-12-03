@@ -172,7 +172,7 @@ impl BoardData {
                     &signing_key,
                 )
                 .with_optional_authority(
-                    plaza_core::board_state::roles::distributor_authority_proof(
+                    fora_core::board_state::roles::distributor_authority_proof(
                         &self.board_state,
                         &self_id,
                     ),
@@ -250,7 +250,7 @@ impl BoardData {
             .apply_delta(
                 &before,
                 &params,
-                &Some(plaza_core::board_state::ChatBoardStateV1Delta {
+                &Some(fora_core::board_state::ChatBoardStateV1Delta {
                     category_secrets: Some(delta.clone()),
                     ..Default::default()
                 }),
@@ -368,7 +368,7 @@ impl BoardData {
     pub fn is_private(&self) -> bool {
         matches!(
             self.board_state.configuration.configuration.privacy_mode,
-            plaza_core::board_state::privacy::PrivacyMode::Private
+            fora_core::board_state::privacy::PrivacyMode::Private
         )
     }
 
@@ -402,7 +402,7 @@ impl BoardData {
 
     pub(super) fn apply_pq_delta(
         &mut self,
-        delta: plaza_core::board_state::pq_secrets::PqSecretsDelta,
+        delta: fora_core::board_state::pq_secrets::PqSecretsDelta,
     ) -> Result<(), String> {
         let params = self.parameters();
         let before = self.board_state.clone();
@@ -410,7 +410,7 @@ impl BoardData {
             .apply_delta(
                 &before,
                 &params,
-                &Some(plaza_core::board_state::ChatBoardStateV1Delta {
+                &Some(fora_core::board_state::ChatBoardStateV1Delta {
                     pq_secrets: Some(delta),
                     ..Default::default()
                 }),
@@ -459,15 +459,15 @@ impl BoardData {
             return false;
         }
         let version = existing.map(|key| key.version + 1).unwrap_or(1);
-        let entry = plaza_core::board_state::pq_secrets::AuthorizedPqMemberKey::new(
-            plaza_core::board_state::pq_secrets::PqMemberKey {
+        let entry = fora_core::board_state::pq_secrets::AuthorizedPqMemberKey::new(
+            fora_core::board_state::pq_secrets::PqMemberKey {
                 member_id,
                 ek,
                 version,
             },
             signing_key,
         );
-        self.apply_pq_delta(plaza_core::board_state::pq_secrets::PqSecretsDelta {
+        self.apply_pq_delta(fora_core::board_state::pq_secrets::PqSecretsDelta {
             keys: vec![entry],
             sets: vec![],
         })
@@ -592,7 +592,7 @@ impl BoardData {
 
     pub(super) fn decrypt_pq_board_secrets_for_key(&mut self, signing_key: &SigningKey) {
         let member_id = MemberId::from(&signing_key.verifying_key());
-        let sets: Vec<(u32, plaza_core::board_state::pq_secrets::PqSealedSecret)> = self
+        let sets: Vec<(u32, fora_core::board_state::pq_secrets::PqSealedSecret)> = self
             .board_state
             .pq_secrets
             .sets
@@ -600,7 +600,7 @@ impl BoardData {
             .filter(|entry| {
                 matches!(
                     entry.set.scope,
-                    plaza_core::board_state::pq_secrets::PqScope::Board
+                    fora_core::board_state::pq_secrets::PqScope::Board
                 )
             })
             .flat_map(|entry| {
@@ -628,7 +628,7 @@ impl BoardData {
 
     /// Open the PQ sets for restricted categories.
     pub fn decrypt_pq_category_secrets(&mut self) {
-        use plaza_core::board_state::pq_secrets::PqScope;
+        use fora_core::board_state::pq_secrets::PqScope;
         let self_id = MemberId::from(&self.self_sk.verifying_key());
         let mut items = Vec::new();
         for entry in &self.board_state.pq_secrets.sets {
@@ -678,7 +678,7 @@ impl BoardData {
     /// Seal every restricted category key to the readers that have a PQ key.
     /// Owner or members of a key-distribution role can sign these sets.
     pub fn generate_missing_pq_category_secrets(&mut self) -> bool {
-        use plaza_core::board_state::pq_secrets::{
+        use fora_core::board_state::pq_secrets::{
             AuthorizedPqSecretSet, PqScope, PqSecretSet, PqSecretsDelta, PqSuite,
         };
         use std::collections::HashSet;
@@ -808,7 +808,7 @@ impl BoardData {
             );
             if !self.is_current_owner() {
                 set = set.with_optional_authority(
-                    plaza_core::board_state::roles::distributor_authority_proof(
+                    fora_core::board_state::roles::distributor_authority_proof(
                         &self.board_state,
                         &signer_id,
                     ),
@@ -827,7 +827,7 @@ impl BoardData {
     /// Owner-only: seal the current board secret to every member that has a
     /// PQ key. Members without a key keep using the X25519 blob.
     pub fn generate_missing_pq_secrets(&mut self) -> bool {
-        use plaza_core::board_state::pq_secrets::{
+        use fora_core::board_state::pq_secrets::{
             AuthorizedPqSecretSet, PqScope, PqSecretSet, PqSecretsDelta, PqSuite,
         };
         use std::collections::HashSet;

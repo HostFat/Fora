@@ -21,8 +21,8 @@ use freenet_stdlib::{
         UpdateData, WrappedContract, WrappedState,
     },
 };
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta};
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -446,7 +446,7 @@ impl BoardSynchronizer {
                 let (upgrade_state, _new_contract_key) = {
                     let boards = BOARDS.read();
                     if let Some(board_data) = boards.map.get(owner_vk) {
-                        use plaza_core::board_state::upgrade::{
+                        use fora_core::board_state::upgrade::{
                             AuthorizedUpgradeV1, OptionalUpgradeV1, UpgradeV1,
                         };
 
@@ -454,14 +454,14 @@ impl BoardSynchronizer {
                         let mut id_bytes = [0u8; 32];
                         id_bytes.copy_from_slice(new_contract_id.as_bytes());
                         let new_address = blake3::Hash::from(id_bytes);
-                        let now_ms = plaza_core::board_state::rate_limit::system_time_ms(
+                        let now_ms = fora_core::board_state::rate_limit::system_time_ms(
                             crate::util::get_current_system_time(),
                         );
                         let upgrade = UpgradeV1 {
                             owner_member_id: board_data.owner_id(),
                             version: 1,
                             new_chatboard_address: new_address,
-                            new_revision: plaza_core::CONTRACT_REVISION,
+                            new_revision: fora_core::CONTRACT_REVISION,
                             created_at: now_ms,
                         };
                         let authorized_upgrade =
@@ -862,7 +862,7 @@ pub struct ContractSyncInfo {
 /// after the board load, so the pointer does not wait for a sync tick or a
 /// reload that would drop the non-persisted migration list.
 pub async fn send_upgrade_pointers() -> usize {
-    use plaza_core::board_state::upgrade::{
+    use fora_core::board_state::upgrade::{
         AuthorizedUpgradeV1, OptionalUpgradeV1, UpgradeV1,
     };
     let migrated: Vec<(VerifyingKey, freenet_stdlib::prelude::ContractKey)> =
@@ -892,18 +892,18 @@ pub async fn send_upgrade_pointers() -> usize {
         };
         let mut id_bytes = [0u8; 32];
         id_bytes.copy_from_slice(&new_id);
-        let now_ms = plaza_core::board_state::rate_limit::system_time_ms(
+        let now_ms = fora_core::board_state::rate_limit::system_time_ms(
             crate::util::get_current_system_time(),
         );
         let upgrade = UpgradeV1 {
             owner_member_id: owner_id,
             version: 1,
             new_chatboard_address: blake3::Hash::from(id_bytes),
-            new_revision: plaza_core::CONTRACT_REVISION,
+            new_revision: fora_core::CONTRACT_REVISION,
             created_at: now_ms,
         };
         let authorized = AuthorizedUpgradeV1::new(upgrade, &owner_key);
-        let upgrade_state = plaza_core::board_state::ChatBoardStateV1 {
+        let upgrade_state = fora_core::board_state::ChatBoardStateV1 {
             upgrade: OptionalUpgradeV1(Some(authorized)),
             ..Default::default()
         };

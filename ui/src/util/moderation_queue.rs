@@ -1,8 +1,8 @@
 //! Board-level moderation configuration helpers.
 
 use crate::util::message_actions::{apply_state_delta, ActionContext};
-use plaza_core::board_state::configuration::AuthorizedConfigurationV1;
-use plaza_core::board_state::ChatBoardStateV1Delta;
+use fora_core::board_state::configuration::AuthorizedConfigurationV1;
+use fora_core::board_state::ChatBoardStateV1Delta;
 
 /// Owner-only: require approval for posts by members without an approved post.
 pub fn set_approval_required(ctx: &ActionContext, required: bool) -> Result<(), String> {

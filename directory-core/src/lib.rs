@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Default Freenet directory namespace for FreeTalk Plaza public boards.
-pub const DEFAULT_DIRECTORY_NAMESPACE: &str = "freetalk-plaza:public-directory:v1";
+pub const DEFAULT_DIRECTORY_NAMESPACE: &str = "fora:public-directory:v1";
 
 pub const MAX_NAMESPACE_BYTES: usize = 128;
 pub const MAX_BOARD_NAME_BYTES: usize = 100;
@@ -55,10 +55,10 @@ pub const MS_PER_DAY: i64 = 86_400_000;
 /// Upper sanity bound on timestamps (year 3000 UTC in ms).
 pub const MAX_TIMESTAMP_MS: i64 = 32_503_680_000_000;
 
-const LISTING_SIG_DOMAIN: &[u8] = b"plaza-dir-listing-v1";
-const LISTING_POW_DOMAIN: &[u8] = b"plaza-dir-listing-pow-v1";
-const PING_POW_DOMAIN: &[u8] = b"plaza-dir-ping-pow-v1";
-const AUTHOR_TAG_DOMAIN: &[u8] = b"plaza-dir-author-v1";
+const LISTING_SIG_DOMAIN: &[u8] = b"fora-dir-listing-v1";
+const LISTING_POW_DOMAIN: &[u8] = b"fora-dir-listing-pow-v1";
+const PING_POW_DOMAIN: &[u8] = b"fora-dir-ping-pow-v1";
+const AUTHOR_TAG_DOMAIN: &[u8] = b"fora-dir-author-v1";
 
 /// Parameters defining a public board directory contract instance.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

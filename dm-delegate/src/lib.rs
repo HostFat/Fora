@@ -12,12 +12,12 @@ use freenet_stdlib::prelude::{
     delegate, ApplicationMessage, DelegateContext, DelegateCtx, DelegateError, DelegateInterface,
     InboundDelegateMsg, MessageOrigin, OutboundDelegateMsg, Parameters,
 };
-use plaza_dm_core::delegate::{
+use fora_dm_core::delegate::{
     DmDelegateEnvelope, DmDelegateResponseEnvelope, DmDelegateResponseMsg,
 };
 use state::DmDelegateStateV1;
 
-const STATE_KEY_SUFFIX: &[u8] = b"/plaza_dm_state_v1";
+const STATE_KEY_SUFFIX: &[u8] = b"/fora_dm_state_v1";
 
 trait SecretStore {
     fn get_secret(&self, key: &[u8]) -> Option<Vec<u8>>;
@@ -49,7 +49,7 @@ fn check_origin(origin: Option<MessageOrigin>) -> Result<Vec<u8>, DelegateError>
     match origin {
         Some(MessageOrigin::WebApp(contract_id)) => Ok(contract_id.as_bytes().to_vec()),
         Some(MessageOrigin::Delegate(caller)) => Err(DelegateError::Other(format!(
-            "plaza-dm-delegate does not accept inter-delegate calls (caller: {caller})"
+            "fora-dm-delegate does not accept inter-delegate calls (caller: {caller})"
         ))),
         None => Err(DelegateError::Other("missing message origin".to_string())),
         Some(_) => Err(DelegateError::Other(
@@ -111,7 +111,7 @@ fn process_with_store<S: SecretStore>(
 
     let InboundDelegateMsg::ApplicationMessage(app_msg) = message else {
         return Err(DelegateError::Other(
-            "plaza-dm-delegate only accepts application messages".to_string(),
+            "fora-dm-delegate only accepts application messages".to_string(),
         ));
     };
     if app_msg.processed {
@@ -146,7 +146,7 @@ impl DelegateInterface for DmDelegate {
 
 /// Revision marker: a bump changes the delegate wasm and therefore its key.
 #[no_mangle]
-pub extern "C" fn plaza_dm_delegate_revision() -> u32 {
+pub extern "C" fn fora_dm_delegate_revision() -> u32 {
     2
 }
 
@@ -156,8 +156,8 @@ mod tests {
 
     #[test]
     fn the_storage_key_is_namespaced_per_origin() {
-        assert_eq!(storage_key(b"origin-a"), b"origin-a/plaza_dm_state_v1");
-        assert_eq!(storage_key(b"origin-b"), b"origin-b/plaza_dm_state_v1");
+        assert_eq!(storage_key(b"origin-a"), b"origin-a/fora_dm_state_v1");
+        assert_eq!(storage_key(b"origin-b"), b"origin-b/fora_dm_state_v1");
     }
 
     #[test]
@@ -207,7 +207,7 @@ mod tests {
         store: &mut MockSecretStore,
         origin: Option<MessageOrigin>,
         request_id: u64,
-        request: plaza_dm_core::delegate::DmDelegateRequestMsg,
+        request: fora_dm_core::delegate::DmDelegateRequestMsg,
     ) -> Result<DmDelegateResponseEnvelope, DelegateError> {
         let mut payload = Vec::new();
         ciborium::ser::into_writer(
@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn export_all_and_backup_are_origin_isolated() {
         use freenet_stdlib::prelude::ContractInstanceId;
-        use plaza_dm_core::delegate::{DmBackupV1, DmDelegateRequestMsg};
+        use fora_dm_core::delegate::{DmBackupV1, DmDelegateRequestMsg};
 
         let mut store = MockSecretStore::default();
         let origin_a = Some(MessageOrigin::WebApp(ContractInstanceId::new([1u8; 32])));

@@ -28,10 +28,10 @@ use dioxus::prelude::ReadableExt;
 use freenet_stdlib::client_api::{ContractResponse, HostResponse};
 use freenet_stdlib::prelude::OutboundDelegateMsg;
 pub use get_response::handle_get_response;
-use plaza_core::board_state::privacy::PrivacyMode;
-use plaza_core::board_state::ChatBoardParametersV1;
-use plaza_core::chat_delegate::ChatDelegateResponseMsg;
-use plaza_dm_core::delegate::DmDelegateResponseEnvelope;
+use fora_core::board_state::privacy::PrivacyMode;
+use fora_core::board_state::ChatBoardParametersV1;
+use fora_core::chat_delegate::ChatDelegateResponseMsg;
+use fora_dm_core::delegate::DmDelegateResponseEnvelope;
 pub use put_response::handle_put_response;
 pub use subscribe_response::handle_subscribe_response;
 pub use update_notification::handle_update_notification;
@@ -747,7 +747,7 @@ impl ResponseHandler {
         spawn_mirror_signing_keys(&loaded_boards);
         // Keep the states so each one can be put back on the node after a
         // contract re-key.
-        let states_for_put: Vec<(ed25519_dalek::VerifyingKey, plaza_core::ChatBoardStateV1)> =
+        let states_for_put: Vec<(ed25519_dalek::VerifyingKey, fora_core::ChatBoardStateV1)> =
             loaded_boards
                 .map
                 .iter()
@@ -920,7 +920,7 @@ impl ResponseHandler {
 /// node can update.
 pub(crate) async fn republish_board(
     owner: ed25519_dalek::VerifyingKey,
-    state: &plaza_core::ChatBoardStateV1,
+    state: &fora_core::ChatBoardStateV1,
 ) -> Result<(), String> {
     use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
     use freenet_stdlib::prelude::{

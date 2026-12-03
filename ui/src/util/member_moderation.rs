@@ -2,16 +2,16 @@
 
 use crate::util::message_actions::{apply_state_delta, ActionContext};
 use crate::util::get_current_system_time;
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::member_moderation::{
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::member_moderation::{
     AuthorizedSuspension, AuthorizedWarning, SuspensionV1, SuspensionsDelta, WarningV1,
     WarningsDelta,
 };
-use plaza_core::board_state::reports::ReportReason;
-use plaza_core::board_state::roles::{
+use fora_core::board_state::reports::ReportReason;
+use fora_core::board_state::roles::{
     admin_authority_proof, AuthorizedRoleAssignment, RoleAssignment, RolesDelta,
 };
-use plaza_core::board_state::ChatBoardStateV1Delta;
+use fora_core::board_state::ChatBoardStateV1Delta;
 
 pub fn warn_member(
     ctx: &ActionContext,

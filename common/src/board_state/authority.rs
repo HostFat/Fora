@@ -20,7 +20,7 @@ use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 
 pub const AUTHORITY_ROOT_VERSION: u8 = 1;
-const EMPTY_LEAF: &[u8] = b"plaza-authority-empty";
+const EMPTY_LEAF: &[u8] = b"fora-authority-empty";
 
 /// The authority records that belong to one member: their member record, the
 /// roles they hold (definitions and assignments), bans and suspensions against

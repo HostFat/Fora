@@ -443,17 +443,17 @@ pub(super) async fn sync_section_page_authority(
             let invites = relevant_invites_for_members(owner, parent, &HashSet::new(), &members);
             let mut roles = relevant_roles(parent, &ids);
             add_token_roles(parent, &invites, &mut roles);
-            state.members = plaza_core::board_state::member::MembersV1 { members };
-            state.invites = plaza_core::board_state::invites::InviteTokensV1 { tokens: invites };
-            state.roles = plaza_core::board_state::roles::RolesV1 {
+            state.members = fora_core::board_state::member::MembersV1 { members };
+            state.invites = fora_core::board_state::invites::InviteTokensV1 { tokens: invites };
+            state.roles = fora_core::board_state::roles::RolesV1 {
                 roles: roles.roles,
                 assignments: roles.assignments,
             };
-            state.bans = plaza_core::board_state::ban::BansV1(relevant_bans(parent, &ids));
-            state.ban_revocations = plaza_core::board_state::ban::BanRevocationsV1 {
+            state.bans = fora_core::board_state::ban::BansV1(relevant_bans(parent, &ids));
+            state.ban_revocations = fora_core::board_state::ban::BanRevocationsV1 {
                 revocations: relevant_revocations(parent, &ids),
             };
-            state.suspensions = plaza_core::board_state::member_moderation::SuspensionsV1 {
+            state.suspensions = fora_core::board_state::member_moderation::SuspensionsV1 {
                 suspensions: relevant_suspensions(parent, &ids),
             };
             state
@@ -634,7 +634,7 @@ pub(super) fn build_compact_page_delta(
     owner: VerifyingKey,
     parent: Option<&ChatBoardStateV1>,
     page_state: &SectionPageStateV1,
-    entries: Vec<plaza_core::board_state::topics::AuthorizedTopicEntryV1>,
+    entries: Vec<fora_core::board_state::topics::AuthorizedTopicEntryV1>,
 ) -> SectionPageDeltaV1 {
     if page_state.is_sealed() {
         return SectionPageDeltaV1 {

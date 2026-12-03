@@ -1,6 +1,6 @@
 use crate::components::app::MEMBER_INFO_MODAL;
 use dioxus::prelude::*;
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 
 #[component]
 pub fn InvitedByField(invited_by: String, inviter_id: Option<MemberId>) -> Element {

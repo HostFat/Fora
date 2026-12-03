@@ -8,7 +8,7 @@ use freenet_stdlib::prelude::{
 };
 use futures::channel::oneshot;
 use futures::future::{select, Either};
-use plaza_core::chat_delegate::{
+use fora_core::chat_delegate::{
     ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg, RequestId,
     SIGNING_KEY_EXPORT_PREFIX,
 };
@@ -177,7 +177,7 @@ static PENDING_LEGACY_REQUESTS: std::sync::LazyLock<
 > = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Tracks `(board_key -> verifying_key)` pairs already mirrored into the current
-/// `plaza-delegate`'s `signing_key:*` store so repeated saves do not spam IPC,
+/// `fora-delegate`'s `signing_key:*` store so repeated saves do not spam IPC,
 /// while profile switches or new boards/profiles are immediately mirrored.
 static MIRRORED_SIGNING_KEYS: std::sync::LazyLock<Mutex<HashMap<[u8; 32], [u8; 32]>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -331,7 +331,7 @@ fn fail_pending_legacy_waiters(matched_keys: &[[u8; 32]], reason: &str) {
 }
 
 /// Mirror every board's `self_sk` and every stored `IdentityProfile`'s
-/// `signing_key` into `plaza-delegate`'s `signing_key:*` store so private keys
+/// `signing_key` into `fora-delegate`'s `signing_key:*` store so private keys
 /// stay backed inside the delegate across saves, loads, and migrations.
 ///
 /// Boards take precedence over profiles for any shared `BoardKey`, and
@@ -1000,9 +1000,9 @@ pub async fn load_boards_direct() -> Result<usize, String> {
         .values()
         .any(|board| !board.pending_uploads.is_empty());
     let board_keys: Vec<_> = boards.map.keys().copied().collect();
-    // Mirror every loaded board and profile signing key into `plaza-delegate`.
+    // Mirror every loaded board and profile signing key into `fora-delegate`.
     spawn_mirror_signing_keys(&boards);
-    let states_for_put: Vec<(ed25519_dalek::VerifyingKey, plaza_core::ChatBoardStateV1)> = boards
+    let states_for_put: Vec<(ed25519_dalek::VerifyingKey, fora_core::ChatBoardStateV1)> = boards
         .map
         .iter()
         .map(|(key, board_data)| (*key, board_data.board_state.clone()))
@@ -1015,7 +1015,7 @@ pub async fn load_boards_direct() -> Result<usize, String> {
             let profiles = current.profiles.clone();
             for board_data in current.map.values_mut() {
                 if board_data.board_state.configuration.configuration.privacy_mode
-                    == plaza_core::board_state::privacy::PrivacyMode::Private
+                    == fora_core::board_state::privacy::PrivacyMode::Private
                 {
                     let owner_vk = board_data.owner_vk;
                     let extra_keys: Vec<ed25519_dalek::SigningKey> = profiles
@@ -1239,7 +1239,7 @@ async fn save_boards_once() -> Result<(), String> {
         clone.current_board_key = CURRENT_BOARD.read().owner_key;
         clone
     };
-    // Ensure every board and profile signing key stays mirrored in plaza-delegate.
+    // Ensure every board and profile signing key stays mirrored in fora-delegate.
     spawn_mirror_signing_keys(&boards_clone);
     // Persist the dedicated signing key vault FIRST; only scrub `boards_data`
     // when the vault write succeeded and `boards_clone` holds real keys.
@@ -1597,7 +1597,7 @@ pub async fn send_delegate_request(
 /// localStorage key prefix to track whether legacy migration has been completed
 /// for the current delegate generation.
 #[allow(dead_code)]
-const LEGACY_MIGRATION_FLAG: &str = "freetalk_legacy_migration_done";
+const LEGACY_MIGRATION_FLAG: &str = "fora_legacy_migration_done";
 
 #[cfg(target_arch = "wasm32")]
 fn legacy_migration_storage_key() -> String {
@@ -1736,7 +1736,7 @@ enum LegacyFetchOutcome {
     },
 }
 
-/// Fetch all origin-scoped secrets from one legacy `plaza-delegate` generation.
+/// Fetch all origin-scoped secrets from one legacy `fora-delegate` generation.
 ///
 /// Supports both:
 /// - New-generation predecessors (implementing `ExportAllRequest` -> single round-trip
@@ -1931,7 +1931,7 @@ async fn migrate_legacy_boards_bytes(boards_bytes: Vec<u8>) -> Result<bool, Stri
         .values()
         .any(|board| !board.pending_uploads.is_empty());
     let board_keys: Vec<_> = loaded_boards.map.keys().copied().collect();
-    let states_for_put: Vec<(ed25519_dalek::VerifyingKey, plaza_core::ChatBoardStateV1)> =
+    let states_for_put: Vec<(ed25519_dalek::VerifyingKey, fora_core::ChatBoardStateV1)> =
         loaded_boards
             .map
             .iter()
@@ -1948,7 +1948,7 @@ async fn migrate_legacy_boards_bytes(boards_bytes: Vec<u8>) -> Result<bool, Stri
             let profiles = current.profiles.clone();
             for board_data in current.map.values_mut() {
                 if board_data.board_state.configuration.configuration.privacy_mode
-                    == plaza_core::board_state::privacy::PrivacyMode::Private
+                    == fora_core::board_state::privacy::PrivacyMode::Private
                 {
                     let owner_vk = board_data.owner_vk;
                     let extra_keys: Vec<ed25519_dalek::SigningKey> = profiles
@@ -2129,7 +2129,7 @@ async fn merge_legacy_key_vault(legacy_bytes: Vec<u8>) -> Result<bool, String> {
 
 /// Migrate ALL origin-scoped secrets (boards, owned images, pending uploads,
 /// DM UI state, member favorites, section boards, search index, signing keys,
-/// and any future app keys) from previous `plaza-delegate` generations into the
+/// and any future app keys) from previous `fora-delegate` generations into the
 /// current delegate using strict never-clobber semantics.
 async fn fire_legacy_migration_request() {
     if skip_legacy_cached() {
@@ -2153,7 +2153,7 @@ async fn fire_legacy_migration_request() {
             }
             if let Ok(Some(storage)) = window.local_storage() {
                 if storage
-                    .get_item("plaza-skip-legacy")
+                    .get_item("fora-skip-legacy")
                     .ok()
                     .flatten()
                     .as_deref()

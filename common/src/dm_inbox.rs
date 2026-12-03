@@ -20,12 +20,12 @@ pub const MAX_DM_INBOX_STATE_BYTES: usize = 256 * 1024;
 /// for every `DmInboxEntryV1` (~32,768 blake3 hashes, ~5-15ms in browser WASM).
 pub const DM_INBOX_POW_BITS: u8 = 15;
 
-const ENTRY_SIGN_DOMAIN: &[u8] = b"plaza-dm-inbox-entry-v1\0";
-const DISMISS_SIGN_DOMAIN: &[u8] = b"plaza-dm-inbox-dismiss-v1\0";
-const POW_DOMAIN: &[u8] = b"plaza-dm-inbox-pow-v1\0";
-const BOARD_KEY_CONTEXT: &str = "plaza-dm-inbox-board-key-v1";
-const BOARD_PROOF_DOMAIN: &[u8] = b"plaza-dm-inbox-board-proof-v1\0";
-const POLICY_SIGN_DOMAIN: &[u8] = b"plaza-dm-inbox-policy-v1\0";
+const ENTRY_SIGN_DOMAIN: &[u8] = b"fora-dm-inbox-entry-v1\0";
+const DISMISS_SIGN_DOMAIN: &[u8] = b"fora-dm-inbox-dismiss-v1\0";
+const POW_DOMAIN: &[u8] = b"fora-dm-inbox-pow-v1\0";
+const BOARD_KEY_CONTEXT: &str = "fora-dm-inbox-board-key-v1";
+const BOARD_PROOF_DOMAIN: &[u8] = b"fora-dm-inbox-board-proof-v1\0";
+const POLICY_SIGN_DOMAIN: &[u8] = b"fora-dm-inbox-policy-v1\0";
 
 /// Derive a blind, recipient-specific Ed25519 signing key from a private board
 /// secret and the recipient's public verifying key.

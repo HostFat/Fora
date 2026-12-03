@@ -21,8 +21,8 @@ use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
     UpdateData, WrappedContract, WrappedState,
 };
-use plaza_core::board_state::member::MemberId;
-use plaza_core::dm_inbox::{
+use fora_core::board_state::member::MemberId;
+use fora_core::dm_inbox::{
     derive_board_commitment_tag, DmInboxDeltaV1, DmInboxDismissalV1, DmInboxEntryV1,
     DmInboxParametersV1, DmInboxPayloadV1, DmInboxPolicyV1, DmInboxStateV1,
     MAX_DM_INBOX_COMMITMENTS,
@@ -33,14 +33,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use x25519_dalek::PublicKey as X25519PublicKey;
 
-const PEER_STORAGE_KEY: &str = "plaza_dm_peers_v1";
-const SEEN_INBOX_STORAGE_KEY: &str = "plaza_dm_inbox_seen_v1";
-const LAST_READ_STORAGE_KEY: &str = "plaza_dm_last_read_v1";
-const UNOPENED_DM_STORAGE_KEY: &str = "plaza_dm_unopened_v1";
-const MUTED_DM_STORAGE_KEY: &str = "plaza_dm_muted_v1";
-const ARCHIVED_DM_STORAGE_KEY: &str = "plaza_dm_archived_v1";
-const BLOCKED_DM_STORAGE_KEY: &str = "plaza_dm_blocked_v1";
-const PRIVATE_BOARDS_ONLY_STORAGE_KEY: &str = "plaza_dm_inbox_private_only_v1";
+const PEER_STORAGE_KEY: &str = "fora_dm_peers_v1";
+const SEEN_INBOX_STORAGE_KEY: &str = "fora_dm_inbox_seen_v1";
+const LAST_READ_STORAGE_KEY: &str = "fora_dm_last_read_v1";
+const UNOPENED_DM_STORAGE_KEY: &str = "fora_dm_unopened_v1";
+const MUTED_DM_STORAGE_KEY: &str = "fora_dm_muted_v1";
+const ARCHIVED_DM_STORAGE_KEY: &str = "fora_dm_archived_v1";
+const BLOCKED_DM_STORAGE_KEY: &str = "fora_dm_blocked_v1";
+const PRIVATE_BOARDS_ONLY_STORAGE_KEY: &str = "fora_dm_inbox_private_only_v1";
 const UNSYNCED_RETRY_COOLDOWN_MS: i64 = 15_000;
 
 fn now_ms() -> i64 {
@@ -481,7 +481,7 @@ pub fn clear_conversation(contract_id: ContractInstanceId) {
     schedule_persist_ui_state();
 }
 
-pub fn delete_message_for_me(msg_id: plaza_dm_core::DmMessageId) {
+pub fn delete_message_for_me(msg_id: fora_dm_core::DmMessageId) {
     let key = bs58::encode(msg_id).into_string();
     let mut changed = false;
     DM_DELETED_MESSAGES.with_mut(|set| {
@@ -492,7 +492,7 @@ pub fn delete_message_for_me(msg_id: plaza_dm_core::DmMessageId) {
     }
 }
 
-pub fn is_message_deleted(msg_id: &plaza_dm_core::DmMessageId) -> bool {
+pub fn is_message_deleted(msg_id: &fora_dm_core::DmMessageId) -> bool {
     let key = bs58::encode(msg_id).into_string();
     DM_DELETED_MESSAGES.read().contains(&key)
 }
@@ -590,8 +590,8 @@ pub fn list_blocked_members() -> Vec<BlockedMemberRecord> {
 /// a peer after blocking them).
 pub fn is_message_visible(
     contract_id: ContractInstanceId,
-    msg: &plaza_dm_core::AuthorizedDmMessage,
-    my_dm_id: Option<plaza_dm_core::DmIdentityId>,
+    msg: &fora_dm_core::AuthorizedDmMessage,
+    my_dm_id: Option<fora_dm_core::DmIdentityId>,
 ) -> bool {
     if dm_contract::is_reaction_control_message(msg) {
         return false;
@@ -614,8 +614,8 @@ pub fn is_message_visible(
 /// Non-reactive peek variant of `is_message_visible` for async background tasks.
 pub fn is_message_visible_peek(
     contract_id: ContractInstanceId,
-    msg: &plaza_dm_core::AuthorizedDmMessage,
-    my_dm_id: Option<plaza_dm_core::DmIdentityId>,
+    msg: &fora_dm_core::AuthorizedDmMessage,
+    my_dm_id: Option<fora_dm_core::DmIdentityId>,
 ) -> bool {
     if dm_contract::is_reaction_control_message_peek(msg) {
         return false;
@@ -723,7 +723,7 @@ pub fn conversation_belongs_to_current_board(contract_id: ContractInstanceId) ->
     let Some(board) = boards.map.get(&board_owner) else {
         return false;
     };
-    let params = plaza_core::board_state::ChatBoardParametersV1 { owner: board_owner };
+    let params = fora_core::board_state::ChatBoardParametersV1 { owner: board_owner };
     if board.board_state.ownership.current_owner(&params) == target_mid
         || MemberId::from(&board_owner) == target_mid
     {
@@ -963,9 +963,9 @@ fn resolve_nickname_in_board(
 ) -> Option<String> {
     // Check both the deterministic profile shard and inline board_state.member_info,
     // picking whichever has the higher version without cloning the board or merging topics.
-    let bucket = plaza_core::board_state::profiles::profile_shard_bucket(&target);
+    let bucket = fora_core::board_state::profiles::profile_shard_bucket(&target);
     let shard_key = crate::components::app::profile_contract::profile_shard_key(board.owner_vk, bucket);
-    let shard_best: Option<(u32, plaza_core::board_state::privacy::SealedBytes)> =
+    let shard_best: Option<(u32, fora_core::board_state::privacy::SealedBytes)> =
         crate::components::app::profile_contract::PROFILE_SHARDS
             .read()
             .get(shard_key.id())
@@ -978,7 +978,7 @@ fn resolve_nickname_in_board(
                     .max_by_key(|e| e.info.version)
                     .map(|e| (e.info.version, e.info.preferred_nickname.clone()))
             });
-    let state_best: Option<(u32, &plaza_core::board_state::privacy::SealedBytes)> = board
+    let state_best: Option<(u32, &fora_core::board_state::privacy::SealedBytes)> = board
         .board_state
         .member_info
         .member_info
@@ -2253,7 +2253,7 @@ pub async fn send_or_recover_dm(
 pub async fn send_or_recover_dm_with_reply(
     contract_id: ContractInstanceId,
     text: String,
-    reply_to: Option<plaza_dm_core::DmMessageId>,
+    reply_to: Option<fora_dm_core::DmMessageId>,
 ) -> Result<ContractInstanceId, String> {
     if is_conversation_peer_blocked(contract_id) {
         return Err("You blocked this user. Unblock them to send messages.".to_string());

@@ -5,8 +5,8 @@ use crate::components::app::topic_contract::{self, NewSection};
 use crate::components::app::BOARDS;
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::roles::RoleId;
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::roles::RoleId;
 
 const COLORS: &[(&str, &str)] = &[
     ("#6366f1", "Indigo"),

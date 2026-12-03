@@ -43,7 +43,7 @@ test.describe("mentions", () => {
     await textarea.type(" hello");
     await page.getByRole("button", { name: "Send Topic", exact: true }).click();
 
-    const chip = page.locator(".plaza-mention").first();
+    const chip = page.locator(".fora-mention").first();
     await expect(chip).toBeVisible({ timeout: 10_000 });
     await expect(chip).toContainText(`@${name}`);
     await chip.click();

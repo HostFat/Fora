@@ -6,10 +6,10 @@ use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::privacy::SealedBytes;
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta};
-use plaza_core::chat_delegate::BoardKey;
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::privacy::SealedBytes;
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta};
+use fora_core::chat_delegate::BoardKey;
 
 /// Parameters needed for board-level management and profile actions.
 #[derive(Clone)]
@@ -94,7 +94,7 @@ impl ActionContext {
 
 /// Update the current member's nickname in `MemberInfoV1`.
 pub async fn set_nickname(ctx: ActionContext, member_id: MemberId, nickname: String) {
-    use plaza_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
+    use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
 
     let trimmed = nickname.trim();
     if trimmed.is_empty() {
@@ -158,7 +158,7 @@ pub async fn set_nickname(ctx: ActionContext, member_id: MemberId, nickname: Str
 /// The address lives in the dedicated `MailAddressesV1` state so a clear is a
 /// tombstone, not another append-only action.
 pub async fn set_mail_address(ctx: ActionContext, address: Option<String>) {
-    use plaza_core::board_state::mail_addresses::{
+    use fora_core::board_state::mail_addresses::{
         AuthorizedMailAddress, MailAddressRecord,
     };
 

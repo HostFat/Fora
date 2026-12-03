@@ -15,7 +15,7 @@ param(
     [int]$NetworkA = 31338,
     [int]$NetworkB = 31339,
     [string]$SiteId = 'BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW',
-    [string]$StateDir = (Join-Path $env:APPDATA 'freetalk'),
+    [string]$StateDir = (Join-Path $env:APPDATA 'fora'),
     [switch]$SkipStart,
     [switch]$Cleanup
 )

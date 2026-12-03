@@ -1,16 +1,16 @@
 use ed25519_dalek::SigningKey;
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::ban::{AuthorizedUserBan, UserBan};
-use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId};
-use plaza_core::board_state::privacy::{
+use fora_core::board_state::ban::{AuthorizedUserBan, UserBan};
+use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+use fora_core::board_state::privacy::{
     BoardCipherSpec, BoardDisplayMetadata, PrivacyMode, SealedBytes,
 };
-use plaza_core::board_state::secret::{
+use fora_core::board_state::secret::{
     AuthorizedEncryptedSecretForMember, AuthorizedSecretVersionRecord, BoardSecretsV1,
     EncryptedSecretForMemberV1, SecretVersionRecordV1, SecretsDelta,
 };
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
 use rand::rngs::OsRng;
 use std::time::SystemTime;
 

@@ -10,7 +10,7 @@ use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
 };
-use plaza_core::board_state::member_shards::{
+use fora_core::board_state::member_shards::{
     MemberShardDeltaV1, MemberShardParametersV1, MemberShardStateV1, MemberShardSummaryV1,
 };
 
@@ -201,16 +201,16 @@ impl ContractInterface for MemberShardContract {
 }
 
 #[no_mangle]
-pub extern "C" fn plaza_member_contract_revision() -> u32 {
-    plaza_core::CONTRACT_REVISION
+pub extern "C" fn fora_member_contract_revision() -> u32 {
+    fora_core::CONTRACT_REVISION
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId};
-    use plaza_core::board_state::member_shards::{member_shard_bucket, MemberShardEntryV1};
+    use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+    use fora_core::board_state::member_shards::{member_shard_bucket, MemberShardEntryV1};
 
     macro_rules! cbor {
         ($value:expr) => {{

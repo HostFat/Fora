@@ -15,14 +15,14 @@ use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
 };
-use plaza_core::board_state::section_pages::{
+use fora_core::board_state::section_pages::{
     SectionPageDeltaV1, SectionPageStateV1, SectionPageSummaryV1,
 };
-use plaza_core::board_state::sections::SectionParametersV1;
-use plaza_core::board_state::{
+use fora_core::board_state::sections::SectionParametersV1;
+use fora_core::board_state::{
     ChatBoardParametersV1, ChatBoardStateV1Delta, ChatBoardStateV1Summary,
 };
-use plaza_core::ChatBoardStateV1;
+use fora_core::ChatBoardStateV1;
 
 const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
 const MAX_STATE_BYTES: usize = 4 * 1024 * 1024;
@@ -43,10 +43,10 @@ fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError
 /// topic here would turn each update back into a full-state verification.
 fn verify_section_layout(
     state: &ChatBoardStateV1,
-    section: plaza_core::board_state::sections::SectionId,
+    section: fora_core::board_state::sections::SectionId,
     page: u32,
 ) -> Result<(), String> {
-    if state.mode != plaza_core::board_state::BoardModeV1::SectionedTopicIndex {
+    if state.mode != fora_core::board_state::BoardModeV1::SectionedTopicIndex {
         return Err("a section board must use the sectioned layout".to_string());
     }
     if !state
@@ -65,7 +65,7 @@ fn verify_section_layout(
             return Err("the topic page list belongs to another section".to_string());
         }
     }
-    if state.topics.entries.len() > plaza_core::board_state::pages::MAX_TOPICS_PER_PAGE {
+    if state.topics.entries.len() > fora_core::board_state::pages::MAX_TOPICS_PER_PAGE {
         return Err("a section page has too many topics".to_string());
     }
     for entry in &state.topics.entries {
@@ -507,21 +507,21 @@ impl ContractInterface for SectionContract {
 }
 
 #[no_mangle]
-pub extern "C" fn plaza_section_contract_revision() -> u32 {
-    plaza_core::CONTRACT_REVISION
+pub extern "C" fn fora_section_contract_revision() -> u32 {
+    fora_core::CONTRACT_REVISION
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId};
-    use plaza_core::board_state::message::MessageId;
-    use plaza_core::board_state::privacy::SealedBytes;
-    use plaza_core::board_state::section_pages::{
+    use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+    use fora_core::board_state::message::MessageId;
+    use fora_core::board_state::privacy::SealedBytes;
+    use fora_core::board_state::section_pages::{
         AuthorizedSectionPageHeaderV1, AuthorizedSectionPageSealV1, SectionPageHeaderV1,
     };
-    use plaza_core::board_state::topics::{AuthorizedTopicEntryV1, TopicEntryV1};
+    use fora_core::board_state::topics::{AuthorizedTopicEntryV1, TopicEntryV1};
 
     fn cbor<T: serde::Serialize>(value: &T) -> Vec<u8> {
         let mut bytes = Vec::new();

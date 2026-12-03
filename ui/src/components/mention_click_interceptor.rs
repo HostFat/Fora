@@ -6,7 +6,7 @@
 
 use crate::components::app::MEMBER_INFO_MODAL;
 use dioxus::logger::tracing::warn;
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wasm_bindgen::prelude::*;

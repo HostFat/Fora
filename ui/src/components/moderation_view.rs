@@ -7,7 +7,7 @@ use crate::util::message_actions::ActionContext;
 use crate::util::moderation_queue;
 use crate::util::{format_short_member_id, format_utc_as_local_time};
 use dioxus::prelude::*;
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 use wasm_bindgen_futures::spawn_local;
 
 #[component]
@@ -21,7 +21,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
     let mut last_prefetch = use_signal(|| {
         None::<(
             ed25519_dalek::VerifyingKey,
-            Vec<plaza_core::board_state::message::MessageId>,
+            Vec<fora_core::board_state::message::MessageId>,
             Vec<MemberId>,
         )>
     });

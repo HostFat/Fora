@@ -10,15 +10,15 @@ use dioxus::logger::tracing::{debug, info};
 use dioxus::prelude::ReadableExt;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::invites::{join_message, InviteToken, JoinProof, TokenId};
-use plaza_core::board_state::invites::{AuthorizedInviteToken, InviteTokensDelta};
-use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId};
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::roles::{
+use fora_core::board_state::invites::{join_message, InviteToken, JoinProof, TokenId};
+use fora_core::board_state::invites::{AuthorizedInviteToken, InviteTokensDelta};
+use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::roles::{
     admin_authority_proof, manager_authority_proof, AuthorizedRole, AuthorizedRoleAssignment, Role,
     RoleAssignment, RoleId, RolesDelta,
 };
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 use serde::{Deserialize, Serialize};
 
 /// What a link carries: which board, which token, and the token's signing key.
@@ -57,7 +57,7 @@ struct JoinLinkWire {
     checksum: Option<[u8; 4]>,
 }
 
-const INVITE_CHECKSUM_DOMAIN: &[u8] = b"freetalk-invite-link-v1";
+const INVITE_CHECKSUM_DOMAIN: &[u8] = b"fora-invite-link-v1";
 
 fn invite_checksum(wire: &JoinLinkWire) -> [u8; 4] {
     let unsigned = JoinLinkWire {
@@ -184,7 +184,7 @@ fn with_admin_board<T>(
     let self_id = MemberId::from(&data.self_sk.verifying_key());
     data.ensure_can_write()?;
     if !data.is_current_owner()
-        && !plaza_core::board_state::roles::is_board_admin(&data.board_state, &self_id)
+        && !fora_core::board_state::roles::is_board_admin(&data.board_state, &self_id)
     {
         return Err("Only the board owner or an admin can define roles".to_string());
     }
@@ -239,7 +239,7 @@ fn with_owner_board<T>(
 
 fn apply_and_sync(
     board_key: VerifyingKey,
-    parent: &plaza_core::ChatBoardStateV1,
+    parent: &fora_core::ChatBoardStateV1,
     delta: ChatBoardStateV1Delta,
 ) -> Result<(), String> {
     let mut error: Option<String> = None;
@@ -572,7 +572,7 @@ pub fn set_role_member(role_id: RoleId, member_id: MemberId, grant: bool) -> Res
             members: if materialized.is_empty() {
                 None
             } else {
-                Some(plaza_core::board_state::member::MembersDelta::new(
+                Some(fora_core::board_state::member::MembersDelta::new(
                     materialized,
                 ))
             },
@@ -635,7 +635,7 @@ pub fn set_roles_for_members(changes: Vec<(RoleId, MemberId, bool)>) -> Result<(
             members: if materialized.is_empty() {
                 None
             } else {
-                Some(plaza_core::board_state::member::MembersDelta::new(
+                Some(fora_core::board_state::member::MembersDelta::new(
                     materialized,
                 ))
             },
@@ -672,7 +672,7 @@ pub fn rename_invite_link(token_id: TokenId, label: String) -> Result<(), String
             label: label
                 .trim()
                 .chars()
-                .take(plaza_core::board_state::invites::MAX_INVITE_LABEL)
+                .take(fora_core::board_state::invites::MAX_INVITE_LABEL)
                 .collect(),
             ..current
         };
@@ -716,7 +716,7 @@ pub fn create_invite_link(
             label: label
                 .trim()
                 .chars()
-                .take(plaza_core::board_state::invites::MAX_INVITE_LABEL)
+                .take(fora_core::board_state::invites::MAX_INVITE_LABEL)
                 .collect(),
             created_at: Some(crate::util::get_current_system_time()),
             includes_category_keys: include_category_keys,
@@ -812,7 +812,7 @@ pub fn join_with_token(
                     || profile.identity_pow.is_some()
                     || profile.viso_proof.is_some())
             {
-                let now_ms = plaza_core::board_state::rate_limit::system_time_ms(
+                let now_ms = fora_core::board_state::rate_limit::system_time_ms(
                     crate::util::get_current_system_time(),
                 );
                 Some(profile.build_open_join_credential(true, true, now_ms))

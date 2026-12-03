@@ -24,9 +24,9 @@ pub const MAX_GHOSTKEY_SCOPED_PAYLOAD_BYTES: usize = 4 * 1024;
 pub const MAX_VISO_BASE_BYTES: usize = 256;
 pub const MAX_VISO_CHALLENGE_BYTES: usize = 256;
 
-const IDENTITY_POW_DOMAIN: &[u8] = b"plaza-id-pow-v1\0";
-const POST_POW_DOMAIN: &[u8] = b"plaza-post-pow-v1\0";
-const GHOSTKEY_BIND_DOMAIN: &[u8] = b"freetalk-plaza-ghostkey-bind-v1\0";
+const IDENTITY_POW_DOMAIN: &[u8] = b"fora-id-pow-v1\0";
+const POST_POW_DOMAIN: &[u8] = b"fora-post-pow-v1\0";
+const GHOSTKEY_BIND_DOMAIN: &[u8] = b"fora-ghostkey-bind-v1\0";
 
 const VISO_CONNECT_DOMAIN: &[u8] = b"whoiam-connect-v1";
 const VISO_ANTE_PURPOSE: &str = "viso:persona-level:v1";

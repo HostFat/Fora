@@ -11,15 +11,15 @@ use dioxus::prelude::*;
 use ed25519_dalek::SigningKey;
 use ml_kem::kem::{Decapsulate, Encapsulate, KeyExport};
 use ml_kem::{DecapsulationKey, EncapsulationKey, MlKem768};
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::pq_secrets::{PqSealedSecret, PqSuite, PQ_KEM_CT_LEN, PQ_KEM_EK_LEN};
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::pq_secrets::{PqSealedSecret, PqSuite, PQ_KEM_CT_LEN, PQ_KEM_EK_LEN};
 use sha2::{Digest, Sha512};
 use zeroize::Zeroize;
 
-const KDF_CONTEXT: &[u8] = b"freetalk plaza pq board secret v1";
+const KDF_CONTEXT: &[u8] = b"fora pq board secret v1";
 
 fn sealed_aad(member_id: &MemberId) -> Vec<u8> {
-    let mut aad = b"freetalk-pq-secret-v2".to_vec();
+    let mut aad = b"fora-pq-secret-v2".to_vec();
     aad.extend_from_slice(member_id.as_bytes());
     aad
 }
@@ -27,7 +27,7 @@ fn sealed_aad(member_id: &MemberId) -> Vec<u8> {
 /// Derive the board's ML-KEM seed from its Ed25519 identity.
 pub fn kem_seed(self_sk: &SigningKey) -> [u8; 64] {
     let mut hasher = Sha512::new();
-    hasher.update(b"freetalk plaza pq kem seed v1");
+    hasher.update(b"fora pq kem seed v1");
     hasher.update(self_sk.to_bytes());
     let mut digest = hasher.finalize();
     let mut seed = [0u8; 64];
@@ -197,7 +197,7 @@ pub fn housekeeping() {
             return;
         };
         let self_id =
-            plaza_core::board_state::member::MemberId::from(&board.self_sk.verifying_key());
+            fora_core::board_state::member::MemberId::from(&board.self_sk.verifying_key());
         let trash_manager = board.board_state.roles.can_manage_trash(&self_id);
         let owner_or_admin = board.self_sk.verifying_key() == board.owner_vk
             || board

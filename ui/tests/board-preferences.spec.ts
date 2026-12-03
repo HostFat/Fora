@@ -2,10 +2,10 @@ import { expect, test, Page } from "@playwright/test";
 import { openApp, openBoard } from "./helpers";
 
 async function boardNames(page: Page): Promise<[string, boolean][]> {
-  await page.waitForFunction(() => Boolean(window.__plazaTest), null, {
+  await page.waitForFunction(() => Boolean(window.__foraTest), null, {
     timeout: 10_000,
   });
-  return page.evaluate(() => window.__plazaTest.boardNames());
+  return page.evaluate(() => window.__foraTest.boardNames());
 }
 
 test.describe("board list preferences", () => {
@@ -74,7 +74,7 @@ test.describe("board list preferences", () => {
     page,
   }) => {
     await openApp(page);
-    await page.evaluate(() => window.__plazaTest.clearBoards());
+    await page.evaluate(() => window.__foraTest.clearBoards());
     await expect(
       page.getByText("Select or Create Board", { exact: true }),
     ).toBeVisible({ timeout: 5_000 });

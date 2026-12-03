@@ -26,15 +26,15 @@ command = "npm"
 args = ["run", "watch:css"]
 cwd = "./ui"
 
-[tasks.build-plaza-contract]
+[tasks.build-fora-contract]
 description = "Build the board contract WASM reproducibly via wasm-tool"
 command = "cargo"
-args = ["run", "--locked", "--manifest-path", "tools/wasm-tool/Cargo.toml", "--", "sync", "--only", "plaza-contract"]
+args = ["run", "--locked", "--manifest-path", "tools/wasm-tool/Cargo.toml", "--", "sync", "--only", "fora-contract"]
 
 [tasks.build-chat-delegate]
 description = "Build the board delegate WASM reproducibly via wasm-tool (record legacy hash first!)"
 command = "cargo"
-args = ["run", "--locked", "--manifest-path", "tools/wasm-tool/Cargo.toml", "--", "sync", "--only", "plaza-delegate"]
+args = ["run", "--locked", "--manifest-path", "tools/wasm-tool/Cargo.toml", "--", "sync", "--only", "fora-delegate"]
 
 [tasks.build-ui]
 description = "Build the Dioxus UI using the committed contract/delegate WASMs"
@@ -67,77 +67,77 @@ command = "dx"
 args = ["build", "--${BUILD_PROFILE}", "--features", "${UI_FEATURES}"]
 cwd = "./ui"
 
-[tasks.test-plaza-contract]
-description = "Run unit tests for plaza-contract"
+[tasks.test-fora-contract]
+description = "Run unit tests for fora-contract"
 command = "cargo"
-args = ["test", "--locked", "--manifest-path", "plaza-contract/Cargo.toml", "--lib"]
+args = ["test", "--locked", "--manifest-path", "fora-contract/Cargo.toml", "--lib"]
 
 [tasks.test-common]
-description = "Run tests for plaza-core"
+description = "Run tests for fora-core"
 command = "cargo"
-args = ["test", "--package", "plaza-core"]
+args = ["test", "--package", "fora-core"]
 
 [tasks.test-chat-delegate]
-description = "Run tests for plaza-delegate"
+description = "Run tests for fora-delegate"
 command = "cargo"
-args = ["test", "--locked", "--manifest-path", "plaza-delegate/Cargo.toml"]
+args = ["test", "--locked", "--manifest-path", "fora-delegate/Cargo.toml"]
 
-[tasks.test-plaza-blob]
-description = "Run tests for plaza-blob"
+[tasks.test-fora-blob]
+description = "Run tests for fora-blob"
 command = "cargo"
-args = ["test", "--locked", "--manifest-path", "plaza-blob/Cargo.toml"]
+args = ["test", "--locked", "--manifest-path", "fora-blob/Cargo.toml"]
 
 [tasks.test-dm-contract]
-description = "Run tests for plaza-dm-contract"
+description = "Run tests for fora-dm-contract"
 command = "cargo"
 args = ["test", "--locked", "--manifest-path", "dm-contract/Cargo.toml"]
 
 [tasks.test-dm-inbox-contract]
-description = "Run tests for plaza-dm-inbox-contract"
+description = "Run tests for fora-dm-inbox-contract"
 command = "cargo"
 args = ["test", "--locked", "--manifest-path", "dm-inbox-contract/Cargo.toml"]
 
 [tasks.test-dm-delegate]
-description = "Run tests for plaza-dm-delegate"
+description = "Run tests for fora-dm-delegate"
 command = "cargo"
 args = ["test", "--locked", "--manifest-path", "dm-delegate/Cargo.toml"]
 
 [tasks.test-topic-contract]
-description = "Run tests for plaza-topic-contract"
+description = "Run tests for fora-topic-contract"
 command = "cargo"
 args = ["test", "--locked", "--manifest-path", "topic-contract/Cargo.toml"]
 
 [tasks.test-section-contract]
-description = "Run tests for plaza-section-contract"
+description = "Run tests for fora-section-contract"
 command = "cargo"
 args = ["test", "--locked", "--manifest-path", "section-contract/Cargo.toml"]
 
 [tasks.test-activity-contract]
-description = "Run tests for plaza-activity-contract"
+description = "Run tests for fora-activity-contract"
 command = "cargo"
 args = ["test", "--locked", "--manifest-path", "activity-contract/Cargo.toml"]
 
 [tasks.test-moderation-contract]
-description = "Run tests for plaza-moderation-contract"
+description = "Run tests for fora-moderation-contract"
 command = "cargo"
 args = ["test", "--locked", "--manifest-path", "moderation-contract/Cargo.toml"]
 
 [tasks.test-profile-contract]
-description = "Run tests for plaza-profile-contract"
+description = "Run tests for fora-profile-contract"
 command = "cargo"
 args = ["test", "--locked", "--manifest-path", "profile-contract/Cargo.toml"]
 
 [tasks.test-member-contract]
-description = "Run tests for plaza-member-contract"
+description = "Run tests for fora-member-contract"
 command = "cargo"
 args = ["test", "--locked", "--manifest-path", "member-contract/Cargo.toml"]
 
 [tasks.test-contracts]
 description = "Run unit tests across all 12 isolated contract and delegate crates"
 dependencies = [
-    "test-plaza-contract",
+    "test-fora-contract",
     "test-chat-delegate",
-    "test-plaza-blob",
+    "test-fora-blob",
     "test-dm-contract",
     "test-dm-inbox-contract",
     "test-dm-delegate",
@@ -150,13 +150,13 @@ dependencies = [
 ]
 
 [tasks.test-ui]
-description = "Run unit tests for plaza-ui"
+description = "Run unit tests for fora-ui"
 command = "cargo"
-args = ["test", "--package", "plaza-ui", "--bin", "plaza-ui"]
+args = ["test", "--package", "fora-ui", "--bin", "fora-ui"]
 
 [tasks.test]
 description = "Run core workspace tests"
-dependencies = ["test-common", "test-plaza-contract", "test-chat-delegate", "test-ui"]
+dependencies = ["test-common", "test-fora-contract", "test-chat-delegate", "test-ui"]
 
 # ─── Developer Setup ───────────────────────────────────────────────────────────
 #

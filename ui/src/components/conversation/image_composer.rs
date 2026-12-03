@@ -14,9 +14,9 @@ use crate::util::images::{request_image, ImageStatus, IMAGES};
 use dioxus::html::HasFileData;
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
-use plaza_core::board_state::images::{ImageAlign, ImagePlacement, ImageRef};
-use plaza_core::board_state::message::MessageId;
-use plaza_topic_core::MAX_IMAGES_PER_POST;
+use fora_core::board_state::images::{ImageAlign, ImagePlacement, ImageRef};
+use fora_core::board_state::message::MessageId;
+use fora_topic_core::MAX_IMAGES_PER_POST;
 use wasm_bindgen::JsCast;
 
 #[derive(Clone, Debug, PartialEq)]

@@ -396,7 +396,7 @@ pub(super) fn PollBlock(
     let mut edit_error = use_signal(|| None::<String>);
 
     let total: usize = counts.iter().map(|members| members.len()).sum();
-    let now = plaza_core::board_state::rate_limit::system_time_ms(
+    let now = fora_core::board_state::rate_limit::system_time_ms(
         crate::util::get_current_system_time(),
     );
     let closed = poll.closes_at.is_some_and(|closes| closes <= now);
@@ -406,11 +406,11 @@ pub(super) fn PollBlock(
         .filter_map(|(idx, members)| members.contains(&self_id).then_some(idx as u16))
         .collect();
     let show_results = match poll.results_visibility {
-        plaza_core::board_state::content::PollResultsVisibility::Always => true,
-        plaza_core::board_state::content::PollResultsVisibility::AfterVote => {
+        fora_core::board_state::content::PollResultsVisibility::Always => true,
+        fora_core::board_state::content::PollResultsVisibility::AfterVote => {
             !my_votes.is_empty() || closed
         }
-        plaza_core::board_state::content::PollResultsVisibility::AfterClose => closed,
+        fora_core::board_state::content::PollResultsVisibility::AfterClose => closed,
     };
 
     rsx! {
@@ -615,13 +615,13 @@ pub(super) fn PollBlock(
                         "{total} votes"
                     } else {
                         match poll.results_visibility {
-                            plaza_core::board_state::content::PollResultsVisibility::AfterVote => {
+                            fora_core::board_state::content::PollResultsVisibility::AfterVote => {
                                 "Results visible after voting"
                             }
-                            plaza_core::board_state::content::PollResultsVisibility::AfterClose => {
+                            fora_core::board_state::content::PollResultsVisibility::AfterClose => {
                                 "Results visible after poll closes"
                             }
-                            plaza_core::board_state::content::PollResultsVisibility::Always => {
+                            fora_core::board_state::content::PollResultsVisibility::Always => {
                                 "0 votes"
                             }
                         }

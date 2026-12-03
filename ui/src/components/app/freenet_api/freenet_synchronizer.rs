@@ -18,8 +18,8 @@ use freenet_stdlib::client_api::HostResponse;
 use freenet_stdlib::prelude::OutboundDelegateMsg;
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use futures::StreamExt;
-use plaza_core::board_state::member::AuthorizedMember;
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::AuthorizedMember;
+use fora_core::board_state::member::MemberId;
 use std::time::Duration;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
@@ -522,8 +522,8 @@ impl FreenetSynchronizer {
                                                 .map(|board_key| {
                                                     let contract_key =
                                                         owner_vk_to_contract_key(board_key);
-                                                    let plaza_contract_id = contract_key.id();
-                                                    (*board_key, plaza_contract_id.to_string())
+                                                    let fora_contract_id = contract_key.id();
+                                                    (*board_key, fora_contract_id.to_string())
                                                 })
                                                 .collect()
                                         };
@@ -531,8 +531,8 @@ impl FreenetSynchronizer {
                                         let mut found = false;
                                         let mut matching_boards = Vec::new();
 
-                                        for (board_key, plaza_contract_id) in &board_matches {
-                                            if plaza_contract_id == contract_id {
+                                        for (board_key, fora_contract_id) in &board_matches {
+                                            if fora_contract_id == contract_id {
                                                 info!("Contract ID {} matches board with owner key: {:?}", 
                                                       contract_id, MemberId::from(*board_key));
                                                 found = true;

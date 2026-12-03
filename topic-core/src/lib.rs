@@ -14,26 +14,26 @@ pub(crate) use merge::*;
 pub use pages::*;
 pub use types::*;
 
-pub use plaza_core::board_state::authority::{
+pub use fora_core::board_state::authority::{
     AuthorityRootV1, AuthorityTreeV1, AuthorizedAuthorityRootV1, MemberStatusProofV1,
     MemberStatusV1, AUTHORITY_ROOT_VERSION,
 };
 
 use ed25519_dalek::VerifyingKey;
-use plaza_core::board_state::configuration::{
+use fora_core::board_state::configuration::{
     DEFAULT_MAX_ANIMATED_IMAGE_BYTES, DEFAULT_MAX_IMAGE_BYTES,
 };
-use plaza_core::board_state::identity_proof::{post_pow_bits, MAX_POST_POW_BITS};
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::privacy::SealedBytes;
-use plaza_core::board_state::rate_limit::system_time_from_ms;
-use plaza_core::board_state::roles::{
+use fora_core::board_state::identity_proof::{post_pow_bits, MAX_POST_POW_BITS};
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::privacy::SealedBytes;
+use fora_core::board_state::rate_limit::system_time_from_ms;
+use fora_core::board_state::roles::{
     resolve_signer_key, verify_moderation_authority, ModerationPower,
 };
-use plaza_core::board_state::ChatBoardParametersV1;
-use plaza_core::util::verify_struct;
-use plaza_core::ChatBoardStateV1;
+use fora_core::board_state::ChatBoardParametersV1;
+use fora_core::util::verify_struct;
+use fora_core::ChatBoardStateV1;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -1952,7 +1952,7 @@ impl TopicStateV1 {
 }
 
 pub(crate) fn value_hash<T: Serialize>(value: &T) -> [u8; 32] {
-    let bytes = plaza_core::util::encode_cbor(value).unwrap_or_default();
+    let bytes = fora_core::util::encode_cbor(value).unwrap_or_default();
     *blake3::hash(&bytes).as_bytes()
 }
 
@@ -1961,21 +1961,21 @@ pub(crate) fn default_true() -> bool {
 }
 
 pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
-    plaza_core::util::encode_cbor(value)
+    fora_core::util::encode_cbor(value)
 }
 
 pub fn decode_params(bytes: &[u8]) -> Result<TopicParamsV1, String> {
-    plaza_core::util::decode_cbor(bytes)
+    fora_core::util::decode_cbor(bytes)
 }
 
 pub fn decode_state(bytes: &[u8]) -> Result<TopicStateV1, String> {
-    plaza_core::util::decode_cbor(bytes)
+    fora_core::util::decode_cbor(bytes)
 }
 
 pub fn decode_delta(bytes: &[u8]) -> Result<TopicDeltaV1, String> {
-    plaza_core::util::decode_cbor(bytes)
+    fora_core::util::decode_cbor(bytes)
 }
 
 pub fn decode_summary(bytes: &[u8]) -> Result<TopicStateSummaryV1, String> {
-    plaza_core::util::decode_cbor(bytes)
+    fora_core::util::decode_cbor(bytes)
 }

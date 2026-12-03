@@ -5,9 +5,9 @@ use dioxus::prelude::*;
 use dioxus_core::Event;
 use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-use plaza_core::board_state::privacy::{BoardDisplayMetadata, SealedBytes};
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+use fora_core::board_state::privacy::{BoardDisplayMetadata, SealedBytes};
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 use wasm_bindgen_futures::spawn_local;
 
 #[component]

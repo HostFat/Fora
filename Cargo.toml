@@ -1,16 +1,16 @@
 [workspace]
 members = [
     "common",
-    "plaza-blob-core",
+    "fora-blob-core",
     "dm-core",
     "topic-core",
     "directory-core",
     "ui",
 ]
 exclude = [
-    "plaza-contract",
-    "plaza-delegate",
-    "plaza-blob",
+    "fora-contract",
+    "fora-delegate",
+    "fora-blob",
     "dm-contract",
     "dm-inbox-contract",
     "dm-delegate",
@@ -59,11 +59,11 @@ wasm-bindgen-futures = "0.4.43"
 futures-timer = "3.0.2"
 
 # Internal dependencies
-plaza-core = { path = "common", package = "plaza-core", default-features = true }
-plaza-blob-core = { path = "plaza-blob-core", package = "plaza-blob-core" }
-plaza-dm-core = { path = "dm-core", package = "plaza-dm-core" }
-plaza-topic-core = { path = "topic-core", package = "plaza-topic-core" }
-plaza-directory-core = { path = "directory-core", package = "plaza-directory-core" }
+fora-core = { path = "common", package = "fora-core", default-features = true }
+fora-blob-core = { path = "fora-blob-core", package = "fora-blob-core" }
+fora-dm-core = { path = "dm-core", package = "fora-dm-core" }
+fora-topic-core = { path = "topic-core", package = "fora-topic-core" }
+fora-directory-core = { path = "directory-core", package = "fora-directory-core" }
 
 # Freenet dependencies
 freenet-scaffold = "0.2.2"

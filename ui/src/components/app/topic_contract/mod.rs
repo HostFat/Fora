@@ -36,29 +36,29 @@ use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
     UpdateData, WrappedContract, WrappedState,
 };
-use plaza_core::board_state::content::{
+use fora_core::board_state::content::{
     PollContentV1, PollResultsVisibility, PollVoteV1,
 };
-use plaza_core::board_state::member::{AuthorizedMember, MemberId};
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::privacy::SealedBytes;
-use plaza_core::board_state::rate_limit::{
+use fora_core::board_state::member::{AuthorizedMember, MemberId};
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::privacy::SealedBytes;
+use fora_core::board_state::rate_limit::{
     exceeds_window, system_time_ms, MAX_REPORTS_PER_WINDOW, MAX_TOPICS_PER_WINDOW,
     REPORT_RATE_WINDOW_MS, TOPIC_RATE_WINDOW_MS,
 };
-use plaza_core::board_state::reports::ReportReason;
-use plaza_core::board_state::roles::{AuthorityProof, RoleGrantProof};
-use plaza_core::board_state::sections::{
+use fora_core::board_state::reports::ReportReason;
+use fora_core::board_state::roles::{AuthorityProof, RoleGrantProof};
+use fora_core::board_state::sections::{
     AuthorizedSectionV1, SectionV1, SectionsDelta,
 };
-use plaza_core::board_state::topics::{
+use fora_core::board_state::topics::{
     AuthorizedTopicActivityV1, AuthorizedTopicEntryV1, AuthorizedTopicFlagV1,
     AuthorizedTopicReportV1, TopicActivityV1, TopicEntryV1, TopicFlagKind,
     AuthorizedTopicReportResolutionV1, TopicFlagV1, TopicIndexDelta,
     TopicReportResolutionV1, TopicReportV1,
 };
-use plaza_core::board_state::{BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1Delta};
-use plaza_topic_core::{
+use fora_core::board_state::{BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_topic_core::{
     decode_page_state, decode_state, encode, AuthorizedParticipantV1, AuthorizedSectionSnapshotV1,
     AuthorizedTopicApprovalV1, AuthorizedTopicHeaderV1, AuthorizedTopicPageHeaderV1,
     AuthorizedTopicPageSealV1, AuthorizedTopicPolicyV1, AuthorizedTopicPostV1, AuthorizedTrustV1,
@@ -159,7 +159,7 @@ impl TopicPartState {
         }
     }
 
-    pub fn all_actions(&self) -> Vec<&plaza_topic_core::AuthorizedTopicActionV1> {
+    pub fn all_actions(&self) -> Vec<&fora_topic_core::AuthorizedTopicActionV1> {
         match self {
             Self::Head(state) => state.actions.iter().collect(),
             Self::Page(page) => page.all_actions().collect(),
@@ -170,7 +170,7 @@ impl TopicPartState {
         &self,
         target: MessageId,
         kind: TopicActionKind,
-    ) -> Option<&plaza_topic_core::AuthorizedTopicActionV1> {
+    ) -> Option<&fora_topic_core::AuthorizedTopicActionV1> {
         match self {
             Self::Head(state) => state.latest_action(target, kind),
             Self::Page(page) => page.latest_action(target, kind),
@@ -409,7 +409,7 @@ pub fn topic_involves_or_mentions_member(
             if post.post.author == member_id {
                 return true;
             }
-            if let Some(plaza_topic_core::TopicPostContentV1::Text(body)) =
+            if let Some(fora_topic_core::TopicPostContentV1::Text(body)) =
                 read_post_content(board, &post.post.content)
             {
                 if crate::util::mentions::mentions_member(&body, member_id, nickname) {
@@ -529,7 +529,7 @@ pub async fn continue_topic(
         return Err("the topic part is already closed".to_string());
     }
     let next_part = part + 1;
-    if next_part > plaza_topic_core::MAX_PARTS {
+    if next_part > fora_topic_core::MAX_PARTS {
         return Err("the topic reached the maximum number of parts".to_string());
     }
     let now = system_time_ms(get_current_system_time());
@@ -649,7 +649,7 @@ pub async fn continue_topic(
     }
     let authority = authority_from_board(&board, is_owner, &member_ids)?;
     let next_page = TopicPageStateV1 {
-        version: plaza_topic_core::PROTOCOL_VERSION,
+        version: fora_topic_core::PROTOCOL_VERSION,
         header: Some(AuthorizedTopicPageHeaderV1::new(page_header, &signer_sk)),
         authority,
         participants,
@@ -657,7 +657,7 @@ pub async fn continue_topic(
         posts: BTreeMap::new(),
         actions: Vec::new(),
         approvals: Vec::new(),
-        generation: plaza_topic_core::TopicGenerationV1 {
+        generation: fora_topic_core::TopicGenerationV1 {
             part: next_part,
             closed_at: None,
             next_part: None,
@@ -746,7 +746,7 @@ pub async fn continue_topic(
                 None
             };
             let closed = if posts_seal.is_some() {
-                plaza_topic_core::TopicGenerationV1 {
+                fora_topic_core::TopicGenerationV1 {
                     part,
                     closed_at: Some(now),
                     next_part: Some(next_part),
@@ -754,8 +754,8 @@ pub async fn continue_topic(
                     close_proof: None,
                 }
             } else {
-                let proof = plaza_topic_core::AuthorizedTopicCloseV1::new(
-                    plaza_topic_core::TopicCloseV1 {
+                let proof = fora_topic_core::AuthorizedTopicCloseV1::new(
+                    fora_topic_core::TopicCloseV1 {
                         topic_id: *topic_id.as_bytes(),
                         part,
                         next_part,
@@ -763,7 +763,7 @@ pub async fn continue_topic(
                     },
                     &signer_sk,
                 );
-                plaza_topic_core::TopicGenerationV1 {
+                fora_topic_core::TopicGenerationV1 {
                     part,
                     closed_at: Some(head.deterministic_closed_at()),
                     next_part: Some(next_part),
@@ -791,7 +791,7 @@ pub async fn continue_topic(
                 None
             };
             let closed = if seal.is_some() {
-                plaza_topic_core::TopicGenerationV1 {
+                fora_topic_core::TopicGenerationV1 {
                     part,
                     closed_at: Some(now),
                     next_part: Some(next_part),
@@ -799,8 +799,8 @@ pub async fn continue_topic(
                     close_proof: None,
                 }
             } else {
-                let proof = plaza_topic_core::AuthorizedTopicCloseV1::new(
-                    plaza_topic_core::TopicCloseV1 {
+                let proof = fora_topic_core::AuthorizedTopicCloseV1::new(
+                    fora_topic_core::TopicCloseV1 {
                         topic_id: *topic_id.as_bytes(),
                         part,
                         next_part,
@@ -808,7 +808,7 @@ pub async fn continue_topic(
                     },
                     &signer_sk,
                 );
-                plaza_topic_core::TopicGenerationV1 {
+                fora_topic_core::TopicGenerationV1 {
                     part,
                     closed_at: Some(page.deterministic_closed_at()),
                     next_part: Some(next_part),
@@ -851,7 +851,7 @@ pub async fn continue_topic(
         created_at: now,
     };
     let authorized_flag = AuthorizedTopicFlagV1 {
-        signature: plaza_core::util::sign_struct(&flag, &signer_sk),
+        signature: fora_core::util::sign_struct(&flag, &signer_sk),
         flag,
         signer: Some(creator),
         signer_key: Some(signer_sk.verifying_key()),
@@ -906,7 +906,7 @@ pub fn required_topic_creation_pow(owner: VerifyingKey, section: Option<MessageI
     let cfg = &board.board_state.configuration.configuration;
     let board_pow = cfg
         .min_post_pow_bits
-        .min(plaza_core::board_state::identity_proof::MAX_POST_POW_BITS);
+        .min(fora_core::board_state::identity_proof::MAX_POST_POW_BITS);
     if board_pow == 0 {
         return 0;
     }
@@ -931,7 +931,7 @@ pub fn topic_post_pow_info(owner: VerifyingKey, topic_id: MessageId, part: u32) 
                 .configuration
                 .configuration
                 .min_post_pow_bits
-                .min(plaza_core::board_state::identity_proof::MAX_POST_POW_BITS)
+                .min(fora_core::board_state::identity_proof::MAX_POST_POW_BITS)
         })
         .unwrap_or(0);
     if part == 0 {
@@ -945,7 +945,7 @@ pub fn topic_post_pow_info(owner: VerifyingKey, topic_id: MessageId, part: u32) 
             .authority
             .policy()
             .min_post_pow_bits
-            .min(plaza_core::board_state::identity_proof::MAX_POST_POW_BITS);
+            .min(fora_core::board_state::identity_proof::MAX_POST_POW_BITS);
         let board_pow = policy_pow.max(board_cfg_pow);
         let topic_pow = page
             .header
@@ -954,7 +954,7 @@ pub fn topic_post_pow_info(owner: VerifyingKey, topic_id: MessageId, part: u32) 
             .map(|h| {
                 h.header
                     .initial_post_pow_bits
-                    .min(plaza_core::board_state::identity_proof::MAX_POST_POW_BITS)
+                    .min(fora_core::board_state::identity_proof::MAX_POST_POW_BITS)
             })
             .unwrap_or(0);
         return (board_pow, topic_pow, board_pow.max(topic_pow));
@@ -1022,7 +1022,7 @@ pub async fn create_topic_with_options(
     body: String,
     section: Option<MessageId>,
     auto_moderated: bool,
-    images: Vec<plaza_core::board_state::images::ImageRef>,
+    images: Vec<fora_core::board_state::images::ImageRef>,
 ) -> Result<MessageId, String> {
     let cancel = std::rc::Rc::new(std::cell::Cell::new(false));
     create_topic_with_pow(
@@ -1049,7 +1049,7 @@ pub async fn create_topic_with_pow<F>(
     section: Option<MessageId>,
     auto_moderated: bool,
     initial_post_pow_bits: u8,
-    images: Vec<plaza_core::board_state::images::ImageRef>,
+    images: Vec<fora_core::board_state::images::ImageRef>,
     cancel: std::rc::Rc<std::cell::Cell<bool>>,
     on_progress: F,
 ) -> Result<MessageId, String>
@@ -1163,7 +1163,7 @@ async fn ensure_part_for_new_post(
             head.is_closed_part()
                 || head.posts.len() >= DEFAULT_TOPIC_PAGE_SIZE
                 || encode(head)
-                    .map(|bytes| bytes.len() >= plaza_topic_core::MAX_TOPIC_STATE_BYTES * 7 / 8)
+                    .map(|bytes| bytes.len() >= fora_topic_core::MAX_TOPIC_STATE_BYTES * 7 / 8)
                     .unwrap_or(false)
         }
         TopicPartState::Page(page) => {
@@ -1198,7 +1198,7 @@ pub async fn send_reply_with_images(
     topic_id: MessageId,
     part: u32,
     text: String,
-    images: Vec<plaza_core::board_state::images::ImageRef>,
+    images: Vec<fora_core::board_state::images::ImageRef>,
 ) -> Result<(), String> {
     let cancel = std::rc::Rc::new(std::cell::Cell::new(false));
     send_reply_with_pow(owner, topic_id, part, text, images, cancel, |_| {}).await
@@ -1210,7 +1210,7 @@ pub async fn send_reply_with_pow<F>(
     topic_id: MessageId,
     part: u32,
     text: String,
-    images: Vec<plaza_core::board_state::images::ImageRef>,
+    images: Vec<fora_core::board_state::images::ImageRef>,
     cancel: std::rc::Rc<std::cell::Cell<bool>>,
     on_progress: F,
 ) -> Result<(), String>
@@ -1416,7 +1416,7 @@ pub async fn delete_post(
         )
     };
     let signer = MemberId::from(&signing_key.verifying_key());
-    let action = plaza_topic_core::TopicActionV1 {
+    let action = fora_topic_core::TopicActionV1 {
         kind: TopicActionKind::Delete,
         target,
         payload: SealedBytes::public(Vec::new()),
@@ -1428,8 +1428,8 @@ pub async fn delete_post(
         created_at: now,
         signer,
     };
-    let authorized = plaza_topic_core::AuthorizedTopicActionV1 {
-        signature: plaza_core::util::sign_struct(&action, &signing_key),
+    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
+        signature: fora_core::util::sign_struct(&action, &signing_key),
         action,
         signer_key: Some(signing_key.verifying_key()),
         authority,
@@ -1488,7 +1488,7 @@ pub async fn set_flag(
         .max()
         .unwrap_or(0)
         + 1;
-    let action = plaza_topic_core::TopicActionV1 {
+    let action = fora_topic_core::TopicActionV1 {
         kind: action_kind,
         target,
         payload: SealedBytes::public(Vec::new()),
@@ -1496,8 +1496,8 @@ pub async fn set_flag(
         created_at: now,
         signer,
     };
-    let authorized = plaza_topic_core::AuthorizedTopicActionV1 {
-        signature: plaza_core::util::sign_struct(&action, owner_key),
+    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
+        signature: fora_core::util::sign_struct(&action, owner_key),
         action,
         signer_key: Some(owner_key.verifying_key()),
         authority: None,
@@ -1535,7 +1535,7 @@ pub async fn set_flag(
         created_at: now,
     };
     let authorized_flag = AuthorizedTopicFlagV1 {
-        signature: plaza_core::util::sign_struct(&flag, owner_key),
+        signature: fora_core::util::sign_struct(&flag, owner_key),
         flag,
         signer: Some(signer),
         signer_key: Some(owner_key.verifying_key()),
@@ -1568,7 +1568,7 @@ async fn prepare_topic<F>(
     section: Option<MessageId>,
     auto_moderated: bool,
     initial_post_pow_bits: u8,
-    images: Vec<plaza_core::board_state::images::ImageRef>,
+    images: Vec<fora_core::board_state::images::ImageRef>,
     cancel: std::rc::Rc<std::cell::Cell<bool>>,
     on_progress: F,
 ) -> Result<PreparedTopic, String>
@@ -1677,7 +1677,7 @@ where
         .unwrap_or(board.board_state.configuration.configuration.auto_moderated_topics);
     let effective_auto_moderated = auto_moderated && auto_moderated_allowed;
     let effective_initial_pow = if effective_auto_moderated {
-        initial_post_pow_bits.min(plaza_core::board_state::identity_proof::MAX_POST_POW_BITS)
+        initial_post_pow_bits.min(fora_core::board_state::identity_proof::MAX_POST_POW_BITS)
     } else {
         0
     };
@@ -1741,7 +1741,7 @@ where
         posts: Default::default(),
         actions: Vec::new(),
         approvals: Vec::new(),
-        generation: plaza_topic_core::TopicGenerationV1::new(0),
+        generation: fora_topic_core::TopicGenerationV1::new(0),
         ..Default::default()
     };
 
@@ -1755,7 +1755,7 @@ where
     let entry = TopicEntryV1 {
         topic_id,
         part: 0,
-        protocol_version: plaza_core::board_state::topics::TOPIC_PROTOCOL_VERSION,
+        protocol_version: fora_core::board_state::topics::TOPIC_PROTOCOL_VERSION,
         author,
         section: section,
         section_chain: section_chain.clone(),
@@ -1802,7 +1802,7 @@ async fn prepare_reply<F>(
     topic_id: MessageId,
     part: u32,
     content: TopicPostContentV1,
-    images: Vec<plaza_core::board_state::images::ImageRef>,
+    images: Vec<fora_core::board_state::images::ImageRef>,
     cancel: std::rc::Rc<std::cell::Cell<bool>>,
     on_progress: F,
 ) -> Result<PreparedReply, String>
@@ -1869,7 +1869,7 @@ where
     } else {
         None
     };
-    let post = plaza_topic_core::TopicPostV1 {
+    let post = fora_topic_core::TopicPostV1 {
         author,
         parent: None,
         content: encode_content(&board, &content)?,
@@ -1878,7 +1878,7 @@ where
         created_at: now,
         nonce,
     };
-    let authorized = plaza_topic_core::AuthorizedTopicPostV1::new(post, &board.self_sk);
+    let authorized = fora_topic_core::AuthorizedTopicPostV1::new(post, &board.self_sk);
     let post_id = authorized.id();
     let mut participants = Vec::new();
     if !conversation
@@ -1972,7 +1972,7 @@ where
                 .unwrap_or(1),
         };
         AuthorizedTopicActivityV1 {
-            signature: plaza_core::util::sign_struct(&value, &board.self_sk),
+            signature: fora_core::util::sign_struct(&value, &board.self_sk),
             activity: value,
             signer: Some(author),
             signer_key: Some(board.self_sk.verifying_key()),
@@ -2335,7 +2335,7 @@ async fn publish_topic_page_delta(
 
 async fn publish_part_action(
     conversation: &TopicConversation,
-    action: plaza_topic_core::AuthorizedTopicActionV1,
+    action: fora_topic_core::AuthorizedTopicActionV1,
 ) -> Result<(), String> {
     match &conversation.state {
         TopicPartState::Head(_) => {

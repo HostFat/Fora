@@ -2,7 +2,7 @@
 resolver = "2"
 
 [package]
-name = "plaza-section-contract"
+name = "fora-section-contract"
 version = "0.1.0"
 edition = "2021"
 license = "LGPL-3.0"
@@ -11,7 +11,7 @@ license = "LGPL-3.0"
 ciborium = "0.2.2"
 freenet-stdlib = { version = "0.12.1", features = ["contract"] }
 freenet-scaffold = "0.2.2"
-plaza-core = { path = "../common", features = ["contract-wasm"] }
+fora-core = { path = "../common", features = ["contract-wasm"] }
 
 [dev-dependencies]
 ed25519-dalek = { version = "2.1.1", default-features = false, features = ["alloc", "serde"] }

@@ -1,7 +1,7 @@
 use super::*;
-use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-use plaza_core::board_state::identity::IdentityExport;
-use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId};
+use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+use fora_core::board_state::identity::IdentityExport;
+use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
 
 fn empty_boards() -> Boards {
     Boards {
@@ -168,7 +168,7 @@ fn a_split_owner_profile_can_republish_its_membership() {
         .apply_delta(
             &before,
             &ChatBoardParametersV1 { owner: key },
-            &Some(plaza_core::board_state::ChatBoardStateV1Delta {
+            &Some(fora_core::board_state::ChatBoardStateV1Delta {
                 members: Some(members),
                 member_info: Some(vec![profile_info]),
                 ..Default::default()
@@ -186,7 +186,7 @@ fn a_split_owner_profile_can_republish_its_membership() {
 /// The owner key, not the visible profile, signs an admin revocation.
 #[test]
 fn a_split_owner_can_revoke_an_admin() {
-    use plaza_core::board_state::admin::{AdminsDelta, AuthorizedAdminRevocation};
+    use fora_core::board_state::admin::{AdminsDelta, AuthorizedAdminRevocation};
 
     let mut rng = rand::thread_rng();
     let owner_sk = SigningKey::generate(&mut rng);
@@ -232,7 +232,7 @@ fn a_split_owner_can_revoke_an_admin() {
         .apply_delta(
             &before,
             &ChatBoardParametersV1 { owner: key },
-            &Some(plaza_core::board_state::ChatBoardStateV1Delta {
+            &Some(fora_core::board_state::ChatBoardStateV1Delta {
                 admin: Some(AdminsDelta::revocation(vec![revocation])),
                 ..Default::default()
             }),
@@ -247,7 +247,7 @@ fn a_split_owner_can_revoke_an_admin() {
 /// owner even though `owner_sk` still holds the old owner key.
 #[test]
 fn a_handover_to_the_own_profile_makes_the_profile_the_owner() {
-    use plaza_core::board_state::ownership::{
+    use fora_core::board_state::ownership::{
         AuthorizedOwnerTransfer, OutgoingOwnerAction, OwnerTransferV1, OwnershipDelta,
     };
 
@@ -299,7 +299,7 @@ fn a_handover_to_the_own_profile_makes_the_profile_the_owner() {
         .apply_delta(
             &before,
             &params,
-            &Some(plaza_core::board_state::ChatBoardStateV1Delta {
+            &Some(fora_core::board_state::ChatBoardStateV1Delta {
                 ownership: Some(OwnershipDelta {
                     transfers: vec![transfer],
                     deactivations: Vec::new(),
@@ -323,8 +323,8 @@ fn a_handover_to_the_own_profile_makes_the_profile_the_owner() {
 /// when the board goes to a third member.
 #[test]
 fn deactivating_both_keys_on_handover_verifies() {
-    use plaza_core::board_state::admin::{Admin, AuthorizedAdmin};
-    use plaza_core::board_state::ownership::{
+    use fora_core::board_state::admin::{Admin, AuthorizedAdmin};
+    use fora_core::board_state::ownership::{
         AuthorizedKeyDeactivation, AuthorizedOwnerTransfer, KeyDeactivationV1,
         OutgoingOwnerAction, OwnerTransferV1, OwnershipDelta,
     };
@@ -381,7 +381,7 @@ fn deactivating_both_keys_on_handover_verifies() {
         .board_state
         .members
         .members
-        .push(plaza_core::board_state::member::AuthorizedMember::new(
+        .push(fora_core::board_state::member::AuthorizedMember::new(
             member, &owner_sk,
         ));
     board
@@ -394,11 +394,11 @@ fn deactivating_both_keys_on_handover_verifies() {
         .board_state
         .member_info
         .member_info
-        .push(plaza_core::board_state::member_info::AuthorizedMemberInfo::new_with_member_key(
-            plaza_core::board_state::member_info::MemberInfo {
+        .push(fora_core::board_state::member_info::AuthorizedMemberInfo::new_with_member_key(
+            fora_core::board_state::member_info::MemberInfo {
                 member_id: third_id,
                 version: 0,
-                preferred_nickname: plaza_core::board_state::privacy::SealedBytes::public(
+                preferred_nickname: fora_core::board_state::privacy::SealedBytes::public(
                     b"Third".to_vec(),
                 ),
             },
@@ -449,7 +449,7 @@ fn deactivating_both_keys_on_handover_verifies() {
         .apply_delta(
             &before,
             &params,
-            &Some(plaza_core::board_state::ChatBoardStateV1Delta {
+            &Some(fora_core::board_state::ChatBoardStateV1Delta {
                 ownership: Some(OwnershipDelta {
                     transfers: vec![transfer],
                     deactivations,
@@ -531,9 +531,9 @@ fn a_newer_profile_rename_wins_on_merge() {
 /// board without leaving it.
 #[test]
 fn switch_profile_uses_an_existing_member() {
-    use plaza_core::board_state::member::AuthorizedMember;
-    use plaza_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
-    use plaza_core::board_state::privacy::SealedBytes;
+    use fora_core::board_state::member::AuthorizedMember;
+    use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
+    use fora_core::board_state::privacy::SealedBytes;
 
     let mut rng = rand::thread_rng();
     let owner_sk = SigningKey::generate(&mut rng);
@@ -602,7 +602,7 @@ fn switch_profile_uses_an_existing_member() {
 /// Owner controls must follow the visible profile, not that retained key.
 #[test]
 fn owner_controls_follow_the_active_profile_not_the_retained_owner_key() {
-    use plaza_core::board_state::member::AuthorizedMember;
+    use fora_core::board_state::member::AuthorizedMember;
 
     let mut rng = rand::thread_rng();
     let owner_sk = SigningKey::generate(&mut rng);
@@ -692,7 +692,7 @@ fn a_legacy_board_backfills_the_first_admin_as_owner_profile() {
 /// keep the new identity instead of dropping the board.
 #[test]
 fn merge_accepts_a_profile_switch() {
-    use plaza_core::board_state::member::AuthorizedMember;
+    use fora_core::board_state::member::AuthorizedMember;
 
     let mut rng = rand::thread_rng();
     let owner_sk = SigningKey::generate(&mut rng);
@@ -768,7 +768,7 @@ fn merge_accepts_a_profile_switch() {
 #[test]
 fn owned_images_are_saved_outside_the_boards_blob() {
     let owned = OwnedImage {
-        image: plaza_core::board_state::images::ImageRef {
+        image: fora_core::board_state::images::ImageRef {
             instance: [7u8; 32],
             sha256: [8u8; 32],
             mime: "image/webp".to_string(),
@@ -884,11 +884,11 @@ fn pending_uploads_are_saved_outside_the_boards_blob() {
 /// it against the raw roles.
 #[test]
 fn a_suspension_hides_role_powers_until_it_ends() {
-    use plaza_core::board_state::member_moderation::{
+    use fora_core::board_state::member_moderation::{
         AuthorizedSuspension, SuspensionV1,
     };
-    use plaza_core::board_state::reports::ReportReason;
-    use plaza_core::board_state::roles::{
+    use fora_core::board_state::reports::ReportReason;
+    use fora_core::board_state::roles::{
         AuthorizedRole, AuthorizedRoleAssignment, Role, RoleAssignment,
     };
 
@@ -1230,8 +1230,8 @@ fn test_private_board_is_readable_by_members_only() {
     use crate::util::ecies::{
         decrypt_secret_from_member_blob, decrypt_with_symmetric_key, seal_bytes, unseal_bytes,
     };
-    use plaza_core::board_state::privacy::SealedBytes;
-    use plaza_core::board_state::ChatBoardStateV1Delta;
+    use fora_core::board_state::privacy::SealedBytes;
+    use fora_core::board_state::ChatBoardStateV1Delta;
 
     let mut rng = rand::thread_rng();
     let owner_sk = SigningKey::generate(&mut rng);
@@ -1273,7 +1273,7 @@ fn test_private_board_is_readable_by_members_only() {
         board.board_state.pq_secrets.sets.iter().any(|entry| {
             matches!(
                 entry.set.scope,
-                plaza_core::board_state::pq_secrets::PqScope::Board
+                fora_core::board_state::pq_secrets::PqScope::Board
             ) && entry
                 .set
                 .secrets
@@ -1359,7 +1359,7 @@ fn test_private_board_is_readable_by_members_only() {
 
     // The invitee publishes its PQ key, the owner re-seals the board
     // secret, and the invitee opens it from the PQ set.
-    use plaza_core::board_state::pq_secrets::{
+    use fora_core::board_state::pq_secrets::{
         AuthorizedPqMemberKey, PqMemberKey, PqSecretsDelta,
     };
     let invitee_pq_key = AuthorizedPqMemberKey::new(
@@ -1429,13 +1429,13 @@ fn test_private_board_is_readable_by_members_only() {
 #[test]
 fn restricted_category_reaches_only_role_members() {
     use crate::util::ecies::seal_bytes;
-    use plaza_core::board_state::category_secrets::CategorySecretsDelta;
-    use plaza_core::board_state::content::CategoryContentV1;
-    use plaza_core::board_state::roles::{
+    use fora_core::board_state::category_secrets::CategorySecretsDelta;
+    use fora_core::board_state::content::CategoryContentV1;
+    use fora_core::board_state::roles::{
         AuthorizedRole, AuthorizedRoleAssignment, Role, RoleAssignment, RolesDelta,
     };
-    use plaza_core::board_state::sections::{AuthorizedSectionV1, SectionV1, SectionsDelta};
-    use plaza_core::board_state::ChatBoardStateV1Delta;
+    use fora_core::board_state::sections::{AuthorizedSectionV1, SectionV1, SectionsDelta};
+    use fora_core::board_state::ChatBoardStateV1Delta;
 
     let mut rng = rand::thread_rng();
     let owner_sk = SigningKey::generate(&mut rng);
@@ -1590,7 +1590,7 @@ fn restricted_category_reaches_only_role_members() {
 
     // Publish the invitee's PQ key and seal the category key to it with
     // the hybrid set.
-    use plaza_core::board_state::pq_secrets::{
+    use fora_core::board_state::pq_secrets::{
         AuthorizedPqMemberKey, PqMemberKey, PqScope, PqSecretsDelta,
     };
     let invitee_pq_key = AuthorizedPqMemberKey::new(
@@ -1833,7 +1833,7 @@ fn test_can_send_message_after_self_sk_update() {
 /// Test that capture_self_membership_data captures and updates member_info.
 #[test]
 fn test_capture_self_membership_data_preserves_nickname() {
-    use plaza_core::board_state::privacy::SealedBytes;
+    use fora_core::board_state::privacy::SealedBytes;
 
     let mut rng = rand::thread_rng();
     let owner_sk = SigningKey::generate(&mut rng);
@@ -2002,10 +2002,10 @@ fn test_is_awaiting_initial_sync() {
 
     // Synced board with members pruned but sections present: NOT awaiting sync
     let mut pruned_board = make_board(invitee_sk, vec![]);
-    use plaza_core::board_state::sections::{AuthorizedSectionV1, SectionV1};
+    use fora_core::board_state::sections::{AuthorizedSectionV1, SectionV1};
     let dummy_section = AuthorizedSectionV1::new(
         SectionV1 {
-            id: plaza_core::board_state::message::MessageId::from_bytes([1u8; 32]),
+            id: fora_core::board_state::message::MessageId::from_bytes([1u8; 32]),
             parent: None,
             name: "General".to_string(),
             description: None,

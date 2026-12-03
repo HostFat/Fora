@@ -79,13 +79,13 @@ jobs:
         echo "Changed files:"
         echo "$CHANGED"
 
-        if echo "$CHANGED" | grep -Eq '^(plaza-contract|plaza-delegate|plaza-blob|plaza-blob-core|dm-contract|dm-inbox-contract|dm-delegate|dm-core|topic-contract|topic-core|section-contract|activity-contract|moderation-contract|profile-contract|member-contract|common|tools/wasm-tool|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.lock|legacy_delegates\.toml|legacy_dm_delegates\.toml|ui/public/contracts)(/|$)'; then
+        if echo "$CHANGED" | grep -Eq '^(fora-contract|fora-delegate|fora-blob|fora-blob-core|dm-contract|dm-inbox-contract|dm-delegate|dm-core|topic-contract|topic-core|section-contract|activity-contract|moderation-contract|profile-contract|member-contract|directory-contract|directory-core|common|tools/wasm-tool|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.lock|legacy_delegates\.toml|legacy_dm_delegates\.toml|ui/public/contracts)(/|$)'; then
           echo "contracts=true" >> "$GITHUB_OUTPUT"
         else
           echo "contracts=false" >> "$GITHUB_OUTPUT"
         fi
 
-        if echo "$CHANGED" | grep -Eq '^(common|topic-core|dm-core|plaza-blob-core|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.lock)(/|$)'; then
+        if echo "$CHANGED" | grep -Eq '^(common|topic-core|dm-core|fora-blob-core|directory-core|Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|flake\.lock)(/|$)'; then
           echo "core=true" >> "$GITHUB_OUTPUT"
         else
           echo "core=false" >> "$GITHUB_OUTPUT"
@@ -139,16 +139,16 @@ jobs:
         npm --prefix ui ci --no-audit --no-fund
         npm --prefix ui run build:css
 
-    - name: Upload plaza_contract.wasm
+    - name: Upload fora_contract.wasm
       uses: actions/upload-artifact@v7
       with:
-        name: plaza_contract.wasm
-        path: ui/public/contracts/plaza_contract.wasm
-    - name: Upload plaza_delegate.wasm
+        name: fora_contract.wasm
+        path: ui/public/contracts/fora_contract.wasm
+    - name: Upload fora_delegate.wasm
       uses: actions/upload-artifact@v7
       with:
-        name: plaza_delegate.wasm
-        path: ui/public/contracts/plaza_delegate.wasm
+        name: fora_delegate.wasm
+        path: ui/public/contracts/fora_delegate.wasm
     - name: Upload contract bundle
       uses: actions/upload-artifact@v7
       with:
@@ -161,7 +161,7 @@ jobs:
         path: ui/assets/styles.css
 
   # Stage 2a (parallel): unit tests with cargo-nextest.
-  # UI-only PRs run `plaza-ui` tests (including `--features example-data`);
+  # UI-only PRs run `fora-ui` tests (including `--features example-data`);
   # contract/core changes run the full workspace, cached isolated contract tests,
   # and scale SLO regression checks.
   test:
@@ -202,28 +202,28 @@ jobs:
       run: nix develop --command cargo nextest run --workspace --no-fail-fast
     - name: Run UI unit tests
       if: needs.changes.outputs.contracts != 'true' && needs.changes.outputs.core != 'true'
-      run: nix develop --command cargo nextest run -p plaza-ui --no-fail-fast
+      run: nix develop --command cargo nextest run -p fora-ui --no-fail-fast
     - name: Run UI example-data unit tests
-      run: nix develop --command cargo nextest run -p plaza-ui --features example-data --no-fail-fast
+      run: nix develop --command cargo nextest run -p fora-ui --features example-data --no-fail-fast
     - name: Run isolated contract and delegate tests
       if: needs.changes.outputs.contracts == 'true' || needs.changes.outputs.core == 'true'
       run: |
         nix develop --command bash -euo pipefail -c '
-          CARGO_TARGET_DIR="$PWD/target/isolated-tests/plaza-contract" cargo test --locked --manifest-path plaza-contract/Cargo.toml --lib
-          for dir in plaza-delegate plaza-blob dm-contract dm-inbox-contract dm-delegate topic-contract section-contract activity-contract moderation-contract profile-contract member-contract; do
+          CARGO_TARGET_DIR="$PWD/target/isolated-tests/fora-contract" cargo test --locked --manifest-path fora-contract/Cargo.toml --lib
+          for dir in fora-delegate fora-blob dm-contract dm-inbox-contract dm-delegate topic-contract section-contract activity-contract moderation-contract profile-contract member-contract directory-contract; do
             CARGO_TARGET_DIR="$PWD/target/isolated-tests/$dir" cargo test --locked --manifest-path "$dir/Cargo.toml"
           done
         '
     - name: Run scale SLO regression checks
       if: needs.changes.outputs.core == 'true'
-      run: nix develop --command cargo test -p plaza-core --test scale_slo --release -- --nocapture
+      run: nix develop --command cargo test -p fora-core --test scale_slo --release -- --nocapture
     - name: Run clippy (advisory)
       continue-on-error: true
       run: |
         if [ "${{ needs.changes.outputs.contracts }}" = "true" ] || [ "${{ needs.changes.outputs.core }}" = "true" ]; then
           nix develop --command cargo clippy --workspace --all-targets
         else
-          nix develop --command cargo clippy -p plaza-ui --all-targets
+          nix develop --command cargo clippy -p fora-ui --all-targets
         fi
 
   # Stage 2b (parallel): UI WASM bundle.
@@ -266,14 +266,14 @@ jobs:
       run: |
         if [[ "${{ github.ref }}" == refs/tags/* ]] || [[ "${{ inputs.full_release }}" == "true" ]]; then
           echo "Building full release UI (--release)..."
-          nix develop --command dx build --package plaza-ui --release --debug-symbols false
+          nix develop --command dx build --package fora-ui --release --debug-symbols false
         else
           echo "Building fast UI (--profile release-fast)..."
-          nix develop --command dx build --package plaza-ui --profile release-fast --debug-symbols false
+          nix develop --command dx build --package fora-ui --profile release-fast --debug-symbols false
         fi
-        PUBLIC_DIR="$(find target/dx/plaza-ui -type d -name public -exec test -f '{}/index.html' ';' -print | head -n 1)"
+        PUBLIC_DIR="$(find target/dx/fora-ui -type d -name public -exec test -f '{}/index.html' ';' -print | head -n 1)"
         if [ -z "$PUBLIC_DIR" ]; then
-          echo "Could not locate built public directory under target/dx/plaza-ui" >&2
+          echo "Could not locate built public directory under target/dx/fora-ui" >&2
           exit 1
         fi
         echo "public_dir=$PUBLIC_DIR" >> "$GITHUB_OUTPUT"
@@ -281,7 +281,7 @@ jobs:
     - name: Upload UI dist
       uses: actions/upload-artifact@v7
       with:
-        name: plaza-ui
+        name: fora-ui
         path: ${{ steps.build-ui.outputs.public_dir }}
 
   # Stage 2c (parallel): build the static example-data UI bundle once for all
@@ -322,10 +322,10 @@ jobs:
     - name: Build example-data UI bundle
       id: build-e2e
       run: |
-        nix develop --command dx build --package plaza-ui --features example-data,no-sync
-        PUBLIC_DIR="$(find target/dx/plaza-ui -type d -name public -exec test -f '{}/index.html' ';' -print | head -n 1)"
+        nix develop --command dx build --package fora-ui --features example-data,no-sync
+        PUBLIC_DIR="$(find target/dx/fora-ui -type d -name public -exec test -f '{}/index.html' ';' -print | head -n 1)"
         if [ -z "$PUBLIC_DIR" ]; then
-          echo "Could not locate built public directory under target/dx/plaza-ui" >&2
+          echo "Could not locate built public directory under target/dx/fora-ui" >&2
           exit 1
         fi
         echo "public_dir=$PUBLIC_DIR" >> "$GITHUB_OUTPUT"
@@ -386,7 +386,7 @@ jobs:
       uses: actions/download-artifact@v8
       with:
         name: e2e-dist
-        path: target/dx/plaza-ui/debug/web/public
+        path: target/dx/fora-ui/debug/web/public
 
     - name: Run Playwright (${{ matrix.browser }})
       working-directory: ui/tests

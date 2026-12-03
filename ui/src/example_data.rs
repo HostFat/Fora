@@ -7,20 +7,20 @@ use crate::{
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use freenet_stdlib::prelude::Parameters;
-use plaza_core::board_state::configuration::*;
-use plaza_core::board_state::member::*;
-use plaza_core::board_state::member_info::*;
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::privacy::{BoardDisplayMetadata, PrivacyMode, SealedBytes};
-use plaza_core::board_state::rate_limit::system_time_ms;
-use plaza_core::board_state::sections::{AuthorizedSectionV1, SectionId, SectionV1};
-use plaza_core::board_state::topics::{
+use fora_core::board_state::configuration::*;
+use fora_core::board_state::member::*;
+use fora_core::board_state::member_info::*;
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::privacy::{BoardDisplayMetadata, PrivacyMode, SealedBytes};
+use fora_core::board_state::rate_limit::system_time_ms;
+use fora_core::board_state::sections::{AuthorizedSectionV1, SectionId, SectionV1};
+use fora_core::board_state::topics::{
     AuthorizedTopicActivityV1, AuthorizedTopicEntryV1, TopicActivityV1, TopicEntryV1,
     TOPIC_PROTOCOL_VERSION,
 };
-use plaza_core::board_state::{BoardModeV1, ChatBoardParametersV1};
-use plaza_core::ChatBoardStateV1;
-use plaza_topic_core::{
+use fora_core::board_state::{BoardModeV1, ChatBoardParametersV1};
+use fora_core::ChatBoardStateV1;
+use fora_topic_core::{
     AuthorizedParticipantV1, AuthorizedSectionSnapshotV1, AuthorizedTopicActionV1,
     AuthorizedTopicHeaderV1, AuthorizedTopicPolicyV1, AuthorizedTopicPostV1,
     ParticipantCertificateV1, ParticipantRecordV1, SectionSnapshotV1, TopicActionKind,
@@ -340,7 +340,7 @@ fn build_seeded_topic(
         let mut reply_nonce = [0u8; 16];
         OsRng.fill_bytes(&mut reply_nonce);
         let reply_author = MemberId::from(&reply_sk.verifying_key());
-        let encoded_content = plaza_topic_core::encode(&TopicPostContentV1::Text(
+        let encoded_content = fora_topic_core::encode(&TopicPostContentV1::Text(
             reply_text.to_string(),
         ))
         .expect("encode topic post content");
@@ -381,7 +381,7 @@ fn build_seeded_topic(
             created_at: react_at,
             signer,
         };
-        let signature = plaza_core::util::sign_struct(&action, react_sk);
+        let signature = fora_core::util::sign_struct(&action, react_sk);
         actions.push(AuthorizedTopicActionV1 {
             action,
             signer_key: Some(react_vk),
@@ -438,7 +438,7 @@ fn build_seeded_topic(
         };
         let signer_vk = last_reply_signer.verifying_key();
         Some(AuthorizedTopicActivityV1 {
-            signature: plaza_core::util::sign_struct(&act, last_reply_signer),
+            signature: fora_core::util::sign_struct(&act, last_reply_signer),
             activity: act,
             signer: Some(MemberId::from(&signer_vk)),
             signer_key: Some(signer_vk),

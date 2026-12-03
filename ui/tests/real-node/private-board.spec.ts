@@ -1,13 +1,13 @@
 import { expect, test } from "@playwright/test";
 
 // Local-only integration checks. Run with:
-//   $env:PLAZA_REAL_NODE_URL = "http://127.0.0.1:7509/v1/contract/web/<id>/index.html"
+//   $env:FORA_REAL_NODE_URL = "http://127.0.0.1:7509/v1/contract/web/<id>/index.html"
 //   npx playwright test -c playwright.real-node.config.ts
 //
 // The suite provisions its own boards: it clears the local delegate store and
 // creates a private board plus a second board for archive/order checks. This
 // keeps every run independent of the data left by earlier runs.
-const BASE = process.env.PLAZA_REAL_NODE_URL ?? "";
+const BASE = process.env.FORA_REAL_NODE_URL ?? "";
 const MAIN_BOARD = "P480Private";
 const SECOND_BOARD = "InviteTest";
 const OWNER = "OwnerP";
@@ -693,7 +693,7 @@ test("a DM conversation survives backup and restore", async ({ page }) => {
   await app.getByRole("button", { name: "Open identities" }).click();
   const drawer = app.locator(".device-drawer");
   await drawer.getByRole("tab", { name: "Backup" }).click();
-  const backupPassphrase = "plaza-e2e-backup-passphrase";
+  const backupPassphrase = "fora-e2e-backup-passphrase";
   await drawer.getByLabel("Backup passphrase").fill(backupPassphrase);
   await drawer.getByLabel("Confirm passphrase").fill(backupPassphrase);
   const [download] = await Promise.all([
@@ -721,7 +721,7 @@ test("a DM conversation survives backup and restore", async ({ page }) => {
   await app.getByRole("button", { name: "Open identities" }).click();
   await drawer.getByRole("tab", { name: "Backup" }).click();
   await drawer
-    .locator("#plaza-backup-file")
+    .locator("#fora-backup-file")
     .setInputFiles(backupPath);
   await drawer.getByLabel("Restore passphrase").fill(backupPassphrase);
   const restore = drawer.getByRole("button", { name: "Restore now" });

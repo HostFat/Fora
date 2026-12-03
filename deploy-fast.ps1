@@ -34,8 +34,8 @@ param(
     # contract key follows the wasm, so a new build re-keys every image; keep
     # the old bundle unless this is deliberate.
     [switch]$AcceptBlobRekey,
-    # Rebuild and overwrite bundled delegate wasm (`plaza_delegate.wasm` and
-    # `plaza_dm_delegate.wasm`). Off by default because delegates are keyed by
+    # Rebuild and overwrite bundled delegate wasm (`fora_delegate.wasm` and
+    # `fora_dm_delegate.wasm`). Off by default because delegates are keyed by
     # their exact wasm bytes (use `wasm-tool sync` for official delegate builds
     # and register old keys in `legacy_delegates.toml` / `legacy_dm_delegates.toml`).
     [switch]$RebuildDelegates,
@@ -43,7 +43,7 @@ param(
     # example a tunnel to the Oracle node (7511). The default node is always
     # published first.
     [int[]]$ExtraApiPorts = @(),
-    [string]$StateDir = (Join-Path $env:APPDATA 'freetalk'),
+    [string]$StateDir = (Join-Path $env:APPDATA 'fora'),
     [string]$TargetDir = (Join-Path $PSScriptRoot 'target\dx-fast')
 )
 
@@ -122,7 +122,7 @@ foreach ($file in @($contractWasm, $parameters)) {
     }
 }
 
-$projectId = 'freetalk'
+$projectId = 'fora'
 $deployToml = Join-Path $repoRoot 'deploy.toml'
 if (Test-Path $deployToml) {
     $match = Select-String -Path $deployToml -Pattern '^\s*id\s*=\s*"([^"]+)"' |
@@ -157,13 +157,13 @@ if ($SkipIfUnchanged) {
         $lastBuild = (Get-Item (Join-Path $bundleIndex.FullName 'index.html')).LastWriteTime
         $inputDirs = @(
             'ui\src', 'ui\assets', 'ui\public', 'common\src',
-            'plaza-contract\src', 'plaza-delegate\src',
-            'plaza-blob-core\src', 'plaza-blob\src',
+            'fora-contract\src', 'fora-delegate\src',
+            'fora-blob-core\src', 'fora-blob\src',
             'dm-core\src', 'dm-contract\src', 'dm-inbox-contract\src', 'dm-delegate\src',
             'topic-core\src', 'topic-contract\src',
             'section-contract\src', 'activity-contract\src',
             'moderation-contract\src', 'profile-contract\src',
-            'member-contract\src'
+            'member-contract\src', 'directory-core\src', 'directory-contract\src'
         ) |
             ForEach-Object { Join-Path $repoRoot $_ } |
             Where-Object { Test-Path $_ }
@@ -219,32 +219,34 @@ if (-not $SkipContractBuild) {
     # signing keys. Watch only the delegate crate and the request/response
     # types it shares.
     $artifactSources = @{
-        'plaza_contract.wasm' = @('common\src', 'plaza-contract\src')
-        'plaza_delegate.wasm' = @('plaza-delegate\src', 'common\src\chat_delegate.rs')
-        'plaza_dm_delegate.wasm' = @('dm-delegate\src', 'dm-core\src')
-        'plaza_dm_contract.wasm' = @('dm-contract\src', 'dm-core\src')
-        'plaza_dm_inbox_contract.wasm' = @('dm-inbox-contract\src', 'common\src\dm_inbox.rs')
-        'plaza_topic_contract.wasm' = @('topic-contract\src', 'topic-core\src', 'common\src')
-        'plaza_section_contract.wasm' = @('section-contract\src', 'common\src')
-        'plaza_activity_contract.wasm' = @('activity-contract\src', 'common\src')
-        'plaza_moderation_contract.wasm' = @('moderation-contract\src', 'common\src')
-        'plaza_profile_contract.wasm' = @('profile-contract\src', 'common\src')
-        'plaza_member_contract.wasm' = @('member-contract\src', 'common\src')
-        'plaza_blob.wasm' = @('plaza-blob-core\src', 'plaza-blob\src')
+        'fora_contract.wasm' = @('common\src', 'fora-contract\src')
+        'fora_delegate.wasm' = @('fora-delegate\src', 'common\src\chat_delegate.rs')
+        'fora_dm_delegate.wasm' = @('dm-delegate\src', 'dm-core\src')
+        'fora_dm_contract.wasm' = @('dm-contract\src', 'dm-core\src')
+        'fora_dm_inbox_contract.wasm' = @('dm-inbox-contract\src', 'common\src\dm_inbox.rs')
+        'fora_topic_contract.wasm' = @('topic-contract\src', 'topic-core\src', 'common\src')
+        'fora_section_contract.wasm' = @('section-contract\src', 'common\src')
+        'fora_activity_contract.wasm' = @('activity-contract\src', 'common\src')
+        'fora_moderation_contract.wasm' = @('moderation-contract\src', 'common\src')
+        'fora_profile_contract.wasm' = @('profile-contract\src', 'common\src')
+        'fora_member_contract.wasm' = @('member-contract\src', 'common\src')
+        'fora_blob.wasm' = @('fora-blob-core\src', 'fora-blob\src')
+        'fora_directory_contract.wasm' = @('directory-contract\src', 'directory-core\src')
     }
     $wasmArtifacts = @(
-        @{ File = 'plaza_contract.wasm'; Dest = 'plaza_contract.wasm'; Package = 'plaza-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'plaza_delegate.wasm'; Dest = 'plaza_delegate.wasm'; Package = 'plaza-delegate'; Profile = 'release'; IsDelegate = $true },
-        @{ File = 'plaza_dm_delegate.wasm'; Dest = 'plaza_dm_delegate.wasm'; Package = 'plaza-dm-delegate'; Profile = 'release'; IsDelegate = $true },
-        @{ File = 'plaza_dm_contract.wasm'; Dest = 'plaza_dm_contract.wasm'; Package = 'plaza-dm-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'plaza_dm_inbox_contract.wasm'; Dest = 'plaza_dm_inbox_contract.wasm'; Package = 'plaza-dm-inbox-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'plaza_topic_contract.wasm'; Dest = 'plaza_topic_contract.wasm'; Package = 'plaza-topic-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'plaza_section_contract.wasm'; Dest = 'plaza_section_contract.wasm'; Package = 'plaza-section-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'plaza_activity_contract.wasm'; Dest = 'plaza_activity_contract.wasm'; Package = 'plaza-activity-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'plaza_moderation_contract.wasm'; Dest = 'plaza_moderation_contract.wasm'; Package = 'plaza-moderation-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'plaza_profile_contract.wasm'; Dest = 'plaza_profile_contract.wasm'; Package = 'plaza-profile-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'plaza_member_contract.wasm'; Dest = 'plaza_member_contract.wasm'; Package = 'plaza-member-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'plaza_blob.wasm'; Dest = 'blob_contract.wasm'; Package = 'plaza-blob'; Profile = 'release'; IsDelegate = $false }
+        @{ File = 'fora_contract.wasm'; Dest = 'fora_contract.wasm'; Package = 'fora-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'fora_delegate.wasm'; Dest = 'fora_delegate.wasm'; Package = 'fora-delegate'; Profile = 'release'; IsDelegate = $true },
+        @{ File = 'fora_dm_delegate.wasm'; Dest = 'fora_dm_delegate.wasm'; Package = 'fora-dm-delegate'; Profile = 'release'; IsDelegate = $true },
+        @{ File = 'fora_dm_contract.wasm'; Dest = 'fora_dm_contract.wasm'; Package = 'fora-dm-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'fora_dm_inbox_contract.wasm'; Dest = 'fora_dm_inbox_contract.wasm'; Package = 'fora-dm-inbox-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'fora_topic_contract.wasm'; Dest = 'fora_topic_contract.wasm'; Package = 'fora-topic-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'fora_section_contract.wasm'; Dest = 'fora_section_contract.wasm'; Package = 'fora-section-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'fora_activity_contract.wasm'; Dest = 'fora_activity_contract.wasm'; Package = 'fora-activity-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'fora_moderation_contract.wasm'; Dest = 'fora_moderation_contract.wasm'; Package = 'fora-moderation-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'fora_profile_contract.wasm'; Dest = 'fora_profile_contract.wasm'; Package = 'fora-profile-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'fora_member_contract.wasm'; Dest = 'fora_member_contract.wasm'; Package = 'fora-member-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'fora_blob.wasm'; Dest = 'fora_blob.wasm'; Package = 'fora-blob'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'fora_directory_contract.wasm'; Dest = 'fora_directory_contract.wasm'; Package = 'fora-directory-contract'; Profile = 'release'; IsDelegate = $false }
     )
     $stalePackages = @()
     foreach ($artifact in $wasmArtifacts) {
@@ -264,7 +266,7 @@ if (-not $SkipContractBuild) {
             Write-Warning "Skipping delegate rebuild for $($artifact.Dest) to preserve delegate key (use 'wasm-tool sync' or pass -RebuildDelegates to overwrite)."
             continue
         }
-        if ($artifact.File -eq 'plaza_blob.wasm' -and (Test-Path $wasmPath) -and -not $AcceptBlobRekey) {
+        if ($artifact.File -eq 'fora_blob.wasm' -and (Test-Path $wasmPath) -and -not $AcceptBlobRekey) {
             Write-Warning "Skipping blob contract rebuild to avoid re-keying images (pass -AcceptBlobRekey to overwrite)."
             continue
         }
@@ -296,9 +298,9 @@ if (-not $SkipBuildStamp) {
 $savedRustcWrapper = $env:RUSTC_WRAPPER
 Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue
 if ($Production) {
-    & $dx build --package plaza-ui --base-path "/v1/contract/web/$contractId/" --release --debug-symbols false
+    & $dx build --package fora-ui --base-path "/v1/contract/web/$contractId/" --release --debug-symbols false
 } else {
-    & $dx build --package plaza-ui --base-path "/v1/contract/web/$contractId/" --profile $buildProfile --debug-symbols false
+    & $dx build --package fora-ui --base-path "/v1/contract/web/$contractId/" --profile $buildProfile --debug-symbols false
 }
 $dxExit = $LASTEXITCODE
 if ($savedRustcWrapper) { $env:RUSTC_WRAPPER = $savedRustcWrapper }
@@ -306,7 +308,7 @@ if ($dxExit -ne 0) { throw "dx build failed." }
 $buildTimer.Stop()
 Write-Host ("Build finished in {0:n1}s" -f $buildTimer.Elapsed.TotalSeconds)
 
-# dx writes <target>/dx/plaza-ui/<profile>/web/public.
+# dx writes <target>/dx/fora-ui/<profile>/web/public.
 $candidatePublicDirs = Get-ChildItem $TargetDir -Recurse -Directory -Filter 'public' -ErrorAction SilentlyContinue |
     Where-Object { Test-Path (Join-Path $_.FullName 'index.html') }
 $publicDir = $candidatePublicDirs |
@@ -328,15 +330,15 @@ Write-Host "Bundle: $($publicDir.FullName)"
 # multi-megabyte wasm files.
 $assetsDir = Join-Path $publicDir.FullName 'assets'
 $indexHtml = Get-Content (Join-Path $publicDir.FullName 'index.html') -Raw
-$currentJs = [regex]::Match($indexHtml, 'assets/(plaza-ui-[A-Za-z0-9]+\.js)').Groups[1].Value
+$currentJs = [regex]::Match($indexHtml, 'assets/(fora-ui-[A-Za-z0-9]+\.js)').Groups[1].Value
 $currentCss = [regex]::Match($indexHtml, 'assets/(styles-[A-Za-z0-9]+\.css)').Groups[1].Value
 if ($currentJs) {
     $currentJsPath = Join-Path $assetsDir $currentJs
     $jsText = Get-Content $currentJsPath -Raw
-    $currentWasm = [regex]::Match($jsText, 'plaza-ui_bg-[A-Za-z0-9]+\.wasm').Value
+    $currentWasm = [regex]::Match($jsText, 'fora-ui_bg-[A-Za-z0-9]+\.wasm').Value
     $stale = Get-ChildItem $assetsDir -File | Where-Object {
-        ($_.Name -like 'plaza-ui-*.js' -and $_.Name -ne $currentJs) -or
-        ($currentWasm -and $_.Name -like 'plaza-ui_bg-*.wasm' -and $_.Name -ne $currentWasm) -or
+        ($_.Name -like 'fora-ui-*.js' -and $_.Name -ne $currentJs) -or
+        ($currentWasm -and $_.Name -like 'fora-ui_bg-*.wasm' -and $_.Name -ne $currentWasm) -or
         ($currentCss -and $_.Name -like 'styles-*.css' -and $_.Name -ne $currentCss)
     }
     if ($stale) {
@@ -349,7 +351,7 @@ if ($currentJs) {
 # Keep public/contracts/*.wasm in the deployed web-container bundle: contract
 # and delegate WASMs are lazily fetched on demand by ui/src/constants.rs and
 # verified against build-time BLAKE3 hashes instead of being embedded inside
-# plaza-ui_bg.wasm.
+# fora-ui_bg.wasm.
 
 # Publish a tiny version marker so connected clients can detect updates even
 # after sleep/reconnect without downloading the full web-container state.

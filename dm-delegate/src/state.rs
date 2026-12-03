@@ -9,8 +9,8 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use ed25519_dalek::{Signer, SigningKey};
 use ml_kem::kem::{Decapsulate, KeyExport};
 use ml_kem::{B32, DecapsulationKey, EncapsulationKey, MlKem768, Seed};
-use plaza_dm_core::delegate::*;
-use plaza_dm_core::{
+use fora_dm_core::delegate::*;
+use fora_dm_core::{
     vk_from_bytes, AuthorizedDmDevice, AuthorizedDmMember, AuthorizedDmMessage,
     AuthorizedSealedDmKey, DmContractId, DmDevice, DmDeviceId, DmIdentityId, DmInvite, DmMember,
     DmMembersV1, DmMessage, DmMessageId, DmMetaV1, DmRole, DmStateV1, SealedDmKey,
@@ -1416,7 +1416,7 @@ fn derive_hybrid_key(
     combined.extend_from_slice(recipient_x25519_pk);
     combined.extend_from_slice(kem_ciphertext);
     combined.extend_from_slice(contract_key);
-    let derived = blake3::derive_key("plaza-dm-sealed-key-v2", &combined);
+    let derived = blake3::derive_key("fora-dm-sealed-key-v2", &combined);
     wipe_bytes(&mut combined);
     derived
 }
@@ -1427,7 +1427,7 @@ fn sealed_key_aad(
     member: DmIdentityId,
     device: DmDeviceId,
 ) -> Vec<u8> {
-    let mut aad = b"plaza-dm-sealed-key-v1".to_vec();
+    let mut aad = b"fora-dm-sealed-key-v1".to_vec();
     aad.extend_from_slice(&contract_key);
     aad.extend_from_slice(&key_version.to_le_bytes());
     aad.extend_from_slice(&member);
@@ -1444,7 +1444,7 @@ fn message_aad(
     content_type: u16,
     reply_to: Option<DmMessageId>,
 ) -> Vec<u8> {
-    let mut aad = b"plaza-dm-message-v1".to_vec();
+    let mut aad = b"fora-dm-message-v1".to_vec();
     aad.extend_from_slice(&contract_key);
     aad.extend_from_slice(&author);
     aad.extend_from_slice(&device);
@@ -1571,7 +1571,7 @@ fn decrypt_bytes(
 mod tests {
     use super::*;
     use ed25519_dalek::{Verifier, VerifyingKey};
-    use plaza_dm_core::{DmParamsV1, DmStateDeltaV1};
+    use fora_dm_core::{DmParamsV1, DmStateDeltaV1};
 
     #[test]
     fn two_delegates_join_seal_and_exchange_a_message() {

@@ -11,24 +11,24 @@
 #   pwsh ./deploy-oracle.ps1 -Version 402
 #
 # Environment overrides:
-#   PLAZA_ORACLE_HOST  required (or pass -OracleHost)
-#   PLAZA_ORACLE_USER  default ubuntu
-#   PLAZA_ORACLE_KEY   default %USERPROFILE%\.oci\freenet-node
+#   FORA_ORACLE_HOST  required (or pass -OracleHost)
+#   FORA_ORACLE_USER  default ubuntu
+#   FORA_ORACLE_KEY   default %USERPROFILE%\.oci\freenet-node
 
 [CmdletBinding()]
 param(
     [int]$Version = 0,
     [int]$LocalPort = 7511,
     [int]$RemotePort = 7509,
-    [string]$OracleHost = $env:PLAZA_ORACLE_HOST,
-    [string]$OracleUser = $(if ($env:PLAZA_ORACLE_USER) { $env:PLAZA_ORACLE_USER } else { 'ubuntu' }),
-    [string]$KeyPath = $(if ($env:PLAZA_ORACLE_KEY) { $env:PLAZA_ORACLE_KEY } else { Join-Path $env:USERPROFILE '.oci\freenet-node' })
+    [string]$OracleHost = $env:FORA_ORACLE_HOST,
+    [string]$OracleUser = $(if ($env:FORA_ORACLE_USER) { $env:FORA_ORACLE_USER } else { 'ubuntu' }),
+    [string]$KeyPath = $(if ($env:FORA_ORACLE_KEY) { $env:FORA_ORACLE_KEY } else { Join-Path $env:USERPROFILE '.oci\freenet-node' })
 )
 
 $ErrorActionPreference = 'Stop'
 
 if ([string]::IsNullOrWhiteSpace($OracleHost)) {
-    throw "Oracle host is required. Pass -OracleHost or set PLAZA_ORACLE_HOST."
+    throw "Oracle host is required. Pass -OracleHost or set FORA_ORACLE_HOST."
 }
 
 function Test-LocalPort([int]$Port) {
@@ -45,15 +45,15 @@ function Test-LocalPort([int]$Port) {
 }
 
 if (-not (Test-Path -LiteralPath $KeyPath)) {
-    throw "SSH key not found: $KeyPath (set PLAZA_ORACLE_KEY)"
+    throw "SSH key not found: $KeyPath (set FORA_ORACLE_KEY)"
 }
 
 if (-not (Test-LocalPort $LocalPort)) {
     Write-Host "Starting the tunnel from the Startup folder..."
     $supervisor = Join-Path $PSScriptRoot 'tunnel-oracle.ps1'
-    $logPath = Join-Path $env:LOCALAPPDATA 'freetalk-oracle-tunnel.log'
+    $logPath = Join-Path $env:LOCALAPPDATA 'fora-oracle-tunnel.log'
     $startup = [Environment]::GetFolderPath('Startup')
-    $launcher = Join-Path $startup 'FreeTalk-Oracle-Tunnel.cmd'
+    $launcher = Join-Path $startup 'Fora-Oracle-Tunnel.cmd'
     $content = "@echo off`r`npwsh -NoProfile -WindowStyle Hidden -File `"$supervisor`" -LocalPort $LocalPort -RemotePort $RemotePort -OracleHost `"$OracleHost`" -OracleUser `"$OracleUser`" -KeyPath `"$KeyPath`"`r`n"
     if (-not (Test-Path -LiteralPath $launcher) -or
         (Get-Content -Raw -LiteralPath $launcher) -ne $content) {

@@ -5,9 +5,9 @@ use dioxus::logger::tracing::{error, info};
 use dioxus::prelude::ReadableExt;
 use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::admin::{AdminsDelta, AuthorizedAdminRevocation};
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::board_state::admin::{AdminsDelta, AuthorizedAdminRevocation};
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 
 /// Membership and member-info records that put this client back on the board
 /// after it was pruned or banned. `None` when it is already a member or has no
@@ -15,8 +15,8 @@ use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 pub(crate) fn self_membership_delta(
     board_data: &crate::board_data::BoardData,
 ) -> Option<(
-    plaza_core::board_state::member::MembersDelta,
-    plaza_core::board_state::member_info::AuthorizedMemberInfo,
+    fora_core::board_state::member::MembersDelta,
+    fora_core::board_state::member_info::AuthorizedMemberInfo,
 )> {
     let self_vk = board_data.self_sk.verifying_key();
     let is_in_members = self_vk == board_data.current_owner_key()
@@ -48,12 +48,12 @@ pub(crate) fn self_membership_delta(
         }
     }
 
-    use plaza_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
+    use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
     let authorized_info: AuthorizedMemberInfo =
         if let Some(stored_info) = board_data.self_member_info.as_ref() {
             stored_info.clone()
         } else {
-            use plaza_core::board_state::privacy::SealedBytes;
+            use fora_core::board_state::privacy::SealedBytes;
             let member_id = MemberId::from(&self_vk);
             let existing_version = board_data
                 .board_state
@@ -74,7 +74,7 @@ pub(crate) fn self_membership_delta(
         };
 
     Some((
-        plaza_core::board_state::member::MembersDelta::new(members_to_add),
+        fora_core::board_state::member::MembersDelta::new(members_to_add),
         authorized_info,
     ))
 }

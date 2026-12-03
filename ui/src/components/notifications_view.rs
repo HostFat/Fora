@@ -4,7 +4,7 @@ use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::{Route, BOARDS, CURRENT_BOARD};
 use crate::util::format_utc_as_local_time;
 use dioxus::prelude::*;
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 
 #[component]
 pub fn NotificationsView() -> Element {
@@ -196,7 +196,7 @@ fn TopicNotificationsView() -> Element {
     let board_id = bs58::encode(board_data.owner_vk.as_bytes()).into_string();
     let result_board = board_id.clone();
     let mark_all = {
-        let marks: Vec<(plaza_core::board_state::message::MessageId, i64)> = board_data
+        let marks: Vec<(fora_core::board_state::message::MessageId, i64)> = board_data
             .board_state
             .topics
             .entries

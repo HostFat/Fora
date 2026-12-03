@@ -25,8 +25,8 @@ pub const MAX_KEM_EK_BYTES: usize = 2048;
 pub const MAX_STATE_BYTES: usize = 1_048_576;
 pub const MAX_NAME_BYTES: usize = 256;
 
-const DM_SIGN_DOMAIN: &[u8] = b"plaza-dm-sig-v2\0";
-const DM_META_SIGN_DOMAIN: &[u8] = b"plaza-dm-meta-v1\0";
+const DM_SIGN_DOMAIN: &[u8] = b"fora-dm-sig-v2\0";
+const DM_META_SIGN_DOMAIN: &[u8] = b"fora-dm-meta-v1\0";
 
 pub const CONTENT_TYPE_TEXT: u16 = 1;
 pub const CONTENT_TYPE_SYSTEM: u16 = 2;
@@ -35,7 +35,7 @@ pub const CONTENT_TYPE_ATTACHMENT: u16 = 3;
 pub const KEY_SUITE_X25519_MLKEM768_XCHACHA20: u16 = 1;
 
 /// Domain-separated derivation of the DM identity from the profile root seed.
-pub const DM_IDENTITY_CONTEXT: &str = "plaza-dm-identity-v1";
+pub const DM_IDENTITY_CONTEXT: &str = "fora-dm-identity-v1";
 
 pub fn derive_identity_signing_key(profile_seed: &[u8; 32]) -> SigningKey {
     let seed = blake3::derive_key(DM_IDENTITY_CONTEXT, profile_seed);
@@ -99,7 +99,7 @@ pub fn verify_meta_signature(
 
 fn sealed_key_digest(key: &AuthorizedSealedDmKey) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"plaza-dm-key-digest-v1\0");
+    hasher.update(b"fora-dm-key-digest-v1\0");
     hasher.update(&key.record.key_version.to_le_bytes());
     hasher.update(&key.record.member);
     hasher.update(&key.record.device);

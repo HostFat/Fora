@@ -5,7 +5,7 @@
 //! member even after a rename. Both forms are rendered as one chip.
 
 use crate::board_data::BoardData;
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 use std::collections::HashSet;
 use std::str::FromStr;
 
@@ -112,7 +112,7 @@ impl MentionDirectory {
     }
 
     /// Markdown plus mention chips. Plain `@Nickname` and explicit tokens both
-    /// become a `plaza-mention` span with a data-member-id.
+    /// become a `fora-mention` span with a data-member-id.
     pub fn render_html(&self, text: &str, self_id: Option<MemberId>) -> String {
         let (masked, mut chips) = self.mask_mentions(text);
         // Never trust the name written in a token: resolve it from the ID so
@@ -304,9 +304,9 @@ fn restore_chips(
 
 fn chip_html(id: &MemberId, name: &str, is_self: bool) -> String {
     let class = if is_self {
-        "plaza-mention plaza-mention-self"
+        "fora-mention fora-mention-self"
     } else {
-        "plaza-mention"
+        "fora-mention"
     };
     format!(
         r#"<span class="{class}" data-member-id="{id}" title="View {}">@{}</span>"#,
@@ -518,7 +518,7 @@ mod tests {
     fn plain_mentions_become_chips() {
         let html = directory().render_html("hi @Alice and @Bob", Some(MemberId::from_bytes([3; 32])));
         assert!(html.contains("data-member-id="));
-        assert!(html.contains("plaza-mention-self"));
+        assert!(html.contains("fora-mention-self"));
         assert!(html.contains(">@Alice</span>"), "{html}");
         assert!(html.contains(">@Bob</span>"), "{html}");
     }

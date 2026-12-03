@@ -34,7 +34,7 @@ pub mod viso;
 
 use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::prelude::{ContractKey, Parameters};
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 use std::time::*;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
@@ -292,8 +292,8 @@ export function install_sticky_bottom_scroll(id) {
     };
 }
 export function install_shell_hash_bridge() {
-    if (window.__freetalk_hash_bridge) return;
-    window.__freetalk_hash_bridge = true;
+    if (window.__fora_hash_bridge) return;
+    window.__fora_hash_bridge = true;
     const targetOrigin = (() => {
         try {
             if (document.referrer) {
@@ -980,14 +980,14 @@ mod name_gen;
 pub use name_gen::random_full_name;
 
 use crate::constants::{contract_key_for, WasmAsset};
-use plaza_core::board_state::ChatBoardParametersV1;
+use fora_core::board_state::ChatBoardParametersV1;
 
 pub fn to_cbor_vec<T: serde::Serialize>(value: &T) -> Vec<u8> {
-    plaza_core::util::encode_cbor(value).expect("CBOR serialization should not fail")
+    fora_core::util::encode_cbor(value).expect("CBOR serialization should not fail")
 }
 
 pub fn try_from_cbor_slice<T: serde::de::DeserializeOwned>(data: &[u8]) -> Result<T, String> {
-    plaza_core::util::decode_cbor(data).map_err(|e| format!("CBOR decode error: {e}"))
+    fora_core::util::decode_cbor(data).map_err(|e| format!("CBOR decode error: {e}"))
 }
 
 pub fn owner_vk_to_contract_key(owner_vk: &VerifyingKey) -> ContractKey {
@@ -1125,7 +1125,7 @@ pub fn invite_provenance_summary(
     board: &crate::board_data::BoardData,
     target: MemberId,
 ) -> (Option<String>, Vec<(MemberId, String, bool, bool)>) {
-    let params = plaza_core::board_state::ChatBoardParametersV1 {
+    let params = fora_core::board_state::ChatBoardParametersV1 {
         owner: board.owner_vk,
     };
     let founding_owner = MemberId::from(&board.owner_vk);
@@ -1193,7 +1193,7 @@ pub fn invite_provenance_summary(
         .collect();
     let now_ms = chrono::Utc::now().timestamp_millis();
 
-    let token_signers: std::collections::HashMap<plaza_core::board_state::invites::TokenId, MemberId> =
+    let token_signers: std::collections::HashMap<fora_core::board_state::invites::TokenId, MemberId> =
         board
             .board_state
             .invites

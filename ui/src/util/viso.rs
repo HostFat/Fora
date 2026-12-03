@@ -12,7 +12,7 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use data_encoding::{HEXLOWER, HEXLOWER_PERMISSIVE};
 use ed25519_dalek::{Signature, SigningKey, Verifier, VerifyingKey};
 use freenet_stdlib::prelude::{ContractKey, Parameters};
-use plaza_core::board_state::identity_proof::{
+use fora_core::board_state::identity_proof::{
     viso_connect_message, VisoAnteProofV1, VisoDelegationCertV1, VisoIdentityProofV1,
 };
 use serde::{Deserialize, Serialize};
@@ -153,7 +153,7 @@ pub fn decrypt_viso_esk(
 /// Deterministically derive a FreeTalk-Plaza Ed25519 `SigningKey` from Viso's
 /// 32-byte per-app secret.
 pub fn signing_key_from_viso_app_secret(app_secret: &[u8; 32]) -> SigningKey {
-    let derived = blake3::derive_key("freetalk-plaza-viso-profile-v1", app_secret);
+    let derived = blake3::derive_key("fora-viso-profile-v1", app_secret);
     SigningKey::from_bytes(&derived)
 }
 

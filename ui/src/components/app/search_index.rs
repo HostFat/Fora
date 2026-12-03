@@ -12,10 +12,10 @@ use crate::components::app::chat_delegate::{send_delegate_request, SEARCH_INDEX_
 use crate::components::app::topic_contract;
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::sections::SectionId;
-use plaza_core::chat_delegate::{ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg};
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::sections::SectionId;
+use fora_core::chat_delegate::{ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

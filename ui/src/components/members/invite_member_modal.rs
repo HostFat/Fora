@@ -6,7 +6,7 @@ use crate::util::ecies::unseal_bytes_with_secrets;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{LdCopy, LdRefreshCw, LdX};
 use ed25519_dalek::SigningKey;
-use plaza_core::board_state::member::{AuthorizedMember, Member};
+use fora_core::board_state::member::{AuthorizedMember, Member};
 use std::rc::Rc;
 
 /// Build a universal `https://freenet.org/open` invitation link so recipients

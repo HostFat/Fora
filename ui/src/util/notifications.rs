@@ -1,8 +1,8 @@
 //! Notification mode filtering and helpers for per-board notifications.
 
 use crate::board_data::{BoardData, NotificationMode};
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::topics::AuthorizedTopicEntryV1;
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::topics::AuthorizedTopicEntryV1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NoticeKind {

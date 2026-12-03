@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use wasm_bindgen::JsCast;
 use zeroize::Zeroize;
 
-const BACKUP_MAGIC: &[u8] = b"PLAZABK1";
+const BACKUP_MAGIC: &[u8] = b"FORABK01";
 const MIN_PASSPHRASE: usize = 8;
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
@@ -39,18 +39,18 @@ pub struct BackupV1 {
 
 pub async fn export_bytes() -> Result<Vec<u8>, String> {
     let dm = match crate::components::app::dm_delegate::send_request(
-        plaza_dm_core::delegate::DmDelegateRequestMsg::ExportBackup,
+        fora_dm_core::delegate::DmDelegateRequestMsg::ExportBackup,
     )
     .await?
     {
-        plaza_dm_core::delegate::DmDelegateResponseMsg::Backup { bytes } => Some(bytes),
-        plaza_dm_core::delegate::DmDelegateResponseMsg::Error { message } => {
+        fora_dm_core::delegate::DmDelegateResponseMsg::Backup { bytes } => Some(bytes),
+        fora_dm_core::delegate::DmDelegateResponseMsg::Error { message } => {
             return Err(format!("Could not export the DM keys: {message}"));
         }
         other => return Err(format!("Unexpected DM backup response: {other:?}")),
     };
     if let Some(bytes) = &dm {
-        if let Ok(parsed) = ciborium::from_reader::<plaza_dm_core::delegate::DmBackupV1, _>(
+        if let Ok(parsed) = ciborium::from_reader::<fora_dm_core::delegate::DmBackupV1, _>(
             bytes.as_slice(),
         ) {
             dioxus::logger::tracing::info!(
@@ -183,7 +183,7 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
     );
 
     if let Some(dm_bytes) = backup.dm {
-        if let Ok(parsed) = ciborium::from_reader::<plaza_dm_core::delegate::DmBackupV1, _>(
+        if let Ok(parsed) = ciborium::from_reader::<fora_dm_core::delegate::DmBackupV1, _>(
             dm_bytes.as_slice(),
         ) {
             dioxus::logger::tracing::info!(
@@ -197,12 +197,12 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
             );
         }
         match crate::components::app::dm_delegate::send_request(
-            plaza_dm_core::delegate::DmDelegateRequestMsg::ImportBackup { bytes: dm_bytes },
+            fora_dm_core::delegate::DmDelegateRequestMsg::ImportBackup { bytes: dm_bytes },
         )
         .await?
         {
-            plaza_dm_core::delegate::DmDelegateResponseMsg::Ok => {}
-            plaza_dm_core::delegate::DmDelegateResponseMsg::Error { message } => {
+            fora_dm_core::delegate::DmDelegateResponseMsg::Ok => {}
+            fora_dm_core::delegate::DmDelegateResponseMsg::Error { message } => {
                 return Err(format!(
                     "Boards restored, but the DM backup failed: {message}"
                 ));
@@ -219,7 +219,7 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
     Ok(imported)
 }
 
-/// Wrap the cleartext CBOR backup. The file starts with `PLAZABK1`, then a
+/// Wrap the cleartext CBOR backup. The file starts with `FORABK01`, then a
 /// 16-byte salt, a 12-byte nonce, and the ChaCha20-Poly1305 ciphertext.
 pub fn seal_backup(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
     if passphrase.chars().count() < MIN_PASSPHRASE {
@@ -244,7 +244,7 @@ pub fn seal_backup(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>, String
     Ok(out)
 }
 
-/// Decrypt a sealed backup. Only passphrase-encrypted `PLAZABK1` files are
+/// Decrypt a sealed backup. Only passphrase-encrypted `FORABK01` files are
 /// accepted.
 pub fn open_backup(bytes: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
     if !bytes.starts_with(BACKUP_MAGIC) {
@@ -304,7 +304,7 @@ pub async fn download(passphrase: &str) -> Result<(), String> {
     let date = chrono::Utc::now().format("%Y%m%d-%H%M");
     anchor.set_attribute("href", &url).ok();
     anchor
-        .set_attribute("download", &format!("plaza-backup-{date}.cbor"))
+        .set_attribute("download", &format!("fora-backup-{date}.cbor"))
         .ok();
     // Some browsers only start a download for an anchor attached to the page.
     if let Some(body) = document.body() {

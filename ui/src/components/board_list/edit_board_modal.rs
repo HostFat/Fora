@@ -6,8 +6,8 @@ use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{LdRefreshCw, LdX};
 use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::privacy::PrivacyMode;
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::board_state::privacy::PrivacyMode;
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 use std::ops::Deref;
 
 /// Board settings view, reusable both as an inline page under `Manage` and
@@ -145,12 +145,12 @@ pub fn BoardSettingsContent(
                             div { class: "flex items-center justify-between mb-1",
                                 label { class: "block text-xs font-medium text-text-muted", "Short description (optional)" }
                                 span {
-                                    class: if dir_desc.read().len() > plaza_directory_core::MAX_DESCRIPTION_BYTES {
+                                    class: if dir_desc.read().len() > fora_directory_core::MAX_DESCRIPTION_BYTES {
                                         "text-[11px] text-red-400"
                                     } else {
                                         "text-[11px] text-text-muted"
                                     },
-                                    "{dir_desc.read().len()}/{plaza_directory_core::MAX_DESCRIPTION_BYTES}"
+                                    "{dir_desc.read().len()}/{fora_directory_core::MAX_DESCRIPTION_BYTES}"
                                 }
                             }
                             input {
@@ -165,12 +165,12 @@ pub fn BoardSettingsContent(
                             div { class: "flex items-center justify-between mb-1",
                                 label { class: "block text-xs font-medium text-text-muted", "Language or topic tag (optional)" }
                                 span {
-                                    class: if dir_tag.read().len() > plaza_directory_core::MAX_TAG_BYTES {
+                                    class: if dir_tag.read().len() > fora_directory_core::MAX_TAG_BYTES {
                                         "text-[11px] text-red-400"
                                     } else {
                                         "text-[11px] text-text-muted"
                                     },
-                                    "{dir_tag.read().len()}/{plaza_directory_core::MAX_TAG_BYTES}"
+                                    "{dir_tag.read().len()}/{fora_directory_core::MAX_TAG_BYTES}"
                                 }
                             }
                             input {
@@ -188,17 +188,17 @@ pub fn BoardSettingsContent(
                                 onclick: move |_| {
                                     let desc = dir_desc.read().trim().to_string();
                                     let tag = dir_tag.read().trim().to_string();
-                                    if desc.len() > plaza_directory_core::MAX_DESCRIPTION_BYTES {
+                                    if desc.len() > fora_directory_core::MAX_DESCRIPTION_BYTES {
                                         crate::components::app::toasts::show_error(format!(
                                             "Description must be at most {} bytes.",
-                                            plaza_directory_core::MAX_DESCRIPTION_BYTES
+                                            fora_directory_core::MAX_DESCRIPTION_BYTES
                                         ));
                                         return;
                                     }
-                                    if tag.len() > plaza_directory_core::MAX_TAG_BYTES {
+                                    if tag.len() > fora_directory_core::MAX_TAG_BYTES {
                                         crate::components::app::toasts::show_error(format!(
                                             "Tag must be at most {} bytes.",
-                                            plaza_directory_core::MAX_TAG_BYTES
+                                            fora_directory_core::MAX_TAG_BYTES
                                         ));
                                         return;
                                     }

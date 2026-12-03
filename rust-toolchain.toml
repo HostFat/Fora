@@ -1,5 +1,5 @@
 [toolchain]
-# Pinned so `plaza_contract.wasm` and `plaza_delegate.wasm` rebuild to the
+# Pinned so `fora_contract.wasm` and `fora_delegate.wasm` rebuild to the
 # same bytes on every machine. This channel matches `flake.nix` (the Nix
 # dev shell CI uses). A mismatch re-keys every WASM.
 #

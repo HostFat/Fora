@@ -1,5 +1,5 @@
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 use std::collections::HashSet;
 use std::str::FromStr;
 

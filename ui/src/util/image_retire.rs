@@ -1,12 +1,12 @@
 //! Board-level image retirement, used by moderators.
 
 use crate::util::message_actions::{apply_state_delta, ActionContext};
-use plaza_core::board_state::image_retirements::{
+use fora_core::board_state::image_retirements::{
     AuthorizedImageRetirement, ImageRetirementV1, ImageRetirementsDelta,
 };
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::roles::{admin_authority_proof, image_retire_authority_proof};
-use plaza_core::board_state::ChatBoardStateV1Delta;
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::roles::{admin_authority_proof, image_retire_authority_proof};
+use fora_core::board_state::ChatBoardStateV1Delta;
 
 /// Retire an image for the whole board. The record goes to the board state and
 /// its hash becomes a denylist entry, so the same file cannot come back under

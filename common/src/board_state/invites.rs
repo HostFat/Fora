@@ -31,7 +31,7 @@ fn is_false(value: &bool) -> bool {
 
 /// Domain separation for the proof a joiner signs with the link key.
 pub fn join_message(board: &VerifyingKey, member_vk: &VerifyingKey) -> Vec<u8> {
-    let mut message = b"freetalk-plaza-join-v1".to_vec();
+    let mut message = b"fora-join-v1".to_vec();
     message.extend_from_slice(board.as_bytes());
     message.extend_from_slice(member_vk.as_bytes());
     message

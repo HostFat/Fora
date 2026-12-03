@@ -56,7 +56,7 @@ if (-not (Test-Path (Join-Path $tests 'node_modules'))) {
 }
 
 if ($RealNode) {
-    $env:PLAZA_REAL_NODE_URL = $RealNodeUrl
+    $env:FORA_REAL_NODE_URL = $RealNodeUrl
     Push-Location $tests
     try {
         Write-Host "Running real-node Playwright against $RealNodeUrl..." -ForegroundColor Cyan

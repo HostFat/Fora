@@ -14,5 +14,5 @@
 public/*
 !public/contracts/
 !public/contracts/board_contract.wasm
-!public/contracts/freetalk_delegate.wasm
+!public/contracts/fora_delegate.wasm
 node_modules/

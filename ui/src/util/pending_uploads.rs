@@ -11,7 +11,7 @@ use crate::components::app::{BOARDS, BOARDS_LOADED};
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
-use plaza_core::chat_delegate::{
+use fora_core::chat_delegate::{
     ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg,
 };
 use serde::{Deserialize, Serialize};
@@ -126,7 +126,7 @@ pub fn upsert(board: VerifyingKey, record: PendingUpload) {
 
 /// Record the completed `ImageRef` on a queued upload so it survives reloads
 /// until the message is sent.
-pub fn mark_uploaded(board: VerifyingKey, id: &str, image: plaza_core::board_state::images::ImageRef) {
+pub fn mark_uploaded(board: VerifyingKey, id: &str, image: fora_core::board_state::images::ImageRef) {
     BOARDS.with_mut(|boards| {
         if let Some(b) = boards.map.get_mut(&board) {
             if let Some(slot) = b.pending_uploads.iter_mut().find(|p| p.id == id) {

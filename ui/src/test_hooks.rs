@@ -1,6 +1,6 @@
 //! Playwright test hooks for the `example-data` build.
 //!
-//! Exposes `window.__plazaTest` with a few state mutations that would
+//! Exposes `window.__foraTest` with a few state mutations that would
 //! otherwise need a node, a delegate or a long UI sequence. Compiled only with
 //! the `example-data` feature and installed once per page.
 
@@ -18,7 +18,7 @@ pub fn install() {
     let Some(window) = web_sys::window() else {
         return;
     };
-    if Reflect::has(&window, &JsValue::from_str("__plazaTest")).unwrap_or(false) {
+    if Reflect::has(&window, &JsValue::from_str("__foraTest")).unwrap_or(false) {
         return;
     }
 
@@ -90,7 +90,7 @@ pub fn install() {
         crate::components::system_notifications::show_notification(
             &title.as_string().unwrap_or_default(),
             &body.as_string().unwrap_or_default(),
-            "plaza-test",
+            "fora-test",
             "test-board",
             "test-post",
         );
@@ -123,7 +123,7 @@ pub fn install() {
     let _ = Reflect::set(&api, &"boardNames".into(), names.as_ref());
     names.forget();
 
-    let _ = Reflect::set(&window, &JsValue::from_str("__plazaTest"), &api);
+    let _ = Reflect::set(&window, &JsValue::from_str("__foraTest"), &api);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

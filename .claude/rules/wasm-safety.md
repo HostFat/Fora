@@ -27,9 +27,9 @@ cargo make sync-wasm
 ## Never commit delegate WASM changes without registering the outgoing hash
 
 Both delegates are tracked by dedicated registries (read by `ui/build.rs` and enforced in CI):
-- Board delegate (`ui/public/contracts/plaza_delegate.wasm`) → `legacy_delegates.toml`
+- Board delegate (`ui/public/contracts/fora_delegate.wasm`) → `legacy_delegates.toml`
   - Record outgoing hash: `cargo make add-migration <version> "<description>"`
-- DM delegate (`ui/public/contracts/plaza_dm_delegate.wasm`) → `legacy_dm_delegates.toml`
+- DM delegate (`ui/public/contracts/fora_dm_delegate.wasm`) → `legacy_dm_delegates.toml`
   - Record outgoing hash: `cargo make add-dm-migration <version> "<description>"`
 
 Never hand-edit generated arrays in `chat_delegate.rs` or `dm_delegate.rs`; update the TOML registries via `wasm-tool add` / `wasm-tool add --dm`, and verify before committing:

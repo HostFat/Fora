@@ -9,7 +9,7 @@ use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
 };
-use plaza_core::dm_inbox::{
+use fora_core::dm_inbox::{
     DmInboxDeltaV1, DmInboxParametersV1, DmInboxStateV1, DmInboxSummaryV1,
     MAX_DM_INBOX_STATE_BYTES,
 };
@@ -230,7 +230,7 @@ pub extern "C" fn dm_inbox_contract_revision() -> u32 {
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use plaza_core::dm_inbox::{
+    use fora_core::dm_inbox::{
         derive_board_commitment_tag, DmInboxEntryV1, DmInboxPolicyV1,
     };
 

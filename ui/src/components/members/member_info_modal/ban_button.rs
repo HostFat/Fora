@@ -3,11 +3,11 @@ use crate::util::get_current_system_time;
 use dioxus::logger::tracing::{error, info};
 use dioxus::prelude::*;
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::ban::{
+use fora_core::board_state::ban::{
     AuthorizedBanRevocation, AuthorizedUserBan, BanId, BanRevocationV1, UserBan,
 };
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 use wasm_bindgen_futures::spawn_local;
 
 /// Ban a member and, on a private board owned by us, rotate the board secret.
@@ -104,7 +104,7 @@ pub async fn ban_member(member_to_ban: MemberId, duration_days: Option<i64>) -> 
     let signature = signing_key.sign(&ban_bytes);
     let authorized_ban = AuthorizedUserBan::with_signature(ban, banned_by, signature)
         .with_signer_key(signing_key.verifying_key())
-        .with_optional_authority(plaza_core::board_state::roles::admin_authority_proof(
+        .with_optional_authority(fora_core::board_state::roles::admin_authority_proof(
             &board_state_clone,
             &banned_by,
         ));
@@ -123,7 +123,7 @@ pub async fn ban_member(member_to_ban: MemberId, duration_days: Option<i64>) -> 
             // The revocation must name this signer; `new` would claim the
             // founding owner signed it and fail verification for an admin or
             // a post-handover owner.
-            let assignment = plaza_core::board_state::roles::RoleAssignment {
+            let assignment = fora_core::board_state::roles::RoleAssignment {
                 role_id: entry.assignment.role_id,
                 member_id: member_to_ban,
                 generation: entry.assignment.generation + 1,
@@ -132,24 +132,24 @@ pub async fn ban_member(member_to_ban: MemberId, duration_days: Option<i64>) -> 
             };
             match signer {
                 None if current_owner_id == founding_owner_id => {
-                    plaza_core::board_state::roles::AuthorizedRoleAssignment::new(
+                    fora_core::board_state::roles::AuthorizedRoleAssignment::new(
                         assignment,
                         &signing_key,
                     )
                 }
-                None => plaza_core::board_state::roles::AuthorizedRoleAssignment::signed_by(
+                None => fora_core::board_state::roles::AuthorizedRoleAssignment::signed_by(
                     assignment,
                     current_owner_id,
                     &signing_key,
                 ),
                 Some(self_id) => {
-                    plaza_core::board_state::roles::AuthorizedRoleAssignment::signed_by(
+                    fora_core::board_state::roles::AuthorizedRoleAssignment::signed_by(
                         assignment,
                         self_id,
                         &signing_key,
                     )
                     .with_optional_authority(
-                        plaza_core::board_state::roles::admin_authority_proof(
+                        fora_core::board_state::roles::admin_authority_proof(
                             &board_state_clone,
                             &self_id,
                         ),
@@ -160,7 +160,7 @@ pub async fn ban_member(member_to_ban: MemberId, duration_days: Option<i64>) -> 
         .collect();
     let delta = ChatBoardStateV1Delta {
         bans: Some(vec![authorized_ban]),
-        roles: Some(plaza_core::board_state::roles::RolesDelta {
+        roles: Some(fora_core::board_state::roles::RolesDelta {
             roles: Vec::new(),
             assignments: role_revocations,
         }),

@@ -16,10 +16,10 @@ use crate::util::image_processing::ImageMode;
 use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
-use plaza_core::board_state::content::PollResultsVisibility;
-use plaza_core::board_state::images::ImageRef;
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::message::MessageId;
+use fora_core::board_state::content::PollResultsVisibility;
+use fora_core::board_state::images::ImageRef;
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::message::MessageId;
 
 #[component]
 pub fn ReplyComposerView(
@@ -610,7 +610,7 @@ pub fn ReplyComposerView(
                                                         .unwrap_or(0)
                                                         .clamp(0, 365);
                                                     let closes_at = if days > 0 {
-                                                        let now = plaza_core::board_state::rate_limit::system_time_ms(
+                                                        let now = fora_core::board_state::rate_limit::system_time_ms(
                                                             crate::util::get_current_system_time(),
                                                         );
                                                         Some(now + days * 86_400_000)

@@ -177,13 +177,13 @@ pub struct IdentityProfile {
     pub updated_at: u64,
     /// Upgradable global BLAKE3 identity Proof-of-Work bound to `signing_key.verifying_key()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity_pow: Option<plaza_core::board_state::identity_proof::IdentityPowV1>,
+    pub identity_pow: Option<fora_core::board_state::identity_proof::IdentityPowV1>,
     /// Linked Viso persona public key (from `connect=v1&key=v1` or `wd1`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viso_pk: Option<VerifyingKey>,
     /// On-chain verifiable Viso delegation + `ante` proof bound to this profile's key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub viso_proof: Option<plaza_core::board_state::identity_proof::VisoIdentityProofV1>,
+    pub viso_proof: Option<fora_core::board_state::identity_proof::VisoIdentityProofV1>,
     /// Cached verified Viso `ante` PoW bit strength.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viso_ante_bits: Option<u8>,
@@ -192,7 +192,7 @@ pub struct IdentityProfile {
     pub viso_poh_github: bool,
     /// Verified Freenet GhostKey certificate binding for this profile's key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ghostkey_proof: Option<plaza_core::board_state::identity_proof::GhostKeyProofV1>,
+    pub ghostkey_proof: Option<fora_core::board_state::identity_proof::GhostKeyProofV1>,
     /// Cached GhostKey base58 fingerprint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghostkey_fingerprint: Option<String>,
@@ -226,7 +226,7 @@ impl IdentityProfile {
         self.identity_pow
             .as_ref()
             .map(|p| {
-                plaza_core::board_state::identity_proof::identity_pow_bits(
+                fora_core::board_state::identity_proof::identity_pow_bits(
                     &self.signing_key.verifying_key(),
                     p.nonce,
                 )
@@ -253,8 +253,8 @@ impl IdentityProfile {
         include_ghostkey: bool,
         include_viso: bool,
         joined_at: i64,
-    ) -> plaza_core::board_state::identity_proof::OpenJoinCredentialV1 {
-        plaza_core::board_state::identity_proof::OpenJoinCredentialV1 {
+    ) -> fora_core::board_state::identity_proof::OpenJoinCredentialV1 {
+        fora_core::board_state::identity_proof::OpenJoinCredentialV1 {
             pow: self.identity_pow.clone(),
             viso: if include_viso {
                 self.viso_proof.clone()
@@ -276,7 +276,7 @@ impl IdentityProfile {
     pub fn derive_for_board(&self, board_owner_vk: &VerifyingKey) -> SigningKey {
         let material =
             [self.signing_key.to_bytes().as_slice(), board_owner_vk.as_bytes()].concat();
-        let bytes = blake3::derive_key("freetalk-profile-board-v1", &material);
+        let bytes = blake3::derive_key("fora-profile-board-v1", &material);
         SigningKey::from_bytes(&bytes)
     }
 }
@@ -737,7 +737,7 @@ impl Boards {
     /// only carry the board key.
     pub fn register_imported_profile(
         &mut self,
-        export: &plaza_core::board_state::identity::IdentityExport,
+        export: &fora_core::board_state::identity::IdentityExport,
     ) -> Option<String> {
         let id = export.profile_id.clone()?;
         let signing_key = export.profile_signing_key.clone()?;
@@ -788,7 +788,7 @@ impl Boards {
             // Topic boards are section-sharded by default. The older
             // `sectioned_boards` flag stays in the stored features so a
             // device that predates this change still deserializes.
-            board_state.mode = plaza_core::board_state::BoardModeV1::SectionedTopicIndex;
+            board_state.mode = fora_core::board_state::BoardModeV1::SectionedTopicIndex;
         }
 
         // Generate board secret if private
@@ -1466,9 +1466,9 @@ impl Boards {
 #[cfg(test)]
 mod compaction_tests {
     use super::*;
-    use plaza_core::board_state::message::MessageId;
-    use plaza_core::board_state::privacy::SealedBytes;
-    use plaza_core::board_state::topics::{
+    use fora_core::board_state::message::MessageId;
+    use fora_core::board_state::privacy::SealedBytes;
+    use fora_core::board_state::topics::{
         AuthorizedTopicEntryV1, TopicEntryV1, TOPIC_PROTOCOL_VERSION,
     };
     use std::collections::HashSet;

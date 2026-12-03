@@ -30,7 +30,7 @@ use dioxus_free_icons::icons::ld_icons::{
     LdEllipsisVertical, LdGlobe, LdGripVertical, LdHome, LdInfo, LdMessageSquare, LdPanelLeft,
     LdPencil, LdPlus, LdSearch, LdSettings, LdTrash2, LdUsers, LdX,
 };
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 use web_sys::window;
 
 /// Deterministic palette for per-board monogram badges so even identically
@@ -463,7 +463,7 @@ pub fn BoardList() -> Element {
                         }
                     },
                     img {
-                        src: asset!("/assets/plaza_logo.svg"),
+                        src: asset!("/assets/fora_logo.svg"),
                         class: "w-7 h-7 sm:w-8 sm:h-8 flex-shrink-0",
                         alt: "",
                     }

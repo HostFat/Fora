@@ -16,9 +16,9 @@ use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdAward, LdCrown, LdKeyRound, LdMessageSquare, LdUserCheck, LdX,
 };
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::reports::ReportReason;
-use plaza_core::board_state::ChatBoardParametersV1;
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::reports::ReportReason;
+use fora_core::board_state::ChatBoardParametersV1;
 
 #[component]
 pub fn MemberInfoModal() -> Element {

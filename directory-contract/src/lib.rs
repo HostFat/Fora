@@ -9,7 +9,7 @@ use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
 };
-use plaza_directory_core::{
+use fora_directory_core::{
     DirectoryDeltaV1, DirectoryParametersV1, DirectoryStateV1, DirectorySummaryV1,
     MAX_DIRECTORY_STATE_BYTES,
 };
@@ -214,7 +214,7 @@ pub extern "C" fn directory_contract_revision() -> u32 {
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use plaza_directory_core::{DirectoryActivityPingV1, DirectoryListingV1, MS_PER_DAY};
+    use fora_directory_core::{DirectoryActivityPingV1, DirectoryListingV1, MS_PER_DAY};
 
     fn encode<T: serde::Serialize>(val: &T) -> Vec<u8> {
         let mut bytes = Vec::new();

@@ -6,8 +6,8 @@ use dioxus::prelude::{Global, GlobalSignal, ReadableExt};
 use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::prelude::tracing::info;
 use freenet_stdlib::prelude::ContractInstanceId;
-use plaza_core::board_state::member::MemberId;
-use plaza_core::ChatBoardStateV1;
+use fora_core::board_state::member::MemberId;
+use fora_core::ChatBoardStateV1;
 use std::collections::HashMap;
 
 /// Get current time in milliseconds (works in WASM)

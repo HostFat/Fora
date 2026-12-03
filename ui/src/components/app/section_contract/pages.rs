@@ -10,7 +10,7 @@ pub(super) fn resolve_section_page_signer(
     owner_sk: Option<SigningKey>,
     current_owner: VerifyingKey,
     self_sk: SigningKey,
-) -> Result<(SigningKey, Option<plaza_core::board_state::roles::AuthorityProof>), String> {
+) -> Result<(SigningKey, Option<fora_core::board_state::roles::AuthorityProof>), String> {
     if let Some(key) = owner_sk.filter(|key| key.verifying_key() == current_owner) {
         return Ok((key, None));
     }
@@ -32,7 +32,7 @@ pub(super) fn resolve_section_page_signer(
     if let Some(admin_record) = active_admin {
         return Ok((
             self_sk,
-            Some(plaza_core::board_state::roles::AuthorityProof {
+            Some(fora_core::board_state::roles::AuthorityProof {
                 admin: Some(admin_record),
                 grant: None,
             }),
@@ -48,7 +48,7 @@ pub(super) async fn seal_section_page(
     section: SectionId,
     page: u32,
     signer_sk: &SigningKey,
-    authority: Option<plaza_core::board_state::roles::AuthorityProof>,
+    authority: Option<fora_core::board_state::roles::AuthorityProof>,
     parent_admins: &AdminsV1,
 ) -> Result<(), String> {
     if page == 0 {

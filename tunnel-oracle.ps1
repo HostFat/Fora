@@ -10,8 +10,8 @@
 #   $action = New-ScheduledTaskAction -Execute 'pwsh.exe' `
 #       -Argument '-NoProfile -File "<repo>\tunnel-oracle.ps1"'
 #   $trigger = New-ScheduledTaskTrigger -AtLogOn
-#   Register-ScheduledTask -TaskName 'FreeTalk Oracle tunnel' `
-#       -Action $action -Trigger $trigger -Description 'Keeps the FreeTalk Oracle API tunnel alive'
+#   Register-ScheduledTask -TaskName 'Fora Oracle tunnel' `
+#       -Action $action -Trigger $trigger -Description 'Keeps the Fora Oracle API tunnel alive'
 #
 # Environment overrides are the same as deploy-oracle.ps1.
 
@@ -19,16 +19,16 @@
 param(
     [int]$LocalPort = 7511,
     [int]$RemotePort = 7509,
-    [string]$OracleHost = $env:PLAZA_ORACLE_HOST,
-    [string]$OracleUser = $(if ($env:PLAZA_ORACLE_USER) { $env:PLAZA_ORACLE_USER } else { 'ubuntu' }),
-    [string]$KeyPath = $(if ($env:PLAZA_ORACLE_KEY) { $env:PLAZA_ORACLE_KEY } else { Join-Path $env:USERPROFILE '.oci\freenet-node' })
+    [string]$OracleHost = $env:FORA_ORACLE_HOST,
+    [string]$OracleUser = $(if ($env:FORA_ORACLE_USER) { $env:FORA_ORACLE_USER } else { 'ubuntu' }),
+    [string]$KeyPath = $(if ($env:FORA_ORACLE_KEY) { $env:FORA_ORACLE_KEY } else { Join-Path $env:USERPROFILE '.oci\freenet-node' })
 )
 
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($OracleHost)) {
-    throw "Oracle host is required. Pass -OracleHost or set PLAZA_ORACLE_HOST."
+    throw "Oracle host is required. Pass -OracleHost or set FORA_ORACLE_HOST."
 }
-$logPath = Join-Path $env:LOCALAPPDATA 'freetalk-oracle-tunnel.log'
+$logPath = Join-Path $env:LOCALAPPDATA 'fora-oracle-tunnel.log'
 
 function Test-LocalPort([int]$Port) {
     $client = [System.Net.Sockets.TcpClient]::new()
@@ -50,7 +50,7 @@ function Write-Log([string]$Message) {
 }
 
 if (-not (Test-Path -LiteralPath $KeyPath)) {
-    throw "SSH key not found: $KeyPath (set PLAZA_ORACLE_KEY)"
+    throw "SSH key not found: $KeyPath (set FORA_ORACLE_KEY)"
 }
 if (Test-LocalPort $LocalPort) {
     Write-Log "Port $LocalPort is already served by another tunnel; leaving it alone."

@@ -14,10 +14,10 @@ use dioxus_free_icons::icons::ld_icons::{
 };
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
-use plaza_core::board_state::identity::IdentityExport;
-use plaza_core::board_state::member::MembersV1;
-use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId};
-use plaza_core::board_state::ChatBoardParametersV1;
+use fora_core::board_state::identity::IdentityExport;
+use fora_core::board_state::member::MembersV1;
+use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+use fora_core::board_state::ChatBoardParametersV1;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -131,7 +131,7 @@ struct MemberRow {
     is_deactivated: bool,
     is_self: bool,
     can_ban: bool,
-    assigned_roles: Vec<plaza_core::board_state::roles::RoleId>,
+    assigned_roles: Vec<fora_core::board_state::roles::RoleId>,
     mail_address: Option<String>,
 }
 
@@ -199,7 +199,7 @@ fn invite_tree_order(owner_id: MemberId, members: &MembersV1) -> Vec<MemberId> {
     ordered
 }
 
-const FAVORITES_STORAGE_KEY: &str = "plaza_member_favorites_v1";
+const FAVORITES_STORAGE_KEY: &str = "fora_member_favorites_v1";
 
 fn load_favorites() -> HashMap<String, HashSet<String>> {
     let Some(raw) = web_sys::window()
@@ -322,7 +322,7 @@ fn bump_hold_seq(mut sig: Signal<u64>) -> u64 {
 pub fn MembersView() -> Element {
     let mut invite_modal_active = use_signal(|| false);
     let mut search_query = use_signal(String::new);
-    let mut role_filter = use_signal(|| None::<plaza_core::board_state::roles::RoleId>);
+    let mut role_filter = use_signal(|| None::<fora_core::board_state::roles::RoleId>);
     let mut favorites_only = use_signal(|| false);
     let mut sort_name_asc = use_signal(|| true);
 
@@ -344,7 +344,7 @@ pub fn MembersView() -> Element {
     // Roles modal (used for both single-member and multi-member role editing)
     let mut roles_modal_targets = use_signal(Vec::<MemberId>::new);
     let mut roles_modal_choices =
-        use_signal(HashMap::<plaza_core::board_state::roles::RoleId, BulkRoleChoice>::new);
+        use_signal(HashMap::<fora_core::board_state::roles::RoleId, BulkRoleChoice>::new);
     let mut roles_modal_title = use_signal(String::new);
 
     // Ban modal (single-member or bulk ban with duration selector)
@@ -380,7 +380,7 @@ pub fn MembersView() -> Element {
         let board_state = board_data.board_state.clone();
         let self_member_id: MemberId = board_data.self_sk.verifying_key().into();
         let owner_id: MemberId = board_state.ownership.current_owner(
-            &plaza_core::board_state::ChatBoardParametersV1 { owner: board_owner },
+            &fora_core::board_state::ChatBoardParametersV1 { owner: board_owner },
         );
 
         let member_info = &board_state.member_info;
@@ -481,7 +481,7 @@ pub fn MembersView() -> Element {
                 && member_id != self_member_id
                 && !already_banned
                 && (viewer_is_owner || viewer_is_admin || target_is_downstream);
-            let assigned_roles: Vec<plaza_core::board_state::roles::RoleId> = board_state
+            let assigned_roles: Vec<fora_core::board_state::roles::RoleId> = board_state
                 .roles
                 .roles
                 .iter()
@@ -588,7 +588,7 @@ pub fn MembersView() -> Element {
                         .configuration
                         .configuration
                         .personal_invites_enabled;
-                    let roles: Vec<(plaza_core::board_state::roles::RoleId, String)> = board_data
+                    let roles: Vec<(fora_core::board_state::roles::RoleId, String)> = board_data
                         .board_state
                         .roles
                         .roles
@@ -2016,10 +2016,10 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                 let contract_key = crate::util::owner_vk_to_contract_key(&owner_key);
 
                 // Create BoardData from the import, using board name from export if available
-                let mut initial_state = plaza_core::board_state::ChatBoardStateV1::default();
+                let mut initial_state = fora_core::board_state::ChatBoardStateV1::default();
                 if let Some(ref name) = export.board_name {
                     initial_state.configuration.configuration.display =
-                        plaza_core::board_state::privacy::BoardDisplayMetadata::public(
+                        fora_core::board_state::privacy::BoardDisplayMetadata::public(
                             name.clone(),
                             None,
                         );
@@ -2268,7 +2268,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                 }
                 textarea {
                     class: "w-full h-40 bg-surface border border-border rounded-lg p-3 text-xs font-mono text-text resize-none",
-                    placeholder: "-----BEGIN FREETALK IDENTITY-----\n...\n-----END FREETALK IDENTITY-----\n\nor a board ID such as 7TbmNiTz9qvQaPvFHP4JUjJhCaM7aUFxL7A9SUp3qunj",
+                    placeholder: "-----BEGIN FORA IDENTITY-----\n...\n-----END FORA IDENTITY-----\n\nor a board ID such as 7TbmNiTz9qvQaPvFHP4JUjJhCaM7aUFxL7A9SUp3qunj",
                     value: "{token_input}",
                     oninput: move |e| token_input.set(e.value()),
                 }

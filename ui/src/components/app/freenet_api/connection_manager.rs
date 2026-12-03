@@ -110,7 +110,7 @@ mod imp {
                                     if let Ok(Some(storage)) = window.local_storage() {
                                         let now = js_sys::Date::now();
                                         if let Ok(Some(last)) =
-                                            storage.get_item("freetalk_last_auth_reload")
+                                            storage.get_item("fora_last_auth_reload")
                                         {
                                             if let Ok(ts) = last.parse::<f64>() {
                                                 if now - ts < 10_000.0 {
@@ -126,7 +126,7 @@ mod imp {
                                             }
                                         }
                                         let _ = storage.set_item(
-                                            "freetalk_last_auth_reload",
+                                            "fora_last_auth_reload",
                                             &now.to_string(),
                                         );
                                     }
@@ -201,7 +201,7 @@ mod imp {
                         // trigger a fresh reload without being falsely detected as a loop.
                         if let Some(window) = web_sys::window() {
                             if let Ok(Some(storage)) = window.local_storage() {
-                                let _ = storage.remove_item("freetalk_last_auth_reload");
+                                let _ = storage.remove_item("fora_last_auth_reload");
                             }
                         }
                         crate::util::defer(|| {

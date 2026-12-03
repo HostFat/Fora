@@ -73,17 +73,17 @@ pub fn CreateBoardModal() -> Element {
         let should_list = !private && *list_in_directory.read();
         let dir_desc = directory_description.read().trim().to_string();
         let dir_tag = directory_tag.read().trim().to_string();
-        if should_list && dir_desc.len() > plaza_directory_core::MAX_DESCRIPTION_BYTES {
+        if should_list && dir_desc.len() > fora_directory_core::MAX_DESCRIPTION_BYTES {
             error_msg.set(Some(format!(
                 "Directory description must be at most {} bytes.",
-                plaza_directory_core::MAX_DESCRIPTION_BYTES
+                fora_directory_core::MAX_DESCRIPTION_BYTES
             )));
             return;
         }
-        if should_list && dir_tag.len() > plaza_directory_core::MAX_TAG_BYTES {
+        if should_list && dir_tag.len() > fora_directory_core::MAX_TAG_BYTES {
             error_msg.set(Some(format!(
                 "Directory tag must be at most {} bytes.",
-                plaza_directory_core::MAX_TAG_BYTES
+                fora_directory_core::MAX_TAG_BYTES
             )));
             return;
         }
@@ -345,12 +345,12 @@ pub fn CreateBoardModal() -> Element {
                                         div { class: "flex items-center justify-between mb-1",
                                             label { class: "block text-xs font-medium text-text-muted", "Short description (optional)" }
                                             span {
-                                                class: if directory_description.read().len() > plaza_directory_core::MAX_DESCRIPTION_BYTES {
+                                                class: if directory_description.read().len() > fora_directory_core::MAX_DESCRIPTION_BYTES {
                                                     "text-[11px] text-red-400"
                                                 } else {
                                                     "text-[11px] text-text-muted"
                                                 },
-                                                "{directory_description.read().len()}/{plaza_directory_core::MAX_DESCRIPTION_BYTES}"
+                                                "{directory_description.read().len()}/{fora_directory_core::MAX_DESCRIPTION_BYTES}"
                                             }
                                         }
                                         input {
@@ -365,12 +365,12 @@ pub fn CreateBoardModal() -> Element {
                                         div { class: "flex items-center justify-between mb-1",
                                             label { class: "block text-xs font-medium text-text-muted", "Language or topic tag (optional)" }
                                             span {
-                                                class: if directory_tag.read().len() > plaza_directory_core::MAX_TAG_BYTES {
+                                                class: if directory_tag.read().len() > fora_directory_core::MAX_TAG_BYTES {
                                                     "text-[11px] text-red-400"
                                                 } else {
                                                     "text-[11px] text-text-muted"
                                                 },
-                                                "{directory_tag.read().len()}/{plaza_directory_core::MAX_TAG_BYTES}"
+                                                "{directory_tag.read().len()}/{fora_directory_core::MAX_TAG_BYTES}"
                                             }
                                         }
                                         input {

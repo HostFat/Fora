@@ -15,12 +15,12 @@ use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
     UpdateData, WrappedContract, WrappedState,
 };
-use plaza_core::board_state::activity::{
+use fora_core::board_state::activity::{
     ActivityDeltaV1, ActivityEntryV1, ActivityParametersV1, ActivityStateV1,
 };
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::sections::SectionId;
-use plaza_core::board_state::topics::AuthorizedTopicActivityV1;
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::sections::SectionId;
+use fora_core::board_state::topics::AuthorizedTopicActivityV1;
 use std::collections::HashMap;
 
 use crate::components::app::send_client_request;
@@ -33,7 +33,7 @@ const UNSYNCED_RETRY_COOLDOWN_MS: i64 = 10_000;
 const MAX_CACHED_ACTIVITY_FEEDS: usize = 32;
 
 fn now_ms() -> i64 {
-    plaza_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+    fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }
 
 fn evict_activity_boards(protect: ContractInstanceId) {
@@ -270,8 +270,8 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
 /// the contract window.
 pub fn apply_to_index(
     owner: VerifyingKey,
-    members: &std::collections::HashSet<plaza_core::board_state::member::MemberId>,
-    index: &mut plaza_core::board_state::topics::TopicIndexV1,
+    members: &std::collections::HashSet<fora_core::board_state::member::MemberId>,
+    index: &mut fora_core::board_state::topics::TopicIndexV1,
 ) {
     let mut by_topic: HashMap<MessageId, AuthorizedTopicActivityV1> = index
         .activity
@@ -303,9 +303,9 @@ pub fn apply_to_index(
 /// member shard is fetched.
 fn entries_for(
     owner: VerifyingKey,
-    members: &std::collections::HashSet<plaza_core::board_state::member::MemberId>,
+    members: &std::collections::HashSet<fora_core::board_state::member::MemberId>,
 ) -> Vec<ActivityEntryV1> {
-    let owner_id = plaza_core::board_state::member::MemberId::from(&owner);
+    let owner_id = fora_core::board_state::member::MemberId::from(&owner);
     let boards = ACTIVITY_BOARDS.read();
     let mut out = Vec::new();
     for board in boards.values().filter(|board| board.params.owner == owner) {

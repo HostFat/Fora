@@ -5,7 +5,7 @@
    won't be generated in the output CSS. */
 @source "../src/**/*.rs";
 
-/* Design tokens for FreeTalk Plaza */
+/* Design tokens for Fora */
 @theme {
   /* Brand accent - driven dynamically by active data-theme */
   --color-accent: var(--theme-accent);
@@ -587,7 +587,7 @@ button, a, input, textarea, select, [role="button"] {
 }
 
 /* @mention chips inside rendered message HTML. */
-.plaza-mention {
+.fora-mention {
   color: var(--color-accent);
   background: var(--color-accent-soft);
   border-radius: 4px;
@@ -596,15 +596,15 @@ button, a, input, textarea, select, [role="button"] {
   cursor: pointer;
   text-decoration: none;
 }
-.plaza-mention:hover {
+.fora-mention:hover {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-.plaza-mention-self {
+.fora-mention-self {
   background: var(--color-accent);
   color: var(--theme-accent-fg);
 }
-.bg-accent .plaza-mention {
+.bg-accent .fora-mention {
   background: rgba(255, 255, 255, 0.2);
   color: white;
 }

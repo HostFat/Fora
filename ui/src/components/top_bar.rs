@@ -12,7 +12,7 @@ use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdBell, LdCrown, LdHome, LdInfo, LdMessageSquare, LdQuote, LdSearch, LdSettings, LdUsers,
 };
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 
 /// Top bar component displaying the current user's profile and navigation controls.
 #[component]
@@ -320,7 +320,7 @@ pub fn TopBar() -> Element {
             {
                 let cfg = &board_data.board_state.configuration.configuration;
                 let is_public =
-                    cfg.privacy_mode == plaza_core::board_state::privacy::PrivacyMode::Public;
+                    cfg.privacy_mode == fora_core::board_state::privacy::PrivacyMode::Public;
                 let open_join = is_public && cfg.open_join_enabled;
                 let min_pow = cfg.min_identity_pow_bits;
                 let gk_usd = cfg.ghostkey_bypass_min_usd;

@@ -13,13 +13,13 @@ use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
     UpdateData, WrappedContract, WrappedState,
 };
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfoV1};
-use plaza_core::board_state::profiles::{
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfoV1};
+use fora_core::board_state::profiles::{
     merge_into, profile_shard_bucket, ProfileDeltaV1, ProfileEntryV1, ProfileShardParametersV1,
     ProfileStateV1, PROFILE_SHARD_COUNT,
 };
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
 use std::collections::{HashMap, HashSet};
 
 use crate::components::app::send_client_request;
@@ -32,7 +32,7 @@ const UNSYNCED_RETRY_COOLDOWN_MS: i64 = 10_000;
 const MAX_CACHED_PROFILE_SHARDS: usize = 32;
 
 fn now_ms() -> i64 {
-    plaza_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+    fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }
 
 fn evict_profile_shards(protect: ContractInstanceId) {

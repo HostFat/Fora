@@ -11,7 +11,7 @@ use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
-use plaza_core::board_state::ChatBoardStateV1;
+use fora_core::board_state::ChatBoardStateV1;
 use std::collections::HashMap;
 
 /// Fetch attempts for read-only boards: owner key -> (last attempt ms, count).
@@ -69,7 +69,7 @@ pub fn open_spectator_board(owner_vk: VerifyingKey) -> Result<(), String> {
     SYNC_INFO.with_mut(|sync_info| sync_info.register_new_board(owner_vk));
     info!(
         "Opening board {:?} as a spectator, contract {}",
-        plaza_core::board_state::member::MemberId::from(&owner_vk),
+        fora_core::board_state::member::MemberId::from(&owner_vk),
         contract_key.id()
     );
     // The synchronizer fetches the state on its next pass: at this point the
@@ -125,7 +125,7 @@ pub async fn fetch_pending_spectator_boards() {
             Ok(_) => {
                 info!(
                     "Requesting state for read-only board {:?}",
-                    plaza_core::board_state::member::MemberId::from(&owner_vk)
+                    fora_core::board_state::member::MemberId::from(&owner_vk)
                 );
                 SPECTATOR_FETCHES.with_mut(|fetches| {
                     let entry = fetches.entry(owner_vk).or_insert((0.0, 0));
@@ -135,7 +135,7 @@ pub async fn fetch_pending_spectator_boards() {
             }
             Err(error) => warn!(
                 "Could not request the state for read-only board {:?}: {error}",
-                plaza_core::board_state::member::MemberId::from(&owner_vk)
+                fora_core::board_state::member::MemberId::from(&owner_vk)
             ),
         }
     }

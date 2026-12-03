@@ -4,7 +4,7 @@ use crate::components::app::topic_contract;
 use crate::components::app::{Route, BOARDS, CURRENT_BOARD};
 use crate::util::format_utc_as_local_time;
 use dioxus::prelude::*;
-use plaza_core::board_state::member::MemberId;
+use fora_core::board_state::member::MemberId;
 
 #[component]
 pub fn SearchView() -> Element {

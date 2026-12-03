@@ -7,25 +7,25 @@ use crate::{
     MAX_BODY_BYTES, MAX_PARTS, MAX_POST_BYTES, MAX_TITLE_BYTES, PROTOCOL_VERSION,
 };
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
-use plaza_core::board_state::admin::AdminsV1;
-use plaza_core::board_state::ban::{BanRevocationsV1, BansV1};
-use plaza_core::board_state::configuration::{
+use fora_core::board_state::admin::AdminsV1;
+use fora_core::board_state::ban::{BanRevocationsV1, BansV1};
+use fora_core::board_state::configuration::{
     AuthorizedConfigurationV1, Configuration, DEFAULT_MAX_ANIMATED_IMAGE_BYTES,
     DEFAULT_MAX_IMAGE_BYTES,
 };
-use plaza_core::board_state::content::PollContentV1;
-use plaza_core::board_state::identity_proof::MAX_POST_POW_BITS;
-use plaza_core::board_state::images::ImageRef;
-use plaza_core::board_state::invites::{AuthorizedInviteToken, JoinProof};
-use plaza_core::board_state::member::{AuthorizedMember, MemberId};
-use plaza_core::board_state::member_moderation::SuspensionsV1;
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::ownership::OwnershipV1;
-use plaza_core::board_state::privacy::SealedBytes;
-use plaza_core::board_state::rate_limit::system_time_ms;
-use plaza_core::board_state::roles::{AuthorityProof, ModerationPower, RoleId, RolesV1};
-use plaza_core::board_state::ChatBoardParametersV1;
-use plaza_core::util::{sign_struct, verify_struct};
+use fora_core::board_state::content::PollContentV1;
+use fora_core::board_state::identity_proof::MAX_POST_POW_BITS;
+use fora_core::board_state::images::ImageRef;
+use fora_core::board_state::invites::{AuthorizedInviteToken, JoinProof};
+use fora_core::board_state::member::{AuthorizedMember, MemberId};
+use fora_core::board_state::member_moderation::SuspensionsV1;
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::ownership::OwnershipV1;
+use fora_core::board_state::privacy::SealedBytes;
+use fora_core::board_state::rate_limit::system_time_ms;
+use fora_core::board_state::roles::{AuthorityProof, ModerationPower, RoleId, RolesV1};
+use fora_core::board_state::ChatBoardParametersV1;
+use fora_core::util::{sign_struct, verify_struct};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

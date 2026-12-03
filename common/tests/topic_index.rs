@@ -3,26 +3,26 @@
 
 use ed25519_dalek::SigningKey;
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::configuration::{
+use fora_core::board_state::configuration::{
     AuthorizedConfigurationV1, Configuration,
 };
-use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId, MembersDelta};
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::privacy::SealedBytes;
-use plaza_core::board_state::reports::ReportReason;
-use plaza_core::board_state::sections::{
+use fora_core::board_state::member::{AuthorizedMember, Member, MemberId, MembersDelta};
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::privacy::SealedBytes;
+use fora_core::board_state::reports::ReportReason;
+use fora_core::board_state::sections::{
     AuthorizedSectionV1, SectionV1,
 };
-use plaza_core::board_state::topics::{
+use fora_core::board_state::topics::{
     AuthorizedTopicActivityV1, AuthorizedTopicEntryV1,
     AuthorizedTopicFlagV1, AuthorizedTopicReportV1, TopicActivityV1, TopicEntryV1,
     TopicFlagKind, TopicFlagV1, TopicIndexDelta, TopicIndexV1, TopicReportV1,
 };
-use plaza_core::board_state::{
+use fora_core::board_state::{
     BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1,
     ChatBoardStateV1Delta,
 };
-use plaza_core::util::sign_struct;
+use fora_core::util::sign_struct;
 use std::hint::black_box;
 use std::time::{Instant, SystemTime};
 
@@ -270,7 +270,7 @@ fn the_topic_creation_rate_is_enforced() {
     let mut state = indexed_board();
     let section_id = MessageId::from_bytes([5u8; 32]);
     state.topics.entries.clear();
-    for index in 0..plaza_core::board_state::rate_limit::MAX_TOPICS_PER_WINDOW {
+    for index in 0..fora_core::board_state::rate_limit::MAX_TOPICS_PER_WINDOW {
         state
             .topics
             .entries
@@ -279,7 +279,7 @@ fn the_topic_creation_rate_is_enforced() {
     state.verify(&state, &params()).unwrap();
 
     state.topics.entries.push(topic_entry_at(
-        plaza_core::board_state::rate_limit::MAX_TOPICS_PER_WINDOW as u8,
+        fora_core::board_state::rate_limit::MAX_TOPICS_PER_WINDOW as u8,
         section_id,
         1_100,
     ));
@@ -436,7 +436,7 @@ fn measure(label: &str, iterations: usize, mut f: impl FnMut()) {
     );
 }
 
-/// `cargo test -p plaza-core --test topic_index --release -- --ignored --nocapture`
+/// `cargo test -p fora-core --test topic_index --release -- --ignored --nocapture`
 #[test]
 #[ignore = "scale benchmark; run in release"]
 fn scale_board_benchmark() {
@@ -622,7 +622,7 @@ fn the_topics_fast_path_enforces_the_creation_rate() {
     let mut state = indexed_board();
     let section_id = MessageId::from_bytes([5u8; 32]);
     state.topics.entries.clear();
-    for index in 0..plaza_core::board_state::rate_limit::MAX_TOPICS_PER_WINDOW {
+    for index in 0..fora_core::board_state::rate_limit::MAX_TOPICS_PER_WINDOW {
         state
             .topics
             .entries
@@ -630,7 +630,7 @@ fn the_topics_fast_path_enforces_the_creation_rate() {
     }
     let delta = TopicIndexDelta {
         entries: vec![topic_entry_at(
-            plaza_core::board_state::rate_limit::MAX_TOPICS_PER_WINDOW as u8,
+            fora_core::board_state::rate_limit::MAX_TOPICS_PER_WINDOW as u8,
             section_id,
             1_100,
         )],
@@ -679,7 +679,7 @@ fn only_topic_index_deltas_use_the_fast_path() {
 #[test]
 fn the_report_rate_is_enforced() {
     let mut state = indexed_board();
-    for index in 0..plaza_core::board_state::rate_limit::MAX_REPORTS_PER_WINDOW {
+    for index in 0..fora_core::board_state::rate_limit::MAX_REPORTS_PER_WINDOW {
         state
             .topics
             .reports
@@ -688,7 +688,7 @@ fn the_report_rate_is_enforced() {
     state.verify(&state, &params()).unwrap();
 
     state.topics.reports.push(report(
-        plaza_core::board_state::rate_limit::MAX_REPORTS_PER_WINDOW as u8,
+        fora_core::board_state::rate_limit::MAX_REPORTS_PER_WINDOW as u8,
         1_100,
     ));
     let error = state.verify(&state, &params()).unwrap_err();

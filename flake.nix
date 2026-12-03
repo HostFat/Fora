@@ -1,5 +1,5 @@
 {
-  description = "FreeTalk Plaza - Decentralized Forum on Freenet";
+  description = "Fora - Decentralized Forum on Freenet";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -71,7 +71,7 @@
           JEMALLOC_OVERRIDE = "${pkgs.jemalloc}/lib/libjemalloc.so";
 
           shellHook = ''
-            echo "Freetalk Environment"
+            echo "Fora Environment"
             echo ""
             echo "Available commands:"
             echo "  cargo test          - Run all tests"

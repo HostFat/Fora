@@ -5,9 +5,9 @@
 # minute and a half, with no benefit while iterating on core or UI code.
 #
 #   pwsh ./test-fast.ps1                    core + topic + UI (default loop)
-#   pwsh ./test-fast.ps1 -Core              only plaza-core's unit tests
-#   pwsh ./test-fast.ps1 -Topic             only plaza-topic-core's unit tests
-#   pwsh ./test-fast.ps1 -Ui                only plaza-ui
+#   pwsh ./test-fast.ps1 -Core              only fora-core's unit tests
+#   pwsh ./test-fast.ps1 -Topic             only fora-topic-core's unit tests
+#   pwsh ./test-fast.ps1 -Ui                only fora-ui
 #   pwsh ./test-fast.ps1 -Contracts         contract interface tests (6 crates)
 #   pwsh ./test-fast.ps1 -Core -Filter foo  filtered unit tests
 #   pwsh ./test-fast.ps1 -All               the whole workspace, for before a commit
@@ -57,23 +57,23 @@ $selected = $Core -or $Topic -or $Ui -or $Contracts
 if ($All) {
     Invoke-TestStep "workspace" @("--workspace")
 } elseif ($selected) {
-    if ($Core) { Invoke-TestStep "plaza-core --lib" @("-p", "plaza-core", "--lib") }
-    if ($Topic) { Invoke-TestStep "plaza-topic-core --lib" @("-p", "plaza-topic-core", "--lib") }
+    if ($Core) { Invoke-TestStep "fora-core --lib" @("-p", "fora-core", "--lib") }
+    if ($Topic) { Invoke-TestStep "fora-topic-core --lib" @("-p", "fora-topic-core", "--lib") }
     if ($Contracts) {
         Invoke-TestStep "contracts" @(
-            "-p", "plaza-member-contract",
-            "-p", "plaza-profile-contract",
-            "-p", "plaza-activity-contract",
-            "-p", "plaza-moderation-contract",
-            "-p", "plaza-section-contract",
-            "-p", "plaza-topic-contract"
+            "-p", "fora-member-contract",
+            "-p", "fora-profile-contract",
+            "-p", "fora-activity-contract",
+            "-p", "fora-moderation-contract",
+            "-p", "fora-section-contract",
+            "-p", "fora-topic-contract"
         )
     }
-    if ($Ui) { Invoke-TestStep "plaza-ui" @("-p", "plaza-ui", "--bin", "plaza-ui") }
+    if ($Ui) { Invoke-TestStep "fora-ui" @("-p", "fora-ui", "--bin", "fora-ui") }
 } else {
-    Invoke-TestStep "plaza-core --lib" @("-p", "plaza-core", "--lib")
-    Invoke-TestStep "plaza-topic-core --lib" @("-p", "plaza-topic-core", "--lib")
-    Invoke-TestStep "plaza-ui" @("-p", "plaza-ui", "--bin", "plaza-ui")
+    Invoke-TestStep "fora-core --lib" @("-p", "fora-core", "--lib")
+    Invoke-TestStep "fora-topic-core --lib" @("-p", "fora-topic-core", "--lib")
+    Invoke-TestStep "fora-ui" @("-p", "fora-ui", "--bin", "fora-ui")
 }
 
 $total.Stop()

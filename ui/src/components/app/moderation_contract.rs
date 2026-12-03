@@ -15,20 +15,20 @@ use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
     UpdateData, WrappedContract, WrappedState,
 };
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::member_shards::verify_member_proof;
-use plaza_core::board_state::report_feed::{
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::member_shards::verify_member_proof;
+use fora_core::board_state::report_feed::{
     ModerationParametersV1, ReportFeedDeltaV1, ReportFeedStateV1,
 };
-use plaza_core::board_state::roles::{
+use fora_core::board_state::roles::{
     resolve_signer_key, verify_moderation_authority, ModerationPower,
 };
-use plaza_core::board_state::sections::SectionId;
-use plaza_core::board_state::topics::{
+use fora_core::board_state::sections::SectionId;
+use fora_core::board_state::topics::{
     AuthorizedTopicReportResolutionV1, AuthorizedTopicReportV1, TopicIndexV1, TopicReportKey,
 };
-use plaza_core::board_state::{BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1};
-use plaza_core::util::verify_struct;
+use fora_core::board_state::{BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::util::verify_struct;
 use std::collections::{HashMap, HashSet};
 
 use crate::components::app::send_client_request;
@@ -41,7 +41,7 @@ const UNSYNCED_RETRY_COOLDOWN_MS: i64 = 10_000;
 const MAX_CACHED_MODERATION_FEEDS: usize = 32;
 
 fn now_ms() -> i64 {
-    plaza_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+    fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }
 
 fn evict_moderation_boards(protect: ContractInstanceId) {
@@ -422,7 +422,7 @@ pub fn apply_to_index(
             ModerationPower::Delete,
             &chain,
             entry.authority.as_deref(),
-            plaza_core::board_state::rate_limit::system_time_from_ms(
+            fora_core::board_state::rate_limit::system_time_from_ms(
                 entry.resolution.created_at,
             ),
         )

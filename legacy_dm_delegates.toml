@@ -1,36 +1,8 @@
 # Legacy DM Delegate Registry
 #
-# Same rule as legacy_delegates.toml, for plaza_dm_delegate.wasm. A re-key
+# Same rule as legacy_delegates.toml, for fora_dm_delegate.wasm. A re-key
 # without this file would drop DM identities and conversation keys. The UI
 # skips the entry whose key matches the delegate in this build.
 #
 # To add an entry:   cargo make add-dm-migration
 # To validate:       cargo make check-migration
-
-[[entry]]
-version = "V2"
-description = "Reproducible path-remapped DM delegate baseline"
-date = "2026-11-26"
-delegate_key = "60cfcb324558a3bf3eed87b03ff8b44e68465c2f04860452e7395d134eaddccd"
-code_hash = "d12e4683b47eb95a29e60b67aedb3f74589d75c4933e7a1ce12d35371679f510"
-
-[[entry]]
-version = "V3"
-description = "wasm-opt 125 -Oz optimized DM delegate baseline"
-date = "2026-11-26"
-delegate_key = "4ec28cf0629fb04d914a981c44eec8331df9d37c78c59fc4aadbda1d1b264192"
-code_hash = "62f7d8d1adab653d9448f305ca678b0b18753beac20159d14420195ecda9a14f"
-
-[[entry]]
-version = "V4"
-description = "Origin-checked ExportAll and lossless active_identity backup"
-date = "2026-12-01"
-delegate_key = "26c6cccbced9538a07bb1c66dbe7cbbf66bf97932e849d356d66f07f509fa04a"
-code_hash = "e13ad1d693417930034fe34bdaad30b94f8395db7707318f7d9afd7bd219e935"
-
-[[entry]]
-version = "V5"
-description = "Isolated per-delegate Cargo.lock reproducible build"
-date = "2026-12-01"
-delegate_key = "75410c0af78cc1d41ab9dcf3bfb850c368e4dbe5df00432b4a92bd6c825192fe"
-code_hash = "c9e2d00e5a8e1f19f6057aace0501c8bc18e98b5657b7d1950e852f125d22fd8"

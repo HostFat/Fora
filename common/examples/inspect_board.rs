@@ -1,5 +1,5 @@
 //! Print sections and topic entries of a board state, for debugging.
-use plaza_core::ChatBoardStateV1;
+use fora_core::ChatBoardStateV1;
 
 fn main() {
     let path = std::env::args().nth(1).expect("state file");

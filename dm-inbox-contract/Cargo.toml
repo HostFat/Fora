@@ -2,7 +2,7 @@
 resolver = "2"
 
 [package]
-name = "plaza-dm-inbox-contract"
+name = "fora-dm-inbox-contract"
 version = "0.1.0"
 edition = "2021"
 license = "LGPL-3.0"
@@ -10,7 +10,7 @@ license = "LGPL-3.0"
 [dependencies]
 ciborium = "0.2.2"
 freenet-stdlib = { version = "0.12.1", features = ["contract"] }
-plaza-core = { path = "../common" }
+fora-core = { path = "../common", features = ["contract-wasm"] }
 
 [lib]
 crate-type = ["cdylib", "rlib"]

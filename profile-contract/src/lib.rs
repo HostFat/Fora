@@ -11,7 +11,7 @@ use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
 };
-use plaza_core::board_state::profiles::{
+use fora_core::board_state::profiles::{
     ProfileDeltaV1, ProfileShardParametersV1, ProfileStateV1, ProfileSummaryV1,
 };
 
@@ -210,19 +210,19 @@ impl ContractInterface for ProfileContract {
 }
 
 #[no_mangle]
-pub extern "C" fn plaza_profile_contract_revision() -> u32 {
-    plaza_core::CONTRACT_REVISION
+pub extern "C" fn fora_profile_contract_revision() -> u32 {
+    fora_core::CONTRACT_REVISION
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId};
-    use plaza_core::board_state::member_info::MemberInfo;
-    use plaza_core::board_state::member_shards::{MemberProofV1, MemberShardEntryV1};
-    use plaza_core::board_state::privacy::SealedBytes;
-    use plaza_core::board_state::profiles::{profile_shard_bucket, ProfileEntryV1};
+    use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+    use fora_core::board_state::member_info::MemberInfo;
+    use fora_core::board_state::member_shards::{MemberProofV1, MemberShardEntryV1};
+    use fora_core::board_state::privacy::SealedBytes;
+    use fora_core::board_state::profiles::{profile_shard_bucket, ProfileEntryV1};
 
     macro_rules! cbor {
         ($value:expr) => {{

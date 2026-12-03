@@ -1,6 +1,6 @@
 //! Permissionless Public Board Directory ("Explore") view.
 //!
-//! Displays two independent buckets from the global `plaza-directory-contract`:
+//! Displays two independent buckets from the global `fora-directory-contract`:
 //! - `Active Now` (top 50 boards by latest activity)
 //! - `Top (30d)` (top 50 boards by unique daily contributors in the last 30 days)
 //! Plus client-side search, tag filtering, a "New" boards filter (`first_listed_at`),
@@ -22,7 +22,7 @@ use dioxus_free_icons::icons::ld_icons::{
     LdSparkles, LdUsers, LdX,
 };
 use ed25519_dalek::VerifyingKey;
-use plaza_directory_core::{DirectoryBoardEntryV1, MS_PER_DAY};
+use fora_directory_core::{DirectoryBoardEntryV1, MS_PER_DAY};
 use std::collections::BTreeSet;
 use web_sys::window;
 
@@ -33,7 +33,7 @@ enum MobileBucketTab {
 }
 
 fn now_ms() -> i64 {
-    plaza_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+    fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }
 
 fn format_short_date(ts_ms: i64) -> String {

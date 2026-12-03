@@ -6,8 +6,8 @@ use crate::util::message_actions::{
 };
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
-use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId, MembersDelta};
-use plaza_core::board_state::ChatBoardStateV1Delta;
+use fora_core::board_state::member::{AuthorizedMember, Member, MemberId, MembersDelta};
+use fora_core::board_state::ChatBoardStateV1Delta;
 
 /// Re-publish the stored signed membership when this client is not a member
 /// and no ban for it remains. Returns true when a delta was applied.
@@ -66,7 +66,7 @@ pub fn restore_self_membership() -> bool {
         .iter()
         .any(|admin| admin.admin.id() == self_id);
     let is_sectioned = board.board_state.mode
-        == plaza_core::board_state::BoardModeV1::SectionedTopicIndex;
+        == fora_core::board_state::BoardModeV1::SectionedTopicIndex;
 
     // On sectioned boards, ordinary members live strictly in deterministic
     // member shards (`member-contract`) and profile shards (`profile-contract`)

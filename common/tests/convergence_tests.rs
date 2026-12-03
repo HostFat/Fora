@@ -12,12 +12,12 @@
 
 use ed25519_dalek::SigningKey;
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::ban::{AuthorizedUserBan, BansV1, UserBan};
-use plaza_core::board_state::member::{
+use fora_core::board_state::ban::{AuthorizedUserBan, BansV1, UserBan};
+use fora_core::board_state::member::{
     AuthorizedMember, Member, MemberId, MembersDelta, MembersV1,
 };
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
 use rand::rngs::OsRng;
 use std::time::SystemTime;
 
@@ -1243,7 +1243,7 @@ fn test_regression_ban_excess_identification() {
 // This is the ultimate convergence test: two peers starting from different initial
 // states must produce identical serialized output after merging the other's state.
 
-use plaza_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
+use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
 
 #[test]
 fn test_full_state_merge_commutativity() {
@@ -1490,7 +1490,7 @@ fn test_regression_combined_scenario() {
 // list during merge. clean_orphaned_bans post-hook removes invalid bans after
 // all fields are applied.
 
-use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 
 /// Helper to create a signed configuration for tests
 fn create_test_config(owner_sk: &SigningKey) -> AuthorizedConfigurationV1 {
@@ -2147,7 +2147,7 @@ fn test_merge_owner_ban_across_diverged_states() {
 // ADMIN TESTS
 // =============================================================================
 
-use plaza_core::board_state::admin::{Admin, AdminsDelta, AdminsV1, AuthorizedAdmin};
+use fora_core::board_state::admin::{Admin, AdminsDelta, AdminsV1, AuthorizedAdmin};
 
 /// An outgoing owner can keep its admin rights across a transfer, so the owner
 /// is allowed to hold an admin record. Its owner powers never depend on it.
@@ -2223,19 +2223,19 @@ fn test_member_can_be_added_as_admin() {
 
 #[test]
 fn moderation_record_with_historical_authority_converges() {
-    use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-    use plaza_core::board_state::privacy::SealedBytes;
-    use plaza_core::board_state::roles::{
+    use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+    use fora_core::board_state::privacy::SealedBytes;
+    use fora_core::board_state::roles::{
         moderation_authority_proof, AuthorizedRole, AuthorizedRoleAssignment, ModerationPower,
         Role, RoleAssignment, RolesDelta,
     };
-    use plaza_core::board_state::sections::{AuthorizedSectionV1, SectionV1, SectionsV1};
-    use plaza_core::board_state::topics::{
+    use fora_core::board_state::sections::{AuthorizedSectionV1, SectionV1, SectionsV1};
+    use fora_core::board_state::topics::{
         AuthorizedTopicEntryV1, AuthorizedTopicFlagV1, TopicEntryV1, TopicFlagKind, TopicFlagV1,
         TopicIndexDelta, TopicIndexV1, TOPIC_PROTOCOL_VERSION,
     };
-    use plaza_core::board_state::ChatBoardStateV1Delta;
-    use plaza_core::util::sign_struct;
+    use fora_core::board_state::ChatBoardStateV1Delta;
+    use fora_core::util::sign_struct;
 
     let owner_sk = SigningKey::generate(&mut OsRng);
     let owner_vk = owner_sk.verifying_key();
@@ -2337,7 +2337,7 @@ fn moderation_record_with_historical_authority_converges() {
             entries: vec![topic],
             ..Default::default()
         },
-        roles: plaza_core::board_state::roles::RolesV1 {
+        roles: fora_core::board_state::roles::RolesV1 {
             roles: vec![role],
             assignments: vec![assignment(1, false)],
         },

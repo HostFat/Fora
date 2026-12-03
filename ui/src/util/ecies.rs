@@ -4,13 +4,13 @@ use aes_gcm::{
 };
 use curve25519_dalek::edwards::CompressedEdwardsY;
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use plaza_core::board_state::privacy::SealedBytes;
+use fora_core::board_state::privacy::SealedBytes;
 
 /// Domain separation plus the recipient/key identity and secret version.
 /// Ciphertexts are bound to the key that produced them, so a blob cannot be
 /// moved to another board, category, member or version.
-const ECIES_DOMAIN: &[u8] = b"freetalk-ecies-v3";
-const SYMMETRIC_DOMAIN: &[u8] = b"freetalk-symmetric-v3";
+const ECIES_DOMAIN: &[u8] = b"fora-ecies-v3";
+const SYMMETRIC_DOMAIN: &[u8] = b"fora-symmetric-v3";
 
 fn symmetric_aad(key: &[u8; 32], version: u32) -> Vec<u8> {
     let mut aad = SYMMETRIC_DOMAIN.to_vec();

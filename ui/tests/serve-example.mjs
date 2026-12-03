@@ -13,8 +13,8 @@ const port = Number(process.env.PORT ?? 8082);
 const host = process.env.HOST ?? "127.0.0.1";
 
 const candidates = [
-  path.resolve("..", "target", "dx", "plaza-ui", "debug", "web", "public"),
-  path.resolve("..", "target", "dx", "plaza-ui", "release", "web", "public"),
+  path.resolve("..", "target", "dx", "fora-ui", "debug", "web", "public"),
+  path.resolve("..", "target", "dx", "fora-ui", "release", "web", "public"),
 ];
 const existingBundle = candidates.find((candidate) =>
   existsSync(path.join(candidate, "index.html")),
@@ -44,11 +44,11 @@ if (process.env.SKIP_DX_BUILD === "1" && existingBundle) {
   // CI downloads the contract bundle there from the `wasms` job; locally, build
   // them on demand if any are missing.
   const requiredWasms = [
-    "plaza_delegate.wasm",
-    "plaza_dm_delegate.wasm",
-    "plaza_dm_contract.wasm",
-    "plaza_topic_contract.wasm",
-    "plaza_section_contract.wasm",
+    "fora_delegate.wasm",
+    "fora_dm_delegate.wasm",
+    "fora_dm_contract.wasm",
+    "fora_topic_contract.wasm",
+    "fora_section_contract.wasm",
   ].map((name) => path.resolve("public", "contracts", name));
   if (requiredWasms.some((file) => !existsSync(file))) {
     console.log("Building contract and delegate WASMs...");
@@ -71,7 +71,7 @@ if (process.env.SKIP_DX_BUILD === "1" && existingBundle) {
 
   const build = spawnSync(
     dx,
-    ["build", "--package", "plaza-ui", "--features", "example-data,no-sync"],
+    ["build", "--package", "fora-ui", "--features", "example-data,no-sync"],
     { stdio: "inherit" },
   );
   if (build.error) {
@@ -88,7 +88,7 @@ const root = candidates.find((candidate) =>
 );
 if (!root) {
   console.error(
-    "Could not find target/dx/plaza-ui/*/web/public/index.html after dx build.",
+    "Could not find target/dx/fora-ui/*/web/public/index.html after dx build.",
   );
   process.exit(1);
 }

@@ -29,16 +29,16 @@ test("an OS notification is created when permission is granted", async ({
   });
 
   await openBoard(page, "Team Chat Board");
-  await page.waitForFunction(() => Boolean(window.__plazaTest));
+  await page.waitForFunction(() => Boolean(window.__foraTest));
   await page.evaluate(() =>
-    window.__plazaTest.notify("Plaza test", "A new reply arrived"),
+    window.__foraTest.notify("Fora test", "A new reply arrived"),
   );
 
   await expect
     .poll(() => page.evaluate(() => window.__notifications.length))
     .toBeGreaterThan(0);
   const notification = await page.evaluate(() => window.__notifications[0]);
-  expect(notification.title).toBe("Plaza test");
+  expect(notification.title).toBe("Fora test");
   expect(notification.body).toBe("A new reply arrived");
 });
 
@@ -64,9 +64,9 @@ test("clicking the notification opens the target post", async ({ page }) => {
   });
 
   await openBoard(page, "Team Chat Board");
-  await page.waitForFunction(() => Boolean(window.__plazaTest));
+  await page.waitForFunction(() => Boolean(window.__foraTest));
   await page.evaluate(() =>
-    window.__plazaTest.notify("Open this", "The target post"),
+    window.__foraTest.notify("Open this", "The target post"),
   );
 
   await page

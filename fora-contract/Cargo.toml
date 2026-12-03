@@ -1,0 +1,53 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "fora-contract"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0"
+
+[dependencies]
+ciborium = "0.2.2"
+freenet-stdlib = { version = "0.12.1", features = ["contract"] }
+freenet-scaffold = "0.2.2"
+fora-core = { path = "../common", features = ["contract-wasm"] }
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["freenet-main-contract"]
+contract = ["freenet-stdlib/contract"]
+freenet-main-contract = []
+trace = ["freenet-stdlib/trace"]
+
+[dev-dependencies]
+anyhow = "1.0"
+ed25519-dalek = { version = "2.1.1", default-features = false, features = ["alloc", "serde"] }
+rand = { version = "0.8.5", features = ["getrandom"], default-features = true }
+# Current node release. Must match the freenet-stdlib line in the workspace,
+# otherwise the test binary links two stdlib copies and fails on duplicate
+# `__frnt_set_id` symbols.
+freenet = "0.2.156"
+# The integration harness drives a node over the WebSocket client API, which
+# lives behind `net` in freenet-stdlib. Resolver v2 keeps this test-only feature
+# out of the wasm32 contract build (verified by re-hashing the WASM).
+freenet-stdlib = { version = "0.12.1", features = ["contract", "net"] }
+once_cell = "1.18.0"
+tempfile = "3.0"
+testresult = "0.4"
+tokio = { version = "1.0", features = ["full"] }
+tokio-tungstenite = "0.27"
+tracing = "0.1.40"
+tracing-subscriber = "0.3"
+
+[profile.release]
+opt-level = 'z'
+lto = true
+codegen-units = 1
+panic = 'abort'
+strip = true
+
+[profile.release.package."*"]
+opt-level = 'z'

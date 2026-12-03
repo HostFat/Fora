@@ -15,10 +15,10 @@ use freenet_stdlib::prelude::{
 };
 use futures::channel::oneshot;
 use futures::future::{select, Either};
-use plaza_dm_core::delegate::{
+use fora_dm_core::delegate::{
     DmDelegateEnvelope, DmDelegateRequestMsg, DmDelegateResponseMsg,
 };
-use plaza_dm_core::{
+use fora_dm_core::{
     derive_identity_signing_key, AuthorizedDmMessage, AuthorizedSealedDmKey, DmDevice, DmIdentityId,
 };
 use rand::rngs::OsRng;
@@ -60,7 +60,7 @@ static DELEGATE_KEY: LazyLock<DelegateKey> = LazyLock::new(|| {
     )
 });
 
-const ACTIVE_IDENTITY_STORAGE_KEY: &str = "plaza_dm_active_identity_v1";
+const ACTIVE_IDENTITY_STORAGE_KEY: &str = "fora_dm_active_identity_v1";
 
 /// The active DM identity survives a reload even when the app opens directly
 /// on a join route, where no board is selected. Only the public identity id is

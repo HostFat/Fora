@@ -16,14 +16,14 @@ Fora *(formerly FreeTalk Plaza)* is a fork of [River](https://github.com/freenet
 
 - **Public & Private Boards:** Invite-only or public boards, custom roles, restricted categories, ownership handover, and post-quantum hybrid encryption (**X25519 + ML-KEM-768**).
 - **Scalable Forum Architecture:** Topics, sections, activity feeds, member lists, profiles, moderation queues, and image blobs live in dedicated sharded/paginated Freenet contracts with incremental delta sync, retention horizons, and deterministic CRDT merges.
-- **Moderation & Content Removal:** Warnings, suspensions, bans, reports, physical image retirement (`plaza-blob`), and physical text erasure (tombstones) on moderator/admin `Purge` (`plaza-topic-contract`).
+- **Moderation & Content Removal:** Warnings, suspensions, bans, reports, physical image retirement (`fora-blob`), and physical text erasure (tombstones) on moderator/admin `Purge` (`fora-topic-contract`).
 - **End-to-End Encrypted Direct Messages:**
-  - Dedicated 1:1 `plaza-dm-contract` conversations (zero bytes added to the board contract, incremental deltas, newest-500 retention window, hybrid X25519 + ML-KEM-768 key sealing, reply quotes, reactions, and 5-second undo on delete).
-  - Personal `plaza-dm-inbox-contract` protected by lightweight 15-bit `blake3` Proof-of-Work and an optional **Private boards only** mode using unlinkable zero-knowledge blind Ed25519 board commitments.
+  - Dedicated 1:1 `fora-dm-contract` conversations (zero bytes added to the board contract, incremental deltas, newest-500 retention window, hybrid X25519 + ML-KEM-768 key sealing, reply quotes, reactions, and 5-second undo on delete).
+  - Personal `fora-dm-inbox-contract` protected by lightweight 15-bit `blake3` Proof-of-Work and an optional **Private boards only** mode using unlinkable zero-knowledge blind Ed25519 board commitments.
 - **Local Key Custody & Portable Backups:**
-  - Private signing keys are isolated in a dedicated `signing_keys_vault_v1` secret inside `plaza-delegate` (scrubbed from the compacted `boards` state) and DM keys live inside `plaza-dm-delegate`.
+  - Private signing keys are isolated in a dedicated `signing_keys_vault_v1` secret inside `fora-delegate` (scrubbed from the compacted `boards` state) and DM keys live inside `fora-dm-delegate`.
   - Passphrase-encrypted local backup export/import and multi-generation automatic delegate migration (`ExportAll` + legacy fallback).
-- **Slim Lazy-Loading UI:** All 12 contract and delegate WASMs are fetched lazily on demand from `contracts/*.wasm` and verified against build-time `BLAKE3` hashes instead of being embedded in `plaza-ui_bg.wasm`.
+- **Slim Lazy-Loading UI:** All 12 contract and delegate WASMs are fetched lazily on demand from `contracts/*.wasm` and verified against build-time `BLAKE3` hashes instead of being embedded in `fora-ui_bg.wasm`.
 
 ---
 
@@ -31,18 +31,18 @@ Fora *(formerly FreeTalk Plaza)* is a fork of [River](https://github.com/freenet
 
 | Component | Crate(s) | Purpose |
 | --- | --- | --- |
-| Board contract | `plaza-contract` | Board config, ownership, roles, bans, invites, categories, PQ/ECIES key sets |
+| Board contract | `fora-contract` | Board config, ownership, roles, bans, invites, categories, PQ/ECIES key sets |
 | Section contract | `section-contract` | Sectioned & paginated topic indices |
 | Topic contract | `topic-contract`, `topic-core` | Topic headers, replies, polls, reactions, edits, physical `Purge` tombstones |
 | Activity feed | `activity-contract` | Recent topic activity & reply counters |
 | Moderation feed | `moderation-contract` | Member reports & resolutions |
 | Members & profiles | `member-contract`, `profile-contract` | Sharded member rosters and profiles |
-| Image blobs | `plaza-blob`, `plaza-blob-core` | Encrypted/public raster images with signed permanent retirement |
+| Image blobs | `fora-blob`, `fora-blob-core` | Encrypted/public raster images with signed permanent retirement |
 | Direct messages | `dm-contract`, `dm-core` | 1:1 E2EE conversations with incremental deltas |
 | Personal DM inbox | `dm-inbox-contract` | Per-identity ECIES invite inbox with 15-bit PoW & blind board commitments |
-| Board delegate | `plaza-delegate` | Origin-attested local secret store, signing vault, and `ExportAll` migration |
+| Board delegate | `fora-delegate` | Origin-attested local secret store, signing vault, and `ExportAll` migration |
 | DM delegate | `dm-delegate` | Origin-attested DM identity, device keys, hybrid key sealing, and `ExportAll` |
-| Web UI | `ui` (`plaza-ui`) | Dioxus 0.7 + Tailwind CSS v4 frontend |
+| Web UI | `ui` (`fora-ui`) | Dioxus 0.7 + Tailwind CSS v4 frontend |
 
 ---
 
@@ -66,7 +66,7 @@ cargo run --locked --manifest-path tools/wasm-tool/Cargo.toml -- sync
 # Build CSS & run the UI dev server
 npm --prefix ui install
 npm --prefix ui run watch:css
-dx serve --package plaza-ui
+dx serve --package fora-ui
 
 # Run workspace + all 12 isolated contract/delegate test suites
 cargo make test
@@ -78,8 +78,8 @@ cargo make test
 
 Both delegates track every previous generation in TOML registries compiled into the UI by [`ui/build.rs`](ui/build.rs) and enforced in CI:
 
-- Board delegate (`ui/public/contracts/plaza_delegate.wasm`) → [`legacy_delegates.toml`](legacy_delegates.toml)
-- DM delegate (`ui/public/contracts/plaza_dm_delegate.wasm`) → [`legacy_dm_delegates.toml`](legacy_dm_delegates.toml)
+- Board delegate (`ui/public/contracts/fora_delegate.wasm`) → [`legacy_delegates.toml`](legacy_delegates.toml)
+- DM delegate (`ui/public/contracts/fora_dm_delegate.wasm`) → [`legacy_dm_delegates.toml`](legacy_dm_delegates.toml)
 
 Whenever a delegate WASM is intentionally rebuilt:
 
@@ -103,7 +103,7 @@ See [`.claude/rules/wasm-safety.md`](.claude/rules/wasm-safety.md) for staging a
 
 ### Fast deploy (recommended for day-to-day releases)
 
-`deploy-fast.ps1` keeps a persistent Cargo target dir (`target/dx-fast`), builds Tailwind CSS, builds `plaza-ui`, signs the web container, and publishes via `fdev`:
+`deploy-fast.ps1` keeps a persistent Cargo target dir (`target/dx-fast`), builds Tailwind CSS, builds `fora-ui`, signs the web container, and publishes via `fdev`:
 
 ```powershell
 # UI-only release (keeps committed contract/delegate WASMs untouched)
@@ -117,7 +117,7 @@ Options: `-Version N`, `-SkipCss`, `-SkipContractBuild`, `-Production`, `-DevBui
 
 ### Publish only
 
-Re-publish an already signed bundle from `%APPDATA%\freetalk` without rebuilding:
+Re-publish an already signed bundle from `%APPDATA%\fora` without rebuilding:
 
 ```powershell
 pwsh ./publish-only.ps1

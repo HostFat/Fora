@@ -1,5 +1,5 @@
 [package]
-name = "plaza-ui"
+name = "fora-ui"
 version = "0.2.0"
 edition.workspace = true
 license = "LGPL-3.0"
@@ -13,8 +13,8 @@ no-sync = []
 [dependencies]
 bs58 = "0.5.0"
 serde.workspace = true
-plaza-topic-core.workspace = true
-plaza-directory-core.workspace = true
+fora-topic-core.workspace = true
+fora-directory-core.workspace = true
 # Cryptography
 curve25519-dalek.workspace = true
 x25519-dalek.workspace = true
@@ -96,9 +96,9 @@ thiserror = "2.0.12"
 log = "0.4" # Add log crate
 
 # Internal dependencies
-plaza-core.workspace = true
-plaza-blob-core.workspace = true
-plaza-dm-core.workspace = true
+fora-core.workspace = true
+fora-blob-core.workspace = true
+fora-dm-core.workspace = true
 
 # Freenet dependencies
 freenet-scaffold.workspace = true

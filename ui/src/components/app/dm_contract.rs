@@ -13,8 +13,8 @@ use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
     UpdateData, WrappedContract, WrappedState,
 };
-use plaza_dm_core::delegate::{DmDelegateRequestMsg, DmDelegateResponseMsg};
-use plaza_dm_core::{
+use fora_dm_core::delegate::{DmDelegateRequestMsg, DmDelegateResponseMsg};
+use fora_dm_core::{
     decode_delta, decode_state, encode, DmParamsV1, DmStateDeltaV1, DmStateV1, PROTOCOL_VERSION,
 };
 use rand::rngs::OsRng;
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 pub const DM_PROTOCOL_VERSION: u16 = PROTOCOL_VERSION;
-pub const DM_REACTION_PREFIX: &str = "\x01plaza-dm-react:v1:";
+pub const DM_REACTION_PREFIX: &str = "\x01fora-dm-react:v1:";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmReactionPayload {
@@ -42,8 +42,8 @@ pub fn parse_reaction_plaintext(text: &str) -> Option<DmReactionPayload> {
 }
 
 /// True when `msg` is a DM reaction control event (reactive read on `DM_PLAINTEXT_CACHE`).
-pub fn is_reaction_control_message(msg: &plaza_dm_core::AuthorizedDmMessage) -> bool {
-    if msg.message.content_type != plaza_dm_core::CONTENT_TYPE_SYSTEM {
+pub fn is_reaction_control_message(msg: &fora_dm_core::AuthorizedDmMessage) -> bool {
+    if msg.message.content_type != fora_dm_core::CONTENT_TYPE_SYSTEM {
         return false;
     }
     if let Some(text) = DM_PLAINTEXT_CACHE.read().get(&msg.message.id) {
@@ -56,8 +56,8 @@ pub fn is_reaction_control_message(msg: &plaza_dm_core::AuthorizedDmMessage) -> 
 }
 
 /// Non-reactive variant of `is_reaction_control_message` for async tasks.
-pub fn is_reaction_control_message_peek(msg: &plaza_dm_core::AuthorizedDmMessage) -> bool {
-    if msg.message.content_type != plaza_dm_core::CONTENT_TYPE_SYSTEM {
+pub fn is_reaction_control_message_peek(msg: &fora_dm_core::AuthorizedDmMessage) -> bool {
+    if msg.message.content_type != fora_dm_core::CONTENT_TYPE_SYSTEM {
         return false;
     }
     if let Some(text) = DM_PLAINTEXT_CACHE.peek().get(&msg.message.id) {
@@ -81,20 +81,20 @@ pub static DM_CONVERSATIONS: GlobalSignal<HashMap<ContractInstanceId, DmConversa
 /// In-memory (RAM-only, never persisted in plaintext) cache of decrypted DM
 /// message texts, shared between `ChatPane` (including reply quote previews)
 /// and full-content search in `MessagesView`.
-pub static DM_PLAINTEXT_CACHE: GlobalSignal<HashMap<plaza_dm_core::DmMessageId, String>> =
+pub static DM_PLAINTEXT_CACHE: GlobalSignal<HashMap<fora_dm_core::DmMessageId, String>> =
     Global::new(HashMap::new);
 
 /// Messages currently being decrypted by the DM delegate so concurrent effects
 /// never dispatch duplicate `DecryptMessage` RPCs for the same message.
-static DM_DECRYPT_IN_FLIGHT: GlobalSignal<HashSet<plaza_dm_core::DmMessageId>> =
+static DM_DECRYPT_IN_FLIGHT: GlobalSignal<HashSet<fora_dm_core::DmMessageId>> =
     Global::new(HashSet::new);
 
 /// Messages that failed decryption so the UI shows an error fallback instead of
 /// staying stuck on `"Decrypting…"` and background tasks do not retry endlessly.
-pub static DM_DECRYPT_FAILED: GlobalSignal<HashSet<plaza_dm_core::DmMessageId>> =
+pub static DM_DECRYPT_FAILED: GlobalSignal<HashSet<fora_dm_core::DmMessageId>> =
     Global::new(HashSet::new);
 
-pub fn is_decrypt_failed(msg_id: &plaza_dm_core::DmMessageId) -> bool {
+pub fn is_decrypt_failed(msg_id: &fora_dm_core::DmMessageId) -> bool {
     DM_DECRYPT_FAILED.read().contains(msg_id)
 }
 
@@ -144,7 +144,7 @@ pub fn is_local_member_in_conversation(contract_id: ContractInstanceId) -> bool 
 }
 
 async fn sign_conversation_meta(
-    identity: plaza_dm_core::DmIdentityId,
+    identity: fora_dm_core::DmIdentityId,
     state: &DmStateV1,
 ) -> Result<ed25519_dalek::Signature, String> {
     match dm_delegate::send_request(DmDelegateRequestMsg::SignIdentity {
@@ -817,7 +817,7 @@ pub async fn create_invite(contract_id: ContractInstanceId) -> Result<String, St
 
 fn conversation_identity(
     contract_id: ContractInstanceId,
-) -> Result<(ContractKey, plaza_dm_core::DmIdentityId), String> {
+) -> Result<(ContractKey, fora_dm_core::DmIdentityId), String> {
     let key = DM_CONVERSATIONS
         .read()
         .get(&contract_id)
@@ -831,7 +831,7 @@ fn conversation_identity(
 /// Register a conversation from a join link and fetch its state.
 pub async fn join_conversation(
     contract_id: ContractInstanceId,
-    identity: plaza_dm_core::DmIdentityId,
+    identity: fora_dm_core::DmIdentityId,
     key_version: u32,
     key: [u8; 32],
 ) -> Result<(), String> {
@@ -840,7 +840,7 @@ pub async fn join_conversation(
 
 pub async fn join_conversation_with_meta(
     contract_id: ContractInstanceId,
-    identity: plaza_dm_core::DmIdentityId,
+    identity: fora_dm_core::DmIdentityId,
     key_version: u32,
     key: [u8; 32],
     peer: [u8; 32],
@@ -883,7 +883,7 @@ pub async fn join_conversation_with_meta(
         other => return Err(format!("unexpected StoreConversationKey response: {other:?}")),
     }
     // A newly stored key may allow previously failed messages in this chat to decrypt.
-    let existing_msg_ids: Vec<plaza_dm_core::DmMessageId> = DM_CONVERSATIONS
+    let existing_msg_ids: Vec<fora_dm_core::DmMessageId> = DM_CONVERSATIONS
         .peek()
         .get(&contract_id)
         .map(|c| c.state.messages.messages.iter().map(|m| m.message.id).collect())
@@ -901,7 +901,7 @@ pub async fn join_conversation_with_meta(
 /// Verify the invite token in the fetched state and add the local member.
 pub async fn accept_invite(
     contract_id: ContractInstanceId,
-    identity: plaza_dm_core::DmIdentityId,
+    identity: fora_dm_core::DmIdentityId,
     token: [u8; 32],
 ) -> Result<(), String> {
     let state = DM_CONVERSATIONS
@@ -909,7 +909,7 @@ pub async fn accept_invite(
         .get(&contract_id)
         .map(|conversation| conversation.state.clone())
         .ok_or_else(|| "unknown DM conversation".to_string())?;
-    let expected = plaza_dm_core::token_hash(&token);
+    let expected = fora_dm_core::token_hash(&token);
     if !state
         .invites
         .invites
@@ -999,7 +999,7 @@ pub async fn join_from_link_with_meta(
     dm_delegate::ensure_device_for_identity(identity).await?;
     dioxus::logger::tracing::info!("DM join: registering the conversation");
     join_conversation_with_meta(contract_id, identity, key_version, key, peer, title).await?;
-    let expected_hash = plaza_dm_core::token_hash(&token);
+    let expected_hash = fora_dm_core::token_hash(&token);
     for attempt in 0..80u32 {
         let ready = DM_CONVERSATIONS
             .read()
@@ -1050,12 +1050,12 @@ pub async fn send_message(
 pub async fn send_message_with_reply(
     contract_id: ContractInstanceId,
     text: String,
-    reply_to: Option<plaza_dm_core::DmMessageId>,
+    reply_to: Option<fora_dm_core::DmMessageId>,
 ) -> Result<(), String> {
     encrypt_and_send_dm(
         contract_id,
         text,
-        plaza_dm_core::CONTENT_TYPE_TEXT,
+        fora_dm_core::CONTENT_TYPE_TEXT,
         reply_to,
     )
     .await
@@ -1065,7 +1065,7 @@ pub async fn send_message_with_reply(
 /// `CONTENT_TYPE_SYSTEM` message with `reply_to = Some(target_id)`.
 pub async fn send_reaction(
     contract_id: ContractInstanceId,
-    target_id: plaza_dm_core::DmMessageId,
+    target_id: fora_dm_core::DmMessageId,
     emoji: String,
     active: bool,
 ) -> Result<(), String> {
@@ -1079,7 +1079,7 @@ pub async fn send_reaction(
     encrypt_and_send_dm(
         contract_id,
         plaintext,
-        plaza_dm_core::CONTENT_TYPE_SYSTEM,
+        fora_dm_core::CONTENT_TYPE_SYSTEM,
         Some(target_id),
     )
     .await
@@ -1089,7 +1089,7 @@ async fn encrypt_and_send_dm(
     contract_id: ContractInstanceId,
     plaintext: String,
     content_type: u16,
-    reply_to: Option<plaza_dm_core::DmMessageId>,
+    reply_to: Option<fora_dm_core::DmMessageId>,
 ) -> Result<(), String> {
     let (contract_key, identity) = conversation_identity(contract_id)?;
     let key_bytes: [u8; 32] = contract_key
@@ -1153,7 +1153,7 @@ async fn encrypt_and_send_dm(
 
 pub async fn decrypt_message(
     contract_id: ContractInstanceId,
-    message: plaza_dm_core::AuthorizedDmMessage,
+    message: fora_dm_core::AuthorizedDmMessage,
 ) -> Result<String, String> {
     if let Some(cached) = DM_PLAINTEXT_CACHE.peek().get(&message.message.id).cloned() {
         return Ok(cached);
@@ -1204,7 +1204,7 @@ pub async fn decrypt_and_cache_conversation(contract_id: ContractInstanceId) {
     let my_id = dm_delegate::active_identity_for_ops();
     let blocked_at =
         crate::components::app::dm_inbox_contract::blocked_at_for_conversation_peek(contract_id);
-    let pending: Vec<plaza_dm_core::AuthorizedDmMessage> = {
+    let pending: Vec<fora_dm_core::AuthorizedDmMessage> = {
         let convs = DM_CONVERSATIONS.peek();
         let cache = DM_PLAINTEXT_CACHE.peek();
         let in_flight = DM_DECRYPT_IN_FLIGHT.peek();
@@ -1212,7 +1212,7 @@ pub async fn decrypt_and_cache_conversation(contract_id: ContractInstanceId) {
         convs
             .get(&contract_id)
             .map(|c| {
-                let visible_ids: HashSet<plaza_dm_core::DmMessageId> = c
+                let visible_ids: HashSet<fora_dm_core::DmMessageId> = c
                     .state
                     .messages
                     .messages
@@ -1242,7 +1242,7 @@ pub async fn decrypt_and_cache_conversation(contract_id: ContractInstanceId) {
                         }
                         // Also decrypt reaction control messages targeting visible messages
                         // (unless sent by a blocked peer after `blocked_at`).
-                        if m.message.content_type == plaza_dm_core::CONTENT_TYPE_SYSTEM {
+                        if m.message.content_type == fora_dm_core::CONTENT_TYPE_SYSTEM {
                             if let Some(target_id) = m.message.reply_to {
                                 if visible_ids.contains(&target_id) {
                                     let hidden_by_block = blocked_at.is_some_and(|ba| {
@@ -1281,7 +1281,7 @@ pub async fn load_conversations() -> Result<(), String> {
     };
     let code_hash = WasmAsset::DmContract.code_hash();
     static LOADED_DM_IDENTITY: std::sync::LazyLock<
-        std::sync::Mutex<Option<plaza_dm_core::DmIdentityId>>,
+        std::sync::Mutex<Option<fora_dm_core::DmIdentityId>>,
     > = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
     let identity_changed = {
         let mut guard = LOADED_DM_IDENTITY.lock().unwrap();

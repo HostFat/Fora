@@ -10,7 +10,7 @@
 [CmdletBinding()]
 param(
     # Directory with web.contract.wasm, webapp.parameters, webapp.state.
-    [string]$StateDir = (Join-Path $env:APPDATA 'freetalk'),
+    [string]$StateDir = (Join-Path $env:APPDATA 'fora'),
     # Optional explicit path to fdev(.exe).
     [string]$Fdev,
     # WebSocket API port of another node (for example the Oracle tunnel on
@@ -76,7 +76,7 @@ if (Test-Path $metadata) {
 # Warn when sources changed after the last build: publish-only would send the
 # previous UI. This is a warning, not a failure, because CSS-only rebuilds and
 # deliberate re-publishes are valid.
-$sourceRoots = @('ui', 'common', 'plaza-contract', 'plaza-delegate') |
+$sourceRoots = @('ui', 'common', 'fora-contract', 'fora-delegate') |
     ForEach-Object { Join-Path $repoRoot $_ } |
     Where-Object { Test-Path $_ }
 

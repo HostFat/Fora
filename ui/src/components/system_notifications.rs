@@ -9,8 +9,8 @@ use crate::components::app::{BOARDS, BOARDS_LOADED, CURRENT_BOARD};
 use crate::util::notifications;
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::message::MessageId;
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::message::MessageId;
 use std::collections::{HashMap, HashSet};
 
 #[component]

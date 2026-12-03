@@ -18,7 +18,7 @@ use freenet_stdlib::prelude::{
 };
 use futures::channel::oneshot;
 use futures::future::{select, Either};
-use plaza_blob_core::{
+use fora_blob_core::{
     manifest_sha256, BlobParametersV1, BlobStateV1, ChunkRef, RetirementRole, CHUNK_BYTES,
     MAX_CHUNKS,
 };
@@ -63,7 +63,7 @@ pub fn auto_load_for(topic: &str) -> bool {
 }
 
 pub fn image_sha256(bytes: &[u8]) -> [u8; 32] {
-    plaza_blob_core::sha256(bytes)
+    fora_blob_core::sha256(bytes)
 }
 
 /// Normalize and allowlist safe non-scriptable raster image MIME types.

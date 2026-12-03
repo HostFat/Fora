@@ -33,20 +33,20 @@ use crate::{
 };
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
-use plaza_core::board_state::configuration::{
+use fora_core::board_state::configuration::{
     DEFAULT_MAX_ANIMATED_IMAGE_BYTES, DEFAULT_MAX_IMAGE_BYTES,
 };
-use plaza_core::board_state::identity_proof::{post_pow_bits, MAX_POST_POW_BITS};
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::privacy::SealedBytes;
-use plaza_core::board_state::rate_limit::system_time_from_ms;
-use plaza_core::board_state::roles::{
+use fora_core::board_state::identity_proof::{post_pow_bits, MAX_POST_POW_BITS};
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::privacy::SealedBytes;
+use fora_core::board_state::rate_limit::system_time_from_ms;
+use fora_core::board_state::roles::{
     resolve_signer_key, verify_moderation_authority, AuthorityProof, ModerationPower, RoleId,
 };
-use plaza_core::board_state::ChatBoardParametersV1;
-use plaza_core::util::{sign_struct, verify_struct};
-use plaza_core::ChatBoardStateV1;
+use fora_core::board_state::ChatBoardParametersV1;
+use fora_core::util::{sign_struct, verify_struct};
+use fora_core::ChatBoardStateV1;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -2119,7 +2119,7 @@ impl TopicPageStateV1 {
 
     pub fn split_target(&self, post_id: MessageId) -> Option<MessageId> {
         let action = self.latest_action(post_id, TopicActionKind::Split)?;
-        let plaza_core::board_state::privacy::SealedBytes::Public { value } = &action.action.payload
+        let fora_core::board_state::privacy::SealedBytes::Public { value } = &action.action.payload
         else {
             return None;
         };
@@ -2178,12 +2178,12 @@ mod page_tests {
         ParticipantRecordV1, PostEditV1, TopicActionV1, TopicApprovalV1, TopicDeltaV1,
         TopicHeaderV1, TopicPolicyV1, TopicPostV1, TopicStateV1,
     };
-    use plaza_core::board_state::admin::{Admin, AuthorizedAdmin};
-    use plaza_core::board_state::ban::{AuthorizedUserBan, UserBan};
-    use plaza_core::board_state::member::{AuthorizedMember, Member};
-    use plaza_core::board_state::privacy::SealedBytes;
-    use plaza_core::board_state::rate_limit::system_time_from_ms;
-    use plaza_core::board_state::roles::{
+    use fora_core::board_state::admin::{Admin, AuthorizedAdmin};
+    use fora_core::board_state::ban::{AuthorizedUserBan, UserBan};
+    use fora_core::board_state::member::{AuthorizedMember, Member};
+    use fora_core::board_state::privacy::SealedBytes;
+    use fora_core::board_state::rate_limit::system_time_from_ms;
+    use fora_core::board_state::roles::{
         AuthorizedRole, AuthorizedRoleAssignment, Role, RoleAssignment, RoleId,
     };
     use std::time::Instant;
@@ -2880,7 +2880,7 @@ mod page_tests {
         head.verify(&params).unwrap();
     }
 
-    /// `cargo test -p plaza-topic-core --release --lib scale_topic_pages_benchmark -- --ignored --nocapture`
+    /// `cargo test -p fora-topic-core --release --lib scale_topic_pages_benchmark -- --ignored --nocapture`
     #[test]
     #[ignore = "scale benchmark; run in release"]
     fn scale_topic_pages_benchmark() {

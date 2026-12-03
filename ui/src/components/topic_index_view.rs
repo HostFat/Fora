@@ -18,10 +18,10 @@ use dioxus_free_icons::icons::ld_icons::{
     LdBellPlus, LdBellRing, LdEllipsisVertical, LdFlag, LdFolderPlus, LdHome, LdLink, LdLock,
     LdMegaphone, LdMessageSquarePlus, LdPin, LdQuote, LdShieldCheck, LdSquarePen,
 };
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::reports::ReportReason;
-use plaza_core::board_state::topics::TopicFlagKind;
-use plaza_core::board_state::BoardModeV1;
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::reports::ReportReason;
+use fora_core::board_state::topics::TopicFlagKind;
+use fora_core::board_state::BoardModeV1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SortMode {
@@ -108,7 +108,7 @@ pub fn TopicIndexView(
         };
         crate::components::app::search_index::record_board_topics(&board_data);
         let owner = board_data.owner_vk;
-        let authors: Vec<plaza_core::board_state::member::MemberId> = board_data
+        let authors: Vec<fora_core::board_state::member::MemberId> = board_data
             .board_state
             .topics
             .entries
@@ -169,7 +169,7 @@ pub fn TopicIndexView(
 
     let as_member = crate::components::app::view_as_member();
     let is_owner = !as_member && !board_data.spectator && board_data.is_active_owner();
-    let self_id = plaza_core::board_state::member::MemberId::from(&board_data.self_sk.verifying_key());
+    let self_id = fora_core::board_state::member::MemberId::from(&board_data.self_sk.verifying_key());
     let is_admin = !as_member
         && !board_data.spectator
         && board_data
@@ -1336,7 +1336,7 @@ pub fn TopicIndexView(
     }
 }
 
-fn short_id(id: plaza_core::board_state::member::MemberId) -> String {
+fn short_id(id: fora_core::board_state::member::MemberId) -> String {
     let text = id.to_string();
     text.chars().take(8).collect()
 }

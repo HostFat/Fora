@@ -99,7 +99,7 @@ pub async fn toggle_reaction(
         .map(|entry| entry.action.generation + 1)
         .max()
         .unwrap_or(1);
-    let action = plaza_topic_core::TopicActionV1 {
+    let action = fora_topic_core::TopicActionV1 {
         kind: if add {
             TopicActionKind::React
         } else {
@@ -111,8 +111,8 @@ pub async fn toggle_reaction(
         created_at: now,
         signer,
     };
-    let authorized = plaza_topic_core::AuthorizedTopicActionV1 {
-        signature: plaza_core::util::sign_struct(&action, &board.self_sk),
+    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
+        signature: fora_core::util::sign_struct(&action, &board.self_sk),
         action,
         signer_key: Some(board.self_sk.verifying_key()),
         authority: None,
@@ -243,7 +243,7 @@ pub async fn vote(
     };
     vote.validate_for(&poll)?;
     let payload = seal_action_payload(&board, &encode(&vote)?)?;
-    let action = plaza_topic_core::TopicActionV1 {
+    let action = fora_topic_core::TopicActionV1 {
         kind: TopicActionKind::Vote,
         target: poll_id,
         payload,
@@ -251,8 +251,8 @@ pub async fn vote(
         created_at: now,
         signer,
     };
-    let authorized = plaza_topic_core::AuthorizedTopicActionV1 {
-        signature: plaza_core::util::sign_struct(&action, &board.self_sk),
+    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
+        signature: fora_core::util::sign_struct(&action, &board.self_sk),
         action,
         signer_key: Some(board.self_sk.verifying_key()),
         authority: None,
@@ -494,7 +494,7 @@ pub async fn edit_topic(
         .latest_action(header.header.id(), TopicActionKind::Edit)
         .map(|entry| entry.action.generation + 1)
         .unwrap_or(1);
-    let action = plaza_topic_core::TopicActionV1 {
+    let action = fora_topic_core::TopicActionV1 {
         kind: TopicActionKind::Edit,
         target: header.header.id(),
         payload,
@@ -502,8 +502,8 @@ pub async fn edit_topic(
         created_at: now,
         signer: self_id,
     };
-    let authorized = plaza_topic_core::AuthorizedTopicActionV1 {
-        signature: plaza_core::util::sign_struct(&action, &board.self_sk),
+    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
+        signature: fora_core::util::sign_struct(&action, &board.self_sk),
         action,
         signer_key: Some(board.self_sk.verifying_key()),
         authority: None,
@@ -574,7 +574,7 @@ pub async fn edit_post(
         .latest_action(post_id, TopicActionKind::Edit)
         .map(|entry| entry.action.generation + 1)
         .unwrap_or(1);
-    let action = plaza_topic_core::TopicActionV1 {
+    let action = fora_topic_core::TopicActionV1 {
         kind: TopicActionKind::Edit,
         target: post_id,
         payload,
@@ -582,8 +582,8 @@ pub async fn edit_post(
         created_at: now,
         signer,
     };
-    let authorized = plaza_topic_core::AuthorizedTopicActionV1 {
-        signature: plaza_core::util::sign_struct(&action, &signer_sk),
+    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
+        signature: fora_core::util::sign_struct(&action, &signer_sk),
         action,
         signer_key: Some(signer_sk.verifying_key()),
         authority: None,
@@ -639,7 +639,7 @@ pub async fn edit_poll(
         .latest_action(post_id, TopicActionKind::EditPoll)
         .map(|entry| entry.action.generation + 1)
         .unwrap_or(1);
-    let action = plaza_topic_core::TopicActionV1 {
+    let action = fora_topic_core::TopicActionV1 {
         kind: TopicActionKind::EditPoll,
         target: post_id,
         payload,
@@ -647,8 +647,8 @@ pub async fn edit_poll(
         created_at: now,
         signer,
     };
-    let authorized = plaza_topic_core::AuthorizedTopicActionV1 {
-        signature: plaza_core::util::sign_struct(&action, &signer_sk),
+    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
+        signature: fora_core::util::sign_struct(&action, &signer_sk),
         action,
         signer_key: Some(signer_sk.verifying_key()),
         authority: None,
@@ -755,7 +755,7 @@ pub async fn approve_post(
         created_at: now,
     };
     let authorized = AuthorizedTopicApprovalV1 {
-        signature: plaza_core::util::sign_struct(&approval, &signer_sk),
+        signature: fora_core::util::sign_struct(&approval, &signer_sk),
         approval,
         signer_key: Some(signer_sk.verifying_key()),
         authority: authority.clone().map(Box::new),
@@ -778,7 +778,7 @@ pub async fn approve_post(
             created_at: now,
         };
         Some(AuthorizedTrustV1 {
-            signature: plaza_core::util::sign_struct(&trust, &signer_sk),
+            signature: fora_core::util::sign_struct(&trust, &signer_sk),
             trust,
             signer_key: Some(signer_sk.verifying_key()),
             authority: authority.clone().map(Box::new),
@@ -826,7 +826,7 @@ pub async fn approve_post(
             generation: current.generation + 1,
         };
         let authorized_activity = AuthorizedTopicActivityV1 {
-            signature: plaza_core::util::sign_struct(&activity, &signer_sk),
+            signature: fora_core::util::sign_struct(&activity, &signer_sk),
             activity,
             signer: Some(signer),
             signer_key: Some(signer_sk.verifying_key()),
@@ -874,7 +874,7 @@ pub async fn set_topic_post_pow(
     if !header.header.auto_moderated {
         return Err("Only auto-moderated topics support per-topic posting PoW.".to_string());
     }
-    let clamped = pow_bits.min(plaza_core::board_state::identity_proof::MAX_POST_POW_BITS);
+    let clamped = pow_bits.min(fora_core::board_state::identity_proof::MAX_POST_POW_BITS);
     let chain = conversation.state.section_chain();
     let self_id = MemberId::from(&board.self_sk.verifying_key());
     let owner_id = board.current_owner_id();
@@ -905,9 +905,9 @@ pub async fn set_topic_post_pow(
         .map(|entry| entry.action.generation + 1)
         .max()
         .unwrap_or(1);
-    let update = plaza_topic_core::TopicPowUpdateV1 { pow_bits: clamped };
+    let update = fora_topic_core::TopicPowUpdateV1 { pow_bits: clamped };
     let payload = SealedBytes::public(encode(&update)?);
-    let action = plaza_topic_core::TopicActionV1 {
+    let action = fora_topic_core::TopicActionV1 {
         kind: TopicActionKind::SetPostPow,
         target,
         payload,
@@ -915,8 +915,8 @@ pub async fn set_topic_post_pow(
         created_at: now,
         signer,
     };
-    let authorized = plaza_topic_core::AuthorizedTopicActionV1 {
-        signature: plaza_core::util::sign_struct(&action, &signer_sk),
+    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
+        signature: fora_core::util::sign_struct(&action, &signer_sk),
         action,
         signer_key: Some(signer_sk.verifying_key()),
         authority,

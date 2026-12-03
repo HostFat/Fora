@@ -1,17 +1,17 @@
 use dioxus::prelude::*;
-use plaza_core::board_state::admin::{
+use fora_core::board_state::admin::{
     Admin, AdminRevocation, AdminsDelta, AuthorizedAdmin, AuthorizedAdminRevocation,
 };
-use plaza_core::board_state::configuration::AuthorizedConfigurationV1;
-use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId, MembersDelta};
-use plaza_core::board_state::ownership::{
+use fora_core::board_state::configuration::AuthorizedConfigurationV1;
+use fora_core::board_state::member::{AuthorizedMember, Member, MemberId, MembersDelta};
+use fora_core::board_state::ownership::{
     required_succession_quorum, AuthorizedKeyDeactivation, AuthorizedOwnerTransfer,
     AuthorizedSuccessionVoteV1, KeyDeactivationV1, OutgoingOwnerAction, OwnerTransferV1,
     OwnershipDelta, SuccessionVoteV1,
 };
-use plaza_core::board_state::rate_limit::system_time_ms;
-use plaza_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
-use plaza_core::util::sign_struct;
+use fora_core::board_state::rate_limit::system_time_ms;
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::util::sign_struct;
 use crate::util::get_current_system_time;
 use crate::util::message_actions::{apply_state_delta, ActionContext};
 use std::time::Duration;

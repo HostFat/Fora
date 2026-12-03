@@ -1,5 +1,5 @@
 use ed25519_dalek::SigningKey;
-use plaza_dm_core::*;
+use fora_dm_core::*;
 use rand::rngs::OsRng;
 use std::collections::HashSet;
 

@@ -17,24 +17,24 @@ use crate::{
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use freenet_stdlib::prelude::{ContractKey, Parameters};
-use plaza_core::board_state::category_secrets::{CategorySecretSetDelta, CategorySecretsDelta};
-use plaza_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-use plaza_core::board_state::content::CategoryContentV1;
-use plaza_core::board_state::admin::{Admin, AuthorizedAdmin};
-use plaza_core::board_state::member::{AuthorizedMember, Member, MemberId};
-use plaza_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
-use plaza_core::board_state::message::MessageId;
-use plaza_core::board_state::privacy::{
+use fora_core::board_state::category_secrets::{CategorySecretSetDelta, CategorySecretsDelta};
+use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+use fora_core::board_state::content::CategoryContentV1;
+use fora_core::board_state::admin::{Admin, AuthorizedAdmin};
+use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
+use fora_core::board_state::message::MessageId;
+use fora_core::board_state::privacy::{
     BoardCipherSpec, BoardDisplayMetadata, PrivacyMode, SealedBytes,
 };
-use plaza_core::board_state::roles::{ModerationPower, RolesV1};
-use plaza_core::board_state::secret::{
+use fora_core::board_state::roles::{ModerationPower, RolesV1};
+use fora_core::board_state::secret::{
     AuthorizedEncryptedSecretForMember, AuthorizedSecretVersionRecord, EncryptedSecretForMemberV1,
     SecretVersionRecordV1,
 };
-use plaza_core::board_state::ChatBoardParametersV1;
-use plaza_core::chat_delegate::BoardKey;
-use plaza_core::ChatBoardStateV1;
+use fora_core::board_state::ChatBoardParametersV1;
+use fora_core::chat_delegate::BoardKey;
+use fora_core::ChatBoardStateV1;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -124,7 +124,7 @@ pub struct PendingUpload {
     pub secret: Option<([u8; 32], u32)>,
     /// Set once the blob is on the node, so a reload does not upload it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<plaza_core::board_state::images::ImageRef>,
+    pub image: Option<fora_core::board_state::images::ImageRef>,
 }
 
 /// Raw copies of one uploaded blob, kept so it can be put back on the
@@ -143,7 +143,7 @@ fn default_true() -> bool {
 /// attach it again without uploading.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct OwnedImage {
-    pub image: plaza_core::board_state::images::ImageRef,
+    pub image: fora_core::board_state::images::ImageRef,
     pub parameters: Vec<u8>,
     pub state: Vec<u8>,
     #[serde(default)]
@@ -339,7 +339,7 @@ impl BoardData {
     /// indexes as one index for the read-only UI.
     pub fn with_merged_topics(mut self) -> Self {
         if self.board_state.mode
-            == plaza_core::board_state::BoardModeV1::SectionedTopicIndex
+            == fora_core::board_state::BoardModeV1::SectionedTopicIndex
         {
             self.board_state.topics = crate::components::app::section_contract::merged_index(
                 self.owner_vk,
@@ -436,7 +436,7 @@ impl BoardData {
         }
         self.board_state.roles.has_moderation_power(
             &self_id,
-            plaza_core::board_state::roles::ModerationPower::Delete,
+            fora_core::board_state::roles::ModerationPower::Delete,
             scope_chain,
         )
     }
@@ -490,7 +490,7 @@ impl BoardData {
             return;
         }
         let owner_sk = self.owner_key().clone();
-        let tree = plaza_core::board_state::authority::AuthorityTreeV1::from_board(
+        let tree = fora_core::board_state::authority::AuthorityTreeV1::from_board(
             &self.board_state,
         );
         let content_hash = tree.content_hash();
@@ -506,14 +506,14 @@ impl BoardData {
         {
             return;
         }
-        let now = plaza_core::board_state::rate_limit::system_time_ms(
+        let now = fora_core::board_state::rate_limit::system_time_ms(
             get_current_system_time(),
         );
         let mut root = tree.root(now);
         root.content_hash = content_hash;
         self.board_state.authority_root =
-            plaza_core::board_state::authority::AuthorityRootStateV1(Some(
-                plaza_core::board_state::authority::AuthorizedAuthorityRootV1::new(
+            fora_core::board_state::authority::AuthorityRootStateV1(Some(
+                fora_core::board_state::authority::AuthorizedAuthorityRootV1::new(
                     root, &owner_sk,
                 ),
             ));
@@ -926,7 +926,7 @@ impl BoardData {
         let parameters = self.board_parameters();
         let self_id = MemberId::from(&self.self_sk.verifying_key());
         let allowed_by_role = self_id == self.board_state.ownership.current_owner(&parameters)
-            || plaza_core::board_state::roles::is_board_admin(&self.board_state, &self_id)
+            || fora_core::board_state::roles::is_board_admin(&self.board_state, &self_id)
             || self.board_state.roles.can_attach_images(&self_id, section);
         if !allowed_by_role {
             return false;
@@ -945,7 +945,7 @@ impl BoardData {
         let parameters = self.board_parameters();
         let self_id = MemberId::from(&self.self_sk.verifying_key());
         if self.board_state.ownership.current_owner(&parameters) == self_id
-            || plaza_core::board_state::roles::is_board_admin(&self.board_state, &self_id)
+            || fora_core::board_state::roles::is_board_admin(&self.board_state, &self_id)
         {
             return true;
         }
@@ -1095,8 +1095,8 @@ impl BoardData {
     /// Returns a SecretsDelta with the new secret version and encrypted secrets
     pub fn rotate_secret(
         &mut self,
-    ) -> Result<plaza_core::board_state::secret::SecretsDelta, String> {
-        use plaza_core::board_state::secret::SecretsDelta;
+    ) -> Result<fora_core::board_state::secret::SecretsDelta, String> {
+        use fora_core::board_state::secret::SecretsDelta;
 
         // Only allow rotation for private boards
         if !self.is_private() {
@@ -1241,7 +1241,7 @@ impl BoardData {
                 .apply_delta(
                     &before,
                     &params,
-                    &Some(plaza_core::board_state::ChatBoardStateV1Delta {
+                    &Some(fora_core::board_state::ChatBoardStateV1Delta {
                         secrets: Some(delta),
                         ..Default::default()
                     }),
@@ -1256,8 +1256,8 @@ impl BoardData {
 
     pub fn generate_missing_member_secrets(
         &self,
-    ) -> Option<plaza_core::board_state::secret::SecretsDelta> {
-        use plaza_core::board_state::secret::SecretsDelta;
+    ) -> Option<fora_core::board_state::secret::SecretsDelta> {
+        use fora_core::board_state::secret::SecretsDelta;
 
         // Only generate secrets if this is a private board and we have the secret
         if !self.is_private() {

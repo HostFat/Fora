@@ -1,4 +1,4 @@
-# Fora (FreeTalk-Plaza) — Agent Guidelines
+# Fora (Fora) — Agent Guidelines
 
 Project-specific rules for working safely and consistently in `Fora`.
 
@@ -31,5 +31,5 @@ Read and follow `.claude/rules/wasm-safety.md` at all times:
 ## 4. Project Skills
 
 Use the workspace skills in `.agents/skills/` when performing these workflows:
-- `plaza-ui-deploy`: Check, test, rebuild CSS, deploy UI-only updates without touching WASM contracts, and verify live version.
-- `plaza-new-contract`: Add a new isolated Freenet contract crate with reproducible `wasm-tool` builds and lazy UI asset loading.
+- `fora-ui-deploy`: Check, test, rebuild CSS, deploy UI-only updates without touching WASM contracts, and verify live version.
+- `fora-new-contract`: Add a new isolated Freenet contract crate with reproducible `wasm-tool` builds and lazy UI asset loading.

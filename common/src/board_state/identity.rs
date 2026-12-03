@@ -11,8 +11,8 @@ use super::member::{AuthorizedMember, MemberId};
 use super::member_info::AuthorizedMemberInfo;
 use super::message::MessageId;
 
-const ARMOR_BEGIN: &str = "-----BEGIN FREETALK IDENTITY-----";
-const ARMOR_END: &str = "-----END FREETALK IDENTITY-----";
+const ARMOR_BEGIN: &str = "-----BEGIN FORA IDENTITY-----";
+const ARMOR_END: &str = "-----END FORA IDENTITY-----";
 const LINE_WIDTH: usize = 64;
 
 /// A portable identity bundle containing everything needed to restore
@@ -385,7 +385,7 @@ mod tests {
         assert!(result.unwrap_err().contains("Empty"));
 
         let result = IdentityExport::from_armored_string(
-            "-----BEGIN FREETALK IDENTITY-----\n-----END FREETALK IDENTITY-----",
+            "-----BEGIN FORA IDENTITY-----\n-----END FORA IDENTITY-----",
         );
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Empty"));

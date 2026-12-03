@@ -1,6 +1,6 @@
 [project]
-id = "freetalk"
+id = "fora"
 
 [app]
 type = "dioxus"
-package-id = "plaza-ui"
+package-id = "fora-ui"

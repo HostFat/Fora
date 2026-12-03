@@ -1,5 +1,5 @@
 //! Client synchronization and background PoW publishing for the permissionless
-//! Public Board Directory contract (`plaza-directory-contract`).
+//! Public Board Directory contract (`fora-directory-contract`).
 
 use crate::components::app::send_client_request;
 use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
@@ -12,7 +12,7 @@ use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
     UpdateData, WrappedContract, WrappedState,
 };
-use plaza_directory_core::{
+use fora_directory_core::{
     derive_daily_author_tag, utc_day_from_ms, DirectoryActivityPingV1, DirectoryDeltaV1,
     DirectoryListingV1, DirectoryParametersV1, DirectoryStateV1,
 };
@@ -29,13 +29,13 @@ static SENT_PINGS_SESSION: LazyLock<Mutex<HashSet<([u8; 32], u32, [u8; 16])>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
 fn now_ms() -> i64 {
-    plaza_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+    fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }
 
 pub fn directory_params() -> DirectoryParametersV1 {
     DirectoryParametersV1::new(format!(
-        "freetalk-plaza:public-directory:r{}",
-        plaza_core::CONTRACT_REVISION
+        "fora:public-directory:r{}",
+        fora_core::CONTRACT_REVISION
     ))
 }
 

@@ -5,8 +5,8 @@ use crate::components::icons::Ld;
 use crate::util::message_actions::{self, ActionContext};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::LdPencil;
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::member_info::AuthorizedMemberInfo;
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::member_info::AuthorizedMemberInfo;
 use std::rc::Rc;
 use wasm_bindgen_futures::spawn_local;
 

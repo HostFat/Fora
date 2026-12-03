@@ -2,7 +2,7 @@ export {};
 
 declare global {
   interface Window {
-    __plazaTest: {
+    __foraTest: {
       setNotificationMode: (mode: string) => void;
       setBoardsLoaded: (loaded: boolean) => void;
       clearBoards: () => void;

@@ -7,7 +7,7 @@
 use crate::components::app::{BOARDS, CURRENT_BOARD};
 use crate::util::images::{image_object_url, request_image, ImageStatus, IMAGES};
 use dioxus::prelude::*;
-use plaza_core::board_state::images::ImageRef;
+use fora_core::board_state::images::ImageRef;
 use wasm_bindgen_futures::spawn_local;
 
 fn kilobytes(bytes: u32) -> String {

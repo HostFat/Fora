@@ -18,10 +18,10 @@ use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
 use dioxus::prelude::*;
 use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::prelude::serde_json;
-use plaza_core::board_state::content::PollResultsVisibility;
-use plaza_core::board_state::images::ImageRef;
-use plaza_core::board_state::member::MemberId;
-use plaza_core::board_state::message::MessageId;
+use fora_core::board_state::content::PollResultsVisibility;
+use fora_core::board_state::images::ImageRef;
+use fora_core::board_state::member::MemberId;
+use fora_core::board_state::message::MessageId;
 use serde::{Deserialize, Serialize};
 
 const COMPOSE_BODY_ID: &str = "compose-topic-body";
@@ -159,7 +159,7 @@ pub fn ComposeTopicModal(
                 .unwrap_or(0)
                 .clamp(0, 365);
             let closes_at = if days > 0 {
-                let now_ms = plaza_core::board_state::rate_limit::system_time_ms(
+                let now_ms = fora_core::board_state::rate_limit::system_time_ms(
                     crate::util::get_current_system_time(),
                 );
                 Some(now_ms + days * 86_400_000)
@@ -898,7 +898,7 @@ pub fn ComposeTopicModal(
                                                 return;
                                             }
                                             let mut list = load_saved_drafts(owner);
-                                            let now = plaza_core::board_state::rate_limit::system_time_ms(
+                                            let now = fora_core::board_state::rate_limit::system_time_ms(
                                                 crate::util::get_current_system_time(),
                                             );
                                             list.insert(
