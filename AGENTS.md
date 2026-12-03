@@ -1,6 +1,6 @@
-# FreeTalk-Plaza — Agent Guidelines
+# Fora (FreeTalk-Plaza) — Agent Guidelines
 
-Project-specific rules for working safely and consistently in `FreeTalk-Plaza`.
+Project-specific rules for working safely and consistently in `Fora`.
 
 ## 1. WASM & Git Safety (CRITICAL)
 

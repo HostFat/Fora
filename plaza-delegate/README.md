@@ -1,6 +1,6 @@
 # Plaza Delegate (`plaza-delegate`)
 
-`plaza-delegate` provides origin-isolated secret storage and Ed25519 signing operations for the FreeTalk-Plaza web application using Freenet's direct `DelegateCtx` host-function API (`get_secret`, `set_secret`, `remove_secret`).
+`plaza-delegate` provides origin-isolated secret storage and Ed25519 signing operations for the Fora web application using Freenet's direct `DelegateCtx` host-function API (`get_secret`, `set_secret`, `remove_secret`).
 
 ## Security Model
 

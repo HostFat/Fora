@@ -1,4 +1,4 @@
-# FreeTalk Plaza UI tests
+# Fora UI tests
 
 Playwright end-to-end tests for the Dioxus UI. They run against the
 `example-data` build, so they do not need a Freenet node, a delegate or a
