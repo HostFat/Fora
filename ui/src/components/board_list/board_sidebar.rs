@@ -3,27 +3,27 @@
 //! and compare both layouts on desktop.
 
 use super::{
-    board_drop_index_from_y, bump_signal_u64, collect_board_entries, finish_board_drag,
-    matches_board_query, navigate_to_board, ArchiveBoxIcon, BoardMonogram, RestoreBoxIcon,
-    SettingsGearIcon, TrashIcon,
+    board_drop_index_from_y, bump_signal_u64, collect_board_entries, filter_board_entries,
+    finish_board_drag, navigate_to_board, set_board_archived, ArchiveBoxIcon, BoardAliasEditor,
+    BoardMonogram, BoardRowMeta, BoardSearchInput, FilteredBoardEntries, RestoreBoxIcon,
+    SettingsGearIcon, TrashIcon, BOARD_FILTER_THRESHOLD,
 };
-use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::{
-    set_board_alias, set_board_switcher_layout, BoardSwitcherLayout, BOARDS, BOARDS_LOADED,
-    CREATE_BOARD_MODAL, EDIT_BOARD_MODAL, IMPORT_IDENTITY_MODAL, REMOVE_BOARD_MODAL,
+    set_board_switcher_layout, BoardSwitcherLayout, BOARDS_LOADED, CREATE_BOARD_MODAL,
+    EDIT_BOARD_MODAL, IMPORT_IDENTITY_MODAL, REMOVE_BOARD_MODAL,
 };
 use crate::components::icons::Ld;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdCheck, LdChevronLeft, LdChevronRight, LdDownload, LdEllipsisVertical, LdGlobe,
-    LdGripVertical, LdPanelTop, LdPencil, LdPlus, LdSearch, LdX,
+    LdChevronLeft, LdChevronRight, LdDownload, LdEllipsisVertical, LdGlobe, LdGripVertical,
+    LdPanelTop, LdPencil, LdPlus, LdX,
 };
 use web_sys::window;
 
 #[component]
 pub fn BoardSidebar() -> Element {
     let mut collapsed = use_signal(|| false);
-    let mut search_query = use_signal(String::new);
+    let search_query = use_signal(String::new);
     let mut show_archived = use_signal(|| false);
     let mut menu_board = use_signal(|| None::<ed25519_dalek::VerifyingKey>);
     let mut editing_alias_board = use_signal(|| None::<ed25519_dalek::VerifyingKey>);
@@ -36,22 +36,15 @@ pub fn BoardSidebar() -> Element {
     let mut hold_start_y = use_signal(|| 0.0f64);
 
     let entries = collect_board_entries();
-    let active_all: Vec<_> = entries.iter().filter(|e| !e.archived).cloned().collect();
-    let archived_all: Vec<_> = entries.iter().filter(|e| e.archived).cloned().collect();
-    let active_total = active_all.len();
-    let archived_total = archived_all.len();
-
     let query = search_query.read().trim().to_string();
-    let active_filtered: Vec<_> = active_all
-        .iter()
-        .filter(|e| matches_board_query(e, &query))
-        .cloned()
-        .collect();
-    let archived_filtered: Vec<_> = archived_all
-        .iter()
-        .filter(|e| matches_board_query(e, &query))
-        .cloned()
-        .collect();
+    let FilteredBoardEntries {
+        active_all,
+        active_items: active_filtered,
+        archived_items: archived_filtered,
+        active_count: active_total,
+        archived_count: archived_total,
+        ..
+    } = filter_board_entries(&entries, &query);
     let can_drag = active_total > 1 && query.is_empty();
     let is_collapsed = *collapsed.read();
 
@@ -188,9 +181,9 @@ pub fn BoardSidebar() -> Element {
                         class: "w-6 h-6 flex-shrink-0",
                         alt: "",
                     }
-                    span { class: "text-sm font-semibold text-text truncate", "Boards" }
+                    span { class: "text-sm font-semibold text-text truncate", "Forums" }
                     if active_total > 0 {
-                        span { class: "px-1.5 py-0.2 rounded-full bg-surface border border-border text-[10px] text-text-muted",
+                        span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] text-text-muted",
                             "{active_total}"
                         }
                     }
@@ -215,30 +208,12 @@ pub fn BoardSidebar() -> Element {
                 }
             }
 
-            // Quick filter (shown from 4+ boards)
-            if active_total >= 4 {
-                div { class: "px-2.5 py-2 border-b border-border/70 flex-shrink-0",
-                    div { class: "relative",
-                        span { class: "absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none",
-                            Ld { icon: LdSearch, size: 13 }
-                        }
-                        input {
-                            r#type: "text",
-                            class: "w-full pl-8 pr-7 py-1.5 rounded-lg bg-surface border border-border text-xs text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
-                            placeholder: "Filter forums or ID…",
-                            value: "{search_query}",
-                            oninput: move |evt| search_query.set(evt.value()),
-                        }
-                        if !search_query.read().is_empty() {
-                            button {
-                                r#type: "button",
-                                class: "absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-text",
-                                aria_label: "Clear forum filter",
-                                onclick: move |_| search_query.set(String::new()),
-                                Ld { icon: LdX, size: 12 }
-                            }
-                        }
-                    }
+            // Quick filter (shown from BOARD_FILTER_THRESHOLD boards)
+            if active_total >= BOARD_FILTER_THRESHOLD {
+                BoardSearchInput {
+                    search_query,
+                    placeholder: "Filter forums or ID…",
+                    compact: true,
                 }
             }
 
@@ -340,25 +315,14 @@ pub fn BoardSidebar() -> Element {
                                                     span { class: "animate-spin w-3 h-3 border-2 border-text-muted border-t-transparent rounded-full flex-shrink-0" }
                                                 }
                                             }
-                                            div { class: "flex items-center gap-1 text-[10px] text-text-muted truncate",
-                                                span { class: "font-mono flex-shrink-0", "{entry.short_id}" }
-                                                span { "·" }
-                                                span { class: "flex-shrink-0",
-                                                    if entry.is_private { "Private" } else { "Public" }
-                                                }
-                                                if entry.is_owner {
-                                                    span { class: "text-icon-warn flex-shrink-0", "· Owner" }
-                                                } else if entry.is_spectator {
-                                                    span { class: "text-accent flex-shrink-0", "· Preview" }
-                                                }
-                                                if entry.local_alias.is_some() {
-                                                    span { class: "truncate italic", "· {entry.original_name}" }
-                                                }
+                                            BoardRowMeta {
+                                                entry: entry.clone(),
+                                                compact: true,
                                             }
                                         }
                                         if entry.unread_count > 0 {
                                             span {
-                                                class: "px-1.5 py-0.2 rounded-full bg-accent text-white text-[10px] font-semibold flex-shrink-0",
+                                                class: "px-1.5 py-0.5 rounded-full bg-accent text-white text-[10px] font-semibold flex-shrink-0",
                                                 "{entry.unread_count}"
                                             }
                                         }
@@ -370,8 +334,8 @@ pub fn BoardSidebar() -> Element {
                                             button {
                                                 r#type: "button",
                                                 class: "w-6 h-6 rounded bg-surface hover:bg-surface-hover border border-border text-text flex items-center justify-center",
-                                                title: "Local nickname (alias)",
-                                                aria_label: "Local nickname",
+                                                title: "Local label (alias)",
+                                                aria_label: "Local label",
                                                 onclick: {
                                                     let cur_alias = entry.local_alias.clone().unwrap_or_default();
                                                     move |evt| {
@@ -403,10 +367,7 @@ pub fn BoardSidebar() -> Element {
                                                 onclick: move |evt| {
                                                     evt.stop_propagation();
                                                     menu_board.set(None);
-                                                    BOARDS.with_mut(|b| b.set_archived(board_key, true));
-                                                    spawn(async {
-                                                        let _ = save_boards_to_delegate().await;
-                                                    });
+                                                    set_board_archived(board_key, true);
                                                 },
                                                 ArchiveBoxIcon {}
                                             }
@@ -426,6 +387,7 @@ pub fn BoardSidebar() -> Element {
                                                 r#type: "button",
                                                 class: "p-0.5 text-text-muted hover:text-text",
                                                 title: "Close actions",
+                                                aria_label: "Close actions",
                                                 onclick: move |evt| {
                                                     evt.stop_propagation();
                                                     menu_board.set(None);
@@ -451,44 +413,11 @@ pub fn BoardSidebar() -> Element {
 
                                 // Inline local alias editor
                                 if is_editing_alias {
-                                    div {
-                                        class: "px-2.5 py-2 bg-surface/70 border-y border-border/60 flex items-center gap-1.5",
-                                        onclick: move |evt| evt.stop_propagation(),
-                                        input {
-                                            r#type: "text",
-                                            class: "flex-1 min-w-0 px-2 py-1 rounded bg-panel border border-border text-xs text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
-                                            placeholder: "Local label (empty resets)…",
-                                            value: "{alias_draft}",
-                                            oninput: move |evt| alias_draft.set(evt.value()),
-                                            onkeydown: move |evt: KeyboardEvent| {
-                                                if evt.key() == Key::Enter {
-                                                    evt.prevent_default();
-                                                    let val = alias_draft.peek().clone();
-                                                    set_board_alias(board_key, val);
-                                                    editing_alias_board.set(None);
-                                                } else if evt.key() == Key::Escape {
-                                                    editing_alias_board.set(None);
-                                                }
-                                            },
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            class: "p-1 rounded bg-accent hover:bg-accent-hover text-white",
-                                            title: "Save local label",
-                                            onclick: move |_| {
-                                                let val = alias_draft.peek().clone();
-                                                set_board_alias(board_key, val);
-                                                editing_alias_board.set(None);
-                                            },
-                                            Ld { icon: LdCheck, size: 13 }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            class: "p-1 rounded bg-panel border border-border text-text-muted hover:text-text",
-                                            title: "Cancel",
-                                            onclick: move |_| editing_alias_board.set(None),
-                                            Ld { icon: LdX, size: 13 }
-                                        }
+                                    BoardAliasEditor {
+                                        board_key,
+                                        alias_draft,
+                                        editing_alias_board,
+                                        compact: true,
                                     }
                                 }
                             }
@@ -529,14 +458,15 @@ pub fn BoardSidebar() -> Element {
                             }
                         }
                         if *show_archived.read() {
-                            div { class: "bg-surface/30",
+                            div { class: "bg-surface/30 divide-y divide-border/40",
                                 for entry in archived_filtered.iter() {
                                     {
                                         let board_key = entry.board_key;
+                                        let remove_name = entry.original_name.clone();
                                         rsx! {
                                             div {
                                                 key: "sb-arch-{entry.board_id}",
-                                                class: "flex items-center gap-1.5 px-2.5 py-1.5 hover:bg-surface transition-colors",
+                                                class: "flex items-center gap-1 px-2.5 py-1.5 hover:bg-surface transition-colors min-w-0",
                                                 button {
                                                     r#type: "button",
                                                     class: "flex-1 min-w-0 flex items-center gap-2 text-left text-xs text-text-muted hover:text-text",
@@ -546,19 +476,73 @@ pub fn BoardSidebar() -> Element {
                                                         badge_style: entry.badge_style,
                                                         compact: true,
                                                     }
-                                                    span { class: "truncate", "{entry.display_name}" }
+                                                    span { class: "truncate", dir: "auto", "{entry.display_name}" }
                                                 }
-                                                button {
-                                                    r#type: "button",
-                                                    class: "p-1 rounded hover:bg-panel text-accent",
-                                                    title: "Restore forum",
-                                                    onclick: move |_| {
-                                                        BOARDS.with_mut(|b| b.set_archived(board_key, false));
-                                                        spawn(async {
-                                                            let _ = save_boards_to_delegate().await;
-                                                        });
-                                                    },
-                                                    RestoreBoxIcon {}
+                                                if *menu_board.read() == Some(board_key) {
+                                                    div {
+                                                        class: "flex items-center gap-1 flex-shrink-0",
+                                                        onclick: move |evt| evt.stop_propagation(),
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-6 h-6 rounded bg-panel hover:bg-surface-hover border border-border text-text flex items-center justify-center",
+                                                            title: "Forum Settings",
+                                                            aria_label: "Forum Settings",
+                                                            onclick: move |evt| {
+                                                                evt.stop_propagation();
+                                                                menu_board.set(None);
+                                                                EDIT_BOARD_MODAL.write().board = Some(board_key);
+                                                            },
+                                                            SettingsGearIcon {}
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-6 h-6 rounded bg-panel hover:bg-surface-hover border border-border text-accent flex items-center justify-center",
+                                                            title: "Restore forum",
+                                                            aria_label: "Restore forum",
+                                                            onclick: move |evt| {
+                                                                evt.stop_propagation();
+                                                                menu_board.set(None);
+                                                                set_board_archived(board_key, false);
+                                                            },
+                                                            RestoreBoxIcon {}
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-6 h-6 rounded bg-red-500/10 text-red-400 hover:bg-red-500/20 border border-red-500/30 flex items-center justify-center",
+                                                            title: "Remove from this device",
+                                                            aria_label: "Remove from this device",
+                                                            onclick: move |evt| {
+                                                                evt.stop_propagation();
+                                                                menu_board.set(None);
+                                                                *REMOVE_BOARD_MODAL.write() = Some((board_key, remove_name.clone()));
+                                                            },
+                                                            TrashIcon {}
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "p-0.5 text-text-muted hover:text-text",
+                                                            title: "Close actions",
+                                                            aria_label: "Close actions",
+                                                            onclick: move |evt| {
+                                                                evt.stop_propagation();
+                                                                menu_board.set(None);
+                                                            },
+                                                            Ld { icon: LdX, size: 12 }
+                                                        }
+                                                    }
+                                                } else {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "p-1 rounded text-text-muted hover:text-text hover:bg-panel flex-shrink-0",
+                                                        title: "Forum options",
+                                                        aria_label: "Forum options",
+                                                        onclick: move |evt| {
+                                                            evt.stop_propagation();
+                                                            editing_alias_board.set(None);
+                                                            menu_board.set(Some(board_key));
+                                                        },
+                                                        Ld { icon: LdEllipsisVertical, size: 14 }
+                                                    }
                                                 }
                                             }
                                         }

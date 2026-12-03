@@ -125,7 +125,6 @@ impl MemberTag {
 struct MemberRow {
     nickname: String,
     tags: Vec<MemberTag>,
-    short_id: Option<String>,
     member_id: MemberId,
     is_owner: bool,
     is_deactivated: bool,
@@ -491,14 +490,9 @@ pub fn MembersView() -> Element {
                 .collect();
 
             let tags = member_display_tags(&member_display);
-            let short_id = boards_read
-                .client_features
-                .show_member_ids
-                .then(|| crate::util::format_short_member_id(&member_id.to_string()));
             all_members.push(MemberRow {
                 nickname: member_display.nickname,
                 tags,
-                short_id,
                 member_id,
                 is_owner: effective_is_owner,
                 is_deactivated,
@@ -781,7 +775,7 @@ pub fn MembersView() -> Element {
                 div { class: "flex flex-wrap items-center gap-2",
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
+                        class: "md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
                         title: "Back to forum",
                         onclick: move |_| {
                             let target = format!("/forum/{back_board_id}");
@@ -790,7 +784,6 @@ pub fn MembersView() -> Element {
                             }
                         },
                         BackHomeIcons { size: 14 }
-                        span { class: "hidden md:inline", "Forum" }
                     }
                     h2 { class: "text-lg font-semibold text-text flex items-center gap-1.5",
                         Ld { icon: LdUsers, size: 18, class: "text-accent" }
@@ -1412,7 +1405,7 @@ pub fn MembersView() -> Element {
                                                             },
                                                             if is_fav {
                                                                 StarFilledIcon { size: 15, class: "text-accent" }
-                                                                span { "Favorite" }
+                                                                span { "Remove favorite" }
                                                             } else {
                                                                 Ld { icon: LdStar, size: 15, class: "text-text-muted" }
                                                                 span { "Favorite" }
@@ -1475,6 +1468,15 @@ pub fn MembersView() -> Element {
         if !roles_modal_targets.read().is_empty() {
             div {
                 class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                role: "dialog",
+                aria_modal: "true",
+                tabindex: "0",
+                onkeydown: move |evt: KeyboardEvent| {
+                    if evt.key() == Key::Escape {
+                        evt.prevent_default();
+                        roles_modal_targets.set(Vec::new());
+                    }
+                },
                 div {
                     class: "absolute inset-0 bg-black/50",
                     onclick: move |_| roles_modal_targets.set(Vec::new()),
@@ -1614,6 +1616,15 @@ pub fn MembersView() -> Element {
                 rsx! {
                     div {
                         class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                        role: "dialog",
+                        aria_modal: "true",
+                        tabindex: "0",
+                        onkeydown: move |evt: KeyboardEvent| {
+                            if evt.key() == Key::Escape && !*ban_busy.peek() {
+                                evt.prevent_default();
+                                ban_modal_targets.set(Vec::new());
+                            }
+                        },
                         div {
                             class: "absolute inset-0 bg-black/50",
                             onclick: move |_| {
@@ -1643,13 +1654,13 @@ pub fn MembersView() -> Element {
                                     p { class: "text-sm text-text",
                                         "Are you sure you want to ban "
                                         span { class: "font-semibold", "{name}" }
-                                        "? They will be removed from the forum. You can lift the ban later from Manage → Banned."
+                                        "? They will be removed from the forum. You can lift the ban later from Manage → Moderation → Banned."
                                     }
                                 } else {
                                     p { class: "text-sm text-text",
                                         "Are you sure you want to ban all "
                                         span { class: "font-semibold", "{target_count}" }
-                                        " selected members? They will be removed from the forum. You can lift bans later from Manage → Banned."
+                                        " selected members? They will be removed from the forum. You can lift bans later from Manage → Moderation → Banned."
                                     }
                                 }
                                 div { class: "flex flex-wrap items-center gap-2 text-sm",
@@ -1738,6 +1749,15 @@ pub fn MembersView() -> Element {
                 rsx! {
                     div {
                         class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                        role: "dialog",
+                        aria_modal: "true",
+                        tabindex: "0",
+                        onkeydown: move |evt: KeyboardEvent| {
+                            if evt.key() == Key::Escape && !*dm_sending.peek() {
+                                evt.prevent_default();
+                                dm_modal_targets.set(Vec::new());
+                            }
+                        },
                         div {
                             class: "absolute inset-0 bg-black/50",
                             onclick: move |_| {
@@ -1944,6 +1964,16 @@ fn ExportIdentityModal(is_active: Signal<bool>) -> Element {
     rsx! {
         div {
             class: "fixed inset-0 bg-black/50 flex items-center justify-center z-50",
+            role: "dialog",
+            aria_modal: "true",
+            tabindex: "0",
+            onkeydown: move |evt: KeyboardEvent| {
+                if evt.key() == Key::Escape {
+                    evt.prevent_default();
+                    is_active.set(false);
+                    token_text.set(String::new());
+                }
+            },
             onclick: move |_| {
                 is_active.set(false);
                 token_text.set(String::new());
@@ -2222,6 +2252,18 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
     rsx! {
         div {
             class: "fixed inset-0 bg-black/50 flex items-center justify-center z-50",
+            role: "dialog",
+            aria_modal: "true",
+            tabindex: "0",
+            onkeydown: move |evt: KeyboardEvent| {
+                if evt.key() == Key::Escape {
+                    evt.prevent_default();
+                    is_active.set(false);
+                    error_msg.set(None);
+                    success_msg.set(None);
+                    token_input.set(String::new());
+                }
+            },
             onclick: move |_| {
                 is_active.set(false);
                 error_msg.set(None);

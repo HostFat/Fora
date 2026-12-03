@@ -35,7 +35,7 @@ const VISO_FRESHNESS_MAX_MS: u64 = 10 * 60 * 1000;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum VisoConnectMode {
-    /// Step 1: Derive/restore a deterministic FreeTalk-Plaza IdentityProfile via `key=v1`.
+    /// Step 1: Derive/restore a deterministic Fora IdentityProfile via `key=v1`.
     GenerateOrRestoreIdentity,
     /// Step 2: Sign `wd1.<member_vk_hex>.<nonce>` to prove `viso_pk -> member_vk` on-chain.
     BindDelegation {
@@ -150,7 +150,7 @@ pub fn decrypt_viso_esk(
         .map_err(|_| "Decrypted Viso app secret was not 32 bytes".to_string())
 }
 
-/// Deterministically derive a FreeTalk-Plaza Ed25519 `SigningKey` from Viso's
+/// Deterministically derive a Fora Ed25519 `SigningKey` from Viso's
 /// 32-byte per-app secret.
 pub fn signing_key_from_viso_app_secret(app_secret: &[u8; 32]) -> SigningKey {
     let derived = blake3::derive_key("fora-viso-profile-v1", app_secret);
@@ -158,7 +158,7 @@ pub fn signing_key_from_viso_app_secret(app_secret: &[u8; 32]) -> SigningKey {
 }
 
 /// Build the Viso Connect URL and pending state for generating/restoring a
-/// deterministic FreeTalk-Plaza identity (`key=v1`).
+/// deterministic Fora identity (`key=v1`).
 pub fn prepare_viso_identity_connect(
     viso_site_contract_id: &str,
     origin_host: &str,
@@ -235,40 +235,59 @@ pub fn prepare_viso_delegation_connect(
 pub fn navigate_to_viso(url: &str) {
     #[cfg(target_arch = "wasm32")]
     {
+        if crate::util::navigate_in_shell(url) {
+            return;
+        }
         if let Some(win) = web_sys::window() {
-            let is_framed = win
-                .parent()
-                .ok()
-                .flatten()
-                .is_some_and(|p| p != win);
-            if is_framed {
-                if let Ok(Some(parent)) = win.parent() {
-                    let msg = js_sys::Object::new();
-                    let _ = js_sys::Reflect::set(
-                        &msg,
-                        &wasm_bindgen::JsValue::from_str("__freenet_shell__"),
-                        &wasm_bindgen::JsValue::TRUE,
-                    );
-                    let _ = js_sys::Reflect::set(
-                        &msg,
-                        &wasm_bindgen::JsValue::from_str("type"),
-                        &wasm_bindgen::JsValue::from_str("navigate"),
-                    );
-                    let _ = js_sys::Reflect::set(
-                        &msg,
-                        &wasm_bindgen::JsValue::from_str("href"),
-                        &wasm_bindgen::JsValue::from_str(url),
-                    );
-                    let _ = parent.post_message(&msg, "*");
-                    return;
-                }
-            }
             let _ = win.location().set_href(url);
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = url;
+    }
+}
+
+static EARLY_VISO_CALLBACK: std::sync::LazyLock<std::sync::Mutex<Option<VisoCallbackParams>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+/// Capture `?viso=...` + `#esk=...` before Dioxus `HashHistory` boots and
+/// overwrites `window.location.hash`, stripping the callback params from the URL.
+pub fn capture_viso_callback_early() {
+    if let Some(cb) = parse_viso_callback_from_location() {
+        let mut guard = EARLY_VISO_CALLBACK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(cb);
+        clear_viso_query_from_url();
+    }
+}
+
+/// Consume any Viso callback captured before router startup, falling back to
+/// parsing the live browser location if none was cached.
+pub fn take_captured_viso_callback() -> Option<VisoCallbackParams> {
+    let cached = EARLY_VISO_CALLBACK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    cached.or_else(parse_viso_callback_from_location)
+}
+
+/// Strip `?viso=...` query parameters and `#esk=...` fragments from the browser URL.
+pub fn clear_viso_query_from_url() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(win) = web_sys::window() {
+            if let Ok(history) = win.history() {
+                if let Ok(path) = win.location().pathname() {
+                    let _ = history.replace_state_with_url(
+                        &wasm_bindgen::JsValue::NULL,
+                        "",
+                        Some(&format!("{path}#/")),
+                    );
+                }
+            }
+        }
     }
 }
 

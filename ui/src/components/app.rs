@@ -795,18 +795,13 @@ impl UiPrefsSnapshot {
             topics_per_page: Some(self.topics_per_page),
             replies_per_page: Some(self.replies_per_page),
             share_directory_activity: Some(self.share_directory_activity),
-            directory_activity_board_overrides: (!self
-                .directory_activity_board_overrides
-                .is_empty())
-            .then(|| self.directory_activity_board_overrides.clone()),
-            directory_hidden_boards: (!self.directory_hidden_boards.is_empty())
-                .then(|| self.directory_hidden_boards.clone()),
-            viso_site_contract_id: (self.viso_site_contract_id
-                != crate::util::viso::DEFAULT_VISO_SITE_CONTRACT_ID)
-            .then(|| self.viso_site_contract_id.clone()),
-            board_aliases: (!self.board_aliases.is_empty()).then(|| self.board_aliases.clone()),
-            board_switcher_layout: (self.board_switcher_layout != BoardSwitcherLayout::Dropdown)
-                .then(|| self.board_switcher_layout.storage_value().to_string()),
+            directory_activity_board_overrides: Some(
+                self.directory_activity_board_overrides.clone(),
+            ),
+            directory_hidden_boards: Some(self.directory_hidden_boards.clone()),
+            viso_site_contract_id: Some(self.viso_site_contract_id.clone()),
+            board_aliases: Some(self.board_aliases.clone()),
+            board_switcher_layout: Some(self.board_switcher_layout.storage_value().to_string()),
         }
     }
 }
@@ -1177,13 +1172,13 @@ pub fn mark_needs_sync_later(
 ) {
     crate::util::defer(move || {
         {
-            let mut scheduled = ACTIVITY_SAVE.lock().unwrap();
+            let mut scheduled = ACTIVITY_SAVE.lock().unwrap_or_else(|e| e.into_inner());
             if !scheduled.contains(&board_key) {
                 scheduled.push(board_key);
                 crate::util::safe_spawn_local(async move {
                     crate::util::sleep(std::time::Duration::from_secs(1)).await;
                     {
-                        let mut scheduled = ACTIVITY_SAVE.lock().unwrap();
+                        let mut scheduled = ACTIVITY_SAVE.lock().unwrap_or_else(|e| e.into_inner());
                         scheduled.retain(|key| *key != board_key);
                     }
                     if let Err(error) = chat_delegate::save_boards_and_wait().await {
@@ -1193,7 +1188,7 @@ pub fn mark_needs_sync_later(
             }
         }
         {
-            let mut scheduled = ACTIVITY_SYNC.lock().unwrap();
+            let mut scheduled = ACTIVITY_SYNC.lock().unwrap_or_else(|e| e.into_inner());
             if scheduled.contains(&board_key) {
                 return;
             }
@@ -1202,7 +1197,7 @@ pub fn mark_needs_sync_later(
         crate::util::safe_spawn_local(async move {
             crate::util::sleep(delay).await;
             {
-                let mut scheduled = ACTIVITY_SYNC.lock().unwrap();
+                let mut scheduled = ACTIVITY_SYNC.lock().unwrap_or_else(|e| e.into_inner());
                 scheduled.retain(|key| *key != board_key);
             }
             mark_needs_sync(board_key);
@@ -1316,55 +1311,19 @@ pub fn App() -> Element {
 
     // Section children are needed by the board list, search, notifications and
     // moderation, so load them for every route of a sectioned board.
-    use_effect(move || {
-        let current = CURRENT_BOARD.read();
-        let Some(owner) = current.owner_key else {
-            return;
-        };
-        let (self_profile_id, self_member_id, sectioned) = BOARDS
-            .read()
-            .map
-            .get(&owner)
-            .map(|board| {
-                let self_vk = board.self_sk.verifying_key();
-                let self_id = fora_core::board_state::member::MemberId::from(&self_vk);
-                // Only non-owner members live in member shard buckets.
-                let member_id = (self_vk != board.current_owner_key()).then_some(self_id);
-                let sectioned = board.board_state.mode
-                    == fora_core::board_state::BoardModeV1::SectionedTopicIndex;
-                (Some(self_id), member_id, sectioned)
-            })
-            .unwrap_or((None, None, false));
-        crate::util::safe_spawn_local(async move {
-            if !sectioned {
-                // Flat topic-index boards share one board-wide activity feed.
-                // Sectioned boards load per-section activity feeds below;
-                // moderation feeds load lazily when the moderation queue opens.
-                let _ = crate::components::app::activity_contract::load_activity(owner, None)
-                    .await;
-            }
-            if let Some(profile_id) = self_profile_id {
-                let bucket =
-                    fora_core::board_state::profiles::profile_shard_bucket(&profile_id);
-                let _ = crate::components::app::profile_contract::load_profile_shard(owner, bucket)
-                    .await;
-            }
-            if let Some(member_id) = self_member_id {
-                let bucket = fora_core::board_state::member_shards::member_shard_bucket(&member_id);
-                let _ = crate::components::app::member_contract::load_member_shard(owner, bucket)
-                    .await;
-            }
-        });
-        let sections = {
-            let boards = BOARDS.read();
-            let Some(board) = boards.map.get(&owner) else {
-                return;
-            };
-            if board.board_state.mode
-                != fora_core::board_state::BoardModeV1::SectionedTopicIndex
-            {
-                return;
-            }
+    // Narrow reactivity via use_memo so unrelated BOARDS mutations (read markers,
+    // drafts, incoming posts) do not re-trigger shard/section loads.
+    let active_board_shard_plan = use_memo(move || {
+        let owner = CURRENT_BOARD.read().owner_key?;
+        let boards = BOARDS.read();
+        let board = boards.map.get(&owner)?;
+        let self_vk = board.self_sk.verifying_key();
+        let self_profile_id = fora_core::board_state::member::MemberId::from(&self_vk);
+        // Only non-owner members live in member shard buckets.
+        let self_member_id = (self_vk != board.current_owner_key()).then_some(self_profile_id);
+        let sectioned =
+            board.board_state.mode == fora_core::board_state::BoardModeV1::SectionedTopicIndex;
+        let section_ids = if sectioned {
             board
                 .board_state
                 .sections
@@ -1372,7 +1331,37 @@ pub fn App() -> Element {
                 .iter()
                 .filter_map(|entry| entry.section.contract.map(|_| entry.section.id))
                 .collect::<Vec<_>>()
+        } else {
+            Vec::new()
         };
+        Some((owner, self_profile_id, self_member_id, sectioned, section_ids))
+    });
+
+    use_effect(move || {
+        let Some((owner, self_profile_id, self_member_id, sectioned, sections)) =
+            active_board_shard_plan()
+        else {
+            return;
+        };
+        crate::util::safe_spawn_local(async move {
+            if !sectioned {
+                // Flat topic-index boards share one board-wide activity feed.
+                // Sectioned boards load per-section activity feeds below;
+                // moderation feeds load lazily when the moderation queue opens.
+                let _ =
+                    crate::components::app::activity_contract::load_activity(owner, None).await;
+            }
+            let bucket =
+                fora_core::board_state::profiles::profile_shard_bucket(&self_profile_id);
+            let _ =
+                crate::components::app::profile_contract::load_profile_shard(owner, bucket).await;
+            if let Some(member_id) = self_member_id {
+                let bucket =
+                    fora_core::board_state::member_shards::member_shard_bucket(&member_id);
+                let _ =
+                    crate::components::app::member_contract::load_member_shard(owner, bucket).await;
+            }
+        });
         for section in sections {
             crate::util::safe_spawn_local(async move {
                 let _ = crate::components::app::section_contract::load_section_board(
@@ -1445,11 +1434,14 @@ pub fn App() -> Element {
             // Check if URL already shows this board to avoid race conditions with regular navigation
             let url_matches = if let Some(window) = window() {
                 if let Ok(hash) = window.location().hash() {
-                    // Invite, join and spectator routes own the screen: a board
-                    // already loaded in the background must not replace them.
+                    // Invite, join, spectator, explore, DM join, and reset routes own
+                    // the screen: a board already loaded in the background must not replace them.
                     let guest_route = hash.starts_with("#/join/")
                         || hash.starts_with("#/view/")
-                        || hash.starts_with("#/invite/");
+                        || hash.starts_with("#/invite/")
+                        || hash.starts_with("#/explore")
+                        || hash.starts_with("#/dm/join/")
+                        || hash.starts_with("#/test-reset");
                     guest_route || hash.contains(&format!("/forum/{}", board_id))
                 } else {
                     false
@@ -1531,14 +1523,8 @@ pub fn App() -> Element {
                         // Clear the sync queue after successfully sending message
                         NEEDS_SYNC.write().clear();
                     }
-
-                    // Also save boards to delegate when they change
-                    // Use spawn_local to avoid blocking the UI thread
-                    spawn_local(async {
-                        if let Err(e) = chat_delegate::save_boards_to_delegate().await {
-                            error!("Failed to save boards to delegate: {}", e);
-                        }
-                    });
+                    // Note: mark_needs_sync() already schedules save_boards_and_wait()
+                    // to persist BOARDS to the delegate, so no duplicate save is needed here.
                 } else {
                     debug!("No boards to synchronize");
                     // Clear the queue even if there's nothing to sync
@@ -1601,24 +1587,9 @@ pub fn App() -> Element {
                         }
                     }
                 }
-                // Main content area (router; on mobile, "This device" opens inline here instead of a full-screen overlay)
-                {
-                    let device_open = crate::components::device_drawer::DEVICE_DRAWER.read().is_some();
-                    rsx! {
-                        div { class: "flex-1 min-h-0 overflow-hidden flex flex-col",
-                            if device_open {
-                                crate::components::device_drawer::DeviceDrawerMobileView {}
-                            }
-                            div {
-                                class: if device_open {
-                                    "hidden md:flex flex-1 min-h-0 overflow-hidden flex-col"
-                                } else {
-                                    "flex-1 min-h-0 overflow-hidden flex flex-col"
-                                },
-                                Router::<Route> {}
-                            }
-                        }
-                    }
+                // Main content area
+                div { class: "flex-1 min-h-0 overflow-hidden flex flex-col",
+                    Router::<Route> {}
                 }
                 toasts::ToastContainer {}
                 crate::components::lightbox::Lightbox {}
@@ -1975,6 +1946,7 @@ fn DmJoin(
 ) -> Element {
     let _ = (&contract_id, &token, &key_version, &key_b58);
     let mut started = use_signal(|| false);
+    let mut join_error = use_signal(|| None::<String>);
 
     use_effect(move || {
         if *started.peek() {
@@ -1984,49 +1956,72 @@ fn DmJoin(
         let href = web_sys::window()
             .and_then(|window| window.location().href().ok())
             .unwrap_or_default();
-        if let Ok(parsed) = dm_contract::parse_join_link(&href) {
-            wasm_bindgen_futures::spawn_local(async move {
-                if dm_contract::join_from_link(
-                    parsed.contract_id,
-                    parsed.token,
-                    parsed.key_version,
-                    parsed.key,
-                )
-                .await
-                .is_ok()
-                {
-                    let _ = dm_contract::subscribe_conversation(parsed.contract_id).await;
-                    *DM_SELECTED.write() = Some(parsed.contract_id);
-                    dm_inbox_contract::navigate_to_messages_page();
-                }
-            });
-        } else {
-            navigator().replace(Route::Home);
+        match dm_contract::parse_join_link(&href) {
+            Ok(parsed) => {
+                wasm_bindgen_futures::spawn_local(async move {
+                    match dm_contract::join_from_link(
+                        parsed.contract_id,
+                        parsed.token,
+                        parsed.key_version,
+                        parsed.key,
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            let _ = dm_contract::subscribe_conversation(parsed.contract_id).await;
+                            *DM_SELECTED.write() = Some(parsed.contract_id);
+                            dm_inbox_contract::navigate_to_messages_page();
+                        }
+                        Err(err) => {
+                            toasts::show_error(format!("Could not open direct message: {err}"));
+                            join_error.set(Some(err));
+                        }
+                    }
+                });
+            }
+            Err(err) => {
+                toasts::show_error(format!("Invalid direct message link: {err}"));
+                join_error.set(Some(err));
+            }
         }
     });
 
+    let err_msg = join_error.read().clone();
     rsx! {
-        div { class: "flex-1 flex flex-col items-center justify-center px-6 py-10 text-text-muted",
-            p { class: "text-sm", "Opening Messages…" }
+        div { class: "flex-1 flex flex-col items-center justify-center px-6 py-10 text-text-muted gap-4 text-center",
+            if let Some(error) = err_msg {
+                p { class: "text-sm text-red-400 max-w-md", "Could not open direct message: {error}" }
+                button {
+                    r#type: "button",
+                    class: "px-4 py-2 rounded-lg bg-surface hover:bg-surface-hover text-text text-sm transition-colors",
+                    onclick: move |_| {
+                        navigator().replace(Route::Home);
+                    },
+                    "Back"
+                }
+            } else {
+                p { class: "text-sm", "Opening Messages…" }
+            }
         }
     }
 }
 
 /// Route component: open a public board in read-only mode, without joining.
 #[component]
-fn ViewOnly(board_id: String) -> Element {
+fn ViewOnly(board_id: ReadSignal<String>) -> Element {
     let mut problem = use_signal(|| None::<String>);
-    let mut started = use_signal(|| false);
+    let mut last_board_id = use_signal(|| None::<String>);
     let mut opened = use_signal(|| false);
-    let effect_board_id = board_id.clone();
 
     use_effect(move || {
-        if *started.peek() {
+        let current_id = board_id.read().clone();
+        if last_board_id.peek().as_deref() == Some(current_id.as_str()) {
             return;
         }
-        started.set(true);
-        let board_id = effect_board_id.clone();
-        let Ok(bytes) = bs58::decode(&board_id).into_vec() else {
+        last_board_id.set(Some(current_id.clone()));
+        problem.set(None);
+        opened.set(false);
+        let Ok(bytes) = bs58::decode(&current_id).into_vec() else {
             problem.set(Some("This forum link is not valid.".to_string()));
             return;
         };
@@ -2046,13 +2041,14 @@ fn ViewOnly(board_id: String) -> Element {
         }
     });
 
+    let current_board_id = board_id.read().clone();
     rsx! {
         if let Some(error) = problem.read().as_ref() {
             div { class: "flex items-center justify-center min-h-screen p-6",
                 p { class: "text-red-300", "{error}" }
             }
         } else if *opened.read() {
-            BoardGate { board_id: board_id.clone(), BoardPosts { board_id } }
+            BoardGate { board_id: current_board_id.clone(), BoardPosts { board_id: current_board_id } }
         } else {
             div { class: "flex items-center justify-center min-h-screen p-6",
                 p { class: "text-text-muted", "Opening the forum in read-only mode..." }
@@ -2064,19 +2060,20 @@ fn ViewOnly(board_id: String) -> Element {
 /// Route component: open a specific public discussion directly in read-only
 /// preview mode (`/view/:board_id/topic/:topic_id`).
 #[component]
-fn ViewOnlyTopic(board_id: String, topic_id: String) -> Element {
+fn ViewOnlyTopic(board_id: ReadSignal<String>, topic_id: String) -> Element {
     let mut problem = use_signal(|| None::<String>);
-    let mut started = use_signal(|| false);
+    let mut last_board_id = use_signal(|| None::<String>);
     let mut opened = use_signal(|| false);
-    let effect_board_id = board_id.clone();
 
     use_effect(move || {
-        if *started.peek() {
+        let current_id = board_id.read().clone();
+        if last_board_id.peek().as_deref() == Some(current_id.as_str()) {
             return;
         }
-        started.set(true);
-        let board_id = effect_board_id.clone();
-        let Ok(bytes) = bs58::decode(&board_id).into_vec() else {
+        last_board_id.set(Some(current_id.clone()));
+        problem.set(None);
+        opened.set(false);
+        let Ok(bytes) = bs58::decode(&current_id).into_vec() else {
             problem.set(Some("This forum link is not valid.".to_string()));
             return;
         };
@@ -2094,6 +2091,7 @@ fn ViewOnlyTopic(board_id: String, topic_id: String) -> Element {
         }
     });
 
+    let current_board_id = board_id.read().clone();
     rsx! {
         if let Some(error) = problem.read().as_ref() {
             div { class: "flex items-center justify-center min-h-screen p-6",
@@ -2101,8 +2099,8 @@ fn ViewOnlyTopic(board_id: String, topic_id: String) -> Element {
             }
         } else if *opened.read() {
             BoardGate {
-                board_id: board_id.clone(),
-                Topic { board_id, topic_id }
+                board_id: current_board_id.clone(),
+                Topic { board_id: current_board_id, topic_id }
             }
         } else {
             div { class: "flex items-center justify-center min-h-screen p-6",
@@ -2166,10 +2164,9 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
             return false;
         };
         let boards = BOARDS.read();
-        if let Some(key) = CURRENT_BOARD.read().owner_key {
-            if boards.map.contains_key(&key) {
-                return true;
-            }
+        if CURRENT_BOARD.read().owner_key == Some(route_key) && boards.map.contains_key(&route_key)
+        {
+            return true;
         }
         boards.map.iter().any(|(map_key, board)| {
             *map_key == route_key
@@ -2526,18 +2523,6 @@ pub fn select_board(board_id: Option<VerifyingKey>) {
         });
     }
     dm_delegate::ensure_identity_for_active_board();
-}
-
-/// Sync CURRENT_BOARD from URL board_id parameter
-fn sync_board_from_url(board_id: &str) {
-    // Parse board_id (base58-encoded VerifyingKey)
-    if let Ok(bytes) = bs58::decode(board_id).into_vec() {
-        if bytes.len() == 32 {
-            if let Ok(vk) = VerifyingKey::from_bytes(&bytes.try_into().unwrap()) {
-                select_board(Some(vk));
-            }
-        }
-    }
 }
 
 /// `?topics=1` turns on the index-board path for boards created in this

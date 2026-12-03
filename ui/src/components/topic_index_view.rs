@@ -536,7 +536,7 @@ pub fn TopicIndexView(
                         rsx! {
                             if !child_rows.is_empty() {
                                 div {
-                                    h2 { class: "text-sm font-semibold text-text-muted uppercase tracking-wide mb-2", "Subforums" }
+                                    h2 { class: "text-sm font-semibold text-text-muted uppercase tracking-wide mb-2", "Subsections" }
                                     div { class: "space-y-2.5",
                                         for child in child_rows.iter() {
                                             {
@@ -835,15 +835,16 @@ pub fn TopicIndexView(
                                     button {
                                         key: "ann-{tid}",
                                         r#type: "button",
-                                        class: "flex items-center gap-1.5 text-left text-sm font-medium text-text hover:text-accent transition-colors",
+                                        class: "w-full min-w-0 flex items-center gap-1.5 text-left text-sm font-medium text-text hover:text-accent transition-colors",
+                                        title: "{ttitle}",
                                         onclick: move |_| {
                                             nav.push(Route::Topic {
                                                 board_id: bid.clone(),
                                                 topic_id: tid.clone(),
                                             });
                                         },
-                                        Ld { icon: LdMegaphone, size: 13, class: "text-icon-warn" }
-                                        span { "{ttitle}" }
+                                        Ld { icon: LdMegaphone, size: 13, class: "text-icon-warn flex-shrink-0" }
+                                        span { class: "min-w-0 line-clamp-2 break-words", "{ttitle}" }
                                     }
                                 }
                             }
@@ -1001,7 +1002,7 @@ pub fn TopicIndexView(
                                                     if pending > 0 {
                                                         span { class: "text-xs text-amber-400", "{pending} pending" }
                                                     }
-                                                    span { class: "text-base font-semibold text-text truncate", "{title}" }
+                                                    span { class: "text-base font-semibold text-text truncate min-w-0 max-w-full", "{title}" }
                                                     if unread {
                                                         span { class: "text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-accent/20 text-accent", "New" }
                                                     }
@@ -1091,18 +1092,36 @@ pub fn TopicIndexView(
                                                                     .ok()
                                                                     .flatten()
                                                             });
-                                                            if let Some(reason) = reason {
-                                                                spawn(async move {
-                                                                    let _ = topic_contract::report_post(
-                                                                        owner,
-                                                                        tid_val,
-                                                                        None,
-                                                                        ReportReason::Other,
-                                                                        reason,
-                                                                    )
-                                                                    .await;
-                                                                });
+                                                            let Some(reason) = reason else { return; };
+                                                            let reason = reason.trim().to_string();
+                                                            if reason.is_empty() {
+                                                                crate::components::app::toasts::show_error(
+                                                                    "Please enter a reason for the report.",
+                                                                );
+                                                                return;
                                                             }
+                                                            spawn(async move {
+                                                                match topic_contract::report_post(
+                                                                    owner,
+                                                                    tid_val,
+                                                                    None,
+                                                                    ReportReason::Other,
+                                                                    reason,
+                                                                )
+                                                                .await
+                                                                {
+                                                                    Ok(()) => {
+                                                                        crate::components::app::toasts::show(
+                                                                            "Report submitted.",
+                                                                        );
+                                                                    }
+                                                                    Err(e) => {
+                                                                        crate::components::app::toasts::show_error(
+                                                                            format!("Could not submit report: {e}"),
+                                                                        );
+                                                                    }
+                                                                }
+                                                            });
                                                         },
                                                         Ld { icon: LdFlag, size: 14 }
                                                     }
@@ -1182,18 +1201,36 @@ pub fn TopicIndexView(
                                                                                             .ok()
                                                                                             .flatten()
                                                                                     });
-                                                                                    if let Some(reason) = reason {
-                                                                                        spawn(async move {
-                                                                                            let _ = topic_contract::report_post(
-                                                                                                owner,
-                                                                                                tid_val,
-                                                                                                None,
-                                                                                                ReportReason::Other,
-                                                                                                reason,
-                                                                                            )
-                                                                                            .await;
-                                                                                        });
+                                                                                    let Some(reason) = reason else { return; };
+                                                                                    let reason = reason.trim().to_string();
+                                                                                    if reason.is_empty() {
+                                                                                        crate::components::app::toasts::show_error(
+                                                                                            "Please enter a reason for the report.",
+                                                                                        );
+                                                                                        return;
                                                                                     }
+                                                                                    spawn(async move {
+                                                                                        match topic_contract::report_post(
+                                                                                            owner,
+                                                                                            tid_val,
+                                                                                            None,
+                                                                                            ReportReason::Other,
+                                                                                            reason,
+                                                                                        )
+                                                                                        .await
+                                                                                        {
+                                                                                            Ok(()) => {
+                                                                                                crate::components::app::toasts::show(
+                                                                                                    "Report submitted.",
+                                                                                                );
+                                                                                            }
+                                                                                            Err(e) => {
+                                                                                                crate::components::app::toasts::show_error(
+                                                                                                    format!("Could not submit report: {e}"),
+                                                                                                );
+                                                                                            }
+                                                                                        }
+                                                                                    });
                                                                                 },
                                                                                 Ld { icon: LdFlag, size: 14, class: "text-icon-danger" }
                                                                                 span { "Report" }

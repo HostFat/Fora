@@ -79,9 +79,18 @@ pub async fn join_public_board_open(
     };
     let authorized_member = AuthorizedMember::new(member, &member_sk);
 
+    let next_version = parent_state
+        .member_info
+        .member_info
+        .iter()
+        .filter(|i| i.member_info.member_id == member_id)
+        .map(|i| i.member_info.version)
+        .max()
+        .map(|v| v.saturating_add(1))
+        .unwrap_or(0);
     let member_info = MemberInfo {
         member_id,
-        version: 0,
+        version: next_version,
         preferred_nickname: SealedBytes::public(nickname.into_bytes()),
     };
     let authorized_info = AuthorizedMemberInfo::new_with_member_key(member_info, &member_sk);
@@ -119,10 +128,24 @@ pub async fn join_public_board_open(
         return Err(err);
     }
 
-    // Mirror signing key into delegate, persist boards, push member shard, and sync board.
+    // Mirror signing key into delegate, persist boards, push profile & member shards, and sync board.
     let _ = crate::signing::migrate_signing_key(owner_vk.to_bytes(), &member_sk).await;
     let _ = save_boards_and_wait().await;
     mark_needs_sync(owner_vk);
+    let profile_info_for_shard = authorized_info.clone();
+    crate::util::safe_spawn_local(async move {
+        if let Err(e) = crate::components::app::profile_contract::record_member_info(
+            owner_vk,
+            profile_info_for_shard,
+            member_vk,
+        )
+        .await
+        {
+            dioxus::logger::tracing::warn!(
+                "Failed to record member profile info on open join: {e}"
+            );
+        }
+    });
     let shard_entry = BOARDS.read().map.get(&owner_vk).map(|board| {
         crate::components::app::member_contract::build_member_shard_entry(board, authorized_member)
     });

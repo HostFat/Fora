@@ -6,7 +6,7 @@
 
 use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::sync_info::SYNC_INFO;
-use crate::components::app::{BOARDS, CURRENT_BOARD, WEB_API};
+use crate::components::app::{BOARDS, WEB_API};
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
 use ed25519_dalek::{SigningKey, VerifyingKey};

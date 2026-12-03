@@ -37,7 +37,7 @@ pub fn MemberInfoModal() -> Element {
                     .map(|board| board.with_merged_topics())
             })
     });
-    let self_member_id: Memo<Option<MemberId>> = use_memo(move || {
+    let _self_member_id: Memo<Option<MemberId>> = use_memo(move || {
         BOARDS
             .read()
             .map

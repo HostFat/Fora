@@ -3,19 +3,22 @@
 //! Dynamically resolves the delegate key from the GhostKeys vault webapp
 //! (`delegate-key.json`) on each session — never hardcodes a delegate key —
 //! and uses `HasIdentity` / `SignWithDefault` to bind a GhostKey certificate
-//! to a FreeTalk-Plaza Ed25519 identity.
+//! to a Fora Ed25519 identity.
 
 use crate::components::app::WEB_API;
 use dioxus::prelude::ReadableExt;
 use ed25519_dalek::{Signature, VerifyingKey};
 use freenet_stdlib::client_api::{ClientRequest, DelegateRequest};
-use freenet_stdlib::prelude::{ApplicationMessage, CodeHash, DelegateKey, InboundDelegateMsg};
+#[cfg(target_arch = "wasm32")]
+use freenet_stdlib::prelude::CodeHash;
+use freenet_stdlib::prelude::{ApplicationMessage, DelegateKey, InboundDelegateMsg};
 use futures::channel::oneshot;
 use fora_core::board_state::identity_proof::{
     ghostkey_bind_message, GhostKeyProofV1, VerifiedGhostKey,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 /// Fixed web-container contract ID of the official Freenet GhostKeys vault.
@@ -26,9 +29,18 @@ pub const GHOSTKEY_VAULT_CONTRACT_ID: &str = "DLog47hEsrtuGT4N5XCeMBG45m4n1aWM89
 static GHOSTKEY_DELEGATE_KEY: LazyLock<Mutex<Option<DelegateKey>>> =
     LazyLock::new(|| Mutex::new(None));
 
+static NEXT_GHOSTKEY_WAITER_ID: AtomicU64 = AtomicU64::new(1);
+
 static PENDING_GHOSTKEY_REQUESTS: LazyLock<
-    Mutex<VecDeque<oneshot::Sender<Result<GhostkeyResponse, String>>>>,
+    Mutex<VecDeque<(u64, oneshot::Sender<Result<GhostkeyResponse, String>>)>>,
 > = LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+fn remove_pending_waiter(waiter_id: u64) {
+    let mut q = PENDING_GHOSTKEY_REQUESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    q.retain(|(id, _)| *id != waiter_id);
+}
 
 /// Wire-compatible subset of `ghostkey-common 0.3.0` requests.
 #[derive(Serialize, Debug)]
@@ -66,6 +78,7 @@ pub enum GhostkeyResponse {
     Other,
 }
 
+#[cfg(target_arch = "wasm32")]
 #[derive(Deserialize)]
 struct DelegateKeyJson {
     delegate_key_bytes: Vec<u8>,
@@ -83,22 +96,27 @@ pub fn is_ghostkey_delegate_key(key_bytes: &[u8]) -> bool {
 /// Called by `response_handler.rs` whenever a `HostResponse::DelegateResponse`
 /// arrives for the resolved GhostKeys delegate key.
 pub fn complete_pending_response(payload: &[u8]) -> bool {
-    let sender = PENDING_GHOSTKEY_REQUESTS
-        .lock()
-        .ok()
-        .and_then(|mut q| q.pop_front());
-    let Some(tx) = sender else {
-        return false;
-    };
-    let parsed = ciborium::de::from_reader::<GhostkeyResponse, _>(payload)
-        .map_err(|e| format!("Failed to decode GhostKey delegate response: {e}"));
-    let _ = tx.send(parsed);
-    true
+    loop {
+        let sender = {
+            let mut q = PENDING_GHOSTKEY_REQUESTS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            q.pop_front().map(|(_, tx)| tx)
+        };
+        let Some(tx) = sender else {
+            return false;
+        };
+        let parsed = ciborium::de::from_reader::<GhostkeyResponse, _>(payload)
+            .map_err(|e| format!("Failed to decode GhostKey delegate response: {e}"));
+        if tx.send(parsed).is_ok() {
+            return true;
+        }
+    }
 }
 
-/// URL that sends a user without a GhostKey to obtain one and return to Plaza.
+/// URL that sends a user without a GhostKey to obtain one and return to Fora.
 pub fn ghostkey_create_url(return_path: &str) -> String {
-    let app_id = crate::util::DEFAULT_SITE_CONTRACT_ID;
+    let app_id = crate::util::current_site_contract_id();
     let encoded_path = encode_uri_component(return_path);
     format!(
         "https://freenet.org/ghostkey/create/?return_to={app_id}&return_path={encoded_path}"
@@ -189,12 +207,13 @@ async fn send_ghostkey_request(
     ciborium::ser::into_writer(&request, &mut payload)
         .map_err(|e| format!("Failed to encode GhostKey request: {e}"))?;
 
+    let waiter_id = NEXT_GHOSTKEY_WAITER_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     {
         let mut q = PENDING_GHOSTKEY_REQUESTS
             .lock()
-            .map_err(|_| "GhostKey request queue poisoned".to_string())?;
-        q.push_back(tx);
+            .unwrap_or_else(|e| e.into_inner());
+        q.push_back((waiter_id, tx));
     }
 
     let req = ClientRequest::DelegateOp(DelegateRequest::ApplicationMessages {
@@ -207,15 +226,18 @@ async fn send_ghostkey_request(
 
     let api = {
         let guard = WEB_API.read();
-        guard
-            .clone()
-            .ok_or_else(|| "Not connected to Freenet node WebSocket.".to_string())?
+        match guard.clone() {
+            Some(api) => api,
+            None => {
+                remove_pending_waiter(waiter_id);
+                return Err("Not connected to Freenet node WebSocket.".to_string());
+            }
+        }
     };
-    api.lock()
-        .await
-        .send(req)
-        .await
-        .map_err(|e| format!("Failed to send GhostKey delegate request: {e}"))?;
+    if let Err(e) = api.lock().await.send(req).await {
+        remove_pending_waiter(waiter_id);
+        return Err(format!("Failed to send GhostKey delegate request: {e}"));
+    }
 
     #[cfg(target_arch = "wasm32")]
     {
@@ -236,13 +258,11 @@ async fn send_ghostkey_request(
         match select(rx, timeout_fut).await {
             Either::Left((Ok(res), _)) => res,
             Either::Left((Err(_), _)) => {
+                remove_pending_waiter(waiter_id);
                 Err("GhostKey delegate response channel closed.".to_string())
             }
             Either::Right((_, _)) => {
-                // Clean up stale waiter on timeout
-                if let Ok(mut q) = PENDING_GHOSTKEY_REQUESTS.lock() {
-                    let _ = q.pop_front();
-                }
+                remove_pending_waiter(waiter_id);
                 Err("Timed out waiting for GhostKey delegate approval.".to_string())
             }
         }
@@ -251,8 +271,13 @@ async fn send_ghostkey_request(
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = timeout_ms;
-        rx.await
-            .map_err(|_| "GhostKey delegate response channel closed.".to_string())?
+        match rx.await {
+            Ok(res) => res,
+            Err(_) => {
+                remove_pending_waiter(waiter_id);
+                Err("GhostKey delegate response channel closed.".to_string())
+            }
+        }
     }
 }
 
@@ -265,7 +290,7 @@ pub async fn has_ghostkey_identity() -> Result<(usize, usize), String> {
     }
 }
 
-/// Ask the user's GhostKeys delegate to sign a FreeTalk-Plaza binding for
+/// Ask the user's GhostKeys delegate to sign a Fora binding for
 /// `member_vk` using `SignWithDefault`, then verify the returned proof locally.
 pub async fn bind_ghostkey_for_member(
     member_vk: &VerifyingKey,

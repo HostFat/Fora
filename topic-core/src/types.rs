@@ -260,6 +260,10 @@ pub struct TopicPolicyV1 {
     pub min_post_pow_bits: u8,
     #[serde(default, skip_serializing_if = "is_false")]
     pub ghostkey_bypasses_post_pow: bool,
+    /// Minimum GhostKey USD donation amount required to bypass posting PoW
+    /// (0 defaults to $1, matching `Configuration::ghostkey_bypass_min_usd: None`).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ghostkey_bypass_min_usd: u32,
     pub generation: u64,
     pub updated_at: i64,
 }
@@ -277,6 +281,7 @@ impl Default for TopicPolicyV1 {
             max_post_size: MAX_POST_BYTES,
             min_post_pow_bits: 0,
             ghostkey_bypasses_post_pow: false,
+            ghostkey_bypass_min_usd: 0,
             generation: 1,
             updated_at: 0,
         }
@@ -391,6 +396,21 @@ impl TopicAuthorityV1 {
         self.effective_policy()
     }
 
+    /// Effective minimum GhostKey USD threshold for posting PoW bypass (>= $1),
+    /// respecting owner-signed `TopicPolicyV1::ghostkey_bypass_min_usd` even
+    /// when `source_configuration` is `None`.
+    pub fn effective_ghostkey_bypass_min_usd(&self) -> u32 {
+        let policy_min = self.effective_policy().ghostkey_bypass_min_usd;
+        if policy_min > 0 {
+            return policy_min;
+        }
+        self.source_configuration
+            .as_ref()
+            .and_then(|c| c.configuration.ghostkey_bypass_min_usd)
+            .unwrap_or(1)
+            .max(1)
+    }
+
     /// Merge another authority snapshot without mutating either side. The
     /// client uses this to decide whether a propagated snapshot would change
     /// the topic before it sends an update.
@@ -411,6 +431,7 @@ pub(crate) fn policy_from_configuration(configuration: &Configuration) -> TopicP
         max_post_size: configuration.max_message_size,
         min_post_pow_bits: configuration.min_post_pow_bits,
         ghostkey_bypasses_post_pow: configuration.ghostkey_bypasses_post_pow,
+        ghostkey_bypass_min_usd: configuration.ghostkey_bypass_min_usd.unwrap_or(0),
         generation: configuration.configuration_version as u64,
         updated_at: system_time_ms(configuration.updated_at),
     }
@@ -599,6 +620,10 @@ pub struct TopicPowUpdateV1 {
 }
 
 fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
 

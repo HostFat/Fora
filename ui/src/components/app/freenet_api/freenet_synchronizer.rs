@@ -76,9 +76,7 @@ pub enum SynchronizerMessage {
 pub struct FreenetSynchronizer {
     pub message_tx: UnboundedSender<SynchronizerMessage>,
     message_rx: Option<UnboundedReceiver<SynchronizerMessage>>,
-    connection_manager: ConnectionManager,
     response_handler: ResponseHandler,
-    connection_ready: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -98,7 +96,6 @@ impl From<SynchronizerError> for SynchronizerStatus {
 impl FreenetSynchronizer {
     pub fn new() -> Self {
         let (message_tx, message_rx) = unbounded();
-        let connection_manager = ConnectionManager::new();
         let board_synchronizer = BoardSynchronizer::new();
         let response_handler = ResponseHandler::new(board_synchronizer);
 
@@ -107,9 +104,7 @@ impl FreenetSynchronizer {
         Self {
             message_tx,
             message_rx: Some(message_rx),
-            connection_manager,
             response_handler,
-            connection_ready: false,
         }
     }
 
@@ -502,6 +497,17 @@ impl FreenetSynchronizer {
 
                                 // Log more details about the error
                                 if err_str.contains("contract") && err_str.contains("not found") {
+                                    let dir_id = crate::components::app::directory_contract::directory_contract_id()
+                                        .to_string();
+                                    if err_str.contains(&dir_id) {
+                                        info!(
+                                            "Public directory contract {dir_id} not found yet on Freenet; marking directory synced (empty)"
+                                        );
+                                        crate::util::defer(|| {
+                                            crate::components::app::directory_contract::handle_directory_not_found();
+                                        });
+                                        continue;
+                                    }
                                     let error_msg = err_str;
                                     if let Some(contract_id) = error_msg
                                         .split_whitespace()

@@ -23,6 +23,7 @@ pub struct MentionMember {
     pub id: MemberId,
     pub name: String,
     lower: String,
+    lower_chars: Vec<char>,
 }
 
 impl MentionDirectory {
@@ -35,10 +36,15 @@ impl MentionDirectory {
                 !name.is_empty() && name != "Unknown"
             })
             .filter(|(id, _)| seen.insert(*id))
-            .map(|(id, name)| MentionMember {
-                id,
-                lower: name.to_lowercase(),
-                name,
+            .map(|(id, name)| {
+                let lower = name.to_lowercase();
+                let lower_chars = lower.chars().collect();
+                MentionMember {
+                    id,
+                    lower,
+                    lower_chars,
+                    name,
+                }
             })
             .collect();
         members.sort_by(|a, b| {
@@ -193,23 +199,22 @@ impl MentionDirectory {
                     !prev.is_alphanumeric() && prev != '_' && prev != '@'
                 };
                 if prev_ok {
-                    let rest: String = chars[i + 1..].iter().collect();
-                    let rest_lower = rest.to_lowercase();
-                    let matched = self.members.iter().find(|member| {
-                        if !rest_lower.starts_with(&member.lower) {
-                            return false;
-                        }
-                        match rest.chars().nth(member.name.chars().count()) {
-                            Some(after) => !after.is_alphanumeric() && after != '_',
+                    let rest = &chars[i + 1..];
+                    let matched = self.members.iter().find_map(|member| {
+                        let consumed =
+                            match_case_insensitive_prefix(rest, &member.lower_chars)?;
+                        let boundary_ok = match rest.get(consumed) {
+                            Some(&after) => !after.is_alphanumeric() && after != '_',
                             None => true,
-                        }
+                        };
+                        boundary_ok.then_some((member, consumed))
                     });
-                    if let Some(member) = matched {
+                    if let Some((member, consumed)) = matched {
                         out.push(OPEN);
                         out.push_str(&chips.len().to_string());
                         out.push(CLOSE);
                         chips.push((member.id, member.name.clone()));
-                        i += 1 + member.name.chars().count();
+                        i += 1 + consumed;
                         line_start = false;
                         continue;
                     }
@@ -221,6 +226,24 @@ impl MentionDirectory {
         }
         (out, chips)
     }
+}
+
+/// Match `lower_target` against a prefix of `rest` case-insensitively without
+/// allocating, returning the number of `char`s consumed from `rest`.
+fn match_case_insensitive_prefix(rest: &[char], lower_target: &[char]) -> Option<usize> {
+    let mut ti = 0;
+    let mut ri = 0;
+    while ti < lower_target.len() {
+        let &ch = rest.get(ri)?;
+        ri += 1;
+        for lc in ch.to_lowercase() {
+            if lower_target.get(ti) != Some(&lc) {
+                return None;
+            }
+            ti += 1;
+        }
+    }
+    Some(ri)
 }
 
 /// Parse `@[Name](mention:<id>)` starting at `start` (the `@`).
@@ -339,10 +362,13 @@ pub fn mention_token(member: &MentionMember) -> String {
 }
 
 pub fn mention_token_for(id: &MemberId, name: &str) -> String {
+    let lower = name.to_lowercase();
+    let lower_chars = lower.chars().collect();
     mention_token(&MentionMember {
         id: *id,
         name: name.to_string(),
-        lower: name.to_lowercase(),
+        lower,
+        lower_chars,
     })
 }
 

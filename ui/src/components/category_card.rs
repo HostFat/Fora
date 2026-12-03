@@ -525,7 +525,7 @@ pub fn CategoryCard(
             // Child boards inside the section card (home page)
             if !is_group && !child_boards.is_empty() {
                 div { class: "px-4 pb-3 flex flex-wrap items-center gap-2 text-xs text-text-muted",
-                    span { "Subforums:" }
+                    span { "Subsections:" }
                     for (child_id, child_name) in child_boards.iter() {
                         if let Some(handler) = on_child_click.as_ref() {
                             button {

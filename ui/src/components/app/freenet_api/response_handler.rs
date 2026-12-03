@@ -760,6 +760,7 @@ impl ResponseHandler {
         crate::util::defer(move || {
             if loaded_is_empty && !current_is_empty {
                 info!("Ignoring an empty delegate board load over a non-empty map");
+                *BOARDS_LOADED.write() = true;
                 return;
             }
             BOARDS.with_mut(|current_boards| {

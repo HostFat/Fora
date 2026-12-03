@@ -90,24 +90,50 @@ pub struct AuthorizedAuthorityRootV1 {
 }
 
 impl AuthorizedAuthorityRootV1 {
-    pub fn new(mut root: AuthorityRootV1, owner: &SigningKey) -> Self {
-        root.board = owner.verifying_key().to_bytes();
+    pub fn new(root: AuthorityRootV1, owner: &SigningKey) -> Self {
+        Self::new_for_board(root, &owner.verifying_key(), owner)
+    }
+
+    /// Sign an authority root bound to `founding_board_owner` (`parameters.owner`)
+    /// with `signer_owner`, preventing cross-board replay when one owner controls
+    /// multiple boards after an ownership transfer.
+    pub fn new_for_board(
+        mut root: AuthorityRootV1,
+        founding_board_owner: &VerifyingKey,
+        signer_owner: &SigningKey,
+    ) -> Self {
+        root.board = founding_board_owner.to_bytes();
         Self {
-            signature: sign_struct(&root, owner),
+            signature: sign_struct(&root, signer_owner),
             root,
-            signer: MemberId::from(&owner.verifying_key()),
-            signer_key: Some(owner.verifying_key()),
+            signer: MemberId::from(&signer_owner.verifying_key()),
+            signer_key: Some(signer_owner.verifying_key()),
         }
     }
 
     pub fn verify(&self, owner_key: &VerifyingKey) -> Result<(), String> {
-        if self.signer != MemberId::from(owner_key) {
+        self.verify_for_board(owner_key, owner_key)
+    }
+
+    /// Verify that the root is bound to `founding_board_owner` (`parameters.owner`)
+    /// and validly signed by `signer_owner_key` (the board owner at `root.epoch`).
+    pub fn verify_for_board(
+        &self,
+        founding_board_owner: &VerifyingKey,
+        signer_owner_key: &VerifyingKey,
+    ) -> Result<(), String> {
+        if self.signer != MemberId::from(signer_owner_key) {
             return Err("authority root is signed by someone other than the owner".to_string());
         }
-        if self.root.board != owner_key.to_bytes() {
+        if let Some(key) = self.signer_key {
+            if key != *signer_owner_key {
+                return Err("authority root signer key does not match the owner".to_string());
+            }
+        }
+        if self.root.board != founding_board_owner.to_bytes() {
             return Err("authority root belongs to another board".to_string());
         }
-        verify_struct(&self.root, &self.signature, owner_key)
+        verify_struct(&self.root, &self.signature, signer_owner_key)
             .map_err(|error| format!("invalid authority root signature: {error}"))
     }
     pub fn summary_digest(&self) -> [u8; 32] {
@@ -201,7 +227,7 @@ impl ComposableState for AuthorityRootStateV1 {
             let owner_key = parent_state
                 .ownership
                 .owner_key_at(parameters, system_time_from_ms(root.root.epoch));
-            root.verify(&owner_key)?;
+            root.verify_for_board(&parameters.owner, &owner_key)?;
 
             // Ignore a genuinely-signed historical root from before the latest
             // ownership transfer (e.g. gossiped by a peer that has not seen the
@@ -251,7 +277,7 @@ impl AuthorityRootStateV1 {
         let owner_key = parent_state
             .ownership
             .owner_key_at(parameters, system_time_from_ms(root.root.epoch));
-        root.verify(&owner_key)
+        root.verify_for_board(&parameters.owner, &owner_key)
     }
 }
 
@@ -768,5 +794,101 @@ mod tests {
         assert!(newer
             .delta(&parent, &params, &old.summarize(&parent, &params))
             .is_some());
+    }
+
+    #[test]
+    fn cross_board_authority_root_replay_is_rejected_after_ownership_transfer() {
+        use crate::board_state::admin::{Admin, AuthorizedAdmin};
+        use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+        use crate::board_state::ownership::{
+            AuthorizedOwnerTransfer, OutgoingOwnerAction, OwnerTransferV1,
+        };
+        use std::time::Duration;
+
+        // Alice founded Board 1; Bob founded Board 2 and transferred Board 2 to Alice.
+        let alice = SigningKey::from_bytes(&[1u8; 32]);
+        let bob = SigningKey::from_bytes(&[2u8; 32]);
+        let alice_id = MemberId::from(&alice.verifying_key());
+        let bob_id = MemberId::from(&bob.verifying_key());
+
+        let board1_params = ChatBoardParametersV1 {
+            owner: alice.verifying_key(),
+        };
+        let board2_params = ChatBoardParametersV1 {
+            owner: bob.verifying_key(),
+        };
+
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let t_transfer = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000);
+
+        let mut board2 = ChatBoardStateV1 {
+            configuration: AuthorizedConfigurationV1::new(
+                Configuration {
+                    owner_member_id: bob_id,
+                    ..Default::default()
+                },
+                &bob,
+            ),
+            ..Default::default()
+        };
+        board2.members.members.push(member(1, &bob));
+        board2.admin.admins.push(AuthorizedAdmin::new(
+            Admin {
+                member_id: alice_id,
+                generation: 1,
+                signed_at: t0,
+            },
+            &bob,
+        ));
+        board2
+            .ownership
+            .transfers
+            .push(AuthorizedOwnerTransfer::new(
+                OwnerTransferV1 {
+                    from: bob_id,
+                    to: alice_id,
+                    to_key: alice.verifying_key(),
+                    generation: 1,
+                    transferred_at: t_transfer,
+                    outgoing: OutgoingOwnerAction::KeepAdmin,
+                },
+                &bob,
+            ));
+
+        let tree2 = AuthorityTreeV1::from_board(&board2);
+        let mut raw_root = tree2.root(3_000_000);
+        raw_root.content_hash = tree2.content_hash();
+
+        // A root signed by Alice bound to Board 1 (alice's key) must be rejected on Board 2!
+        let board1_bound = AuthorizedAuthorityRootV1::new(raw_root.clone(), &alice);
+        let mut state_attempt = AuthorityRootStateV1::default();
+        assert!(state_attempt
+            .apply_delta(&board2, &board2_params, &Some(board1_bound))
+            .is_err());
+
+        // A root signed by Alice bound to Board 2 (bob's founding key) succeeds on Board 2...
+        let board2_bound =
+            AuthorizedAuthorityRootV1::new_for_board(raw_root, &board2_params.owner, &alice);
+        let mut state_ok = AuthorityRootStateV1::default();
+        state_ok
+            .apply_delta(&board2, &board2_params, &Some(board2_bound.clone()))
+            .expect("board-bound post-transfer authority root applies");
+        state_ok.verify(&board2, &board2_params).unwrap();
+
+        // ...and is rejected if replayed onto Board 1!
+        let board1 = ChatBoardStateV1 {
+            configuration: AuthorizedConfigurationV1::new(
+                Configuration {
+                    owner_member_id: alice_id,
+                    ..Default::default()
+                },
+                &alice,
+            ),
+            ..Default::default()
+        };
+        let mut board1_attempt = AuthorityRootStateV1::default();
+        assert!(board1_attempt
+            .apply_delta(&board1, &board1_params, &Some(board2_bound))
+            .is_err());
     }
 }

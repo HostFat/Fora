@@ -2,7 +2,7 @@
 
 use crate::board_data::SendMessageError;
 use crate::components::app::{
-    ABOUT_MODAL, BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, CURRENT_HASH, QUOTE_COLLECTION,
+    BOARDS, COMPOSE_REQUEST, CURRENT_BOARD, CURRENT_HASH, QUOTE_COLLECTION,
 };
 use crate::components::board_sync_chip::BoardSyncChip;
 use crate::components::device_drawer::{open as open_device, DeviceTab};
@@ -10,7 +10,8 @@ use crate::components::icons::Ld;
 use crate::util::avatar::get_avatar;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdBell, LdCrown, LdHome, LdInfo, LdMessageSquare, LdQuote, LdSearch, LdSettings, LdUsers,
+    LdBell, LdCrown, LdGlobe, LdHome, LdKeyRound, LdMessageSquare, LdQuote, LdSearch, LdSettings,
+    LdUsers,
 };
 use fora_core::board_state::member::MemberId;
 
@@ -87,9 +88,60 @@ pub fn TopBar() -> Element {
         crate::util::notifications::count_unread_topics(&board)
     });
 
-    // Don't render if no board is selected
+    // When no board is selected (e.g. Home or /explore), still expose a compact
+    // desktop header with "This device" so identities & backup are always reachable.
     let Some(board_data) = current_board_data.read().clone() else {
-        return rsx! {};
+        let active_hash = CURRENT_HASH.read().trim_start_matches('#').to_string();
+        let on_explore = active_hash.starts_with("/explore");
+        return rsx! {
+            div { class: "hidden md:block border-b border-border bg-bg/80",
+                div { class: "flex items-center justify-between gap-2 px-3 sm:px-4 py-1.5",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors",
+                        title: "Identities and backup",
+                        aria_label: "Open identities",
+                        onclick: move |_| open_device(DeviceTab::Identities),
+                        Ld { icon: LdKeyRound, size: 15, class: "text-accent" }
+                        span { "This device" }
+                        span { class: "text-text-muted text-sm", "›" }
+                    }
+                    div { class: "flex items-center gap-1.5",
+                        if on_explore {
+                            button {
+                                r#type: "button",
+                                class: "flex items-center gap-1.5 px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs sm:text-sm font-medium rounded-lg transition-colors",
+                                title: "Home",
+                                aria_label: "Home",
+                                onclick: move |ev: MouseEvent| {
+                                    ev.prevent_default();
+                                    if let Some(win) = web_sys::window() {
+                                        let _ = win.location().set_hash("/");
+                                    }
+                                },
+                                Ld { icon: LdHome, size: 15, class: "text-accent" }
+                                span { class: "hidden lg:inline", "Home" }
+                            }
+                        } else {
+                            button {
+                                r#type: "button",
+                                class: "flex items-center gap-1.5 px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs sm:text-sm font-medium rounded-lg transition-colors",
+                                title: "Explore Public Forums",
+                                aria_label: "Explore Public Forums",
+                                onclick: move |ev: MouseEvent| {
+                                    ev.prevent_default();
+                                    if let Some(win) = web_sys::window() {
+                                        let _ = win.location().set_hash("/explore");
+                                    }
+                                },
+                                Ld { icon: LdGlobe, size: 15, class: "text-accent" }
+                                span { class: "hidden lg:inline", "Explore" }
+                            }
+                        }
+                    }
+                }
+            }
+        };
     };
 
     let self_member_id = MemberId::from(&board_data.self_sk.verifying_key());
@@ -194,7 +246,7 @@ pub fn TopBar() -> Element {
                 }
 
                 // Right side: desktop sync chip and navigation buttons
-                div { class: "flex items-center gap-2 pr-2 sm:pr-4 py-1",
+                div { class: "flex items-center gap-2 pr-2 sm:pr-4 py-1 flex-shrink-0",
                     BoardSyncChip { board: board_data.owner_vk }
                     div { class: "flex items-center gap-1.5",
                         // Board button
@@ -202,6 +254,7 @@ pub fn TopBar() -> Element {
                             r#type: "button",
                             class: tab_class(board_active),
                             title: "View Forum",
+                            aria_label: "Forum",
                             onclick: move |ev: MouseEvent| {
                                 ev.prevent_default();
                                 if let Some(win) = web_sys::window() {
@@ -209,7 +262,7 @@ pub fn TopBar() -> Element {
                                 }
                             },
                             Ld { icon: LdHome, size: 15, class: tab_icon_class(board_active) }
-                            span { "Forum" }
+                            span { class: "hidden lg:inline", "Forum" }
                         }
                         // Direct messages
                         button {
@@ -232,12 +285,13 @@ pub fn TopBar() -> Element {
                                     }
                                 }
                             }
-                            span { "Messages" }
+                            span { class: "hidden lg:inline", "Messages" }
                         }
                         // Notifications button
                         button {
                             r#type: "button",
                             title: "Notifications",
+                            aria_label: "Notifications",
                             class: tab_class(notifications_active),
                             onclick: move |ev: MouseEvent| {
                                 ev.prevent_default();
@@ -254,12 +308,13 @@ pub fn TopBar() -> Element {
                                     }
                                 }
                             }
-                            span { "Notifications" }
+                            span { class: "hidden lg:inline", "Notifications" }
                         }
                         // Search button
                         button {
                             r#type: "button",
                             title: "Search this forum",
+                            aria_label: "Search",
                             class: tab_class(search_active),
                             onclick: move |ev: MouseEvent| {
                                 ev.prevent_default();
@@ -268,12 +323,13 @@ pub fn TopBar() -> Element {
                                 }
                             },
                             Ld { icon: LdSearch, size: 15, class: tab_icon_class(search_active) }
-                            span { "Search" }
+                            span { class: "hidden lg:inline", "Search" }
                         }
                         // Members button
                         button {
                             r#type: "button",
                             title: "View Members",
+                            aria_label: "Members",
                             class: tab_class(members_active),
                             onclick: move |ev: MouseEvent| {
                                 ev.prevent_default();
@@ -282,13 +338,14 @@ pub fn TopBar() -> Element {
                                 }
                             },
                             Ld { icon: LdUsers, size: 15, class: tab_icon_class(members_active) }
-                            span { "Members" }
+                            span { class: "hidden lg:inline", "Members" }
                         }
                         // Manage button for owners, admins and trash managers.
                         if can_open_manage {
                             button {
                                 r#type: "button",
                                 title: "Manage",
+                                aria_label: "Manage",
                                 class: tab_class(admin_active),
                                 onclick: move |ev: MouseEvent| {
                                     ev.prevent_default();
@@ -297,18 +354,8 @@ pub fn TopBar() -> Element {
                                     }
                                 },
                                 Ld { icon: LdSettings, size: 15, class: tab_icon_class(admin_active) }
-                                span { "Manage" }
+                                span { class: "hidden lg:inline", "Manage" }
                             }
-                        }
-                        // About and build details. Visible for every member.
-                        button {
-                            r#type: "button",
-                            title: "About, build and backup",
-                            aria_label: "About Fora",
-                            class: tab_class(false),
-                            onclick: move |_| *ABOUT_MODAL.write() = true,
-                            Ld { icon: LdInfo, size: 15, class: "text-accent" }
-                            span { "About" }
                         }
                     }
                 }
@@ -394,6 +441,13 @@ pub fn TopBar() -> Element {
         if board_active && !QUOTE_COLLECTION.read().is_empty() {
             {
                 let count = QUOTE_COLLECTION.read().len();
+                let in_topic =
+                    active_hash.contains("/topic/") || active_hash.contains("/post/");
+                let quote_cta = if in_topic {
+                    "Quote in reply"
+                } else {
+                    "Quote in new topic"
+                };
                 rsx! {
                     div { class: "fixed bottom-14 right-3 z-40 flex items-center gap-3 bg-panel border border-border shadow-xl rounded-xl px-4 py-3",
                         span { class: "inline-flex items-center gap-1.5 text-sm text-text",
@@ -406,7 +460,7 @@ pub fn TopBar() -> Element {
                             onclick: move |_| {
                                 *COMPOSE_REQUEST.write() += 1;
                             },
-                            "Quote in reply"
+                            "{quote_cta}"
                         }
                         button {
                             r#type: "button",

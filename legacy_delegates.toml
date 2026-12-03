@@ -14,3 +14,10 @@
 # To add an entry:   cargo make add-migration
 # To validate:       cargo make check-migration
 # To rebuild WASMs:  cargo make sync-wasm
+
+[[entry]]
+version = "V1"
+description = "Initial Fora board delegate baseline before hardening"
+date = "2026-12-03"
+delegate_key = "f14e8d5707c4a194b318284aa354818214f49fe8a09800fe20361ba8116d996b"
+code_hash = "8f14a4e6ff835ab7a1edb7d3c7e02d2a0ba3415c23b0d5e4c36a8a42fc8a4410"

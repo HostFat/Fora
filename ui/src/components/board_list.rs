@@ -27,8 +27,8 @@ use dioxus::logger::tracing::error;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
     LdArchive, LdArchiveRestore, LdBell, LdCheck, LdChevronDown, LdCrown, LdDownload,
-    LdEllipsisVertical, LdGlobe, LdGripVertical, LdHome, LdInfo, LdMessageSquare, LdPanelLeft,
-    LdPencil, LdPlus, LdSearch, LdSettings, LdTrash2, LdUsers, LdX,
+    LdEllipsisVertical, LdGlobe, LdGripVertical, LdHome, LdInfo, LdKeyRound, LdMessageSquare,
+    LdPanelLeft, LdPencil, LdPlus, LdSearch, LdSettings, LdTrash2, LdUsers, LdX,
 };
 use fora_core::board_state::member::MemberId;
 use web_sys::window;
@@ -95,7 +95,7 @@ fn board_initials(name: &str) -> String {
         .flat_map(|c| c.to_uppercase())
         .collect();
     if chars.is_empty() {
-        "B".to_string()
+        "F".to_string()
     } else {
         chars
     }
@@ -179,6 +179,210 @@ pub(super) fn collect_board_entries() -> Vec<BoardListEntry> {
         .collect();
     out.sort_by_key(|e| e.archived);
     out
+}
+
+/// Minimum active forum count before showing the inline filter input in both
+/// the top dropdown and the desktop sidebar.
+pub(super) const BOARD_FILTER_THRESHOLD: usize = 4;
+
+pub(super) struct FilteredBoardEntries {
+    pub active_all: Vec<BoardListEntry>,
+    pub active_items: Vec<BoardListEntry>,
+    pub archived_items: Vec<BoardListEntry>,
+    pub active_count: usize,
+    pub archived_count: usize,
+    pub other_unread_total: usize,
+}
+
+pub(super) fn filter_board_entries(items: &[BoardListEntry], query: &str) -> FilteredBoardEntries {
+    let active_all: Vec<_> = items.iter().filter(|e| !e.archived).cloned().collect();
+    let archived_all: Vec<_> = items.iter().filter(|e| e.archived).cloned().collect();
+    let active_count = active_all.len();
+    let archived_count = archived_all.len();
+    let other_unread_total: usize = active_all
+        .iter()
+        .filter(|e| !e.is_current)
+        .map(|e| e.unread_count)
+        .sum();
+    let active_items: Vec<_> = active_all
+        .iter()
+        .filter(|e| matches_board_query(e, query))
+        .cloned()
+        .collect();
+    let archived_items: Vec<_> = archived_all
+        .iter()
+        .filter(|e| matches_board_query(e, query))
+        .cloned()
+        .collect();
+    FilteredBoardEntries {
+        active_all,
+        active_items,
+        archived_items,
+        active_count,
+        archived_count,
+        other_unread_total,
+    }
+}
+
+pub(super) fn set_board_archived(board_key: ed25519_dalek::VerifyingKey, archived: bool) {
+    BOARDS.with_mut(|boards| boards.set_archived(board_key, archived));
+    spawn(async move {
+        let _ = save_boards_to_delegate().await;
+    });
+}
+
+#[component]
+pub(super) fn BoardRowMeta(entry: BoardListEntry, compact: bool) -> Element {
+    let text_class = if compact {
+        "flex items-center gap-1 text-[10px] text-text-muted truncate"
+    } else {
+        "flex items-center gap-1.5 text-[11px] text-text-muted truncate mt-0.5"
+    };
+    rsx! {
+        div { class: "{text_class}",
+            span { class: "font-mono flex-shrink-0", "{entry.short_id}" }
+            span { "·" }
+            span { class: "flex-shrink-0",
+                if entry.is_private { "Private" } else { "Public" }
+            }
+            if entry.is_owner {
+                span { class: "text-icon-warn flex-shrink-0", "· Owner" }
+            } else if entry.is_spectator {
+                span { class: "text-accent flex-shrink-0", "· Preview" }
+            }
+            if entry.local_alias.is_some() {
+                span { class: "truncate italic", "· {entry.original_name}" }
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn BoardAliasEditor(
+    board_key: ed25519_dalek::VerifyingKey,
+    mut alias_draft: Signal<String>,
+    mut editing_alias_board: Signal<Option<ed25519_dalek::VerifyingKey>>,
+    compact: bool,
+) -> Element {
+    let wrapper_class = if compact {
+        "px-2.5 py-2 bg-surface/70 border-y border-border/60 flex items-center gap-1.5"
+    } else {
+        "px-4 py-2 bg-surface/70 border-t border-border/60 flex items-center gap-2"
+    };
+    let input_class = if compact {
+        "flex-1 min-w-0 px-2 py-1 rounded bg-panel border border-border text-xs text-text placeholder:text-text-muted focus:outline-none focus:border-accent"
+    } else {
+        "flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-panel border border-border text-xs sm:text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent"
+    };
+    let placeholder = if compact {
+        "Local label (empty resets)…"
+    } else {
+        "Local label (leave empty to reset)…"
+    };
+    rsx! {
+        div {
+            class: "{wrapper_class}",
+            onclick: move |evt| evt.stop_propagation(),
+            input {
+                r#type: "text",
+                class: "{input_class}",
+                placeholder: "{placeholder}",
+                value: "{alias_draft}",
+                oninput: move |evt| alias_draft.set(evt.value()),
+                onkeydown: move |evt: KeyboardEvent| {
+                    if evt.key() == Key::Enter {
+                        evt.prevent_default();
+                        let val = alias_draft.peek().clone();
+                        set_board_alias(board_key, val);
+                        editing_alias_board.set(None);
+                    } else if evt.key() == Key::Escape {
+                        editing_alias_board.set(None);
+                    }
+                },
+            }
+            if compact {
+                button {
+                    r#type: "button",
+                    class: "p-1 rounded bg-accent hover:bg-accent-hover text-white",
+                    title: "Save local label",
+                    onclick: move |_| {
+                        let val = alias_draft.peek().clone();
+                        set_board_alias(board_key, val);
+                        editing_alias_board.set(None);
+                    },
+                    Ld { icon: LdCheck, size: 13 }
+                }
+                button {
+                    r#type: "button",
+                    class: "p-1 rounded bg-panel border border-border text-text-muted hover:text-text",
+                    title: "Cancel",
+                    onclick: move |_| editing_alias_board.set(None),
+                    Ld { icon: LdX, size: 13 }
+                }
+            } else {
+                button {
+                    r#type: "button",
+                    class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium",
+                    onclick: move |_| {
+                        let val = alias_draft.peek().clone();
+                        set_board_alias(board_key, val);
+                        editing_alias_board.set(None);
+                    },
+                    Ld { icon: LdCheck, size: 13 }
+                    span { "Save" }
+                }
+                button {
+                    r#type: "button",
+                    class: "px-2 py-1 rounded-lg bg-panel border border-border text-xs text-text-muted hover:text-text",
+                    onclick: move |_| editing_alias_board.set(None),
+                    "Cancel"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn BoardSearchInput(
+    mut search_query: Signal<String>,
+    placeholder: &'static str,
+    compact: bool,
+) -> Element {
+    let wrap_class = if compact {
+        "px-2.5 py-2 border-b border-border/70 flex-shrink-0"
+    } else {
+        "px-3 sm:px-4 py-2 border-b border-border/70 bg-panel"
+    };
+    let input_class = if compact {
+        "w-full pl-8 pr-7 py-1.5 rounded-lg bg-surface border border-border text-xs text-text placeholder:text-text-muted focus:outline-none focus:border-accent"
+    } else {
+        "w-full pl-8 pr-7 py-1.5 rounded-lg bg-surface border border-border text-xs sm:text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent"
+    };
+    rsx! {
+        div { class: "{wrap_class}",
+            div { class: "relative",
+                span { class: "absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none",
+                    Ld { icon: LdSearch, size: 13 }
+                }
+                input {
+                    r#type: "text",
+                    class: "{input_class}",
+                    placeholder: "{placeholder}",
+                    value: "{search_query}",
+                    oninput: move |evt| search_query.set(evt.value()),
+                }
+                if !search_query.read().is_empty() {
+                    button {
+                        r#type: "button",
+                        class: "absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-text",
+                        aria_label: "Clear forum filter",
+                        onclick: move |_| search_query.set(String::new()),
+                        Ld { icon: LdX, size: 12 }
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn matches_board_query(entry: &BoardListEntry, query: &str) -> bool {
@@ -371,26 +575,15 @@ pub fn BoardList() -> Element {
         .as_ref()
         .map(|e| e.display_name.clone())
         .unwrap_or_else(|| "Select or Create Forum".to_string());
-    let active_all: Vec<_> = items.iter().filter(|e| !e.archived).cloned().collect();
-    let archived_all: Vec<_> = items.iter().filter(|e| e.archived).cloned().collect();
-    let active_count = active_all.len();
-    let archived_count = archived_all.len();
-    let other_unread_total: usize = active_all
-        .iter()
-        .filter(|e| !e.is_current)
-        .map(|e| e.unread_count)
-        .sum();
     let query = search_query.read().trim().to_string();
-    let active_items: Vec<_> = active_all
-        .iter()
-        .filter(|e| matches_board_query(e, &query))
-        .cloned()
-        .collect();
-    let archived_items: Vec<_> = archived_all
-        .iter()
-        .filter(|e| matches_board_query(e, &query))
-        .cloned()
-        .collect();
+    let FilteredBoardEntries {
+        active_items,
+        archived_items,
+        active_count,
+        archived_count,
+        other_unread_total,
+        ..
+    } = filter_board_entries(&items, &query);
     let can_drag = active_count > 1 && query.is_empty();
     let sidebar_mode_on_desktop =
         *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
@@ -462,6 +655,26 @@ pub fn BoardList() -> Element {
                             menu_board.set(None);
                         }
                     },
+                    onkeydown: move |evt: KeyboardEvent| {
+                        let key = evt.key();
+                        if key == Key::Enter || key == Key::Character(" ".to_string()) {
+                            evt.prevent_default();
+                            user_menu_open.set(false);
+                            let next = !is_open();
+                            is_open.set(next);
+                            if !next {
+                                search_query.set(String::new());
+                                editing_alias_board.set(None);
+                                menu_board.set(None);
+                            }
+                        } else if key == Key::Escape && is_open() {
+                            evt.prevent_default();
+                            is_open.set(false);
+                            search_query.set(String::new());
+                            editing_alias_board.set(None);
+                            menu_board.set(None);
+                        }
+                    },
                     img {
                         src: asset!("/assets/fora_logo.svg"),
                         class: "w-7 h-7 sm:w-8 sm:h-8 flex-shrink-0",
@@ -482,7 +695,7 @@ pub fn BoardList() -> Element {
                     }
                     if other_unread_total > 0 {
                         span {
-                            class: "px-1.5 py-0.2 rounded-full bg-accent text-white text-[10px] font-semibold flex-shrink-0",
+                            class: "px-1.5 py-0.5 rounded-full bg-accent text-white text-[10px] font-semibold flex-shrink-0",
                             title: "{other_unread_total} unread topic(s) in other forums",
                             "{other_unread_total}"
                         }
@@ -607,11 +820,11 @@ pub fn BoardList() -> Element {
 
                                         // Syncing status row (only shown while syncing or on sync error)
                                         if let Some(ref err_msg) = sync_err_msg {
-                                            div { class: "flex items-center justify-between gap-2 px-4 py-2 bg-red-500/10 border-b border-red-500/20 text-xs text-icon-danger",
-                                                span { title: "{err_msg}", "Sync failed" }
+                                            div { class: "flex items-center justify-between gap-2 px-4 py-2 bg-red-500/10 border-b border-red-500/20 text-xs text-icon-danger min-w-0",
+                                                span { class: "min-w-0 flex-1 truncate", title: "{err_msg}", "Sync failed: {err_msg}" }
                                                 button {
                                                     r#type: "button",
-                                                    class: "px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 text-icon-danger font-medium",
+                                                    class: "px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 text-icon-danger font-medium flex-shrink-0",
                                                     onclick: move |_| retry_board_sync(active_owner_vk),
                                                     "Retry"
                                                 }
@@ -733,6 +946,21 @@ pub fn BoardList() -> Element {
                             }
                         }
                     }
+                } else {
+                    // Mobile fallback when no forum is currently selected (Home / Explore):
+                    // always provide one-tap access to "This device" (Identities & backup).
+                    button {
+                        r#type: "button",
+                        class: "md:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium transition-colors flex-shrink-0",
+                        title: "Identities and backup",
+                        aria_label: "Open identities",
+                        onclick: move |_| {
+                            is_open.set(false);
+                            open_device(DeviceTab::Identities);
+                        },
+                        Ld { icon: LdKeyRound, size: 14, class: "text-accent" }
+                        span { "This device" }
+                    }
                 }
             }
 
@@ -808,30 +1036,12 @@ pub fn BoardList() -> Element {
                             }
                         }
 
-                        // Quick search input (shown automatically with 5+ boards)
-                        if active_count >= 5 {
-                            div { class: "px-3 sm:px-4 py-2 border-b border-border/70 bg-panel",
-                                div { class: "relative",
-                                    span { class: "absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none",
-                                        Ld { icon: LdSearch, size: 13 }
-                                    }
-                                    input {
-                                        r#type: "text",
-                                        class: "w-full pl-8 pr-7 py-1.5 rounded-lg bg-surface border border-border text-xs sm:text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
-                                        placeholder: "Filter forums by name, local label, or ID…",
-                                        value: "{search_query}",
-                                        oninput: move |evt| search_query.set(evt.value()),
-                                    }
-                                    if !search_query.read().is_empty() {
-                                        button {
-                                            r#type: "button",
-                                            class: "absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-text-muted hover:text-text",
-                                            aria_label: "Clear search",
-                                            onclick: move |_| search_query.set(String::new()),
-                                            Ld { icon: LdX, size: 13 }
-                                        }
-                                    }
-                                }
+                        // Quick search input (shown automatically from BOARD_FILTER_THRESHOLD boards)
+                        if active_count >= BOARD_FILTER_THRESHOLD {
+                            BoardSearchInput {
+                                search_query,
+                                placeholder: "Filter forums by name, local label, or ID…",
+                                compact: false,
                             }
                         }
 
@@ -955,20 +1165,9 @@ pub fn BoardList() -> Element {
                                                                 span { class: "animate-spin w-3.5 h-3.5 border-2 border-text-muted border-t-transparent rounded-full flex-shrink-0" }
                                                             }
                                                         }
-                                                        div { class: "flex items-center gap-1.5 text-[11px] text-text-muted truncate mt-0.5",
-                                                            span { class: "font-mono flex-shrink-0", "{entry.short_id}" }
-                                                            span { "·" }
-                                                            span { class: "flex-shrink-0",
-                                                                if entry.is_private { "Private" } else { "Public" }
-                                                            }
-                                                            if entry.is_owner {
-                                                                span { class: "text-icon-warn flex-shrink-0", "· Owner" }
-                                                            } else if entry.is_spectator {
-                                                                span { class: "text-accent flex-shrink-0", "· Preview" }
-                                                            }
-                                                            if entry.local_alias.is_some() {
-                                                                span { class: "truncate italic", "· {entry.original_name}" }
-                                                            }
+                                                        BoardRowMeta {
+                                                            entry: entry.clone(),
+                                                            compact: false,
                                                         }
                                                     }
                                                     if entry.unread_count > 0 {
@@ -1019,10 +1218,7 @@ pub fn BoardList() -> Element {
                                                             onclick: move |event| {
                                                                 event.stop_propagation();
                                                                 menu_board.set(None);
-                                                                BOARDS.with_mut(|boards| boards.set_archived(board_key, true));
-                                                                spawn(async move {
-                                                                    let _ = save_boards_to_delegate().await;
-                                                                });
+                                                                set_board_archived(board_key, true);
                                                             },
                                                             ArchiveBoxIcon {}
                                                         }
@@ -1068,43 +1264,11 @@ pub fn BoardList() -> Element {
                                                 }
                                             }
                                             if is_editing_alias {
-                                                div {
-                                                    class: "px-4 py-2 bg-surface/70 border-t border-border/60 flex items-center gap-2",
-                                                    onclick: move |evt| evt.stop_propagation(),
-                                                    input {
-                                                        r#type: "text",
-                                                        class: "flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-panel border border-border text-xs sm:text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
-                                                        placeholder: "Local label (leave empty to reset)…",
-                                                        value: "{alias_draft}",
-                                                        oninput: move |evt| alias_draft.set(evt.value()),
-                                                        onkeydown: move |evt: KeyboardEvent| {
-                                                            if evt.key() == Key::Enter {
-                                                                evt.prevent_default();
-                                                                let val = alias_draft.peek().clone();
-                                                                set_board_alias(board_key, val);
-                                                                editing_alias_board.set(None);
-                                                            } else if evt.key() == Key::Escape {
-                                                                editing_alias_board.set(None);
-                                                            }
-                                                        },
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium",
-                                                        onclick: move |_| {
-                                                            let val = alias_draft.peek().clone();
-                                                            set_board_alias(board_key, val);
-                                                            editing_alias_board.set(None);
-                                                        },
-                                                        Ld { icon: LdCheck, size: 13 }
-                                                        span { "Save" }
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "px-2 py-1 rounded-lg bg-panel border border-border text-xs text-text-muted hover:text-text",
-                                                        onclick: move |_| editing_alias_board.set(None),
-                                                        "Cancel"
-                                                    }
+                                                BoardAliasEditor {
+                                                    board_key,
+                                                    alias_draft,
+                                                    editing_alias_board,
+                                                    compact: false,
                                                 }
                                             }
                                         }
@@ -1213,10 +1377,7 @@ pub fn BoardList() -> Element {
                                                                     onclick: move |event| {
                                                                         event.stop_propagation();
                                                                         menu_board.set(None);
-                                                                        BOARDS.with_mut(|boards| boards.set_archived(board_key, false));
-                                                                        spawn(async move {
-                                                                            let _ = save_boards_to_delegate().await;
-                                                                        });
+                                                                        set_board_archived(board_key, false);
                                                                     },
                                                                     RestoreBoxIcon {}
                                                                 }
@@ -1319,6 +1480,16 @@ pub fn BoardList() -> Element {
                 rsx! {
                     div {
                         class: "fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4",
+                        role: "dialog",
+                        aria_modal: "true",
+                        tabindex: "0",
+                        onkeydown: move |evt: KeyboardEvent| {
+                            if evt.key() == Key::Escape {
+                                evt.prevent_default();
+                                *REMOVE_BOARD_MODAL.write() = None;
+                                remove_confirm_input.set(String::new());
+                            }
+                        },
                         onclick: move |_| {
                             *REMOVE_BOARD_MODAL.write() = None;
                             remove_confirm_input.set(String::new());

@@ -531,3 +531,106 @@ fn prune_expired_records_drops_old_suspensions_and_unreferenced_expired_invites_
     assert_eq!(state.invites.tokens.len(), 1);
     assert_eq!(state.invites.tokens[0].token.id, [2u8; 16]);
 }
+
+#[test]
+fn post_apply_cleanup_guards_current_owner_in_ban_filter() {
+    use crate::board_state::admin::{Admin, AuthorizedAdmin};
+    use crate::board_state::ban::{AuthorizedUserBan, UserBan};
+    use crate::board_state::ownership::{
+        AuthorizedOwnerTransfer, OutgoingOwnerAction, OwnerTransferV1,
+    };
+    use std::time::{Duration, SystemTime};
+
+    let founder_sk = SigningKey::from_bytes(&[1u8; 32]);
+    let next_owner_sk = SigningKey::from_bytes(&[2u8; 32]);
+    let victim_sk = SigningKey::from_bytes(&[3u8; 32]);
+    let founder_id = MemberId::from(&founder_sk.verifying_key());
+    let next_owner_id = MemberId::from(&next_owner_sk.verifying_key());
+    let victim_id = MemberId::from(&victim_sk.verifying_key());
+    let params = ChatBoardParametersV1 {
+        owner: founder_sk.verifying_key(),
+    };
+
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    let t_transfer = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
+    let t_ban = SystemTime::UNIX_EPOCH + Duration::from_secs(300);
+
+    let mut state = ChatBoardStateV1 {
+        configuration: AuthorizedConfigurationV1::new(
+            Configuration {
+                owner_member_id: founder_id,
+                ..Default::default()
+            },
+            &founder_sk,
+        ),
+        ..Default::default()
+    };
+    state.members.members.push(AuthorizedMember::new(
+        Member {
+            owner_member_id: founder_id,
+            invited_by: founder_id,
+            member_vk: next_owner_sk.verifying_key(),
+            join_proof: None,
+            open_join: None,
+        },
+        &founder_sk,
+    ));
+    state.admin.admins.push(AuthorizedAdmin::new(
+        Admin {
+            member_id: next_owner_id,
+            generation: 1,
+            signed_at: t0,
+        },
+        &founder_sk,
+    ));
+    state
+        .ownership
+        .transfers
+        .push(AuthorizedOwnerTransfer::new(
+            OwnerTransferV1 {
+                from: founder_id,
+                to: next_owner_id,
+                to_key: next_owner_sk.verifying_key(),
+                generation: 1,
+                transferred_at: t_transfer,
+                outgoing: OutgoingOwnerAction::KeepAdmin,
+            },
+            &founder_sk,
+        ));
+    let ban_by_new_owner = AuthorizedUserBan::new(
+        UserBan {
+            owner_member_id: founder_id,
+            banned_at: t_ban,
+            banned_user: victim_id,
+            expires_at: None,
+            target_member: None,
+            invite_chain: Vec::new(),
+            banned_ghostkey_fingerprint: None,
+            banned_viso_pk: None,
+        },
+        next_owner_id,
+        &next_owner_sk,
+    );
+    let ban_targeting_new_owner = AuthorizedUserBan::new(
+        UserBan {
+            owner_member_id: founder_id,
+            banned_at: t_ban,
+            banned_user: next_owner_id,
+            expires_at: None,
+            target_member: None,
+            invite_chain: Vec::new(),
+            banned_ghostkey_fingerprint: None,
+            banned_viso_pk: None,
+        },
+        founder_id,
+        &founder_sk,
+    );
+    state.bans.0.push(ban_by_new_owner.clone());
+    state.bans.0.push(ban_targeting_new_owner);
+
+    state.normalize(&params).unwrap();
+
+    assert_eq!(state.bans.0.len(), 1);
+    assert_eq!(state.bans.0[0].id(), ban_by_new_owner.id());
+    state.verify(&state, &params).unwrap();
+}

@@ -5,8 +5,32 @@
 //! forget everything.
 
 use crate::components::app::chat_delegate::reset_local_data;
-use crate::components::app::{toasts, BOARDS, CURRENT_BOARD};
+use crate::components::app::{toasts, BOARDS};
 use std::time::Duration;
+
+fn clear_fora_local_storage() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else {
+            return;
+        };
+        let len = storage.length().unwrap_or(0);
+        let mut keys_to_remove = Vec::new();
+        for idx in 0..len {
+            if let Ok(Some(key)) = storage.key(idx) {
+                if key.starts_with("fora-")
+                    || key.starts_with("fora_dm_")
+                    || key == "fora_last_auth_reload"
+                {
+                    keys_to_remove.push(key);
+                }
+            }
+        }
+        for key in keys_to_remove {
+            let _ = storage.remove_item(&key);
+        }
+    }
+}
 
 /// Ask for confirmation, then delete the local stores and reload.
 pub fn confirm_and_reset(skip_legacy: bool) {
@@ -33,11 +57,15 @@ pub fn confirm_and_reset(skip_legacy: bool) {
                 }
                 BOARDS.with_mut(|boards| {
                     boards.map.clear();
+                    boards.profiles.clear();
+                    boards.board_order.clear();
+                    boards.archived.clear();
                     boards.owned_images.clear();
                     boards.removed.clear();
                     boards.blocked_image_hashes.clear();
                     boards.current_board_key = None;
                 });
+                clear_fora_local_storage();
                 crate::components::app::search_index::clear_memory();
                 crate::components::app::select_board(None);
                 toasts::show("Local data cleared. Reloading…");

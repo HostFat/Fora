@@ -603,6 +603,89 @@ impl Boards {
         )
     }
 
+    /// Merge cryptographic identity proofs (BLAKE3 Identity PoW, Viso persona/ante/PoH,
+    /// and GhostKey bindings) from `incoming` onto `existing`, filling missing fields and
+    /// keeping whichever proof has higher work bits or USD tier.
+    fn merge_profile_proofs(existing: &mut IdentityProfile, incoming: &IdentityProfile) {
+        let vk = if !is_scrubbed_signing_key(&existing.signing_key) {
+            Some(existing.signing_key.verifying_key())
+        } else if !is_scrubbed_signing_key(&incoming.signing_key) {
+            Some(incoming.signing_key.verifying_key())
+        } else {
+            bs58::decode(&existing.id)
+                .into_vec()
+                .ok()
+                .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+                .and_then(|raw| VerifyingKey::from_bytes(&raw).ok())
+        };
+
+        if let Some(ref inc_pow) = incoming.identity_pow {
+            let take = match (&existing.identity_pow, vk) {
+                (None, _) => true,
+                (Some(ex_pow), Some(vk)) => {
+                    let ex_bits =
+                        fora_core::board_state::identity_proof::identity_pow_bits(&vk, ex_pow.nonce);
+                    let inc_bits =
+                        fora_core::board_state::identity_proof::identity_pow_bits(&vk, inc_pow.nonce);
+                    inc_bits > ex_bits
+                }
+                (Some(_), None) => false,
+            };
+            if take {
+                existing.identity_pow = Some(inc_pow.clone());
+            }
+        }
+
+        if existing.viso_pk.is_none() && incoming.viso_pk.is_some() {
+            existing.viso_pk = incoming.viso_pk;
+        }
+        if let Some(ref inc_proof) = incoming.viso_proof {
+            let take = match &existing.viso_proof {
+                None => true,
+                Some(ex_proof) => {
+                    let inc_has_ante = inc_proof.ante.is_some();
+                    let ex_has_ante = ex_proof.ante.is_some();
+                    let inc_bits = incoming.viso_ante_bits.unwrap_or(0);
+                    let ex_bits = existing.viso_ante_bits.unwrap_or(0);
+                    (inc_has_ante && !ex_has_ante) || inc_bits > ex_bits
+                }
+            };
+            if take {
+                existing.viso_proof = Some(inc_proof.clone());
+                existing.viso_pk = Some(inc_proof.viso_pk);
+            }
+        }
+        if let Some(inc_bits) = incoming.viso_ante_bits {
+            if existing.viso_ante_bits.is_none_or(|ex| inc_bits > ex) {
+                existing.viso_ante_bits = Some(inc_bits);
+            }
+        }
+        existing.viso_poh_github |= incoming.viso_poh_github;
+
+        if let Some(ref inc_gk) = incoming.ghostkey_proof {
+            let take = existing.ghostkey_proof.is_none()
+                || incoming.ghostkey_amount_usd.unwrap_or(0)
+                    > existing.ghostkey_amount_usd.unwrap_or(0);
+            if take {
+                existing.ghostkey_proof = Some(inc_gk.clone());
+                if incoming.ghostkey_fingerprint.is_some() {
+                    existing.ghostkey_fingerprint = incoming.ghostkey_fingerprint.clone();
+                }
+                if incoming.ghostkey_amount_usd.is_some() {
+                    existing.ghostkey_amount_usd = incoming.ghostkey_amount_usd;
+                }
+            }
+        }
+        if existing.ghostkey_fingerprint.is_none() && incoming.ghostkey_fingerprint.is_some() {
+            existing.ghostkey_fingerprint = incoming.ghostkey_fingerprint.clone();
+        }
+        if let Some(inc_usd) = incoming.ghostkey_amount_usd {
+            if existing.ghostkey_amount_usd.is_none_or(|ex| inc_usd > ex) {
+                existing.ghostkey_amount_usd = Some(inc_usd);
+            }
+        }
+    }
+
     /// Store a profile once, keyed by its verifying key. When two tabs know
     /// the same key, the newer rename wins; a tie is broken by the name so
     /// both tabs converge. Scrubbed sentinel keys never overwrite real keys.
@@ -616,12 +699,13 @@ impl Boards {
                 let newer = profile.updated_at > existing.updated_at
                     || (profile.updated_at == existing.updated_at && profile.name > existing.name);
                 if newer {
-                    existing.name = profile.name;
+                    existing.name = profile.name.clone();
                     existing.updated_at = profile.updated_at;
                 }
                 if profile.mail_address.is_some() {
-                    existing.mail_address = profile.mail_address;
+                    existing.mail_address = profile.mail_address.clone();
                 }
+                Self::merge_profile_proofs(existing, &profile);
             }
             return;
         }
@@ -632,17 +716,18 @@ impl Boards {
                 || existing.id == profile.id
         }) {
             if is_scrubbed_signing_key(&existing.signing_key) {
-                existing.signing_key = profile.signing_key;
+                existing.signing_key = profile.signing_key.clone();
             }
             let newer = profile.updated_at > existing.updated_at
                 || (profile.updated_at == existing.updated_at && profile.name > existing.name);
             if newer {
-                existing.name = profile.name;
+                existing.name = profile.name.clone();
                 existing.updated_at = profile.updated_at;
             }
             if profile.mail_address.is_some() {
-                existing.mail_address = profile.mail_address;
+                existing.mail_address = profile.mail_address.clone();
             }
+            Self::merge_profile_proofs(existing, &profile);
             return;
         }
         self.profiles.push(profile);
@@ -1037,7 +1122,7 @@ impl Boards {
         }
         // Carry contract-key migrations found while decoding; otherwise the
         // upgrade pointer is lost between the load and the synchronizer.
-        let incoming_migrations = other.migrated_boards.len();
+        let _incoming_migrations = other.migrated_boards.len();
         for entry in other.migrated_boards {
             if !self
                 .migrated_boards
@@ -1128,30 +1213,98 @@ impl Boards {
                     .as_ref()
                     .is_some_and(is_scrubbed_signing_key);
 
-                if !incoming_self_scrubbed && self_board_data.self_sk != board_data.self_sk {
-                    // The visible identity is a local choice and can be
-                    // switched; keep the incoming profile and its membership
-                    // data, and keep an owner key from either side.
-                    self_board_data.self_sk = board_data.self_sk.clone();
-                    self_board_data.profile_id = board_data.profile_id.clone();
+                let self_is_placeholder = self_board_data.spectator
+                    && self_board_data.board_state.members.members.is_empty()
+                    && self_board_data.board_state.topics.entries.is_empty()
+                    && self_board_data.board_state.sections.sections.is_empty()
+                    && self_board_data
+                        .board_state
+                        .configuration
+                        .configuration
+                        .configuration_version
+                        == 0;
+                let incoming_is_placeholder = board_data.spectator
+                    && board_data.board_state.members.members.is_empty()
+                    && board_data.board_state.topics.entries.is_empty()
+                    && board_data.board_state.sections.sections.is_empty()
+                    && board_data
+                        .board_state
+                        .configuration
+                        .configuration
+                        .configuration_version
+                        == 0;
+
+                if self_board_data.spectator && !board_data.spectator {
+                    // Upgrading a read-only preview into a real joined board.
+                    self_board_data.spectator = false;
+                    if !incoming_self_scrubbed {
+                        self_board_data.self_sk = board_data.self_sk.clone();
+                        self_board_data.profile_id = board_data.profile_id.clone();
+                        self_board_data.self_authorized_member =
+                            board_data.self_authorized_member.clone();
+                        self_board_data.self_member_info = board_data.self_member_info.clone();
+                    }
                     if board_data.owner_profile_id.is_some() {
-                        self_board_data.owner_profile_id =
-                            board_data.owner_profile_id.clone();
+                        self_board_data.owner_profile_id = board_data.owner_profile_id.clone();
                     }
-                    self_board_data.self_authorized_member =
-                        board_data.self_authorized_member.clone();
-                    self_board_data.self_member_info = board_data.self_member_info.clone();
-                }
-                if !incoming_owner_scrubbed {
-                    if let Some(ref incoming_owner_sk) = board_data.owner_sk {
-                        self_board_data.owner_sk = Some(incoming_owner_sk.clone());
+                    if !incoming_owner_scrubbed {
+                        if let Some(ref incoming_owner_sk) = board_data.owner_sk {
+                            self_board_data.owner_sk = Some(incoming_owner_sk.clone());
+                        }
+                    }
+                    if self_is_placeholder {
+                        self_board_data.board_state = board_data.board_state;
+                    } else if let Err(e) = self_board_data.board_state.merge(
+                        &self_board_data.board_state.clone(),
+                        &ChatBoardParametersV1 { owner: vk },
+                        &board_data.board_state,
+                    ) {
+                        dioxus::logger::tracing::warn!(
+                            "Replacing spectator board state after merge error for {:?}: {e}",
+                            MemberId::from(&vk)
+                        );
+                        self_board_data.board_state = board_data.board_state;
+                    }
+                } else if !self_board_data.spectator && board_data.spectator {
+                    // Never downgrade a joined board to spectator or overwrite its
+                    // signing key with an ephemeral preview key.
+                    if !incoming_is_placeholder {
+                        let _ = self_board_data.board_state.merge(
+                            &self_board_data.board_state.clone(),
+                            &ChatBoardParametersV1 { owner: vk },
+                            &board_data.board_state,
+                        );
+                    }
+                } else {
+                    if !incoming_self_scrubbed && self_board_data.self_sk != board_data.self_sk {
+                        // The visible identity is a local choice and can be
+                        // switched; keep the incoming profile and its membership
+                        // data, and keep an owner key from either side.
+                        self_board_data.self_sk = board_data.self_sk.clone();
+                        self_board_data.profile_id = board_data.profile_id.clone();
+                        if board_data.owner_profile_id.is_some() {
+                            self_board_data.owner_profile_id =
+                                board_data.owner_profile_id.clone();
+                        }
+                        self_board_data.self_authorized_member =
+                            board_data.self_authorized_member.clone();
+                        self_board_data.self_member_info = board_data.self_member_info.clone();
+                    }
+                    if !incoming_owner_scrubbed {
+                        if let Some(ref incoming_owner_sk) = board_data.owner_sk {
+                            self_board_data.owner_sk = Some(incoming_owner_sk.clone());
+                        }
+                    }
+                    if self_is_placeholder {
+                        self_board_data.board_state = board_data.board_state;
+                    } else if !incoming_is_placeholder {
+                        self_board_data.board_state.merge(
+                            &self_board_data.board_state.clone(),
+                            &ChatBoardParametersV1 { owner: vk },
+                            &board_data.board_state,
+                        )?;
                     }
                 }
-                self_board_data.board_state.merge(
-                    &self_board_data.board_state.clone(),
-                    &ChatBoardParametersV1 { owner: vk },
-                    &board_data.board_state,
-                )?;
             }
         }
         Ok(())

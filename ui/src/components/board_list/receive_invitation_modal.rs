@@ -32,6 +32,14 @@ pub fn ReceiveInvitationModal(invitation: Invitation) -> Element {
             .get(&board_key)
             .is_some_and(|join| matches!(join.status, PendingBoardStatus::Subscribed));
         if subscribed {
+            PENDING_INVITES.with_mut(|pending| {
+                pending.map.remove(&board_key);
+            });
+            crate::components::app::select_board(Some(board_key));
+            info!(
+                "Invitation accepted, navigating to forum {:?}",
+                MemberId::from(board_key)
+            );
             let board_id = bs58::encode(board_key.as_bytes()).into_string();
             nav.push(Route::Posts { board_id });
         }
@@ -45,6 +53,8 @@ pub fn ReceiveInvitationModal(invitation: Invitation) -> Element {
         // Modal backdrop - no click dismiss to prevent accidental invitation loss
         div {
             class: "fixed inset-0 z-50 flex items-center justify-center",
+            role: "dialog",
+            aria_modal: "true",
             // Overlay (non-dismissable)
             div {
                 class: "absolute inset-0 bg-black/50",
@@ -77,10 +87,7 @@ fn render_invitation_content(inv: Invitation) -> Element {
         Some(PendingBoardStatus::PendingSubscription) => render_pending_subscription_state(),
         Some(PendingBoardStatus::Subscribing) => render_subscribing_state(),
         Some(PendingBoardStatus::Error(e)) => render_error_state(&e, inv.board),
-        Some(PendingBoardStatus::Subscribed) => {
-            // Board subscribed and retrieved successfully, navigate to it
-            render_subscribed_state(inv.board)
-        }
+        Some(PendingBoardStatus::Subscribed) => rsx! {},
         None => render_invitation_options(inv),
     }
 }
@@ -148,24 +155,6 @@ fn render_error_state(error: &str, board_key: VerifyingKey) -> Element {
             }
         }
     }
-}
-
-/// Renders the state when board is successfully subscribed and retrieved.
-/// Cleans up the invitation and navigates to the board.
-fn render_subscribed_state(board_key: VerifyingKey) -> Element {
-    // Defer signal mutations to avoid RefCell panics during render.
-    crate::util::defer(move || {
-        PENDING_INVITES.with_mut(|pending| {
-            pending.map.remove(&board_key);
-        });
-        info!(
-            "Invitation accepted, navigating to forum {:?}",
-            MemberId::from(board_key)
-        );
-    });
-    let board_id = bs58::encode(board_key.as_bytes()).into_string();
-    navigator().push(Route::Posts { board_id });
-    rsx! {}
 }
 
 /// Renders the invitation options based on the user's membership status

@@ -564,6 +564,8 @@ mod tests {
             &owner,
         ));
 
+        let t_link = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let t_revoke = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(200);
         let link_key = SigningKey::from_bytes(&[4u8; 32]);
         let proof = manager_authority_proof(&state, &manager_id).expect("manager proof");
         state.invites.tokens.push(
@@ -577,7 +579,7 @@ mod tests {
                     generation: 1,
                     deleted: false,
                     label: "staff".to_string(),
-                    created_at: None,
+                    created_at: Some(t_link),
                     includes_category_keys: false,
                 },
                 manager_id,
@@ -587,7 +589,7 @@ mod tests {
         );
         state.invites.verify(&state.clone(), &params).unwrap();
 
-        // Revoke the manager's role and prune the member.
+        // Revoke the manager's role after t_link and prune the member.
         state
             .roles
             .assignments
@@ -598,7 +600,7 @@ mod tests {
                 member_id: manager_id,
                 generation: 2,
                 revoked: true,
-                signed_at: std::time::SystemTime::UNIX_EPOCH,
+                signed_at: t_revoke,
             },
             &owner,
         ));
@@ -873,5 +875,203 @@ mod tests {
             AuthorizedInviteToken::new(state.invites.tokens[0].token.clone(), &owner);
         let error = state.verify(&state.clone(), &params).unwrap_err();
         assert!(error.contains("too long"), "{error}");
+    }
+
+    #[test]
+    fn revoked_manager_cannot_bypass_revocation_with_missing_created_at() {
+        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let manager = SigningKey::from_bytes(&[7u8; 32]);
+        let params = ChatBoardParametersV1 {
+            owner: owner.verifying_key(),
+        };
+        let owner_id = params.owner_id();
+        let manager_id = MemberId::from(&manager.verifying_key());
+        let t_assign = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let t_revoke = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(200);
+
+        let mut state = ChatBoardStateV1 {
+            configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner),
+            ..Default::default()
+        };
+        state.members.members.push(AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: owner_id,
+                member_vk: manager.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &owner,
+        ));
+        state.roles.roles.push(AuthorizedRole::new(
+            Role {
+                id: [5u8; 16],
+                name: "staff".to_string(),
+                generation: 1,
+                can_manage_access: true,
+                can_distribute_keys: false,
+                can_edit_posts: false,
+                can_delete_posts: false,
+                can_close_posts: false,
+                can_pin_posts: false,
+                can_move_posts: false,
+                can_manage_trash: false,
+                can_attach_images: false,
+                can_retire_images: false,
+                scope: Vec::new(),
+                deleted: false,
+                signed_at: t_assign,
+            },
+            &owner,
+        ));
+        state.roles.assignments.push(AuthorizedRoleAssignment::new(
+            crate::board_state::roles::RoleAssignment {
+                role_id: [5u8; 16],
+                member_id: manager_id,
+                generation: 1,
+                revoked: false,
+                signed_at: t_assign,
+            },
+            &owner,
+        ));
+        let proof = manager_authority_proof(&state, &manager_id).expect("manager proof");
+
+        // Revoke the manager's assignment.
+        state.roles.assignments[0] = AuthorizedRoleAssignment::new(
+            crate::board_state::roles::RoleAssignment {
+                role_id: [5u8; 16],
+                member_id: manager_id,
+                generation: 2,
+                revoked: true,
+                signed_at: t_revoke,
+            },
+            &owner,
+        );
+
+        // Attempt to forge an invite token with `created_at: None` (UNIX_EPOCH).
+        let link_key = SigningKey::from_bytes(&[4u8; 32]);
+        let forged_epoch_link = AuthorizedInviteToken::signed_by(
+            InviteToken {
+                id: [4u8; 16],
+                verifying_key: link_key.verifying_key(),
+                role_id: [5u8; 16],
+                max_uses: None,
+                not_after: None,
+                generation: 1,
+                deleted: false,
+                label: "bypass".to_string(),
+                created_at: None,
+                includes_category_keys: false,
+            },
+            manager_id,
+            &manager,
+        )
+        .with_authority(proof.clone());
+
+        let mut attempt = state.clone();
+        assert!(attempt
+            .invites
+            .apply_delta(
+                &state,
+                &params,
+                &Some(InviteTokensDelta {
+                    tokens: vec![forged_epoch_link],
+                }),
+            )
+            .is_err());
+
+        // Attempt to backdate before assignment's `signed_at` -> also rejected.
+        let backdated_link = AuthorizedInviteToken::signed_by(
+            InviteToken {
+                id: [6u8; 16],
+                verifying_key: link_key.verifying_key(),
+                role_id: [5u8; 16],
+                max_uses: None,
+                not_after: None,
+                generation: 1,
+                deleted: false,
+                label: "backdated".to_string(),
+                created_at: Some(
+                    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(50),
+                ),
+                includes_category_keys: false,
+            },
+            manager_id,
+            &manager,
+        )
+        .with_authority(proof);
+        assert!(attempt
+            .invites
+            .apply_delta(
+                &state,
+                &params,
+                &Some(InviteTokensDelta {
+                    tokens: vec![backdated_link],
+                }),
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn revoking_invite_token_keeps_existing_members_valid_but_blocks_new_joins() {
+        let owner = owner();
+        let role_id = [5u8; 16];
+        let params = params(&owner);
+        let mut state = base_state(&owner, role_id, None);
+
+        // Alice joins while token is active.
+        let alice = joining_member(7, params.owner_id());
+        let parent = state.clone();
+        state
+            .apply_delta(
+                &parent,
+                &params,
+                &Some(crate::board_state::ChatBoardStateV1Delta {
+                    members: Some(crate::board_state::member::MembersDelta::new(vec![
+                        alice.clone(),
+                    ])),
+                    ..Default::default()
+                }),
+            )
+            .expect("initial token join succeeds");
+        state.verify(&state, &params).unwrap();
+
+        // Owner revokes the invite token (deleted = true, generation = 2).
+        let mut revoked_token = state.invites.tokens[0].token.clone();
+        revoked_token.deleted = true;
+        revoked_token.generation = 2;
+        let parent = state.clone();
+        state
+            .apply_delta(
+                &parent,
+                &params,
+                &Some(crate::board_state::ChatBoardStateV1Delta {
+                    invites: Some(InviteTokensDelta {
+                        tokens: vec![AuthorizedInviteToken::new(revoked_token, &owner)],
+                    }),
+                    ..Default::default()
+                }),
+            )
+            .expect("revoking invite token succeeds");
+
+        // Existing member Alice must remain valid under full verify().
+        state
+            .verify(&state, &params)
+            .expect("existing token-joined member still verifies after token revocation");
+
+        // Bob trying to join AFTER revocation must be rejected by apply_delta().
+        let bob = joining_member(8, params.owner_id());
+        let parent = state.clone();
+        let mut attempt = state.clone();
+        assert!(attempt
+            .apply_delta(
+                &parent,
+                &params,
+                &Some(crate::board_state::ChatBoardStateV1Delta {
+                    members: Some(crate::board_state::member::MembersDelta::new(vec![bob])),
+                    ..Default::default()
+                }),
+            )
+            .is_err());
     }
 }

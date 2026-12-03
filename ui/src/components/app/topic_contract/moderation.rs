@@ -987,6 +987,12 @@ pub(super) fn authority_from_board(
             .configuration
             .configuration
             .ghostkey_bypasses_post_pow,
+        ghostkey_bypass_min_usd: board
+            .board_state
+            .configuration
+            .configuration
+            .ghostkey_bypass_min_usd
+            .unwrap_or(0),
     };
     let (policy, source_configuration) = if is_owner {
         (
@@ -1020,7 +1026,11 @@ pub(super) fn authority_from_board(
                 let mut root =
                     tree.root(system_time_ms(get_current_system_time()));
                 root.content_hash = content_hash;
-                fora_topic_core::AuthorizedAuthorityRootV1::new(root, board.owner_key())
+                fora_topic_core::AuthorizedAuthorityRootV1::new_for_board(
+                    root,
+                    &board.owner_vk,
+                    board.owner_key(),
+                )
             })
         });
     // A ban also needs the banner's key to verify its signature. When the

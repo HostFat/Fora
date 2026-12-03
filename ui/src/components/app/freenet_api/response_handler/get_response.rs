@@ -3,7 +3,7 @@ use crate::components::app::freenet_api::board_synchronizer::BoardSynchronizer;
 use crate::components::app::freenet_api::error::SynchronizerError;
 use crate::components::app::notifications::mark_initial_sync_complete;
 use crate::components::app::sync_info::{BoardSyncStatus, SYNC_INFO};
-use crate::components::app::{BOARDS, CURRENT_BOARD, PENDING_INVITES, WEB_API};
+use crate::components::app::{BOARDS, PENDING_INVITES, WEB_API};
 use crate::constants::{load_contract_code, WasmAsset};
 use crate::invites::PendingBoardStatus;
 use crate::util::ecies::decrypt_secret_from_member_blob;
@@ -19,8 +19,14 @@ use freenet_stdlib::prelude::{
 use fora_core::board_state::member::MemberId;
 use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
 use fora_core::board_state::privacy::{PrivacyMode, SealedBytes};
-use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta};
 use x25519_dalek::PublicKey as X25519PublicKey;
+
+/// Guards against duplicate GET responses re-entering the pending-invite PUT
+/// branch while an invite PUT is already in flight.
+static IN_FLIGHT_INVITE_PUTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<ed25519_dalek::VerifyingKey>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
 pub async fn handle_get_response(
     _board_synchronizer: &mut BoardSynchronizer,
@@ -88,7 +94,15 @@ pub async fn handle_get_response(
 
     // Now check if this is for a pending invitation or an existing board needing refresh
     if let Some(owner_vk) = owner_vk {
-        let is_pending_invite = PENDING_INVITES.read().map.contains_key(&owner_vk);
+        let is_pending_invite = PENDING_INVITES
+            .read()
+            .map
+            .get(&owner_vk)
+            .is_some_and(|join| !matches!(join.status, PendingBoardStatus::Subscribed))
+            && !IN_FLIGHT_INVITE_PUTS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&owner_vk);
         let is_existing_board = BOARDS.read().map.contains_key(&owner_vk);
 
         if is_pending_invite {
@@ -103,13 +117,29 @@ pub async fn handle_get_response(
                 }
             };
 
-            // Remove the invitation now, before any deferred UI work runs,
-            // while keeping a copy so we can restore it if the PUT below fails.
-            // The node can deliver another GET for the same key immediately,
-            // and leaving the entry here re-enters this branch in a loop.
-            let Some(removed_invite) =
-                PENDING_INVITES.with_mut(|pending| pending.map.remove(&owner_vk))
+            // Mark this invite as in-flight so back-to-back GET responses cannot
+            // re-enter this branch while PUT is running, without removing the
+            // entry from PENDING_INVITES (so ReceiveInvitationModal stays on its
+            // Subscribing state and observes Subscribed cleanly).
+            {
+                let mut in_flight = IN_FLIGHT_INVITE_PUTS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if !in_flight.insert(owner_vk) {
+                    return Ok(());
+                }
+            }
+            let Some(invite_snapshot) = PENDING_INVITES
+                .read()
+                .map
+                .get(&owner_vk)
+                .filter(|join| !matches!(join.status, PendingBoardStatus::Subscribed))
+                .cloned()
             else {
+                IN_FLIGHT_INVITE_PUTS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&owner_vk);
                 return Ok(());
             };
             let (
@@ -119,11 +149,11 @@ pub async fn handle_get_response(
                 link_category_keys,
                 profile_id,
             ) = (
-                removed_invite.invitee_signing_key.clone(),
-                removed_invite.authorized_member.clone(),
-                removed_invite.preferred_nickname.clone(),
-                removed_invite.category_keys.clone(),
-                removed_invite.profile_id.clone(),
+                invite_snapshot.invitee_signing_key.clone(),
+                invite_snapshot.authorized_member.clone(),
+                invite_snapshot.preferred_nickname.clone(),
+                invite_snapshot.category_keys.clone(),
+                invite_snapshot.profile_id.clone(),
             );
 
             // Prepare the member ID for checking
@@ -181,11 +211,14 @@ pub async fn handle_get_response(
 
                 // If the board already existed, update self_sk and merge state
                 if !is_new_entry {
+                    let was_spectator = board_data.spectator;
+                    board_data.spectator = false;
                     // This is an explicit join: the user chose the invitee
                     // identity even when this device also holds the owner key.
                     // Keep the owner key for the owner profile, but make the
                     // invitee the active posting identity.
-                    if board_data.owner_sk.is_none()
+                    if !was_spectator
+                        && board_data.owner_sk.is_none()
                         && board_data.self_sk.verifying_key()
                             == board_data.current_owner_key()
                     {
@@ -196,19 +229,38 @@ pub async fn handle_get_response(
                     // Reset migration flag so the new key gets migrated
                     board_data.key_migrated_to_delegate = false;
 
-                    // Create parameters for merge
-                    let params = ChatBoardParametersV1 { owner: owner_vk };
-
-                    // Clone current state to avoid borrow issues during merge
-                    let current_state = board_data.board_state.clone();
-
-                    // Merge the retrieved state into the existing state
-                    if let Err(e) =
-                        board_data
+                    // If the existing entry was a spectator placeholder (empty
+                    // default state), replace it cleanly instead of failing merge.
+                    let is_empty_placeholder = was_spectator
+                        && board_data.board_state.members.members.is_empty()
+                        && board_data.board_state.topics.entries.is_empty()
+                        && board_data.board_state.sections.sections.is_empty()
+                        && board_data
                             .board_state
-                            .merge(&current_state, &params, &retrieved_state)
-                    {
-                        error!("Failed to merge invited board state: {e}");
+                            .configuration
+                            .configuration
+                            .configuration_version
+                            == 0;
+                    if is_empty_placeholder {
+                        board_data.board_state = retrieved_state.clone();
+                    } else {
+                        // Create parameters for merge
+                        let params = ChatBoardParametersV1 { owner: owner_vk };
+
+                        // Clone current state to avoid borrow issues during merge
+                        let current_state = board_data.board_state.clone();
+
+                        // Merge the retrieved state into the existing state
+                        if let Err(e) =
+                            board_data
+                                .board_state
+                                .merge(&current_state, &params, &retrieved_state)
+                        {
+                            error!("Failed to merge invited board state: {e}");
+                            if was_spectator {
+                                board_data.board_state = retrieved_state.clone();
+                            }
+                        }
                     }
                 }
 
@@ -422,6 +474,11 @@ pub async fn handle_get_response(
                 Err("WebAPI not available".to_string())
             };
 
+            IN_FLIGHT_INVITE_PUTS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&owner_vk);
+
             if let Err(e) = put_result {
                 crate::util::defer(move || {
                     SYNC_INFO
@@ -429,7 +486,7 @@ pub async fn handle_get_response(
                         .update_sync_status(&owner_vk, BoardSyncStatus::Error(e.clone()));
                 });
                 // Restore the invite so the normal retry flow can pick it up
-                let mut retry_invite = removed_invite;
+                let mut retry_invite = invite_snapshot;
                 retry_invite.status = PendingBoardStatus::PendingSubscription;
                 crate::util::defer(move || {
                     PENDING_INVITES.with_mut(|pending_invites| {
@@ -446,8 +503,9 @@ pub async fn handle_get_response(
                     mark_initial_sync_complete(&owner_vk);
                 });
 
-                // Close the invitation modal by updating PENDING_INVITES directly.
-                // PENDING_INVITES is a GlobalSignal — writing to it re-renders the modal.
+                // Keep the Subscribed entry in PENDING_INVITES so ReceiveInvitationModal
+                // can observe PendingBoardStatus::Subscribed, clear it, and navigate to
+                // `/forum/{board_id}`. Subsequent GETs ignore Subscribed entries.
                 crate::util::defer(move || {
                     PENDING_INVITES.with_mut(|pending| {
                         if let Some(join) = pending.map.get_mut(&owner_vk) {
@@ -457,10 +515,6 @@ pub async fn handle_get_response(
                                 MemberId::from(owner_vk)
                             );
                         }
-                        // The board is now in BOARDS. Keeping the invitation
-                        // here would make every later GET run the join branch
-                        // again, PUT, and trigger another GET in a loop.
-                        pending.map.remove(&owner_vk);
                     });
                     crate::components::app::select_board(Some(owner_vk));
                 });
@@ -502,28 +556,28 @@ pub async fn handle_get_response(
                         }
                     });
 
-                    // Mark board as needing sync so it gets saved to delegate storage.
-                    // We do NOT trigger ProcessBoards because we haven't modified the
-                    // board state — membership will be published with the first message.
+                    // Mark board as needing sync (which also persists to delegate).
                     crate::components::app::mark_needs_sync(owner_vk);
 
-                    // Joining changes no board state, so no delta will trigger the
-                    // usual save. Persist the board explicitly, waiting for the
-                    // initial delegate load so an empty in-memory map cannot
-                    // overwrite the stored boards.
-                    wasm_bindgen_futures::spawn_local(async move {
-                        for _ in 0..40 {
-                            if *crate::components::app::BOARDS_LOADED.read() {
-                                break;
+                    // If the initial delegate load hasn't finished yet, mark_needs_sync's
+                    // immediate save will skip; wait for BOARDS_LOADED and persist once.
+                    if !*crate::components::app::BOARDS_LOADED.read() {
+                        wasm_bindgen_futures::spawn_local(async move {
+                            for _ in 0..40 {
+                                if *crate::components::app::BOARDS_LOADED.read() {
+                                    break;
+                                }
+                                futures_timer::Delay::new(std::time::Duration::from_millis(250))
+                                    .await;
                             }
-                            futures_timer::Delay::new(std::time::Duration::from_millis(250)).await;
-                        }
-                        if let Err(e) =
-                            crate::components::app::chat_delegate::save_boards_to_delegate().await
-                        {
-                            error!("Failed to save the joined board to the delegate: {}", e);
-                        }
-                    });
+                            if let Err(e) =
+                                crate::components::app::chat_delegate::save_boards_to_delegate()
+                                    .await
+                            {
+                                error!("Failed to save the joined board to the delegate: {}", e);
+                            }
+                        });
+                    }
                 }
             }
         } else if is_existing_board {
@@ -546,6 +600,7 @@ pub async fn handle_get_response(
 
             crate::util::defer(move || {
                 let mut merged_ok = false;
+                let mut distributed_secrets = false;
                 BOARDS.with_mut(|boards| {
                     if let Some(board_data) = boards.map.get_mut(&owner_vk) {
                         // Create parameters for merge
@@ -587,6 +642,44 @@ pub async fn handle_get_response(
                                     board_data.decrypt_board_secrets();
                                     board_data.decrypt_pq_board_secrets();
                                     board_data.decrypt_category_secrets();
+
+                                    // Distribute missing board, category, and hybrid PQ secrets
+                                    // to newly joined members discovered via refresh GET.
+                                    if board_data.is_current_owner()
+                                        && board_data.distribute_missing_board_secrets()
+                                    {
+                                        distributed_secrets = true;
+                                    }
+                                    if board_data.can_distribute_category_keys() {
+                                        if let Some(category_delta) =
+                                            board_data.generate_missing_category_secrets()
+                                        {
+                                            let state_before = board_data.board_state.clone();
+                                            if board_data
+                                                .board_state
+                                                .apply_delta(
+                                                    &state_before,
+                                                    &params,
+                                                    &Some(ChatBoardStateV1Delta {
+                                                        category_secrets: Some(category_delta),
+                                                        ..Default::default()
+                                                    }),
+                                                )
+                                                .is_ok()
+                                            {
+                                                distributed_secrets = true;
+                                            }
+                                        }
+                                    }
+                                    let mut pq_changed =
+                                        board_data.generate_missing_pq_category_secrets();
+                                    if board_data.is_private() && board_data.is_current_owner() {
+                                        pq_changed |= board_data.generate_missing_pq_secrets();
+                                    }
+                                    if pq_changed {
+                                        distributed_secrets = true;
+                                    }
+
                                     merged_ok = true;
                                 }
                                 Err(e) => {
@@ -607,7 +700,9 @@ pub async fn handle_get_response(
                 });
                 crate::components::app::document_title::update_document_title();
 
-                if merged_ok {
+                if distributed_secrets {
+                    crate::components::app::mark_needs_sync(owner_vk);
+                } else if merged_ok {
                     crate::util::safe_spawn_local(async {
                         if let Err(e) =
                             crate::components::app::chat_delegate::save_boards_to_delegate().await

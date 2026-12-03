@@ -213,6 +213,15 @@ pub struct DmConversationInfo {
     pub draft: Option<String>,
 }
 
+fn wipe_bytes(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        unsafe {
+            core::ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DmDeviceBackup {
     pub device: DmDevice,
@@ -231,6 +240,14 @@ impl std::fmt::Debug for DmDeviceBackup {
             .field("x25519_seed", &"<redacted>")
             .field("kem_seed", &"<redacted>")
             .finish()
+    }
+}
+
+impl Drop for DmDeviceBackup {
+    fn drop(&mut self) {
+        wipe_bytes(&mut self.signing_seed);
+        wipe_bytes(&mut self.x25519_seed);
+        wipe_bytes(&mut self.kem_seed);
     }
 }
 
@@ -253,6 +270,12 @@ impl std::fmt::Debug for DmKeyBackup {
     }
 }
 
+impl Drop for DmKeyBackup {
+    fn drop(&mut self) {
+        wipe_bytes(&mut self.key);
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DmIdentityBackup {
     pub identity_seed: [u8; 32],
@@ -271,6 +294,12 @@ impl std::fmt::Debug for DmIdentityBackup {
             .field("keys", &self.keys.len())
             .field("blocked", &self.blocked.len())
             .finish()
+    }
+}
+
+impl Drop for DmIdentityBackup {
+    fn drop(&mut self) {
+        wipe_bytes(&mut self.identity_seed);
     }
 }
 
@@ -347,5 +376,54 @@ impl DmDelegateResponseMsg {
         Self::Error {
             message: message.into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wipe_bytes_zeroizes_buffer() {
+        let mut buf = [0xAAu8; 32];
+        wipe_bytes(&mut buf);
+        assert_eq!(buf, [0u8; 32]);
+    }
+
+    #[test]
+    fn backup_structs_implement_drop_and_redact_debug() {
+        let dev = DmDeviceBackup {
+            device: DmDevice {
+                device_id: [1u8; 32],
+                signing_key: [1u8; 32],
+                x25519_pk: [2u8; 32],
+                kem_ek: vec![3u8; 16],
+                created_at: 100,
+                revoked_at: None,
+            },
+            label: "laptop".to_string(),
+            signing_seed: [0x11u8; 32],
+            x25519_seed: [0x22u8; 32],
+            kem_seed: vec![0x33u8; 64],
+        };
+        let key = DmKeyBackup {
+            contract_key: [4u8; 32],
+            key_version: 0,
+            key: [0x44u8; 32],
+            created_at: 200,
+        };
+        let identity = DmIdentityBackup {
+            identity_seed: [0x55u8; 32],
+            devices: vec![dev],
+            conversations: Vec::new(),
+            keys: vec![key],
+            blocked: Vec::new(),
+        };
+        let dbg = format!("{identity:?}");
+        assert!(dbg.contains("<redacted>"), "debug output: {dbg}");
+        assert!(std::mem::needs_drop::<DmDeviceBackup>());
+        assert!(std::mem::needs_drop::<DmKeyBackup>());
+        assert!(std::mem::needs_drop::<DmIdentityBackup>());
+        drop(identity);
     }
 }

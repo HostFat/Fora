@@ -128,15 +128,10 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
             boards.map.insert(key, board);
             imported += 1;
         }
-        // Merge identity profiles (deduplicating by id or root verifying key)
+        // Merge identity profiles (deduplicating by id or root verifying key
+        // and preserving/upgrading PoW, Viso, and GhostKey proofs from the backup).
         for profile in backup.boards.profiles {
-            let exists = boards.profiles.iter().any(|existing| {
-                existing.id == profile.id
-                    || existing.signing_key.verifying_key() == profile.signing_key.verifying_key()
-            });
-            if !exists {
-                boards.profiles.push(profile);
-            }
+            boards.remember_profile(profile);
         }
         for key in backup.boards.board_order {
             if !boards.board_order.contains(&key) {

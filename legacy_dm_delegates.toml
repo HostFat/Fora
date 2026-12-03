@@ -6,3 +6,10 @@
 #
 # To add an entry:   cargo make add-dm-migration
 # To validate:       cargo make check-migration
+
+[[entry]]
+version = "V1"
+description = "Initial Fora DM delegate baseline before hardening"
+date = "2026-12-03"
+delegate_key = "25f6e7c60927f3aa686c6eb4a3b06fea07d187378b3c4cd3689d2827dd41bf80"
+code_hash = "df0079a8ddbe4f9907331a4e524ee633a677490878412c1777df9c50d3bafb16"

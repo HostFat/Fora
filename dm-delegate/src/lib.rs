@@ -60,8 +60,12 @@ fn check_origin(origin: Option<MessageOrigin>) -> Result<Vec<u8>, DelegateError>
 
 fn load_state<S: SecretStore>(ctx: &mut S, key: &[u8]) -> Result<DmDelegateStateV1, DelegateError> {
     match ctx.get_secret(key) {
-        Some(bytes) => DmDelegateStateV1::decode(&bytes)
-            .map_err(|error| DelegateError::Deser(error.to_string())),
+        Some(mut bytes) => {
+            let result = DmDelegateStateV1::decode(&bytes)
+                .map_err(|error| DelegateError::Deser(error.to_string()));
+            state::wipe_bytes(&mut bytes);
+            result
+        }
         None => Ok(DmDelegateStateV1::default()),
     }
 }
@@ -71,10 +75,11 @@ fn save_state<S: SecretStore>(
     key: &[u8],
     state: &DmDelegateStateV1,
 ) -> Result<(), DelegateError> {
-    let bytes = state
+    let mut bytes = state
         .encode()
         .map_err(|error| DelegateError::Deser(error.to_string()))?;
     let stored = ctx.set_secret(key, &bytes);
+    state::wipe_bytes(&mut bytes);
     if ctx.fail_on_write_error() && !stored {
         return Err(DelegateError::Other(
             "failed to store the DM delegate state".to_string(),
@@ -109,7 +114,7 @@ fn process_with_store<S: SecretStore>(
     // Fail-closed: authenticate origin BEFORE inspecting or dispatching any message.
     let origin = check_origin(origin)?;
 
-    let InboundDelegateMsg::ApplicationMessage(app_msg) = message else {
+    let InboundDelegateMsg::ApplicationMessage(mut app_msg) = message else {
         return Err(DelegateError::Other(
             "fora-dm-delegate only accepts application messages".to_string(),
         ));
@@ -119,9 +124,12 @@ fn process_with_store<S: SecretStore>(
             "cannot process an already processed message".to_string(),
         ));
     }
-    let envelope: DmDelegateEnvelope =
-        ciborium::de::from_reader(app_msg.payload.as_slice())
-            .map_err(|error| DelegateError::Deser(format!("decode request: {error}")))?;
+    let envelope: DmDelegateEnvelope = {
+        let decoded = ciborium::de::from_reader(app_msg.payload.as_slice())
+            .map_err(|error| DelegateError::Deser(format!("decode request: {error}")));
+        state::wipe_bytes(&mut app_msg.payload);
+        decoded?
+    };
     let key = storage_key(&origin);
     let mut state = load_state(ctx, &key)?;
     let prev_version = state.version;
@@ -186,6 +194,7 @@ mod tests {
     #[derive(Default)]
     struct MockSecretStore {
         data: std::collections::BTreeMap<Vec<u8>, Vec<u8>>,
+        writes: usize,
     }
 
     impl SecretStore for MockSecretStore {
@@ -194,6 +203,7 @@ mod tests {
         }
 
         fn set_secret(&mut self, key: &[u8], value: &[u8]) -> bool {
+            self.writes += 1;
             self.data.insert(key.to_vec(), value.to_vec());
             true
         }
@@ -306,5 +316,169 @@ mod tests {
         let parsed_b: DmBackupV1 = ciborium::de::from_reader(bytes_b.as_slice()).unwrap();
         assert!(parsed_b.identities.is_empty());
         assert!(parsed_b.active_identity.is_none());
+    }
+
+    #[test]
+    fn idempotent_open_conversation_key_skips_state_rewrite() {
+        use freenet_stdlib::prelude::ContractInstanceId;
+        use fora_dm_core::delegate::DmDelegateRequestMsg;
+
+        let mut store = MockSecretStore::default();
+        let origin = Some(MessageOrigin::WebApp(ContractInstanceId::new([7u8; 32])));
+        let alice_seed = [11u8; 32];
+        let bob_seed = [44u8; 32];
+        let alice_id = ed25519_dalek::SigningKey::from_bytes(&alice_seed)
+            .verifying_key()
+            .to_bytes();
+        let bob_id = ed25519_dalek::SigningKey::from_bytes(&bob_seed)
+            .verifying_key()
+            .to_bytes();
+
+        send_with_store(
+            &mut store,
+            origin.clone(),
+            1,
+            DmDelegateRequestMsg::InitIdentity {
+                identity_seed: alice_seed,
+            },
+        )
+        .unwrap();
+        send_with_store(
+            &mut store,
+            origin.clone(),
+            2,
+            DmDelegateRequestMsg::InitIdentity {
+                identity_seed: bob_seed,
+            },
+        )
+        .unwrap();
+        let DmDelegateResponseMsg::DeviceCreated {
+            device: alice_dev, ..
+        } = send_with_store(
+            &mut store,
+            origin.clone(),
+            3,
+            DmDelegateRequestMsg::CreateDevice {
+                identity: alice_id,
+                label: "Alice".to_string(),
+                signing_seed: [21u8; 32],
+                x25519_seed: [31u8; 32],
+                kem_seed: vec![41u8; 64],
+                created_at: 1_000,
+            },
+        )
+        .unwrap()
+        .response
+        else {
+            panic!("expected alice device");
+        };
+        let DmDelegateResponseMsg::DeviceCreated {
+            device: bob_dev, ..
+        } = send_with_store(
+            &mut store,
+            origin.clone(),
+            4,
+            DmDelegateRequestMsg::CreateDevice {
+                identity: bob_id,
+                label: "Bob".to_string(),
+                signing_seed: [22u8; 32],
+                x25519_seed: [32u8; 32],
+                kem_seed: vec![42u8; 64],
+                created_at: 1_000,
+            },
+        )
+        .unwrap()
+        .response
+        else {
+            panic!("expected bob device");
+        };
+        send_with_store(
+            &mut store,
+            origin.clone(),
+            5,
+            DmDelegateRequestMsg::StoreConversationKey {
+                identity: alice_id,
+                contract_key: [1u8; 32],
+                conversation_id: [2u8; 32],
+                key_version: 0,
+                key: [9u8; 32],
+                peer: bob_id,
+                title: None,
+                generation: 0,
+                created_at: 1_000,
+            },
+        )
+        .unwrap();
+        let DmDelegateResponseMsg::SealedKey { key: sealed } = send_with_store(
+            &mut store,
+            origin.clone(),
+            6,
+            DmDelegateRequestMsg::SealConversationKey {
+                identity: alice_id,
+                sealer_device: alice_dev.device_id,
+                contract_key: [1u8; 32],
+                key_version: 0,
+                target_member: bob_id,
+                target_device: bob_dev.device_id,
+                target_x25519_pk: bob_dev.x25519_pk,
+                target_kem_ek: bob_dev.kem_ek,
+                ephemeral_seed: [7u8; 32],
+                kem_seed: [8u8; 32],
+                nonce: [9u8; 24],
+                sealed_at: 1_100,
+            },
+        )
+        .unwrap()
+        .response
+        else {
+            panic!("expected sealed key");
+        };
+
+        let writes_before = store.writes;
+        let first = send_with_store(
+            &mut store,
+            origin.clone(),
+            7,
+            DmDelegateRequestMsg::OpenConversationKey {
+                identity: bob_id,
+                device_id: bob_dev.device_id,
+                contract_key: [1u8; 32],
+                record: sealed.clone(),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            first.response,
+            DmDelegateResponseMsg::ConversationKey {
+                key: Some(k),
+                ..
+            } if k == [9u8; 32]
+        ));
+        assert_eq!(store.writes, writes_before + 1);
+
+        let second = send_with_store(
+            &mut store,
+            origin,
+            8,
+            DmDelegateRequestMsg::OpenConversationKey {
+                identity: bob_id,
+                device_id: bob_dev.device_id,
+                contract_key: [1u8; 32],
+                record: sealed,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            second.response,
+            DmDelegateResponseMsg::ConversationKey {
+                key: Some(k),
+                ..
+            } if k == [9u8; 32]
+        ));
+        assert_eq!(
+            store.writes,
+            writes_before + 1,
+            "idempotent OpenConversationKey must not rewrite persisted state"
+        );
     }
 }

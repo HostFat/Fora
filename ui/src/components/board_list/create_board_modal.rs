@@ -184,9 +184,20 @@ pub fn CreateBoardModal() -> Element {
     }
 
     rsx! {
-        // Backdrop + Modal wrapper (clicking outside the card closes the modal)
+        // Backdrop + Modal wrapper (clicking outside the card or pressing Escape closes the modal)
         div {
             class: "fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4",
+            role: "dialog",
+            aria_modal: "true",
+            tabindex: "0",
+            onkeydown: move |evt: KeyboardEvent| {
+                if evt.key() == Key::Escape {
+                    evt.prevent_default();
+                    CREATE_BOARD_MODAL.with_mut(|modal| {
+                        modal.show = false;
+                    });
+                }
+            },
             onclick: move |_| {
                 CREATE_BOARD_MODAL.with_mut(|modal| {
                     modal.show = false;
@@ -227,61 +238,63 @@ pub fn CreateBoardModal() -> Element {
                         }
                     }
 
-                    div {
-                        label { class: "block text-sm font-medium text-text mb-1", "Identity" }
-                        select {
-                            class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text text-sm focus:outline-none focus:ring-2 focus:ring-accent/50",
-                            value: "{selected_profile}",
-                            onchange: move |evt| {
-                                let index = evt.value().parse::<usize>().unwrap_or(0);
-                                selected_profile.set(index);
-                                if index > 0 {
-                                    if let Some(profile) = BOARDS.read().profiles.get(index - 1) {
-                                        nickname.set(profile.name.clone());
+                    if !profiles.is_empty() {
+                        div {
+                            label { class: "block text-sm font-medium text-text mb-1", "Identity" }
+                            select {
+                                class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text text-sm focus:outline-none focus:ring-2 focus:ring-accent/50",
+                                value: "{selected_profile}",
+                                onchange: move |evt| {
+                                    let index = evt.value().parse::<usize>().unwrap_or(0);
+                                    selected_profile.set(index);
+                                    if index > 0 {
+                                        if let Some(profile) = BOARDS.read().profiles.get(index - 1) {
+                                            nickname.set(profile.name.clone());
+                                        }
                                     }
+                                },
+                                option { value: "0", "New identity (unlinkable)" }
+                                for (index, profile) in profiles.iter().enumerate() {
+                                    option { value: "{index + 1}", "{profile.name}" }
                                 }
-                            },
-                            option { value: "0", "New identity (unlinkable)" }
-                            for (index, profile) in profiles.iter().enumerate() {
-                                option { value: "{index + 1}", "{profile.name}" }
                             }
-                        }
-                        if *is_private.read() && *selected_profile.read() > 0 {
-                            div { class: "mt-2 space-y-2 rounded-lg border border-border p-3",
-                                label { class: "flex items-start gap-2 cursor-pointer",
-                                    input {
-                                        r#type: "radio",
-                                        name: "create-identity-mode",
-                                        class: "mt-0.5",
-                                        checked: !*same_identity.read(),
-                                        onchange: move |_| same_identity.set(false),
+                            if *is_private.read() && *selected_profile.read() > 0 {
+                                div { class: "mt-2 space-y-2 rounded-lg border border-border p-3",
+                                    label { class: "flex items-start gap-2 cursor-pointer",
+                                        input {
+                                            r#type: "radio",
+                                            name: "create-identity-mode",
+                                            class: "mt-0.5",
+                                            checked: !*same_identity.read(),
+                                            onchange: move |_| same_identity.set(false),
+                                        }
+                                        div { class: "flex flex-col",
+                                            span { class: "text-sm text-text", "Unlinkable identity here" }
+                                            span { class: "text-xs text-text-muted",
+                                                "A key derived from the profile signs on this forum. The key link to your other forums is hidden."
+                                            }
+                                        }
                                     }
-                                    div { class: "flex flex-col",
-                                        span { class: "text-sm text-text", "Unlinkable identity here" }
-                                        span { class: "text-xs text-text-muted",
-                                            "A key derived from the profile signs on this forum. The key link to your other forums is hidden."
+                                    label { class: "flex items-start gap-2 cursor-pointer",
+                                        input {
+                                            r#type: "radio",
+                                            name: "create-identity-mode",
+                                            class: "mt-0.5",
+                                            checked: *same_identity.read(),
+                                            onchange: move |_| same_identity.set(true),
+                                        }
+                                        div { class: "flex flex-col",
+                                            span { class: "text-sm text-text", "Same identity here (linkable)" }
+                                            span { class: "text-xs text-amber-300",
+                                                "The profile's root key signs here, so anyone who sees it on a public forum can link this private forum to you."
+                                            }
                                         }
                                     }
                                 }
-                                label { class: "flex items-start gap-2 cursor-pointer",
-                                    input {
-                                        r#type: "radio",
-                                        name: "create-identity-mode",
-                                        class: "mt-0.5",
-                                        checked: *same_identity.read(),
-                                        onchange: move |_| same_identity.set(true),
-                                    }
-                                    div { class: "flex flex-col",
-                                        span { class: "text-sm text-text", "Same identity here (linkable)" }
-                                        span { class: "text-xs text-amber-300",
-                                            "The profile's root key signs here, so anyone who sees it on a public forum can link this private forum to you."
-                                        }
-                                    }
+                                p { class: "text-xs text-text-muted mt-1",
+                                    "A derived identity hides the key link, but the same nickname on a public forum can still link you. Your node, IP address, timing and device can also correlate activity."
                                 }
                             }
-                        }
-                        p { class: "text-xs text-text-muted mt-1",
-                            "A derived identity hides the key link, but the same nickname on a public forum can still link you. Your node, IP address, timing and device can also correlate activity."
                         }
                     }
 

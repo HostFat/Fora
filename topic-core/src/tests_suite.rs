@@ -1862,3 +1862,387 @@ mod pow_tests {
         ab.verify(&params()).unwrap();
     }
 }
+
+#[cfg(test)]
+mod join_policy_and_ban_tests {
+    use super::tests::*;
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+    use fora_core::board_state::ban::{
+        AuthorizedBanRevocation, AuthorizedUserBan, BanRevocationV1, UserBan,
+    };
+    use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+    use fora_core::board_state::identity_proof::{
+        grind_identity_pow_sync, viso_connect_message, OpenJoinCredentialV1,
+        VisoDelegationCertV1, VisoIdentityProofV1,
+    };
+    use fora_core::board_state::invites::{
+        join_message, AuthorizedInviteToken, InviteToken, JoinProof,
+    };
+    use fora_core::board_state::member::{AuthorizedMember, Member};
+    use fora_core::board_state::roles::{AuthorizedRole, Role};
+
+    fn open_join_participant(
+        sk: &SigningKey,
+        open_join: OpenJoinCredentialV1,
+        board_config: Option<AuthorizedConfigurationV1>,
+        joined_at: i64,
+    ) -> AuthorizedParticipantV1 {
+        let member_id = MemberId::from(&sk.verifying_key());
+        let auth_member = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id(),
+                invited_by: member_id,
+                member_vk: sk.verifying_key(),
+                join_proof: None,
+                open_join: Some(open_join),
+            },
+            sk,
+        );
+        AuthorizedParticipantV1::new(
+            ParticipantRecordV1 {
+                member_id,
+                member_vk: sk.verifying_key(),
+                certificate: ParticipantCertificateV1 {
+                    member: auth_member,
+                    chain: Vec::new(),
+                    token: None,
+                    join_proof: None,
+                    board_config,
+                },
+                joined_at,
+            },
+            sk,
+        )
+    }
+
+    #[test]
+    fn stale_participant_board_config_cannot_override_newer_source_configuration() {
+        let joiner = SigningKey::from_bytes(&[41u8; 32]);
+
+        // v1: open join enabled with 4-bit PoW.
+        let mut cfg_v1 = Configuration {
+            owner_member_id: owner_id(),
+            configuration_version: 1,
+            updated_at: at(10),
+            open_join_enabled: true,
+            min_identity_pow_bits: 4,
+            ..Default::default()
+        };
+        let auth_v1 = AuthorizedConfigurationV1::new(cfg_v1.clone(), &owner());
+
+        // v2: owner disables open join.
+        cfg_v1.configuration_version = 2;
+        cfg_v1.updated_at = at(20);
+        cfg_v1.open_join_enabled = false;
+        let auth_v2 = AuthorizedConfigurationV1::new(cfg_v1, &owner());
+
+        let pow = grind_identity_pow_sync(&joiner.verifying_key(), 4);
+        let cred = OpenJoinCredentialV1 {
+            pow: Some(pow),
+            viso: None,
+            ghostkey: None,
+            joined_at: 30,
+        };
+        // Attacker attaches stale v1 config in certificate.board_config.
+        let p = open_join_participant(&joiner, cred, Some(auth_v1), 30);
+
+        let mut state = base_state();
+        state.authority.source_configuration = Some(auth_v2);
+        state.participants.push(p);
+        state.normalize();
+
+        let err = state
+            .verify(&params())
+            .expect_err("stale certificate.board_config must not override newer source_configuration");
+        assert!(
+            err.contains("open join is not enabled"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn token_join_and_direct_invite_enforce_require_pow_and_ghostkey_only_join() {
+        let invitee = SigningKey::from_bytes(&[42u8; 32]);
+        let token_joiner = SigningKey::from_bytes(&[43u8; 32]);
+        let token_sk = SigningKey::from_bytes(&[44u8; 32]);
+
+        let mut cfg = Configuration {
+            owner_member_id: owner_id(),
+            configuration_version: 2,
+            updated_at: at(10),
+            open_join_enabled: true,
+            min_identity_pow_bits: 6,
+            require_pow_for_invites: true,
+            ..Default::default()
+        };
+        let auth_cfg = AuthorizedConfigurationV1::new(cfg.clone(), &owner());
+
+        // 1. Direct invite without PoW must be rejected when require_pow_for_invites = true.
+        let mut state_direct_no_pow = base_state();
+        state_direct_no_pow.authority.source_configuration = Some(auth_cfg.clone());
+        state_direct_no_pow.participants = vec![participant(&invitee, 15)];
+        state_direct_no_pow.normalize();
+        assert!(state_direct_no_pow.verify(&params()).is_err());
+
+        // Direct invite WITH valid 6-bit PoW in member.open_join must succeed.
+        let direct_pow = grind_identity_pow_sync(&invitee.verifying_key(), 6);
+        let direct_member_with_pow = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id(),
+                invited_by: owner_id(),
+                member_vk: invitee.verifying_key(),
+                join_proof: None,
+                open_join: Some(OpenJoinCredentialV1 {
+                    pow: Some(direct_pow),
+                    ..Default::default()
+                }),
+            },
+            &owner(),
+        );
+        let direct_p_with_pow = AuthorizedParticipantV1::new(
+            ParticipantRecordV1 {
+                member_id: MemberId::from(&invitee.verifying_key()),
+                member_vk: invitee.verifying_key(),
+                certificate: ParticipantCertificateV1 {
+                    member: direct_member_with_pow,
+                    chain: Vec::new(),
+                    token: None,
+                    join_proof: None,
+                    board_config: None,
+                },
+                joined_at: 15,
+            },
+            &invitee,
+        );
+        let mut state_direct_ok = base_state();
+        state_direct_ok.authority.source_configuration = Some(auth_cfg.clone());
+        state_direct_ok.participants = vec![direct_p_with_pow];
+        state_direct_ok.normalize();
+        state_direct_ok.verify(&params()).unwrap();
+
+        // 2. Token join without PoW must be rejected when require_pow_for_invites = true.
+        let role_id = [8u8; 16];
+        let role = AuthorizedRole::new(
+            Role {
+                id: role_id,
+                name: "Member".to_string(),
+                generation: 1,
+                can_manage_access: false,
+                can_distribute_keys: false,
+                can_edit_posts: false,
+                can_delete_posts: false,
+                can_close_posts: false,
+                can_pin_posts: false,
+                can_move_posts: false,
+                can_manage_trash: false,
+                can_attach_images: false,
+                can_retire_images: false,
+                scope: Vec::new(),
+                deleted: false,
+                signed_at: at(1),
+            },
+            &owner(),
+        );
+        let token = AuthorizedInviteToken::new(
+            InviteToken {
+                id: [9u8; 16],
+                verifying_key: token_sk.verifying_key(),
+                role_id,
+                label: "link".to_string(),
+                not_after: None,
+                created_at: Some(at(5)),
+                max_uses: None,
+                includes_category_keys: false,
+                generation: 1,
+                deleted: false,
+            },
+            &owner(),
+        );
+        let join_msg = join_message(&owner().verifying_key(), &token_joiner.verifying_key());
+        let proof = JoinProof::new(token.token.id, &token_sk, &join_msg);
+        let make_token_participant = |open_join: Option<OpenJoinCredentialV1>| {
+            let tid = MemberId::from(&token_joiner.verifying_key());
+            let m = AuthorizedMember::new(
+                Member {
+                    owner_member_id: owner_id(),
+                    invited_by: tid,
+                    member_vk: token_joiner.verifying_key(),
+                    join_proof: Some(proof.clone()),
+                    open_join,
+                },
+                &token_joiner,
+            );
+            AuthorizedParticipantV1::new(
+                ParticipantRecordV1 {
+                    member_id: tid,
+                    member_vk: token_joiner.verifying_key(),
+                    certificate: ParticipantCertificateV1 {
+                        member: m,
+                        chain: Vec::new(),
+                        token: Some(token.clone()),
+                        join_proof: Some(proof.clone()),
+                        board_config: None,
+                    },
+                    joined_at: 20,
+                },
+                &token_joiner,
+            )
+        };
+
+        let mut state_tok_no_pow = base_state();
+        state_tok_no_pow.authority.roles.roles.push(role.clone());
+        state_tok_no_pow.authority.source_configuration = Some(auth_cfg.clone());
+        state_tok_no_pow.participants = vec![make_token_participant(None)];
+        state_tok_no_pow.normalize();
+        assert!(state_tok_no_pow.verify(&params()).is_err());
+
+        // Token join WITH 6-bit PoW succeeds.
+        let tok_pow = grind_identity_pow_sync(&token_joiner.verifying_key(), 6);
+        let mut state_tok_ok = base_state();
+        state_tok_ok.authority.roles.roles.push(role.clone());
+        state_tok_ok.authority.source_configuration = Some(auth_cfg);
+        state_tok_ok.participants = vec![make_token_participant(Some(OpenJoinCredentialV1 {
+            pow: Some(tok_pow.clone()),
+            ..Default::default()
+        }))];
+        state_tok_ok.normalize();
+        state_tok_ok.verify(&params()).unwrap();
+
+        // 3. When ghostkey_only_join = true and allow_invites_without_ghostkey = false,
+        //    PoW-only token joins and direct invites must BOTH be rejected.
+        cfg.configuration_version = 3;
+        cfg.updated_at = at(25);
+        cfg.ghostkey_only_join = true;
+        cfg.ghostkey_bypass_min_usd = Some(5);
+        cfg.allow_invites_without_ghostkey = false;
+        let gk_only_cfg = AuthorizedConfigurationV1::new(cfg, &owner());
+
+        let mut state_gk_tok = base_state();
+        state_gk_tok.authority.roles.roles.push(role);
+        state_gk_tok.authority.source_configuration = Some(gk_only_cfg.clone());
+        state_gk_tok.participants = vec![make_token_participant(Some(OpenJoinCredentialV1 {
+            pow: Some(tok_pow),
+            ..Default::default()
+        }))];
+        state_gk_tok.normalize();
+        assert!(state_gk_tok.verify(&params()).is_err());
+
+        let mut state_gk_direct = base_state();
+        state_gk_direct.authority.source_configuration = Some(gk_only_cfg);
+        state_gk_direct.participants = vec![participant(&invitee, 30)];
+        state_gk_direct.normalize();
+        assert!(state_gk_direct.verify(&params()).is_err());
+    }
+
+    #[test]
+    fn viso_ban_in_member_proofs_blocks_open_join_and_ban_revocation_unblocks() {
+        let banned_user_sk = SigningKey::from_bytes(&[51u8; 32]);
+        let evader_sk = SigningKey::from_bytes(&[52u8; 32]);
+        let viso_sk = SigningKey::from_bytes(&[53u8; 32]);
+
+        let cfg = Configuration {
+            owner_member_id: owner_id(),
+            configuration_version: 1,
+            updated_at: at(10),
+            open_join_enabled: true,
+            min_identity_pow_bits: 0,
+            ..Default::default()
+        };
+        let auth_cfg = AuthorizedConfigurationV1::new(cfg, &owner());
+
+        // Build a valid Viso identity proof bound to evader_sk.
+        let pk_hex: String = evader_sk
+            .verifying_key()
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let challenge = format!("wd1.{pk_hex}.nonce1");
+        let base = "http://127.0.0.1:7509/v1/contract/web/testboard/".to_string();
+        let ts = 100u64;
+        let msg = viso_connect_message(&viso_sk.verifying_key(), &base, &challenge, ts);
+        let viso_proof = VisoIdentityProofV1 {
+            viso_pk: viso_sk.verifying_key(),
+            delegation: VisoDelegationCertV1 {
+                base,
+                challenge,
+                ts,
+                sig: viso_sk.sign(&msg),
+            },
+            ante: None,
+        };
+        let evader_p = open_join_participant(
+            &evader_sk,
+            OpenJoinCredentialV1 {
+                viso: Some(viso_proof),
+                joined_at: 30,
+                ..Default::default()
+            },
+            None,
+            30,
+        );
+
+        // Place the Viso ban ONLY inside authority.member_proofs (via AuthorityTreeV1).
+        let banned_member = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id(),
+                invited_by: owner_id(),
+                member_vk: banned_user_sk.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &owner(),
+        );
+        let ban = AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: owner_id(),
+                banned_at: at(15),
+                banned_user: banned_member.member.id(),
+                expires_at: None,
+                target_member: None,
+                invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: Some(viso_sk.verifying_key()),
+            },
+            owner_id(),
+            &owner(),
+        );
+        let status = MemberStatusV1 {
+            member: banned_member.clone(),
+            member_info: None,
+            roles: Vec::new(),
+            assignments: Vec::new(),
+            bans: vec![ban.clone()],
+            revocations: Vec::new(),
+            suspensions: Vec::new(),
+        };
+        let tree = AuthorityTreeV1::new(vec![status]);
+        let root = AuthorizedAuthorityRootV1::new(tree.root(20), &owner());
+        let proofs = tree.proofs_for([&banned_member.member.id()]);
+
+        let mut state = base_state();
+        state.authority.source_configuration = Some(auth_cfg);
+        state.authority.root = Some(root);
+        state.authority.member_proofs = proofs;
+        state.participants = vec![evader_p];
+        state.normalize();
+
+        let err = state
+            .verify(&params())
+            .expect_err("Viso ban in authority.member_proofs must block open join");
+        assert!(err.contains("Viso identity is banned"), "unexpected error: {err}");
+
+        // Revoking the ban in authority.ban_revocations must allow the join!
+        let revocation = AuthorizedBanRevocation::new(
+            BanRevocationV1 {
+                ban_id: ban.id(),
+                banned_user: banned_member.member.id(),
+                revoked_at: at(25),
+            },
+            &owner(),
+        );
+        state.authority.ban_revocations.revocations.push(revocation);
+        state.verify(&params()).unwrap();
+    }
+}

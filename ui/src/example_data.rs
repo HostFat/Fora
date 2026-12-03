@@ -47,7 +47,7 @@ pub fn seed_example_caches() {
     use dioxus::prelude::ReadableExt;
     // Ensure `BOARDS` lazy initializer (`create_example_boards`) has run.
     let _ = crate::components::app::BOARDS.read();
-    let seeded = EXAMPLE_SEEDS.lock().unwrap().take();
+    let seeded = EXAMPLE_SEEDS.lock().unwrap_or_else(|e| e.into_inner()).take();
     let Some(seeded) = seeded else {
         return;
     };
@@ -122,7 +122,7 @@ pub fn create_example_boards() -> Boards {
     all_topics.extend(board5.topics);
     map.insert(board5.owner_vk, board5.board_data);
 
-    *EXAMPLE_SEEDS.lock().unwrap() = Some(SeededData {
+    *EXAMPLE_SEEDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(SeededData {
         sections: all_sections,
         topics: all_topics,
     });
@@ -326,6 +326,7 @@ fn build_seeded_topic(
         updated_at: system_time_ms(board_config.updated_at),
         min_post_pow_bits: 0,
         ghostkey_bypasses_post_pow: false,
+        ghostkey_bypass_min_usd: board_config.ghostkey_bypass_min_usd.unwrap_or(0),
     };
     let authority = TopicAuthorityV1 {
         policy: Some(AuthorizedTopicPolicyV1::new(policy, owner_sk)),
@@ -882,7 +883,7 @@ mod tests {
             assert!(!board_data.board_state.sections.sections.is_empty());
         }
 
-        let seeded = EXAMPLE_SEEDS.lock().unwrap();
+        let seeded = EXAMPLE_SEEDS.lock().unwrap_or_else(|e| e.into_inner());
         let seeded = seeded.as_ref().expect("seeded data populated");
         assert!(
             seeded.topics.iter().any(|(_, _, state)| {

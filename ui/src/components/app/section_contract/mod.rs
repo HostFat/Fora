@@ -429,10 +429,12 @@ static SECTION_ACTIVITY_TIMERS: Mutex<Vec<ContractInstanceId>> = Mutex::new(Vec:
 async fn flush_section_activity(contract_id: ContractInstanceId) {
     SECTION_ACTIVITY_TIMERS
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .retain(|id| *id != contract_id);
     let pending = {
-        let mut queue = SECTION_ACTIVITY.lock().unwrap();
+        let mut queue = SECTION_ACTIVITY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         queue
             .iter()
             .position(|(id, _)| *id == contract_id)
@@ -485,7 +487,9 @@ async fn flush_section_activity(contract_id: ContractInstanceId) {
             let retry_key = pending.key;
             let retry_records: Vec<_> = pending.activity.into_values().collect();
             {
-                let mut queue = SECTION_ACTIVITY.lock().unwrap();
+                let mut queue = SECTION_ACTIVITY
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 if let Some(index) = queue.iter().position(|(id, _)| *id == contract_id) {
                     for record in retry_records {
                         queue[index]
@@ -521,7 +525,9 @@ fn queue_section_activity(
     activity: Vec<AuthorizedTopicActivityV1>,
 ) {
     {
-        let mut pending = SECTION_ACTIVITY.lock().unwrap();
+        let mut pending = SECTION_ACTIVITY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(index) = pending.iter().position(|(id, _)| *id == contract_id) {
             for record in activity {
                 pending[index]
@@ -549,7 +555,9 @@ fn queue_section_activity(
             board.dirty = true;
         }
     });
-    let mut timers = SECTION_ACTIVITY_TIMERS.lock().unwrap();
+    let mut timers = SECTION_ACTIVITY_TIMERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if timers.contains(&contract_id) {
         return;
     }

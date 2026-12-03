@@ -211,7 +211,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
             div { class: "flex items-center gap-2 px-4 sm:px-6 py-3 border-b border-border",
                 button {
                     r#type: "button",
-                    class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
+                    class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
                     title: "Back to forum",
                     onclick: move |_| {
                         let target = format!("/forum/{board_id}");
@@ -222,7 +222,7 @@ pub fn ProfileView(member_key: ReadSignal<String>) -> Element {
                     crate::components::icons::BackHomeIcons { size: 14 }
                     span { class: "hidden md:inline", "Forum" }
                 }
-                h1 { class: "text-lg font-semibold text-text ml-1", "{nickname}" }
+                h1 { class: "text-lg font-semibold text-text ml-1 md:ml-0", "{nickname}" }
             }
             div { class: "flex-1 overflow-y-auto flex flex-col",
                 div { class: "{crate::components::app::READING_WIDTH.read().container_class()} py-4 sm:py-6 flex-1",

@@ -23,14 +23,12 @@ mod imp {
     static RELOAD_SCHEDULED: AtomicBool = AtomicBool::new(false);
 
     /// Manages the connection to the Freenet node
-    pub struct ConnectionManager {
-        connected: bool,
-    }
+    pub struct ConnectionManager;
 
     impl ConnectionManager {
         pub fn new() -> Self {
             info!("Creating new ConnectionManager");
-            Self { connected: false }
+            Self
         }
 
         /// Check if the connection is established and ready
@@ -63,7 +61,6 @@ mod imp {
                 if has_token { "present" } else { "none" }
             );
             *SYNC_STATUS.write() = SynchronizerStatus::Connecting;
-            self.connected = false;
 
             let websocket = web_sys::WebSocket::new(&websocket_url).map_err(|e| {
                 let error_msg = format!("Failed to create WebSocket: {:?}", e);
@@ -172,9 +169,6 @@ mod imp {
                         let error_msg = format!("WebSocket error: {}", error);
                         error!("{}", error_msg);
 
-                        // Check if this is a connection closed error
-                        let is_connection_closed = error_msg.contains("connection closed");
-
                         let tx = error_tx.clone();
                         spawn_local(async move {
                             crate::util::defer(move || {
@@ -182,14 +176,11 @@ mod imp {
                                     freenet_synchronizer::SynchronizerStatus::Error(error_msg);
                             });
 
-                            // Trigger reconnection for connection closed errors
-                            if is_connection_closed {
-                                info!("Connection closed, triggering reconnection");
-                                if let Err(e) = tx.unbounded_send(
-                                    freenet_synchronizer::SynchronizerMessage::ConnectionLost,
-                                ) {
-                                    error!("Failed to send ConnectionLost message: {}", e);
-                                }
+                            info!("WebSocket transport error, triggering reconnection");
+                            if let Err(e) = tx.unbounded_send(
+                                freenet_synchronizer::SynchronizerMessage::ConnectionLost,
+                            ) {
+                                error!("Failed to send ConnectionLost message: {}", e);
                             }
                         });
                     }
@@ -228,7 +219,6 @@ mod imp {
                     info!("WebSocket connection established successfully");
                     *WEB_API.write() =
                         Some(std::rc::Rc::new(futures::lock::Mutex::new(web_api)));
-                    self.connected = true;
                     *SYNC_STATUS.write() = SynchronizerStatus::Connected;
                     Ok(())
                 }

@@ -174,11 +174,15 @@ pub fn ReplyComposerView(
             // Live full-width preview above the composer (matches real reading width)
             if *reply_preview.read() && !*poll_mode.read() {
                 div { class: "border border-border rounded-lg overflow-hidden bg-panel",
-                    div { class: "px-3 sm:px-4 py-2 bg-surface/60 border-b border-border flex items-center justify-between text-xs",
-                        span { class: "font-semibold text-text", "Preview — Re: {title}" }
+                    div { class: "px-3 sm:px-4 py-2 bg-surface/60 border-b border-border flex items-center justify-between gap-2 text-xs",
+                        span {
+                            class: "font-semibold text-text truncate min-w-0",
+                            title: "Preview — Re: {title}",
+                            "Preview — Re: {title}"
+                        }
                         button {
                             r#type: "button",
-                            class: "text-text-muted hover:text-text",
+                            class: "text-text-muted hover:text-text flex-shrink-0",
                             onclick: move |_| reply_preview.set(false),
                             "Hide preview"
                         }
@@ -487,176 +491,86 @@ pub fn ReplyComposerView(
                                 }
 
                                 if *poll_mode.read() {
-                                    div { class: "flex flex-col gap-2 bg-surface/50 border border-border rounded-lg p-3",
-                                        input {
-                                            class: "w-full px-3 py-2 bg-panel border border-border rounded-lg text-sm text-text",
-                                            placeholder: "Poll question",
-                                            value: "{poll_question}",
-                                            oninput: move |event| poll_question.set(event.value()),
-                                        }
-                                        for (index, option) in poll_options.read().iter().enumerate() {
-                                            div {
-                                                key: "poll-opt-{index}",
-                                                class: "flex items-center gap-2",
-                                                input {
-                                                    class: "flex-1 px-3 py-2 bg-panel border border-border rounded-lg text-sm text-text",
-                                                    placeholder: "Option {index + 1}",
-                                                    value: "{option}",
-                                                    oninput: move |event| {
-                                                        let value = event.value();
-                                                        poll_options.with_mut(|list| {
-                                                            if let Some(slot) = list.get_mut(index) {
-                                                                *slot = value;
+                                    crate::components::compose_modal::PollBuilderSection {
+                                        question: Some(poll_question),
+                                        options: poll_options,
+                                        multiselect: poll_multiselect,
+                                        days: poll_days,
+                                        results: poll_results,
+                                        footer: Some(rsx! {
+                                            div { class: "flex justify-end gap-2 pt-1",
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-3 py-1.5 rounded-lg border border-border text-xs text-text",
+                                                    onclick: move |_| poll_mode.set(false),
+                                                    "Back to text reply"
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-3 py-1.5 rounded-lg bg-accent text-white text-xs font-medium disabled:opacity-50",
+                                                    disabled: *poll_busy.read(),
+                                                    onclick: move |_| {
+                                                        if *poll_busy.read() {
+                                                            return;
+                                                        }
+                                                        let question = poll_question.read().clone();
+                                                        let options = poll_options.read().clone();
+                                                        let multiselect = *poll_multiselect.read();
+                                                        let days = poll_days
+                                                            .read()
+                                                            .trim()
+                                                            .parse::<i64>()
+                                                            .unwrap_or(0)
+                                                            .clamp(0, 365);
+                                                        let closes_at = if days > 0 {
+                                                            let now = fora_core::board_state::rate_limit::system_time_ms(
+                                                                crate::util::get_current_system_time(),
+                                                            );
+                                                            Some(now + days * 86_400_000)
+                                                        } else {
+                                                            None
+                                                        };
+                                                        let results_visibility = *poll_results.read();
+                                                        poll_busy.set(true);
+                                                        error.set(None);
+                                                        let cancel_flag = std::rc::Rc::new(std::cell::Cell::new(false));
+                                                        pow_cancel.set(Some(cancel_flag.clone()));
+                                                        pow_progress.set(None);
+                                                        spawn(async move {
+                                                            match topic_contract::send_poll_reply_with_pow(
+                                                                owner,
+                                                                topic_id,
+                                                                part,
+                                                                question,
+                                                                options,
+                                                                multiselect,
+                                                                closes_at,
+                                                                results_visibility,
+                                                                cancel_flag,
+                                                                move |prog| pow_progress.set(Some(prog)),
+                                                            )
+                                                            .await
+                                                            {
+                                                                Ok(()) => {
+                                                                    poll_question.set(String::new());
+                                                                    poll_options.set(vec![String::new(), String::new()]);
+                                                                    poll_multiselect.set(false);
+                                                                    poll_days.set("0".to_string());
+                                                                    poll_results.set(PollResultsVisibility::Always);
+                                                                    poll_mode.set(false);
+                                                                    compose_open.set(false);
+                                                                }
+                                                                Err(message) => error.set(Some(message)),
                                                             }
+                                                            pow_progress.set(None);
+                                                            pow_cancel.set(None);
+                                                            poll_busy.set(false);
                                                         });
                                                     },
-                                                }
-                                                if poll_options.read().len() > 2 {
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "px-2 py-1 text-xs text-text-muted hover:text-red-400",
-                                                        onclick: move |_| {
-                                                            poll_options.with_mut(|list| {
-                                                                if list.len() > 2 && index < list.len() {
-                                                                    list.remove(index);
-                                                                }
-                                                            });
-                                                        },
-                                                        "×"
-                                                    }
+                                                    if *poll_busy.read() { "Creating…" } else { "Create poll" }
                                                 }
                                             }
-                                        }
-                                        div { class: "flex items-center justify-between gap-2 flex-wrap",
-                                            button {
-                                                r#type: "button",
-                                                class: "text-xs text-accent hover:underline",
-                                                onclick: move |_| {
-                                                    poll_options.with_mut(|list| {
-                                                        if list.len() < 10 {
-                                                            list.push(String::new());
-                                                        }
-                                                    });
-                                                },
-                                                "+ Add option"
-                                            }
-                                            label { class: "flex items-center gap-1.5 text-xs text-text-muted cursor-pointer select-none",
-                                                input {
-                                                    r#type: "checkbox",
-                                                    checked: *poll_multiselect.read(),
-                                                    onchange: move |event| poll_multiselect.set(event.checked()),
-                                                }
-                                                "Allow multiple choices"
-                                            }
-                                        }
-                                        div { class: "flex flex-wrap items-center gap-3 text-xs text-text-muted",
-                                            label { class: "flex items-center gap-1.5",
-                                                "Closes in"
-                                                input {
-                                                    r#type: "number",
-                                                    min: "0",
-                                                    max: "365",
-                                                    class: "w-16 px-2 py-1 bg-panel border border-border rounded text-xs text-text",
-                                                    value: "{poll_days}",
-                                                    oninput: move |e| poll_days.set(e.value()),
-                                                }
-                                                "days (0 = never)"
-                                            }
-                                            label { class: "flex items-center gap-1.5",
-                                                "Results"
-                                                select {
-                                                    class: "px-2 py-1 bg-panel border border-border rounded text-xs text-text",
-                                                    value: match *poll_results.read() {
-                                                        PollResultsVisibility::Always => "always",
-                                                        PollResultsVisibility::AfterVote => "after_vote",
-                                                        PollResultsVisibility::AfterClose => "after_close",
-                                                    },
-                                                    onchange: move |e| {
-                                                        let vis = match e.value().as_str() {
-                                                            "after_vote" => PollResultsVisibility::AfterVote,
-                                                            "after_close" => PollResultsVisibility::AfterClose,
-                                                            _ => PollResultsVisibility::Always,
-                                                        };
-                                                        poll_results.set(vis);
-                                                    },
-                                                    option { value: "always", "Always" }
-                                                    option { value: "after_vote", "After voting" }
-                                                    option { value: "after_close", "After close" }
-                                                }
-                                            }
-                                        }
-                                        div { class: "flex justify-end gap-2 pt-1",
-                                            button {
-                                                r#type: "button",
-                                                class: "px-3 py-1.5 rounded-lg border border-border text-xs text-text",
-                                                onclick: move |_| poll_mode.set(false),
-                                                "Back to text reply"
-                                            }
-                                            button {
-                                                r#type: "button",
-                                                class: "px-3 py-1.5 rounded-lg bg-accent text-white text-xs font-medium disabled:opacity-50",
-                                                disabled: *poll_busy.read(),
-                                                onclick: move |_| {
-                                                    if *poll_busy.read() {
-                                                        return;
-                                                    }
-                                                    let question = poll_question.read().clone();
-                                                    let options = poll_options.read().clone();
-                                                    let multiselect = *poll_multiselect.read();
-                                                    let days = poll_days
-                                                        .read()
-                                                        .trim()
-                                                        .parse::<i64>()
-                                                        .unwrap_or(0)
-                                                        .clamp(0, 365);
-                                                    let closes_at = if days > 0 {
-                                                        let now = fora_core::board_state::rate_limit::system_time_ms(
-                                                            crate::util::get_current_system_time(),
-                                                        );
-                                                        Some(now + days * 86_400_000)
-                                                    } else {
-                                                        None
-                                                    };
-                                                    let results_visibility = *poll_results.read();
-                                                    poll_busy.set(true);
-                                                    error.set(None);
-                                                    let cancel_flag = std::rc::Rc::new(std::cell::Cell::new(false));
-                                                    pow_cancel.set(Some(cancel_flag.clone()));
-                                                    pow_progress.set(None);
-                                                    spawn(async move {
-                                                        match topic_contract::send_poll_reply_with_pow(
-                                                            owner,
-                                                            topic_id,
-                                                            part,
-                                                            question,
-                                                            options,
-                                                            multiselect,
-                                                            closes_at,
-                                                            results_visibility,
-                                                            cancel_flag,
-                                                            move |prog| pow_progress.set(Some(prog)),
-                                                        )
-                                                        .await
-                                                        {
-                                                            Ok(()) => {
-                                                                poll_question.set(String::new());
-                                                                poll_options.set(vec![String::new(), String::new()]);
-                                                                poll_multiselect.set(false);
-                                                                poll_days.set("0".to_string());
-                                                                poll_results.set(PollResultsVisibility::Always);
-                                                                poll_mode.set(false);
-                                                                compose_open.set(false);
-                                                            }
-                                                            Err(message) => error.set(Some(message)),
-                                                        }
-                                                        pow_progress.set(None);
-                                                        pow_cancel.set(None);
-                                                        poll_busy.set(false);
-                                                    });
-                                                },
-                                                if *poll_busy.read() { "Creating…" } else { "Create poll" }
-                                            }
-                                        }
+                                        }),
                                     }
                                 }
 
@@ -748,15 +662,6 @@ pub fn ReplyComposerView(
                                     compose_open.set(false);
                                 },
                                 "Cancel"
-                            }
-                            button {
-                                r#type: "button",
-                                class: "px-3 py-1.5 rounded-lg border border-border text-xs sm:text-sm text-text hover:bg-surface",
-                                onclick: move |_| {
-                                    let next = !*reply_preview.peek();
-                                    reply_preview.set(next);
-                                },
-                                if *reply_preview.read() { "Hide Preview" } else { "Preview" }
                             }
                             button {
                                 r#type: "button",

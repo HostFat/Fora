@@ -12,7 +12,8 @@
 //! - Deterministic two-bucket eviction retains the union of:
 //!     * Bucket 1 (`Active Now`): top `MAX_ACTIVE_BUCKET` (50) boards by latest activity
 //!     * Bucket 2 (`Top 30d`): top `MAX_TOP_BUCKET` (50) boards by 30-day unique author-days
-//!   yielding at most 100 boards and a guaranteed mathematical fixpoint under merge.
+//!
+//!   Yielding at most 100 boards and a guaranteed mathematical fixpoint under merge.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -193,6 +194,7 @@ impl DirectoryListingV1 {
     /// Create, mine PoW (for active listings), and sign a `DirectoryListingV1`.
     /// Delist tombstones (`delisted = true`) require 0-bit PoW so owners can
     /// remove their board instantaneously.
+    #[allow(clippy::too_many_arguments)]
     pub fn new_signed(
         params: &DirectoryParametersV1,
         owner_sk: &SigningKey,
@@ -281,9 +283,23 @@ impl DirectoryListingV1 {
             .map_err(|_| "listing signature verification failed".to_string())
     }
 
+    /// Compact 8-byte BLAKE3 prefix of the signature for deterministic summary tie-breaking.
+    pub fn sig_hash(&self) -> [u8; 8] {
+        let digest = blake3::hash(&self.signature);
+        let mut out = [0u8; 8];
+        out.copy_from_slice(&digest.as_bytes()[..8]);
+        out
+    }
+
     /// Strict total ordering for choosing the winning listing for the same board.
-    fn version_key(&self) -> (u64, i64, &[u8]) {
-        (self.generation, self.updated_at, self.signature.as_slice())
+    fn version_key(&self) -> (u64, i64, bool, [u8; 8], &[u8]) {
+        (
+            self.generation,
+            self.updated_at,
+            self.delisted,
+            self.sig_hash(),
+            self.signature.as_slice(),
+        )
     }
 }
 
@@ -394,6 +410,51 @@ impl DirectoryBoardEntryV1 {
             .count()
     }
 
+    /// Number of distinct UTC days with at least one recorded activity ping.
+    pub fn active_days(&self) -> usize {
+        let days: HashSet<u32> = self.recent_pings.iter().map(|p| p.day).collect();
+        days.len()
+    }
+
+    fn max_ping_day(&self) -> u32 {
+        self.recent_pings.iter().map(|p| p.day).max().unwrap_or(0)
+    }
+
+    /// Count of unique `(day, author_tag)` pings within this board's own rolling 30-day window.
+    pub fn own_score_30d(&self) -> usize {
+        self.score_30d(self.max_ping_day())
+    }
+
+    /// Count of unique `(day, author_tag)` pings within this board's own rolling 7-day window.
+    pub fn own_score_7d(&self) -> usize {
+        self.score_7d(self.max_ping_day())
+    }
+
+    /// Pure per-entry ranking key for `Active Now` (prioritizes boards with
+    /// multi-day activity over single-day/future-dated pings so a single
+    /// year-3000 ping cannot hijack #1 or evict real active communities).
+    fn active_now_rank_key(&self) -> (bool, i64, i64, [u8; 32]) {
+        (
+            self.active_days() >= 2,
+            self.last_activity_at(),
+            self.listing.updated_at,
+            self.listing.board_owner,
+        )
+    }
+
+    /// Pure per-entry ranking key for `Top (30d)` computed solely from this
+    /// board's own 30-day ping window so another board's future timestamp
+    /// can never zero out this board's score.
+    fn top_30d_rank_key(&self) -> (usize, usize, usize, i64, [u8; 32]) {
+        (
+            self.own_score_30d(),
+            self.active_days(),
+            self.own_score_7d(),
+            self.last_activity_at(),
+            self.listing.board_owner,
+        )
+    }
+
     fn max_day(&self) -> u32 {
         let listing_day = utc_day_from_ms(self.listing.updated_at).unwrap_or(0);
         self.recent_pings
@@ -427,12 +488,15 @@ impl DirectoryDeltaV1 {
     }
 }
 
+/// `(board_owner, generation, updated_at, delisted, sig_hash)` summary entry for one board.
+pub type DirectoryListingSummaryEntry = ([u8; 32], u64, i64, bool, [u8; 8]);
+
 /// Compact summary for Freenet state synchronization.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct DirectorySummaryV1 {
-    /// `(board_owner, generation, updated_at)` for every known active or delisted board.
+    /// `(board_owner, generation, updated_at, delisted, sig_hash)` for every known active or delisted board.
     #[serde(default)]
-    pub listings: Vec<([u8; 32], u64, i64, bool)>,
+    pub listings: Vec<DirectoryListingSummaryEntry>,
     /// Compact 16-byte hashes of every known ping `(board_owner, day, author_tag, timestamp_ms)`.
     #[serde(default)]
     pub ping_digests: Vec<[u8; 16]>,
@@ -463,27 +527,15 @@ impl DirectoryStateV1 {
     /// Return the "Active Now" ranking (up to `MAX_ACTIVE_BUCKET` entries).
     pub fn active_now_ranked(&self) -> Vec<&DirectoryBoardEntryV1> {
         let mut refs: Vec<&DirectoryBoardEntryV1> = self.entries.iter().collect();
-        refs.sort_by(|a, b| {
-            b.last_activity_at()
-                .cmp(&a.last_activity_at())
-                .then_with(|| b.listing.updated_at.cmp(&a.listing.updated_at))
-                .then_with(|| b.listing.board_owner.cmp(&a.listing.board_owner))
-        });
+        refs.sort_by_key(|entry| std::cmp::Reverse(entry.active_now_rank_key()));
         refs.truncate(MAX_ACTIVE_BUCKET);
         refs
     }
 
     /// Return the "Top (30d)" ranking (up to `MAX_TOP_BUCKET` entries).
     pub fn top_30d_ranked(&self) -> Vec<&DirectoryBoardEntryV1> {
-        let ref_day = self.max_day();
         let mut refs: Vec<&DirectoryBoardEntryV1> = self.entries.iter().collect();
-        refs.sort_by(|a, b| {
-            b.score_30d(ref_day)
-                .cmp(&a.score_30d(ref_day))
-                .then_with(|| b.score_7d(ref_day).cmp(&a.score_7d(ref_day)))
-                .then_with(|| b.last_activity_at().cmp(&a.last_activity_at()))
-                .then_with(|| b.listing.board_owner.cmp(&a.listing.board_owner))
-        });
+        refs.sort_by_key(|entry| std::cmp::Reverse(entry.top_30d_rank_key()));
         refs.truncate(MAX_TOP_BUCKET);
         refs
     }
@@ -539,19 +591,22 @@ impl DirectoryStateV1 {
             }
         }
 
-        // 3. Determine horizon day across all active boards & pings.
-        let max_day = active_map
-            .values()
-            .map(DirectoryBoardEntryV1::max_day)
-            .max()
-            .unwrap_or(0);
-        let horizon_day = max_day.saturating_sub(ACTIVITY_WINDOW_DAYS.saturating_sub(1));
-
-        // 4. Deduplicate, filter to 30-day window, and cap pings per board.
+        // 3. Deduplicate, filter each board's pings relative to THAT board's own newest
+        //    ping day (so a year-3000 ping on one board can never wipe other boards' history),
+        //    and cap pings per board.
         for entry in active_map.values_mut() {
+            let board_max_day = entry
+                .recent_pings
+                .iter()
+                .filter(|p| p.board_owner == entry.listing.board_owner)
+                .map(|p| p.day)
+                .max()
+                .unwrap_or(0);
+            let board_horizon_day =
+                board_max_day.saturating_sub(ACTIVITY_WINDOW_DAYS.saturating_sub(1));
             let mut deduped: HashMap<(u32, [u8; 16]), DirectoryActivityPingV1> = HashMap::new();
             for ping in entry.recent_pings.drain(..) {
-                if ping.board_owner != entry.listing.board_owner || ping.day < horizon_day {
+                if ping.board_owner != entry.listing.board_owner || ping.day < board_horizon_day {
                     continue;
                 }
                 let key = ping.dedupe_key();
@@ -575,36 +630,33 @@ impl DirectoryStateV1 {
             entry.recent_pings = pings;
         }
 
-        // 5. Retain the union of Top-50 Active Now and Top-50 Top (30d).
+        // 4. Retain Top-50 `Top (30d)` plus Top-50 remaining `Active Now` (up to 100 boards).
+        //    Both rank keys depend strictly on the individual entry, guaranteeing exact
+        //    idempotence (fixpoint) and CRDT commutativity under merge.
         let all_entries: Vec<DirectoryBoardEntryV1> = active_map.into_values().collect();
         let mut keep_owners: HashSet<[u8; 32]> = HashSet::new();
-
-        // Bucket 1: Active Now
-        let mut active_idx: Vec<usize> = (0..all_entries.len()).collect();
-        active_idx.sort_by(|&i, &j| {
-            let a = &all_entries[i];
-            let b = &all_entries[j];
-            b.last_activity_at()
-                .cmp(&a.last_activity_at())
-                .then_with(|| b.listing.updated_at.cmp(&a.listing.updated_at))
-                .then_with(|| b.listing.board_owner.cmp(&a.listing.board_owner))
-        });
-        for &i in active_idx.iter().take(MAX_ACTIVE_BUCKET) {
-            keep_owners.insert(all_entries[i].listing.board_owner);
-        }
 
         // Bucket 2: Top (30d)
         let mut top_idx: Vec<usize> = (0..all_entries.len()).collect();
         top_idx.sort_by(|&i, &j| {
-            let a = &all_entries[i];
-            let b = &all_entries[j];
-            b.score_30d(max_day)
-                .cmp(&a.score_30d(max_day))
-                .then_with(|| b.score_7d(max_day).cmp(&a.score_7d(max_day)))
-                .then_with(|| b.last_activity_at().cmp(&a.last_activity_at()))
-                .then_with(|| b.listing.board_owner.cmp(&a.listing.board_owner))
+            all_entries[j]
+                .top_30d_rank_key()
+                .cmp(&all_entries[i].top_30d_rank_key())
         });
         for &i in top_idx.iter().take(MAX_TOP_BUCKET) {
+            keep_owners.insert(all_entries[i].listing.board_owner);
+        }
+
+        // Bucket 1: Active Now (selected from remaining boards not already in Top 30d)
+        let mut active_idx: Vec<usize> = (0..all_entries.len())
+            .filter(|&i| !keep_owners.contains(&all_entries[i].listing.board_owner))
+            .collect();
+        active_idx.sort_by(|&i, &j| {
+            all_entries[j]
+                .active_now_rank_key()
+                .cmp(&all_entries[i].active_now_rank_key())
+        });
+        for &i in active_idx.iter().take(MAX_ACTIVE_BUCKET) {
             keep_owners.insert(all_entries[i].listing.board_owner);
         }
 
@@ -637,6 +689,12 @@ impl DirectoryStateV1 {
         params.verify()?;
         for listing in &delta.listings {
             listing.verify(params)?;
+        }
+        for ping in &delta.pings {
+            ping.verify(params)?;
+        }
+
+        for listing in &delta.listings {
             if listing.delisted {
                 self.delisted.push(listing.clone());
             } else {
@@ -647,26 +705,26 @@ impl DirectoryStateV1 {
             }
         }
 
-        // Compact listings/tombstones first so pings only attach to active boards.
-        self.compact();
-
+        // Attach incoming pings BEFORE compacting so newly added boards are
+        // ranked with their actual pings even at 100-board capacity (CRDT
+        // commutativity). Delisted boards and their pings are pruned inside compact().
         if !delta.pings.is_empty() {
-            let mut by_owner: HashMap<[u8; 32], usize> = self
-                .entries
-                .iter()
-                .enumerate()
-                .map(|(idx, e)| (e.listing.board_owner, idx))
-                .collect();
+            let mut pings_by_owner: HashMap<[u8; 32], Vec<DirectoryActivityPingV1>> =
+                HashMap::new();
             for ping in &delta.pings {
-                ping.verify(params)?;
-                if let Some(&idx) = by_owner.get(&ping.board_owner) {
-                    self.entries[idx].recent_pings.push(ping.clone());
+                pings_by_owner
+                    .entry(ping.board_owner)
+                    .or_default()
+                    .push(ping.clone());
+            }
+            for entry in &mut self.entries {
+                if let Some(incoming) = pings_by_owner.remove(&entry.listing.board_owner) {
+                    entry.recent_pings.extend(incoming);
                 }
             }
-            // Refresh map drop & re-compact to enforce retention, dedupe, and 2-bucket caps.
-            by_owner.clear();
-            self.compact();
         }
+
+        self.compact();
         Ok(())
     }
 
@@ -741,13 +799,20 @@ impl DirectoryStateV1 {
                 entry.listing.generation,
                 entry.listing.updated_at,
                 false,
+                entry.listing.sig_hash(),
             ));
             for ping in &entry.recent_pings {
                 ping_digests.push(ping_digest(ping));
             }
         }
         for tomb in &self.delisted {
-            listings.push((tomb.board_owner, tomb.generation, tomb.updated_at, true));
+            listings.push((
+                tomb.board_owner,
+                tomb.generation,
+                tomb.updated_at,
+                true,
+                tomb.sig_hash(),
+            ));
         }
         DirectorySummaryV1 {
             listings,
@@ -756,30 +821,55 @@ impl DirectoryStateV1 {
     }
 
     pub fn delta(&self, old: &DirectorySummaryV1) -> Option<DirectoryDeltaV1> {
-        let old_listings: HashMap<[u8; 32], (u64, i64, bool)> = old
-            .listings
-            .iter()
-            .map(|&(owner, gen, ts, del)| (owner, (gen, ts, del)))
-            .collect();
+        let mut old_listings: HashMap<[u8; 32], (u64, i64, bool, [u8; 8])> = HashMap::new();
+        for &(owner, gen, ts, del, sig_hash) in &old.listings {
+            let key = (gen, ts, del, sig_hash);
+            old_listings
+                .entry(owner)
+                .and_modify(|existing| {
+                    if key > *existing {
+                        *existing = key;
+                    }
+                })
+                .or_insert(key);
+        }
         let old_pings: HashSet<[u8; 16]> = old.ping_digests.iter().copied().collect();
 
         let mut listings = Vec::new();
         let mut pings = Vec::new();
 
         for entry in &self.entries {
-            let cur = (entry.listing.generation, entry.listing.updated_at, false);
-            if old_listings.get(&entry.listing.board_owner) != Some(&cur) {
+            let cur = (
+                entry.listing.generation,
+                entry.listing.updated_at,
+                false,
+                entry.listing.sig_hash(),
+            );
+            let should_send_listing = match old_listings.get(&entry.listing.board_owner) {
+                None => true,
+                Some(&prev) => cur > prev,
+            };
+            if should_send_listing {
                 listings.push(entry.listing.clone());
             }
-            for ping in &entry.recent_pings {
-                if !old_pings.contains(&ping_digest(ping)) {
-                    pings.push(ping.clone());
+            let peer_delisted_newer = old_listings
+                .get(&entry.listing.board_owner)
+                .is_some_and(|&prev| prev.2 && prev > cur);
+            if !peer_delisted_newer {
+                for ping in &entry.recent_pings {
+                    if !old_pings.contains(&ping_digest(ping)) {
+                        pings.push(ping.clone());
+                    }
                 }
             }
         }
         for tomb in &self.delisted {
-            let cur = (tomb.generation, tomb.updated_at, true);
-            if old_listings.get(&tomb.board_owner) != Some(&cur) {
+            let cur = (tomb.generation, tomb.updated_at, true, tomb.sig_hash());
+            let should_send_listing = match old_listings.get(&tomb.board_owner) {
+                None => true,
+                Some(&prev) => cur > prev,
+            };
+            if should_send_listing {
                 listings.push(tomb.clone());
             }
         }
@@ -1124,5 +1214,362 @@ mod tests {
         s2.verify(&params).unwrap();
         assert_eq!(s1, s2);
         assert!(s1.delta(&s2.summarize()).is_none());
+    }
+
+    #[test]
+    fn year_3000_attacker_ping_does_not_wipe_other_boards_or_hijack_top_slot() {
+        let params = DirectoryParametersV1::default();
+        let honest_sk = key_from_seed(21);
+        let attacker_sk = key_from_seed(22);
+        let user_a = key_from_seed(23);
+        let user_b = key_from_seed(24);
+
+        let day_20000 = 20_000 * MS_PER_DAY;
+        let honest_listing = DirectoryListingV1::new_signed(
+            &params,
+            &honest_sk,
+            "Honest Forum".into(),
+            "Active community".into(),
+            "tech".into(),
+            day_20000,
+            day_20000,
+            1,
+            false,
+        )
+        .unwrap();
+
+        // Honest board has real multi-day activity across 3 distinct days.
+        let h_p1 = DirectoryActivityPingV1::mine(
+            &params,
+            honest_listing.board_owner,
+            &user_a.verifying_key(),
+            day_20000 + 1_000,
+        )
+        .unwrap();
+        let h_p2 = DirectoryActivityPingV1::mine(
+            &params,
+            honest_listing.board_owner,
+            &user_b.verifying_key(),
+            day_20000 + MS_PER_DAY + 1_000,
+        )
+        .unwrap();
+        let h_p3 = DirectoryActivityPingV1::mine(
+            &params,
+            honest_listing.board_owner,
+            &user_a.verifying_key(),
+            day_20000 + 2 * MS_PER_DAY + 1_000,
+        )
+        .unwrap();
+
+        // Attacker creates a board with a single year-3000 ping (MAX_TIMESTAMP_MS).
+        let attacker_listing = DirectoryListingV1::new_signed(
+            &params,
+            &attacker_sk,
+            "Year 3000 Spam".into(),
+            String::new(),
+            String::new(),
+            MAX_TIMESTAMP_MS,
+            MAX_TIMESTAMP_MS,
+            1,
+            false,
+        )
+        .unwrap();
+        let attacker_ping = DirectoryActivityPingV1::mine(
+            &params,
+            attacker_listing.board_owner,
+            &attacker_sk.verifying_key(),
+            MAX_TIMESTAMP_MS,
+        )
+        .unwrap();
+
+        let mut state = DirectoryStateV1::default();
+        state
+            .apply_delta(
+                &params,
+                &DirectoryDeltaV1 {
+                    listings: vec![honest_listing.clone(), attacker_listing.clone()],
+                    pings: vec![h_p1, h_p2, h_p3, attacker_ping],
+                },
+            )
+            .unwrap();
+        state.verify(&params).unwrap();
+
+        // Honest board's 3 pings MUST NOT be wiped by the attacker's year-3000 ping.
+        let honest_entry = state
+            .entries
+            .iter()
+            .find(|e| e.listing.board_owner == honest_listing.board_owner)
+            .expect("honest board present");
+        assert_eq!(honest_entry.recent_pings.len(), 3);
+        assert_eq!(honest_entry.active_days(), 3);
+        assert_eq!(honest_entry.own_score_30d(), 3);
+
+        // Honest multi-day board MUST remain #1 in BOTH Top (30d) and Active Now!
+        let top = state.top_30d_ranked();
+        assert_eq!(top[0].listing.board_owner, honest_listing.board_owner);
+        let active = state.active_now_ranked();
+        assert_eq!(active[0].listing.board_owner, honest_listing.board_owner);
+    }
+
+    #[test]
+    fn merge_is_commutative_at_100_board_capacity_with_pings() {
+        let params = DirectoryParametersV1::default();
+        let base_day = 600i64;
+        let base_ms = base_day * MS_PER_DAY;
+
+        // Build 99 shared baseline boards (50 Top with 2 pings each on 2 days,
+        // 49 Active with newer timestamps and 0 pings).
+        let mut baseline = DirectoryStateV1::default();
+        for i in 0..50u16 {
+            let sk = key_from_u16(300 + i);
+            let owner = sk.verifying_key().to_bytes();
+            let mut pings = Vec::new();
+            for d in 0..2u32 {
+                let mut tag = [0u8; 16];
+                tag[0] = d as u8;
+                tag[1] = i as u8;
+                pings.push(DirectoryActivityPingV1 {
+                    board_owner: owner,
+                    day: (base_day as u32) - 5 + d,
+                    author_tag: tag,
+                    timestamp_ms: (base_day - 5 + d as i64) * MS_PER_DAY + i as i64,
+                    pow_nonce: 0,
+                });
+            }
+            baseline.entries.push(DirectoryBoardEntryV1 {
+                listing: DirectoryListingV1 {
+                    board_owner: owner,
+                    name: format!("BaseTop {i}"),
+                    description: String::new(),
+                    tag: "en".into(),
+                    first_listed_at: base_ms - 10 * MS_PER_DAY,
+                    updated_at: base_ms - 5 * MS_PER_DAY,
+                    generation: 1,
+                    delisted: false,
+                    pow_nonce: 0,
+                    signature: vec![0u8; 64],
+                },
+                recent_pings: pings,
+            });
+        }
+        for i in 0..49u16 {
+            let sk = key_from_u16(400 + i);
+            let owner = sk.verifying_key().to_bytes();
+            baseline.entries.push(DirectoryBoardEntryV1 {
+                listing: DirectoryListingV1 {
+                    board_owner: owner,
+                    name: format!("BaseActive {i}"),
+                    description: String::new(),
+                    tag: "en".into(),
+                    first_listed_at: base_ms,
+                    updated_at: base_ms + 1_000 + i as i64,
+                    generation: 1,
+                    delisted: false,
+                    pow_nonce: 0,
+                    signature: vec![0u8; 64],
+                },
+                recent_pings: Vec::new(),
+            });
+        }
+        baseline.compact();
+        assert_eq!(baseline.entries.len(), 99);
+
+        // Board A: newer listing timestamp, 0 pings (takes slot #100 in peer A).
+        let sk_a = key_from_seed(41);
+        let listing_a = DirectoryListingV1::new_signed(
+            &params,
+            &sk_a,
+            "Board A".into(),
+            String::new(),
+            String::new(),
+            base_ms,
+            base_ms + 5_000,
+            1,
+            false,
+        )
+        .unwrap();
+
+        // Board B: older listing timestamp (would be evicted if pings weren't
+        // attached before compact!), but has 4 real pings across 3 days so it
+        // MUST win a Top-50 slot over the 2-ping BaseTop boards!
+        let sk_b = key_from_seed(42);
+        let listing_b = DirectoryListingV1::new_signed(
+            &params,
+            &sk_b,
+            "Board B High Activity".into(),
+            String::new(),
+            String::new(),
+            base_ms - 20 * MS_PER_DAY,
+            base_ms - 20 * MS_PER_DAY,
+            1,
+            false,
+        )
+        .unwrap();
+        let u1 = key_from_seed(43);
+        let u2 = key_from_seed(44);
+        let pings_b = vec![
+            DirectoryActivityPingV1::mine(
+                &params,
+                listing_b.board_owner,
+                &u1.verifying_key(),
+                base_ms - 19 * MS_PER_DAY,
+            )
+            .unwrap(),
+            DirectoryActivityPingV1::mine(
+                &params,
+                listing_b.board_owner,
+                &u2.verifying_key(),
+                base_ms - 19 * MS_PER_DAY + 100,
+            )
+            .unwrap(),
+            DirectoryActivityPingV1::mine(
+                &params,
+                listing_b.board_owner,
+                &u1.verifying_key(),
+                base_ms - 18 * MS_PER_DAY,
+            )
+            .unwrap(),
+            DirectoryActivityPingV1::mine(
+                &params,
+                listing_b.board_owner,
+                &u1.verifying_key(),
+                base_ms - 17 * MS_PER_DAY,
+            )
+            .unwrap(),
+        ];
+
+        let delta_a = DirectoryDeltaV1 {
+            listings: vec![listing_a.clone()],
+            pings: vec![],
+        };
+        let delta_b = DirectoryDeltaV1 {
+            listings: vec![listing_b.clone()],
+            pings: pings_b,
+        };
+
+        // Apply A first (reaching 100 boards), then apply B.
+        let mut ab = baseline.clone();
+        ab.apply_delta(&params, &delta_a).unwrap();
+        assert_eq!(ab.entries.len(), 100);
+        ab.apply_delta(&params, &delta_b).unwrap();
+
+        // Apply B first (reaching 100 boards), then apply A.
+        let mut ba = baseline;
+        ba.apply_delta(&params, &delta_b).unwrap();
+        assert_eq!(ba.entries.len(), 100);
+        ba.apply_delta(&params, &delta_a).unwrap();
+
+        assert_eq!(ab.entries.len(), 100);
+        assert_eq!(ab, ba, "apply_delta at 100-board capacity must be commutative");
+        assert!(
+            ab.entries
+                .iter()
+                .any(|e| e.listing.board_owner == listing_b.board_owner && e.recent_pings.len() == 4),
+            "incoming Board B with 4 pings must be retained and keep its pings"
+        );
+    }
+
+    #[test]
+    fn equal_generation_and_timestamp_listings_converge_via_delta_and_skip_older() {
+        let params = DirectoryParametersV1::default();
+        let owner_sk = key_from_seed(51);
+        let ts = 700 * MS_PER_DAY;
+
+        // Two concurrent listings with identical (generation=1, updated_at=ts, delisted=false)
+        // but different names -> different signatures and sig_hashes.
+        let l1 = DirectoryListingV1::new_signed(
+            &params,
+            &owner_sk,
+            "Concurrent Name Alpha".into(),
+            "Desc 1".into(),
+            "en".into(),
+            ts,
+            ts,
+            1,
+            false,
+        )
+        .unwrap();
+        let l2 = DirectoryListingV1::new_signed(
+            &params,
+            &owner_sk,
+            "Concurrent Name Beta".into(),
+            "Desc 2".into(),
+            "en".into(),
+            ts,
+            ts,
+            1,
+            false,
+        )
+        .unwrap();
+        assert_ne!(l1.sig_hash(), l2.sig_hash());
+
+        let mut s1 = DirectoryStateV1::default();
+        s1.apply_delta(
+            &params,
+            &DirectoryDeltaV1 {
+                listings: vec![l1.clone()],
+                pings: vec![],
+            },
+        )
+        .unwrap();
+
+        let mut s2 = DirectoryStateV1::default();
+        s2.apply_delta(
+            &params,
+            &DirectoryDeltaV1 {
+                listings: vec![l2.clone()],
+                pings: vec![],
+            },
+        )
+        .unwrap();
+
+        // Exactly one side has the winning sig_hash and produces a non-empty delta;
+        // the losing side produces None (does not resend a losing/older listing).
+        let d12 = s1.delta(&s2.summarize());
+        let d21 = s2.delta(&s1.summarize());
+        assert!(
+            d12.is_some() ^ d21.is_some(),
+            "exactly the winning peer should emit a delta"
+        );
+        if let Some(d) = d12 {
+            s2.apply_delta(&params, &d).unwrap();
+        }
+        if let Some(d) = d21 {
+            s1.apply_delta(&params, &d).unwrap();
+        }
+        assert_eq!(s1, s2);
+        assert!(s1.delta(&s2.summarize()).is_none());
+        assert!(s2.delta(&s1.summarize()).is_none());
+
+        // Now advance s2 to generation=2 and verify s1 (strictly older gen=1) emits NO listing delta.
+        let l_gen2 = DirectoryListingV1::new_signed(
+            &params,
+            &owner_sk,
+            "Updated Gen 2".into(),
+            "Desc 3".into(),
+            "en".into(),
+            ts,
+            ts + 1_000,
+            2,
+            false,
+        )
+        .unwrap();
+        s2.apply_delta(
+            &params,
+            &DirectoryDeltaV1 {
+                listings: vec![l_gen2],
+                pings: vec![],
+            },
+        )
+        .unwrap();
+        assert!(
+            s1.delta(&s2.summarize()).is_none(),
+            "older listing must not be resent when summary already has newer generation"
+        );
+        let upgrade = s2
+            .delta(&s1.summarize())
+            .expect("newer generation must emit delta");
+        s1.apply_delta(&params, &upgrade).unwrap();
+        assert_eq!(s1, s2);
     }
 }

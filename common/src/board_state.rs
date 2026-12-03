@@ -585,9 +585,13 @@ impl ChatBoardStateV1 {
         let current_member_ids: HashSet<MemberId> =
             self.members.members.iter().map(|m| m.member.id()).collect();
 
+        let current_owner = self.ownership.current_owner(parameters);
         self.bans.0.retain(|ban| {
             ban.ban.banned_user != owner_id
-                && (ban.banned_by == owner_id || current_member_ids.contains(&ban.banned_by))
+                && ban.ban.banned_user != current_owner
+                && (ban.banned_by == owner_id
+                    || ban.banned_by == current_owner
+                    || current_member_ids.contains(&ban.banned_by))
         });
 
         // 5a-bis. A revocation lifts its ban. Doing this before the cap keeps

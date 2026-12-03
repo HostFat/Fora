@@ -1189,7 +1189,7 @@ pub fn is_dm_inbox_contract_response(response: &ContractResponse) -> bool {
 fn current_own_inbox_identity() -> Option<(Option<VerifyingKey>, SigningKey)> {
     let current = CURRENT_BOARD.peek().owner_key;
     if let Some(owner) = current {
-        if let Some(data) = BOARDS.peek().map.get(&owner) {
+        if let Some(data) = BOARDS.peek().map.get(&owner).filter(|b| !b.spectator) {
             return Some((Some(owner), data.self_sk.clone()));
         }
     }
@@ -1204,7 +1204,7 @@ fn current_own_inbox_identity() -> Option<(Option<VerifyingKey>, SigningKey)> {
         .peek()
         .map
         .iter()
-        .next()
+        .find(|(_, data)| !data.spectator)
         .map(|(owner, data)| (Some(*owner), data.self_sk.clone()))
 }
 
@@ -1230,7 +1230,13 @@ pub fn is_inbox_private_boards_only() -> bool {
         let current = CURRENT_BOARD.read().owner_key;
         let boards = BOARDS.read();
         current
-            .and_then(|owner| boards.map.get(&owner).map(|b| b.self_sk.verifying_key()))
+            .and_then(|owner| {
+                boards
+                    .map
+                    .get(&owner)
+                    .filter(|b| !b.spectator)
+                    .map(|b| b.self_sk.verifying_key())
+            })
             .or_else(|| {
                 DM_INBOXES
                     .read()
@@ -1484,12 +1490,12 @@ pub async fn ensure_own_inbox_loaded() {
             let current = CURRENT_BOARD.read().owner_key;
             let mut list = Vec::new();
             if let Some(owner) = current {
-                if let Some(data) = boards.map.get(&owner) {
+                if let Some(data) = boards.map.get(&owner).filter(|b| !b.spectator) {
                     list.push((owner, data.self_sk.clone()));
                 }
             }
             for (owner, data) in boards.map.iter() {
-                if Some(*owner) != current && !boards.is_archived(*owner) {
+                if Some(*owner) != current && !data.spectator && !boards.is_archived(*owner) {
                     list.push((*owner, data.self_sk.clone()));
                 }
             }

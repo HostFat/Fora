@@ -230,7 +230,7 @@ fn TopicNotificationsView() -> Element {
             div { class: "flex flex-wrap items-center gap-2 px-4 sm:px-6 py-3 border-b border-border",
                 button {
                     r#type: "button",
-                    class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
+                    class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
                     title: "Back to forum",
                     onclick: move |_| {
                         let target = format!("/forum/{board_id}");
@@ -241,7 +241,7 @@ fn TopicNotificationsView() -> Element {
                     crate::components::icons::BackHomeIcons { size: 14 }
                     span { class: "hidden md:inline", "Forum" }
                 }
-                h1 { class: "text-lg font-semibold text-text ml-1 inline-flex items-center gap-2",
+                h1 { class: "text-lg font-semibold text-text ml-1 md:ml-0 inline-flex items-center gap-2",
                     crate::components::icons::Ld {
                         icon: dioxus_free_icons::icons::ld_icons::LdBell,
                         size: 18,

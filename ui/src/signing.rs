@@ -10,8 +10,6 @@
 use crate::components::app::chat_delegate::{generate_request_id, send_delegate_request};
 use dioxus::logger::tracing::{info, warn};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use fora_core::board_state::member::MemberId;
-use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
 use fora_core::chat_delegate::{BoardKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg};
 
 /// Store a signing key in the delegate for a board.

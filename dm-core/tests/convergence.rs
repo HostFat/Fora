@@ -807,3 +807,70 @@ fn signed_meta_and_fixpoint_validation() {
     f.state.merge(&f.params, &before).unwrap();
     assert_eq!(f.state, before);
 }
+
+#[test]
+fn max_plaintext_message_with_aead_tag_is_accepted_and_beyond_is_rejected() {
+    let mut fixture = fixture();
+    let max_ciphertext = vec![0xABu8; MAX_MESSAGE_CIPHERTEXT_BYTES];
+    let valid = AuthorizedDmMessage::new(
+        DmMessage {
+            id: [0u8; 32],
+            author: identity_id(&fixture.creator_identity),
+            device: device_id(&fixture.creator_device),
+            key_version: 0,
+            created_at: 1_300,
+            content_type: CONTENT_TYPE_TEXT,
+            ciphertext: max_ciphertext,
+            nonce: [1u8; 24],
+            reply_to: None,
+            declared_len: MAX_MESSAGE_BYTES as u32,
+        },
+        &fixture.creator_device,
+    );
+    fixture
+        .state
+        .apply_delta(
+            &fixture.params,
+            &DmStateDeltaV1 {
+                messages: Some(vec![valid]),
+                ..Default::default()
+            },
+        )
+        .expect("8192-byte plaintext + 16-byte AEAD tag must be accepted");
+    fixture.state.verify(&fixture.params).unwrap();
+
+    // 1 byte over MAX_MESSAGE_CIPHERTEXT_BYTES must be rejected even if declared_len <= MAX_MESSAGE_BYTES.
+    let oversized_ct = AuthorizedDmMessage::new(
+        DmMessage {
+            id: [0u8; 32],
+            author: identity_id(&fixture.creator_identity),
+            device: device_id(&fixture.creator_device),
+            key_version: 0,
+            created_at: 1_400,
+            content_type: CONTENT_TYPE_TEXT,
+            ciphertext: vec![0xCDu8; MAX_MESSAGE_CIPHERTEXT_BYTES + 1],
+            nonce: [2u8; 24],
+            reply_to: None,
+            declared_len: MAX_MESSAGE_BYTES as u32,
+        },
+        &fixture.creator_device,
+    );
+    let err = fixture
+        .state
+        .apply_delta(
+            &fixture.params,
+            &DmStateDeltaV1 {
+                messages: Some(vec![oversized_ct.clone()]),
+                ..Default::default()
+            },
+        )
+        .expect_err("ciphertext exceeding MAX_MESSAGE_CIPHERTEXT_BYTES must be rejected");
+    assert!(err.contains("too large"), "{err}");
+
+    let mut direct = fixture.state.clone();
+    direct.messages.messages.push(oversized_ct);
+    let verify_err = direct
+        .verify(&fixture.params)
+        .expect_err("verify_messages must also reject ciphertext > MAX_MESSAGE_CIPHERTEXT_BYTES");
+    assert!(verify_err.contains("too large"), "{verify_err}");
+}

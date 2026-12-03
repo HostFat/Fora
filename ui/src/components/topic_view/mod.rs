@@ -631,6 +631,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         .unwrap_or_default();
     let can_moderate = is_owner || board_data.can_moderate(&scope_chain);
     let merged_into = head.merged_into();
+    let merged_into_target = merged_into.map(|destination| {
+        let dest_id = bs58::encode(destination.as_bytes()).into_string();
+        let dest_label = topic_display_label(&board_data, destination, 60);
+        let dest_href = format!("#/forum/{board_id}/topic/{dest_id}");
+        (dest_label, dest_href)
+    });
     let topic_for_flags = topic_id_value;
     let owner_for_flags = board_data.owner_vk;
 
@@ -1125,7 +1131,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 .map(MessageId::from_bytes);
                             move_target.set(parsed);
                         },
-                        for entry in board_data.board_state.sections.sections.iter().filter(|entry| !entry.section.deleted) {
+                        for entry in board_data
+                            .board_state
+                            .sections
+                            .sections
+                            .iter()
+                            .filter(|entry| !entry.section.deleted && !entry.section.is_group)
+                        {
                             {
                                 let id = entry.section.id;
                                 let value = bs58::encode(id.as_bytes()).into_string();
@@ -1161,7 +1173,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     }
                     if board_data.board_state.topics.entries.len() > 1 {
                         select {
-                            class: "px-2 py-1 bg-surface border border-border rounded text-xs text-text",
+                            class: "px-2 py-1 bg-surface border border-border rounded text-xs text-text max-w-[240px]",
                             value: "{(*merge_target.read()).map(|id| bs58::encode(id.as_bytes()).into_string()).unwrap_or_default()}",
                             onchange: move |event| {
                                 let parsed = if event.value().is_empty() {
@@ -1180,7 +1192,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 {
                                     let id = entry.entry.topic_id;
                                     let value = bs58::encode(id.as_bytes()).into_string();
-                                    rsx! { option { value: "{value}", "Topic {short_topic(id)}" } }
+                                    let label = topic_display_label(&board_data, id, 60);
+                                    rsx! { option { value: "{value}", "{label}" } }
                                 }
                             }
                         }
@@ -1236,7 +1249,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 div { class: "bg-thread-head rounded-t-xl px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs font-semibold",
                     div { class: "flex items-center gap-3 min-w-0",
                         span { class: "hidden md:inline-block md:w-40 lg:w-44 flex-shrink-0 opacity-80", "Author" }
-                        h1 { class: "break-words leading-snug text-xs sm:text-sm font-semibold", "Topic: {title}" }
+                        h1 { class: "min-w-0 break-words leading-snug text-xs sm:text-sm font-semibold", "Topic: {title}" }
                     }
                     span { class: "text-[11px] font-normal opacity-80 flex-shrink-0",
                         "{total_visible_posts} post(s)"
@@ -1445,10 +1458,11 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
 
                         // Message body
                         div { class: "px-3 py-3 sm:px-4 sm:py-3.5 flex-1 min-w-0",
-                            if let Some(destination) = merged_into {
-                                span {
-                                    class: "inline-block mb-2 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-icon-warn",
-                                    "Merged into {destination}"
+                            if let Some((ref dest_label, ref dest_href)) = merged_into_target {
+                                a {
+                                    href: "{dest_href}",
+                                    class: "inline-block mb-2 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-500/20 text-icon-warn hover:underline",
+                                    "Merged into {dest_label}"
                                 }
                             }
                             if part > 0 {
@@ -1626,16 +1640,35 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                 .flatten()
                                         });
                                         let Some(reason) = reason else { return; };
+                                        let reason = reason.trim().to_string();
+                                        if reason.is_empty() {
+                                            crate::components::app::toasts::show_error(
+                                                "Please enter a reason for the report.",
+                                            );
+                                            return;
+                                        }
                                         let owner = board_data.owner_vk;
                                         spawn(async move {
-                                            let _ = topic_contract::report_post(
+                                            match topic_contract::report_post(
                                                 owner,
                                                 topic_id_value,
                                                 None,
                                                 ReportReason::Other,
                                                 reason,
                                             )
-                                            .await;
+                                            .await
+                                            {
+                                                Ok(()) => {
+                                                    crate::components::app::toasts::show(
+                                                        "Report submitted.",
+                                                    );
+                                                }
+                                                Err(e) => {
+                                                    crate::components::app::toasts::show_error(
+                                                        format!("Could not submit report: {e}"),
+                                                    );
+                                                }
+                                            }
                                         });
                                     },
                                     Ld { icon: LdFlag, size: 12 }
@@ -2099,6 +2132,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                     window.prompt_with_message("New topic title").ok().flatten()
                                                                 });
                                                             let Some(title) = title else { return; };
+                                                            let title = title.trim().to_string();
+                                                            if title.is_empty() {
+                                                                crate::components::app::toasts::show_error(
+                                                                    "Please enter a title for the new topic.",
+                                                                );
+                                                                return;
+                                                            }
                                                             let owner = board_for_reply.owner_vk;
                                                             let section = effective_section_id;
                                                             let navigator = navigator_split.clone();
@@ -2251,11 +2291,29 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                 window.prompt_with_message("Why are you reporting this reply?").ok().flatten()
                                                             });
                                                         let Some(reason) = reason else { return; };
+                                                        let reason = reason.trim().to_string();
+                                                        if reason.is_empty() {
+                                                            crate::components::app::toasts::show_error(
+                                                                "Please enter a reason for the report.",
+                                                            );
+                                                            return;
+                                                        }
                                                         let owner = owner;
                                                         spawn(async move {
-                                                            let _ = topic_contract::report_post(
+                                                            match topic_contract::report_post(
                                                                 owner, topic_id_value, Some(id), ReportReason::Other, reason,
-                                                            ).await;
+                                                            ).await {
+                                                                Ok(()) => {
+                                                                    crate::components::app::toasts::show(
+                                                                        "Report submitted.",
+                                                                    );
+                                                                }
+                                                                Err(e) => {
+                                                                    crate::components::app::toasts::show_error(
+                                                                        format!("Could not submit report: {e}"),
+                                                                    );
+                                                                }
+                                                            }
                                                         });
                                                     },
                                                     Ld { icon: LdFlag, size: 12 }
@@ -2387,6 +2445,13 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                                         window.prompt_with_message("New topic title").ok().flatten()
                                                                                     });
                                                                                 let Some(title) = title else { return; };
+                                                                                let title = title.trim().to_string();
+                                                                                if title.is_empty() {
+                                                                                    crate::components::app::toasts::show_error(
+                                                                                        "Please enter a title for the new topic.",
+                                                                                    );
+                                                                                    return;
+                                                                                }
                                                                                 let owner = board_for_reply.owner_vk;
                                                                                 let section = effective_section_id;
                                                                                 let navigator = navigator_split_m.clone();
@@ -2458,9 +2523,15 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 }
             }
 
-            if let Some(destination) = merged_into {
+            if let Some((ref dest_label, ref dest_href)) = merged_into_target {
                 div { class: "bg-amber-500/10 border border-amber-500/30 rounded-xl p-4 text-sm text-icon-warn",
-                    "This topic was merged into {destination}. Replies stay in the original contract."
+                    "This topic was merged into "
+                    a {
+                        href: "{dest_href}",
+                        class: "underline font-medium hover:text-accent break-words",
+                        "{dest_label}"
+                    }
+                    ". Replies stay in the original contract."
                 }
             }
 
@@ -2474,7 +2545,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 }
             }
 
-            // Bottom topic bar (Back + Reply button)
+            // Bottom topic bar (Back link)
             div { class: "flex items-center justify-between gap-2 pt-1",
                 button {
                     r#type: "button",
@@ -2501,20 +2572,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         "← Back to topics"
                     }
                 }
-                if can_reply_here {
-                    button {
-                        r#type: "button",
-                        class: "inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-lg text-xs sm:text-sm font-medium transition-colors",
-                        title: "Open full reply editor",
-                        aria_label: "Reply",
-                        onclick: move |_| compose_open.set(true),
-                        Ld { icon: LdReply, size: 15 }
-                        span { class: "hidden sm:inline", "Reply" }
-                    }
-                }
             }
 
-            // Compact Quick Reply (textarea + (i), Post, Preview)
+            // Compact Quick Reply (textarea + Full editor, (i), Post, Preview)
             if can_reply_here {
                 div { class: "mt-1 flex flex-col gap-2",
                     if *quick_preview.read() {
@@ -2614,48 +2674,60 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             }
                         }
                     }
-                    div { class: "flex items-center justify-end gap-2 flex-wrap",
-                        if required_reply_pow_bits > 0 {
-                            span {
-                                class: "mr-auto px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-icon-warn font-medium",
-                                title: "This discussion requires client-side Proof-of-Work to post a reply.",
-                                "Requires {required_reply_pow_bits}b PoW"
+                    div { class: "flex items-center justify-between gap-2 flex-wrap",
+                        div { class: "flex items-center gap-2 flex-wrap",
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center justify-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs font-medium transition-colors",
+                                title: "Open full reply editor (images, poll, formatting)",
+                                onclick: move |_| compose_open.set(true),
+                                Ld { icon: LdReply, size: 13 }
+                                span { "Full editor" }
+                            }
+                            if required_reply_pow_bits > 0 {
+                                span {
+                                    class: "px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-icon-warn font-medium",
+                                    title: "This discussion requires client-side Proof-of-Work to post a reply.",
+                                    "Requires {required_reply_pow_bits}b PoW"
+                                }
                             }
                         }
-                        button {
-                            r#type: "button",
-                            class: if *quick_reply_info_open.read() {
-                                "inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-accent/15 text-accent border border-accent/40 transition-colors"
-                            } else {
-                                "inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors"
-                            },
-                            title: "Quick Reply info",
-                            aria_label: "Quick Reply info",
-                            aria_expanded: "{quick_reply_info_open}",
-                            onclick: move |_| {
-                                let next = !*quick_reply_info_open.peek();
-                                quick_reply_info_open.set(next);
-                            },
-                            Ld { icon: LdInfo, size: 15 }
-                        }
-                        button {
-                            r#type: "button",
-                            disabled: *busy.read() || reply.read().trim().is_empty(),
-                            class: "inline-flex items-center justify-center h-8 sm:h-9 px-4 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-medium transition-colors",
-                            onclick: move |_| {
-                                quick_preview.set(false);
-                                trigger_send_reply();
-                            },
-                            if *busy.read() { "Posting…" } else { "Post" }
-                        }
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center justify-center h-8 sm:h-9 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors",
-                            onclick: move |_| {
-                                let next = !*quick_preview.peek();
-                                quick_preview.set(next);
-                            },
-                            if *quick_preview.read() { "Hide Preview" } else { "Preview" }
+                        div { class: "flex items-center gap-2 ml-auto",
+                            button {
+                                r#type: "button",
+                                class: if *quick_reply_info_open.read() {
+                                    "inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-accent/15 text-accent border border-accent/40 transition-colors"
+                                } else {
+                                    "inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text transition-colors"
+                                },
+                                title: "Quick Reply info",
+                                aria_label: "Quick Reply info",
+                                aria_expanded: "{quick_reply_info_open}",
+                                onclick: move |_| {
+                                    let next = !*quick_reply_info_open.peek();
+                                    quick_reply_info_open.set(next);
+                                },
+                                Ld { icon: LdInfo, size: 15 }
+                            }
+                            button {
+                                r#type: "button",
+                                disabled: *busy.read() || reply.read().trim().is_empty(),
+                                class: "inline-flex items-center justify-center h-8 sm:h-9 px-4 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-medium transition-colors",
+                                onclick: move |_| {
+                                    quick_preview.set(false);
+                                    trigger_send_reply();
+                                },
+                                if *busy.read() { "Posting…" } else { "Post" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center justify-center h-8 sm:h-9 px-3 rounded-lg bg-surface hover:bg-surface-hover border border-border text-text text-xs sm:text-sm font-medium transition-colors",
+                                onclick: move |_| {
+                                    let next = !*quick_preview.peek();
+                                    quick_preview.set(next);
+                                },
+                                if *quick_preview.read() { "Hide Preview" } else { "Preview" }
+                            }
                         }
                     }
                 }
@@ -2663,5 +2735,31 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
             }
             crate::components::app::AppFooter {}
         }
+    }
+}
+
+fn topic_display_label(
+    board_data: &crate::board_data::BoardData,
+    id: MessageId,
+    max_chars: usize,
+) -> String {
+    let title = board_data
+        .board_state
+        .topics
+        .entry(&id)
+        .and_then(|entry| topic_contract::read_text(board_data, &entry.entry.title))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    match title {
+        Some(t) => {
+            let mut chars = t.chars();
+            let clipped: String = chars.by_ref().take(max_chars).collect();
+            if chars.next().is_some() {
+                format!("{clipped}…")
+            } else {
+                clipped
+            }
+        }
+        None => format!("Topic {}", short_topic(id)),
     }
 }

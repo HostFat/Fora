@@ -73,6 +73,7 @@ fn main() {
         }
     }
 
+    util::viso::capture_viso_callback_early();
     util::apply_search_route_to_hash();
 
     LaunchBuilder::new()

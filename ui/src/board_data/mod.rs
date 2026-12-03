@@ -5,7 +5,7 @@ mod secrets;
 #[cfg(test)]
 mod tests;
 
-pub use boards::{BoardIdentityMode, Boards, CurrentBoard, IdentityProfile, ProfileLinkability};
+pub use boards::{BoardIdentityMode, Boards, CurrentBoard, IdentityProfile};
 
 use crate::util::ecies::encrypt_secret_for_member;
 use crate::util::get_current_system_time;
@@ -413,25 +413,14 @@ impl BoardData {
 
     /// Whether the visible identity may delete/approve content in a section.
     pub fn can_moderate(&self, scope_chain: &[MessageId]) -> bool {
+        if self.is_suspended_now() {
+            return false;
+        }
         let self_id = MemberId::from(&self.self_sk.verifying_key());
-        if self_id == MemberId::from(&self.owner_vk)
-            || self_id == self.current_owner_id()
-        {
+        if self_id == self.current_owner_id() {
             return true;
         }
-        let admin = self
-            .board_state
-            .admin
-            .admins
-            .iter()
-            .any(|entry| entry.admin.id() == self_id);
-        let revoked = self
-            .board_state
-            .admin
-            .revoked
-            .iter()
-            .any(|entry| entry.id() == self_id);
-        if admin && !revoked {
+        if self.is_active_admin() {
             return true;
         }
         self.board_state.roles.has_moderation_power(
@@ -513,8 +502,10 @@ impl BoardData {
         root.content_hash = content_hash;
         self.board_state.authority_root =
             fora_core::board_state::authority::AuthorityRootStateV1(Some(
-                fora_core::board_state::authority::AuthorizedAuthorityRootV1::new(
-                    root, &owner_sk,
+                fora_core::board_state::authority::AuthorizedAuthorityRootV1::new_for_board(
+                    root,
+                    &self.owner_vk,
+                    &owner_sk,
                 ),
             ));
     }
@@ -711,20 +702,15 @@ impl BoardData {
     }
 
     /// Whether this identity may create content: the board is not read-only,
-    /// or the identity is the current owner or an admin.
+    /// or the identity is the current owner or an active admin.
     pub fn may_write_content(&self) -> bool {
+        if self.is_suspended_now() {
+            return false;
+        }
         if self.is_read_only() {
-            let parameters = ChatBoardParametersV1 {
-                owner: self.owner_vk,
-            };
             let self_id = MemberId::from(&self.self_sk.verifying_key());
-            let is_owner = self.board_state.ownership.current_owner(&parameters) == self_id;
-            let is_admin = self
-                .board_state
-                .admin
-                .admins
-                .iter()
-                .any(|admin| admin.admin.id() == self_id);
+            let is_owner = self.current_owner_id() == self_id;
+            let is_admin = self.is_active_admin();
             if !is_owner && !is_admin {
                 return false;
             }
@@ -996,21 +982,19 @@ impl BoardData {
         Err(SendMessageError::UserNotMember)
     }
 
-    /// Check if the current user can create categories (must be owner or admin)
+    /// Check if the current user can create categories (must be owner or active admin)
     pub fn can_create_categories(&self) -> bool {
-        let self_id = MemberId::from(&self.self_sk.verifying_key());
+        if self.is_suspended_now() {
+            return false;
+        }
 
         // Owner can always create categories
         if self.is_current_owner() {
             return true;
         }
 
-        // Check if user is an admin
-        self.board_state
-            .admin
-            .admins
-            .iter()
-            .any(|a| a.admin.id() == self_id)
+        // Check if user is an active (non-revoked) admin
+        self.is_active_admin()
     }
 
     /// Capture the user's AuthorizedMember and MemberInfo from the current state.

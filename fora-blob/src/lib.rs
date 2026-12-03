@@ -173,7 +173,9 @@ impl ContractInterface for Contract {
                     .map_err(|e| ContractError::Deser(e.to_string()))?,
             )
         };
-        if known.as_ref() == Some(&current) {
+        if known.as_ref() == Some(&current)
+            || (known.as_ref().is_some_and(|k| k.retired) && !state.retired)
+        {
             return Ok(StateDelta::from(Vec::new()));
         }
         let mut bytes = Vec::new();
@@ -292,11 +294,21 @@ mod tests {
         )
         .expect("summarize");
         let delta = Contract::get_state_delta(
-            Parameters::from(params_bytes),
+            Parameters::from(params_bytes.clone()),
             new_state,
-            summary,
+            summary.clone(),
         )
         .expect("delta");
         assert!(delta.as_ref().is_empty());
+
+        // A live node seeing a peer summary that is already retired must return
+        // an empty delta rather than resending live blob bytes.
+        let live_to_retired_delta = Contract::get_state_delta(
+            Parameters::from(params_bytes),
+            State::from(encode(&state)),
+            summary,
+        )
+        .expect("delta from live to retired peer");
+        assert!(live_to_retired_delta.as_ref().is_empty());
     }
 }

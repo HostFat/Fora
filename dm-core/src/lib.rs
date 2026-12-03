@@ -19,6 +19,9 @@ pub const MAX_INVITES: usize = 8;
 pub const MAX_MESSAGES: usize = 500;
 pub const MAX_KEYS: usize = 256;
 pub const MAX_MESSAGE_BYTES: usize = 8192;
+/// XChaCha20-Poly1305 appends a 16-byte authentication tag to the plaintext.
+pub const AEAD_TAG_BYTES: usize = 16;
+pub const MAX_MESSAGE_CIPHERTEXT_BYTES: usize = MAX_MESSAGE_BYTES + AEAD_TAG_BYTES;
 pub const MAX_KEY_CIPHERTEXT_BYTES: usize = 4096;
 pub const MAX_KEM_CIPHERTEXT_BYTES: usize = 2048;
 pub const MAX_KEM_EK_BYTES: usize = 2048;
@@ -1042,7 +1045,7 @@ impl DmStateV1 {
         for (idx, authorized) in self.messages.messages.iter().enumerate() {
             let message = &authorized.message;
             if message.declared_len as usize > MAX_MESSAGE_BYTES
-                || message.ciphertext.len() > MAX_MESSAGE_BYTES
+                || message.ciphertext.len() > MAX_MESSAGE_CIPHERTEXT_BYTES
             {
                 return Err("message is too large".to_string());
             }
@@ -1711,7 +1714,7 @@ impl DmStateV1 {
             }
             let message = &authorized.message;
             if message.declared_len as usize > MAX_MESSAGE_BYTES
-                || message.ciphertext.len() > MAX_MESSAGE_BYTES
+                || message.ciphertext.len() > MAX_MESSAGE_CIPHERTEXT_BYTES
             {
                 return Err("message is too large".to_string());
             }

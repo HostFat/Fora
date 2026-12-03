@@ -23,7 +23,8 @@ use crate::{
     build_board_view, default_true, encode, enforce_actions_cap, enforce_approvals_cap,
     enforce_participants_cap, enforce_posts_rate_limit_and_cap, hash_prefix, is_member_banned,
     is_member_suspended, is_owner_or_admin_at, merge_admins, merge_approval, merge_authority,
-    merge_generation, merge_ownership, merge_participant, merge_trust, policy_applies_at,
+    merge_generation, merge_ownership, merge_participant, merge_trust,
+    participant_has_valid_ghostkey_cached, policy_applies_at,
     post_cycle, value_hash, verify_authority_records, verify_close_proof_authority,
     verify_owner_or_admin, verify_participants_list, verify_posts_rate_limit_state,
     AuthorizedParticipantV1, AuthorizedTopicActionV1, AuthorizedTopicApprovalV1,
@@ -48,7 +49,7 @@ use fora_core::board_state::ChatBoardParametersV1;
 use fora_core::util::{sign_struct, verify_struct};
 use fora_core::ChatBoardStateV1;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Default number of posts per topic page before auto-continuing to the next
 /// append-only page. Keeps per-reply broadcasts small (~20-30 KiB).
@@ -566,8 +567,9 @@ impl TopicPageStateV1 {
         for entry in &self.actions {
             self.verify_action_record(entry, &view, &board_params)?;
         }
+        let mut gk_cache = HashMap::new();
         for (id, entry) in &self.posts {
-            self.verify_post_record(id, entry, &view, &board_params, params)?;
+            self.verify_post_record(id, entry, &view, &board_params, params, &mut gk_cache)?;
         }
         verify_posts_rate_limit_state(&self.authority, &self.posts)?;
         if let Some(proof) = &self.generation.close_proof {
@@ -940,6 +942,7 @@ impl TopicPageStateV1 {
         view: &ChatBoardStateV1,
         board_params: &ChatBoardParametersV1,
         params: &TopicParamsV1,
+        gk_cache: &mut HashMap<MemberId, bool>,
     ) -> Result<(), String> {
         let policy = self.authority.policy();
         let post = &entry.post;
@@ -957,7 +960,18 @@ impl TopicPageStateV1 {
             }
             return Ok(());
         }
-        let policy_active = policy_applies_at(&policy, post.created_at);
+        let header_ts = self
+            .header
+            .as_ref()
+            .map(|h| h.header.created_at)
+            .unwrap_or(i64::MIN);
+        let parent_ts = post
+            .parent
+            .and_then(|parent_id| self.posts.get(&parent_id))
+            .map(|p| p.post.created_at)
+            .unwrap_or(i64::MIN);
+        let effective_policy_ts = post.created_at.max(header_ts).max(parent_ts);
+        let policy_active = policy_applies_at(&policy, effective_policy_ts);
         if entry.purged_id.is_some() || post.id() != *id {
             return Err("post id does not match its content".to_string());
         }
@@ -992,13 +1006,22 @@ impl TopicPageStateV1 {
         for image in &post.images {
             image.validate(max_img_bytes, max_anim_bytes)?;
         }
-        if let Some(parent) = post.parent {
-            if !self.posts.contains_key(&parent) {
-                return Err("post parent does not exist".to_string());
+        if let Some(parent_id) = post.parent {
+            let parent_post = self
+                .posts
+                .get(&parent_id)
+                .ok_or("post parent does not exist")?;
+            if post.created_at < parent_post.post.created_at {
+                return Err("reply timestamp cannot predate its parent post".to_string());
             }
         }
         if post_cycle(&self.posts, *id) {
             return Err("circular reply chain".to_string());
+        }
+        if let Some(header) = &self.header {
+            if post.created_at < header.header.created_at {
+                return Err("post timestamp cannot predate its topic page".to_string());
+            }
         }
 
         let author_key =
@@ -1041,13 +1064,6 @@ impl TopicPageStateV1 {
             .unwrap_or(0);
         let effective_pow = board_pow.max(topic_pow);
         if effective_pow > 0 {
-            if let Some(parent_id) = post.parent {
-                if let Some(parent_post) = self.posts.get(&parent_id) {
-                    if post.created_at < parent_post.post.created_at {
-                        return Err("reply timestamp cannot predate its parent post".to_string());
-                    }
-                }
-            }
             let is_admin_or_mod = is_owner_or_admin_at(view, board_params, &post.author, post.created_at)
                 || self.header.as_ref().is_some_and(|h| {
                     view.roles.has_moderation_power(
@@ -1061,27 +1077,12 @@ impl TopicPageStateV1 {
                     )
                 });
             let is_gk_exempt = policy.ghostkey_bypasses_post_pow
-                && self.participants.iter().any(|p| {
-                    p.record.member_id == post.author
-                        && p.record
-                            .certificate
-                            .member
-                            .member
-                            .open_join
-                            .as_ref()
-                            .and_then(|oj| oj.ghostkey.as_ref())
-                            .is_some_and(|gk| {
-                                let min_usd = self
-                                    .authority
-                                    .source_configuration
-                                    .as_ref()
-                                    .and_then(|c| c.configuration.ghostkey_bypass_min_usd)
-                                    .unwrap_or(1)
-                                    .max(1);
-                                gk.verify(&p.record.member_vk)
-                                    .is_ok_and(|v| v.amount_usd >= min_usd)
-                            })
-                });
+                && participant_has_valid_ghostkey_cached(
+                    &self.authority,
+                    &self.participants,
+                    post.author,
+                    gk_cache,
+                );
             let is_auto_mod_op = self
                 .header
                 .as_ref()
@@ -1309,6 +1310,100 @@ impl TopicPageStateV1 {
         Ok(())
     }
 
+    /// Attempt to bring `(self.posts, self.actions, self.approvals)` into exact
+    /// agreement with `seal` using either an incremental merge of `delta` onto
+    /// `self` (subset catchup) or full replacement from `delta` (divergent
+    /// concurrent seal / extra unsealed posts). Returns `Ok(true)` on match.
+    fn try_apply_sealed_content(
+        &mut self,
+        seal: &AuthorizedTopicPageSealV1,
+        delta: &TopicPageDeltaV1,
+    ) -> Result<bool, String> {
+        let header = self.header.as_ref().ok_or("missing topic page header")?;
+        let matches = |posts: &BTreeMap<MessageId, AuthorizedTopicPostV1>,
+                       actions: &[AuthorizedTopicActionV1],
+                       approvals: &[AuthorizedTopicApprovalV1]|
+         -> Result<bool, String> {
+            if seal.seal.post_count as usize != posts.len()
+                || seal.seal.action_count as usize != actions.len()
+                || seal.seal.approval_count as usize != approvals.len()
+            {
+                return Ok(false);
+            }
+            Ok(canonical_page_content_digest(header, posts, actions, approvals)?
+                == seal.seal.content_digest)
+        };
+
+        // Candidate A: incremental merge of delta onto self.
+        let mut merged_posts = self.posts.clone();
+        for post in &delta.posts {
+            let id = post.id();
+            match merged_posts.get_mut(&id) {
+                Some(existing) => {
+                    if post.is_erased() && existing.same_identity(post) {
+                        *existing = post.clone();
+                    }
+                }
+                None => {
+                    merged_posts.insert(id, post.clone());
+                }
+            }
+        }
+        let mut merged_actions = self.actions.clone();
+        for action in &delta.actions {
+            let id = action.id();
+            if !merged_actions.iter().any(|existing| existing.id() == id) {
+                merged_actions.push(action.clone());
+            }
+        }
+        let mut merged_approvals = self.approvals.clone();
+        for approval in &delta.approvals {
+            merge_approval(&mut merged_approvals, approval);
+        }
+        if matches(&merged_posts, &merged_actions, &merged_approvals)? {
+            self.posts = merged_posts;
+            self.actions = merged_actions;
+            self.approvals = merged_approvals;
+            return Ok(true);
+        }
+
+        // Candidate B: complete sealed content carried by delta (replaces
+        // divergent local posts/actions/approvals so delta-sync matches merge()).
+        let mut rep_posts: BTreeMap<MessageId, AuthorizedTopicPostV1> = BTreeMap::new();
+        for post in &delta.posts {
+            let id = post.id();
+            match rep_posts.get_mut(&id) {
+                Some(existing) => {
+                    if post.is_erased() && existing.same_identity(post) {
+                        *existing = post.clone();
+                    }
+                }
+                None => {
+                    rep_posts.insert(id, post.clone());
+                }
+            }
+        }
+        let mut rep_actions: Vec<AuthorizedTopicActionV1> = Vec::with_capacity(delta.actions.len());
+        for action in &delta.actions {
+            let id = action.id();
+            if !rep_actions.iter().any(|existing| existing.id() == id) {
+                rep_actions.push(action.clone());
+            }
+        }
+        let mut rep_approvals = Vec::with_capacity(delta.approvals.len());
+        for approval in &delta.approvals {
+            merge_approval(&mut rep_approvals, approval);
+        }
+        if matches(&rep_posts, &rep_actions, &rep_approvals)? {
+            self.posts = rep_posts;
+            self.actions = rep_actions;
+            self.approvals = rep_approvals;
+            return Ok(true);
+        }
+
+        Ok(false)
+    }
+
     fn apply_delta_merge(
         &mut self,
         params: &TopicParamsV1,
@@ -1351,18 +1446,12 @@ impl TopicPageStateV1 {
         {
             return Err("unsealed topic page close requires a signed close_proof".to_string());
         }
-        if (already_closed || closing_without_seal) && !delta.posts.is_empty() {
+        if delta.seal.is_none() && (already_closed || closing_without_seal) && !delta.posts.is_empty()
+        {
             return Err("the topic page is closed to new posts".to_string());
         }
 
         if was_sealed {
-            if !delta.participants.is_empty()
-                || !delta.trust.is_empty()
-                || !delta.approvals.is_empty()
-                || !delta.actions.is_empty()
-            {
-                return Err("cannot modify sealed content on a sealed topic page".to_string());
-            }
             if let Some(authority) = &delta.authority {
                 self.authority.ownership =
                     merge_ownership(&self.authority.ownership, &authority.ownership);
@@ -1372,41 +1461,90 @@ impl TopicPageStateV1 {
                     &authority.admins,
                 );
             }
+            let mut replaced_seal = false;
+            let mut ignore_incoming_sealed_content = false;
             if let Some(incoming_seal) = &delta.seal {
-                if let Some(existing_seal) = &self.seal {
-                    if existing_seal != incoming_seal {
-                        if compare_seals(incoming_seal, existing_seal)
+                if let Some(existing_seal) = self.seal.clone() {
+                    if &existing_seal == incoming_seal {
+                        if !delta.posts.is_empty() {
+                            return Err("the topic page is closed to new posts".to_string());
+                        }
+                        if !delta.participants.is_empty()
+                            || !delta.trust.is_empty()
+                            || !delta.approvals.is_empty()
+                            || !delta.actions.is_empty()
+                        {
+                            return Err(
+                                "cannot modify sealed content on a sealed topic page".to_string()
+                            );
+                        }
+                    } else {
+                        let board_params = params.board_parameters();
+                        let view = self.board_view(params);
+                        self.authority.ownership.verify(&view, &board_params)?;
+                        self.authority.admins.verify(&view, &board_params)?;
+                        verify_page_seal_authority(incoming_seal, &view, &board_params)?;
+                        if compare_seals(incoming_seal, &existing_seal)
                             == std::cmp::Ordering::Greater
                         {
-                            if incoming_seal.seal.content_digest == self.content_digest()? {
-                                let board_params = params.board_parameters();
-                                let view = self.board_view(params);
-                                verify_page_seal_authority(incoming_seal, &view, &board_params)?;
-                                self.seal = Some(incoming_seal.clone());
-                            } else {
+                            if incoming_seal.seal.topic_id != params.topic_id
+                                || incoming_seal.seal.part != params.part
+                                || incoming_seal.seal.next_part != params.part + 1
+                            {
+                                return Err("topic page seal does not match parameters".to_string());
+                            }
+                            if !self.try_apply_sealed_content(incoming_seal, delta)? {
                                 return Err(
                                     "cannot replace an existing topic page seal with different content"
                                         .to_string(),
                                 );
                             }
+                            self.seal = Some(incoming_seal.clone());
+                            replaced_seal = true;
+                        } else {
+                            // Incoming concurrent seal loses deterministic tie-break:
+                            // ignore its sealed content and keep our winning seal.
+                            ignore_incoming_sealed_content = true;
                         }
                     }
                 }
+            } else if !delta.participants.is_empty()
+                || !delta.trust.is_empty()
+                || !delta.approvals.is_empty()
+                || !delta.actions.is_empty()
+            {
+                return Err("cannot modify sealed content on a sealed topic page".to_string());
             }
+
             if let Some(generation) = &delta.generation {
                 self.generation = merge_generation(&self.generation, generation);
             }
             for action in &delta.post_seal_actions {
+                if (replaced_seal || ignore_incoming_sealed_content)
+                    && !self.posts.contains_key(&action.action.target)
+                {
+                    continue;
+                }
                 let id = action.id();
                 if !self.post_seal_actions.iter().any(|existing| existing.id() == id) {
                     self.post_seal_actions.push(action.clone());
                 }
+            }
+            if replaced_seal {
+                self.post_seal_actions
+                    .retain(|action| self.posts.contains_key(&action.action.target));
+                self.compact_for_seal();
             }
             // Verify incoming post-seal actions before applying purges/caps.
             {
                 let board_params = params.board_parameters();
                 let view = self.board_view(params);
                 for entry in &delta.post_seal_actions {
+                    if (replaced_seal || ignore_incoming_sealed_content)
+                        && !self.posts.contains_key(&entry.action.target)
+                    {
+                        continue;
+                    }
                     if matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
                         && self.is_purged(entry.action.target)
                     {
@@ -1424,7 +1562,7 @@ impl TopicPageStateV1 {
                 }
             }
             self.enforce_caps();
-            return Ok(false);
+            return Ok(replaced_seal);
         }
 
         // Open page path (possibly transitioning to sealed in this delta).
@@ -1437,78 +1575,13 @@ impl TopicPageStateV1 {
         for trust in &delta.trust {
             merge_trust(&mut self.trust, trust);
         }
-        for post in &delta.posts {
-            let id = post.id();
-            match self.posts.get_mut(&id) {
-                Some(existing) => {
-                    if post.is_erased() && existing.same_identity(post) {
-                        *existing = post.clone();
-                    }
-                }
-                None => {
-                    self.posts.insert(id, post.clone());
-                }
-            }
-        }
-        for action in &delta.actions {
-            let id = action.id();
-            if !self.actions.iter().any(|existing| existing.id() == id) {
-                self.actions.push(action.clone());
-            }
-        }
-        for approval in &delta.approvals {
-            merge_approval(&mut self.approvals, approval);
-        }
         if let Some(generation) = &delta.generation {
             self.generation = merge_generation(&self.generation, generation);
         }
 
-        // Verify incoming records before cap/rate-limit trimming (only when unsealed).
-        if delta.seal.is_none() && self.header.is_some() {
-            let board_params = params.board_parameters();
-            let view = self.board_view(params);
-            for entry in &delta.actions {
-                if entry.action.kind == TopicActionKind::Purge {
-                    self.verify_action_record(entry, &view, &board_params)?;
-                }
-            }
-            for entry in &delta.actions {
-                if entry.action.kind == TopicActionKind::Purge {
-                    continue;
-                }
-                if matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
-                    && self.is_purged(entry.action.target)
-                {
-                    if entry.action.payload != SealedBytes::public(Vec::new()) {
-                        let key = resolve_signer_key(
-                            &view,
-                            &board_params,
-                            &entry.action.signer,
-                            entry.signer_key.as_ref(),
-                        )?;
-                        verify_struct(&entry.action, &entry.signature, &key)
-                            .map_err(|error| format!("invalid action signature: {error}"))?;
-                    }
-                    continue;
-                }
-                self.verify_action_record(entry, &view, &board_params)?;
-            }
-            for entry in &delta.posts {
-                let id = entry.id();
-                if let Some(stored) = self.posts.get(&id) {
-                    if !self.is_purged(id) {
-                        self.verify_post_record(&id, stored, &view, &board_params, params)?;
-                    }
-                }
-            }
-            for entry in &delta.approvals {
-                self.verify_approval_record(entry, &view, &board_params)?;
-            }
-        }
-
         let mut just_sealed = false;
         if let Some(seal) = &delta.seal {
-            // Verify seal matches current content before compacting.
+            // Verify seal authority and match content (incremental merge or full replacement).
             let board_params = params.board_parameters();
             let view = self.board_view(params);
             self.authority.ownership.verify(&view, &board_params)?;
@@ -1520,23 +1593,95 @@ impl TopicPageStateV1 {
             {
                 return Err("topic page seal does not match parameters".to_string());
             }
-            if seal.seal.post_count as usize != self.posts.len()
-                || seal.seal.action_count as usize != self.actions.len()
-                || seal.seal.approval_count as usize != self.approvals.len()
-                || seal.seal.content_digest != self.content_digest()?
-            {
+            if !self.try_apply_sealed_content(seal, delta)? {
                 return Err("topic page seal does not match current page content".to_string());
             }
             self.seal = Some(seal.clone());
             self.compact_for_seal();
             just_sealed = true;
         } else {
+            for post in &delta.posts {
+                let id = post.id();
+                match self.posts.get_mut(&id) {
+                    Some(existing) => {
+                        if post.is_erased() && existing.same_identity(post) {
+                            *existing = post.clone();
+                        }
+                    }
+                    None => {
+                        self.posts.insert(id, post.clone());
+                    }
+                }
+            }
+            for action in &delta.actions {
+                let id = action.id();
+                if !self.actions.iter().any(|existing| existing.id() == id) {
+                    self.actions.push(action.clone());
+                }
+            }
+            for approval in &delta.approvals {
+                merge_approval(&mut self.approvals, approval);
+            }
+
+            // Verify incoming records before cap/rate-limit trimming (only when unsealed).
+            if self.header.is_some() {
+                let board_params = params.board_parameters();
+                let view = self.board_view(params);
+                let mut gk_cache = HashMap::new();
+                for entry in &delta.actions {
+                    if entry.action.kind == TopicActionKind::Purge {
+                        self.verify_action_record(entry, &view, &board_params)?;
+                    }
+                }
+                for entry in &delta.actions {
+                    if entry.action.kind == TopicActionKind::Purge {
+                        continue;
+                    }
+                    if matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
+                        && self.is_purged(entry.action.target)
+                    {
+                        if entry.action.payload != SealedBytes::public(Vec::new()) {
+                            let key = resolve_signer_key(
+                                &view,
+                                &board_params,
+                                &entry.action.signer,
+                                entry.signer_key.as_ref(),
+                            )?;
+                            verify_struct(&entry.action, &entry.signature, &key)
+                                .map_err(|error| format!("invalid action signature: {error}"))?;
+                        }
+                        continue;
+                    }
+                    self.verify_action_record(entry, &view, &board_params)?;
+                }
+                for entry in &delta.posts {
+                    let id = entry.id();
+                    if let Some(stored) = self.posts.get(&id) {
+                        if !self.is_purged(id) {
+                            self.verify_post_record(
+                                &id,
+                                stored,
+                                &view,
+                                &board_params,
+                                params,
+                                &mut gk_cache,
+                            )?;
+                        }
+                    }
+                }
+                for entry in &delta.approvals {
+                    self.verify_approval_record(entry, &view, &board_params)?;
+                }
+            }
             self.enforce_caps();
         }
 
         for action in &delta.post_seal_actions {
             if self.seal.is_none() {
                 return Err("post_seal_actions require a sealed page".to_string());
+            }
+            if !self.posts.contains_key(&action.action.target) {
+                continue;
             }
             let id = action.id();
             if !self.post_seal_actions.iter().any(|existing| existing.id() == id) {
@@ -1670,10 +1815,11 @@ impl TopicPageStateV1 {
                 self.verify_action_record(entry, &view, &board_params)?;
             }
         }
+        let mut gk_cache = HashMap::new();
         for entry in &delta.posts {
             let id = entry.id();
             if let Some(stored) = self.posts.get(&id) {
-                self.verify_post_record(&id, stored, &view, &board_params, params)?;
+                self.verify_post_record(&id, stored, &view, &board_params, params, &mut gk_cache)?;
             }
         }
         if let Some(proof) = &self.generation.close_proof {
@@ -1957,6 +2103,17 @@ impl TopicPageStateV1 {
         }
 
         if !peer_has_same_seal {
+            let send_full_sealed_content = self.seal.is_some()
+                && (summary.seal_hash.is_some()
+                    || summary.posts.iter().any(|id| !self.posts.contains_key(id))
+                    || summary
+                        .actions
+                        .iter()
+                        .any(|id| !self.actions.iter().any(|a| a.id() == *id))
+                    || summary
+                        .approvals
+                        .keys()
+                        .any(|t| !self.approvals.iter().any(|a| a.approval.target == *t)));
             for participant in &self.participants {
                 if summary.participants.get(&participant.record.member_id)
                     != Some(&participant.hash())
@@ -1980,33 +2137,35 @@ impl TopicPageStateV1 {
                 }
             }
             for (id, post) in &self.posts {
-                if !summary.posts.contains(id) {
+                if send_full_sealed_content || !summary.posts.contains(id) {
                     delta.posts.push(post.clone());
                 }
             }
             for action in &self.actions {
-                if matches!(action.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
+                if self.seal.is_none()
+                    && matches!(action.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
                     && summary.purged_targets.contains(&action.action.target)
                 {
                     continue;
                 }
-                if !summary.actions.contains(&action.id()) {
+                if send_full_sealed_content || !summary.actions.contains(&action.id()) {
                     delta.actions.push(action.clone());
                 }
             }
             for entry in &self.approvals {
-                let send = match summary.approvals.get(&entry.approval.target).copied() {
-                    None => true,
-                    Some((gen, approved, tie)) => {
-                        entry.approval.generation > gen
-                            || (entry.approval.generation == gen
-                                && !entry.approval.approved
-                                && approved)
-                            || (entry.approval.generation == gen
-                                && entry.approval.approved == approved
-                                && hash_prefix(entry) < tie)
-                    }
-                };
+                let send = send_full_sealed_content
+                    || match summary.approvals.get(&entry.approval.target).copied() {
+                        None => true,
+                        Some((gen, approved, tie)) => {
+                            entry.approval.generation > gen
+                                || (entry.approval.generation == gen
+                                    && !entry.approval.approved
+                                    && approved)
+                                || (entry.approval.generation == gen
+                                    && entry.approval.approved == approved
+                                    && hash_prefix(entry) < tie)
+                        }
+                    };
                 if send {
                     delta.approvals.push(entry.clone());
                 }
@@ -3117,5 +3276,325 @@ mod page_tests {
         assert_eq!(ab, ba);
         assert_eq!(ab, page);
         ab.verify(&params).unwrap();
+    }
+
+    #[test]
+    fn compact_page_rejects_backdated_posts_and_enforces_policy_pow_and_gk_min_usd() {
+        let params = page_params(1);
+        let mut page = base_page(1);
+        // Header created_at = 1_000, policy updated_at = 100, effective_pow = 0.
+
+        // 1. Backdating before page header.created_at MUST be rejected even with 0 PoW!
+        let pre_header = make_post(&member(), "before page header", 500, 1);
+        assert!(page
+            .clone()
+            .apply_delta_incremental(
+                &params,
+                &TopicPageDeltaV1 {
+                    posts: vec![pre_header],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        // 2. Backdating reply before its parent post MUST be rejected even with 0 PoW!
+        let p1 = make_post(&member(), "parent post", 3_000, 2);
+        let p1_id = p1.id();
+        page.apply_delta_incremental(
+            &params,
+            &TopicPageDeltaV1 {
+                posts: vec![p1],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let backdated_reply = AuthorizedTopicPostV1::new(
+            TopicPostV1 {
+                author: MemberId::from(&member().verifying_key()),
+                parent: Some(p1_id),
+                content: SealedBytes::public(b"backdated reply".to_vec()),
+                images: Vec::new(),
+                created_at: 2_000, // < parent's 3_000!
+                nonce: [3u8; 16],
+                post_pow_nonce: None,
+            },
+            &member(),
+        );
+        assert!(page
+            .clone()
+            .apply_delta_incremental(
+                &params,
+                &TopicPageDeltaV1 {
+                    posts: vec![backdated_reply],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        // 3. Policy updated at t = 1_500 on page created at t = 2_000 cannot be bypassed
+        //    by backdating post.created_at < 1_500.
+        let mut pow_page = base_page(1);
+        let mut h = pow_page.header.as_ref().unwrap().header.clone();
+        h.created_at = 2_000;
+        pow_page.header = Some(AuthorizedTopicPageHeaderV1::new(h, &owner()));
+        let policy = TopicPolicyV1 {
+            updated_at: 1_500,
+            min_post_pow_bits: 8,
+            ghostkey_bypasses_post_pow: true,
+            ghostkey_bypass_min_usd: 10,
+            ..Default::default()
+        };
+        pow_page.authority.policy = Some(AuthorizedTopicPolicyV1::new(policy, &owner()));
+        pow_page.authority.source_configuration = None;
+        // Policy carries ghostkey_bypass_min_usd even when source_configuration is None!
+        assert_eq!(pow_page.authority.effective_ghostkey_bypass_min_usd(), 10);
+
+        // Backdated post (t=1_200 < header 2_000 and < policy 1_500) without PoW rejected!
+        let backdated_no_pow = make_post(&member(), "bypass attempt", 1_200, 4);
+        assert!(pow_page
+            .clone()
+            .apply_delta_incremental(
+                &params,
+                &TopicPageDeltaV1 {
+                    posts: vec![backdated_no_pow],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+        // Post at t=2_500 without PoW rejected!
+        let normal_no_pow = make_post(&member(), "no pow", 2_500, 5);
+        assert!(pow_page
+            .clone()
+            .apply_delta_incremental(
+                &params,
+                &TopicPageDeltaV1 {
+                    posts: vec![normal_no_pow],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+        // Post at t=2_500 WITH valid 8-bit PoW accepted!
+        let nonce = [6u8; 16];
+        let pow_nonce = fora_core::board_state::identity_proof::grind_post_pow_sync(
+            &params.board_owner,
+            &params.topic_id,
+            &MemberId::from(&member().verifying_key()),
+            2_500,
+            &nonce,
+            8,
+        );
+        let valid_pow = AuthorizedTopicPostV1::new(
+            TopicPostV1 {
+                author: MemberId::from(&member().verifying_key()),
+                parent: None,
+                content: SealedBytes::public(b"with pow".to_vec()),
+                images: Vec::new(),
+                created_at: 2_500,
+                nonce,
+                post_pow_nonce: Some(pow_nonce),
+            },
+            &member(),
+        );
+        pow_page
+            .apply_delta_incremental(
+                &params,
+                &TopicPageDeltaV1 {
+                    posts: vec![valid_pow],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        pow_page.verify(&params).unwrap();
+    }
+
+    #[test]
+    fn concurrent_page_seals_converge_via_delta_sync_to_match_merge() {
+        let params = page_params(1);
+        let base = base_page(1);
+        let p1 = make_post(&member(), "shared post", 2_000, 1);
+        let pa = make_post(&member(), "branch A post", 65_000, 2);
+        let pb = make_post(&member_b(), "branch B post", 65_000, 3);
+
+        // Peer A has {p1, pa} and seals at sealed_at = 80_000 (loses tie-break on sealed_at).
+        let mut peer_a = base.clone();
+        peer_a
+            .apply_delta_incremental(
+                &params,
+                &TopicPageDeltaV1 {
+                    posts: vec![p1.clone(), pa],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seal_a = AuthorizedTopicPageSealV1::new(
+            peer_a.build_seal(&params, 80_000).unwrap(),
+            &owner(),
+            None,
+        );
+        peer_a
+            .apply_delta_incremental(
+                &params,
+                &TopicPageDeltaV1 {
+                    seal: Some(seal_a),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Peer B has {p1, pb} and seals at sealed_at = 70_000 (wins tie-break on earlier sealed_at!).
+        let mut peer_b = base;
+        peer_b
+            .apply_delta_incremental(
+                &params,
+                &TopicPageDeltaV1 {
+                    participants: vec![participant(&member_b())],
+                    posts: vec![p1, pb],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seal_b = AuthorizedTopicPageSealV1::new(
+            peer_b.build_seal(&params, 70_000).unwrap(),
+            &owner(),
+            None,
+        );
+        peer_b
+            .apply_delta_incremental(
+                &params,
+                &TopicPageDeltaV1 {
+                    seal: Some(seal_b),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Reference full merge result.
+        let mut merged_ab = peer_a.clone();
+        merged_ab.merge(&params, &peer_b).unwrap();
+        let mut merged_ba = peer_b.clone();
+        merged_ba.merge(&params, &peer_a).unwrap();
+        assert_eq!(merged_ab, merged_ba);
+
+        // Bidirectional delta sync MUST succeed and match full merge!
+        let delta_b_to_a = peer_b.delta(&peer_a.summarize()).expect("b->a delta");
+        let delta_a_to_b = peer_a.delta(&peer_b.summarize()).expect("a->b delta");
+
+        let mut synced_a = peer_a.clone();
+        synced_a
+            .apply_delta_incremental(&params, &delta_b_to_a)
+            .unwrap();
+        synced_a.verify(&params).unwrap();
+
+        let mut synced_b = peer_b.clone();
+        synced_b
+            .apply_delta_incremental(&params, &delta_a_to_b)
+            .unwrap();
+        synced_b.verify(&params).unwrap();
+
+        assert_eq!(synced_a, merged_ab);
+        assert_eq!(synced_b, merged_ab);
+        assert!(synced_a.delta(&synced_b.summarize()).is_none());
+        assert!(synced_b.delta(&synced_a.summarize()).is_none());
+    }
+
+    #[test]
+    fn concurrent_part_zero_posts_seals_converge_via_delta_sync_to_match_merge() {
+        let params = page_params(0);
+        let header = TopicHeaderV1 {
+            topic_id: [9u8; 32],
+            author: MemberId::from(&owner().verifying_key()),
+            author_key: owner().verifying_key(),
+            section: None,
+            section_chain: Vec::new(),
+            title: SealedBytes::public(b"Concurrent Seal Topic".to_vec()),
+            body: SealedBytes::public(b"Body".to_vec()),
+            images: Vec::new(),
+            auto_moderated: false,
+            created_at: 1_000,
+            nonce: [1u8; 16],
+            initial_post_pow_bits: 0,
+            post_pow_nonce: None,
+        };
+        let base = TopicStateV1 {
+            version: PROTOCOL_VERSION,
+            header: Some(AuthorizedTopicHeaderV1::new(header, &owner())),
+            section: None,
+            authority: authority_with_policy(),
+            participants: vec![participant(&member()), participant(&member_b())],
+            trust: Vec::new(),
+            posts: BTreeMap::new(),
+            actions: Vec::new(),
+            approvals: Vec::new(),
+            generation: TopicGenerationV1::new(0),
+            posts_seal: None,
+        };
+        let p1 = make_post(&member(), "shared", 2_000, 1);
+        let pa = make_post(&member(), "only A", 65_000, 2);
+        let pb1 = make_post(&member_b(), "only B 1", 65_000, 3);
+        let pb2 = make_post(&member_b(), "only B 2", 130_000, 4);
+
+        // Peer A seals 2 posts {p1, pa}.
+        let mut peer_a = base.clone();
+        peer_a.posts.insert(p1.id(), p1.clone());
+        peer_a.posts.insert(pa.id(), pa);
+        peer_a.normalize();
+        let seal_a = AuthorizedTopicPageSealV1::new(
+            peer_a.build_posts_seal(&params, 70_000).unwrap(),
+            &owner(),
+            None,
+        );
+        peer_a
+            .apply_delta_incremental(
+                &params,
+                &TopicDeltaV1 {
+                    posts_seal: Some(seal_a),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Peer B seals 3 posts {p1, pb1, pb2} -> wins because higher post_count (3 > 2)!
+        let mut peer_b = base;
+        peer_b.posts.insert(p1.id(), p1);
+        peer_b.posts.insert(pb1.id(), pb1);
+        peer_b.posts.insert(pb2.id(), pb2);
+        peer_b.normalize();
+        let seal_b = AuthorizedTopicPageSealV1::new(
+            peer_b.build_posts_seal(&params, 140_000).unwrap(),
+            &owner(),
+            None,
+        );
+        peer_b
+            .apply_delta_incremental(
+                &params,
+                &TopicDeltaV1 {
+                    posts_seal: Some(seal_b),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let mut merged = peer_a.clone();
+        merged.merge(&params, &peer_b).unwrap();
+
+        let delta_b_to_a = peer_b.delta(&peer_a.summarize()).expect("b->a delta");
+        let delta_a_to_b = peer_a.delta(&peer_b.summarize()).expect("a->b delta");
+
+        let mut synced_a = peer_a.clone();
+        synced_a
+            .apply_delta_incremental(&params, &delta_b_to_a)
+            .unwrap();
+        synced_a.verify(&params).unwrap();
+
+        let mut synced_b = peer_b.clone();
+        synced_b
+            .apply_delta_incremental(&params, &delta_a_to_b)
+            .unwrap();
+        synced_b.verify(&params).unwrap();
+
+        assert_eq!(synced_a, merged);
+        assert_eq!(synced_b, merged);
+        assert!(synced_a.delta(&synced_b.summarize()).is_none());
+        assert!(synced_b.delta(&synced_a.summarize()).is_none());
     }
 }

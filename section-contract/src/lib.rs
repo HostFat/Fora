@@ -574,6 +574,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: alice.verifying_key(),
                 join_proof: None,
+                open_join: None,
             },
             &owner,
         );

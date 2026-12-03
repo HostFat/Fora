@@ -1284,7 +1284,9 @@ pub async fn load_conversations() -> Result<(), String> {
         std::sync::Mutex<Option<fora_dm_core::DmIdentityId>>,
     > = std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
     let identity_changed = {
-        let mut guard = LOADED_DM_IDENTITY.lock().unwrap();
+        let mut guard = LOADED_DM_IDENTITY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let changed = *guard != Some(identity);
         *guard = Some(identity);
         changed

@@ -66,14 +66,14 @@ impl ComposableState for MembersV1 {
                 );
             }
             if let Some(proof) = &member.member.join_proof {
-                Self::verify_token_join(member, proof, parent_state, parameters)?;
-                continue;
-            }
-            if let Some(open_join) = &member.member.open_join {
-                Self::verify_open_join(member, open_join, parent_state, parameters)?;
+                Self::verify_existing_token_join(member, proof, parent_state, parameters)?;
                 continue;
             }
             if member.member.invited_by == member.member.id() {
+                if let Some(open_join) = &member.member.open_join {
+                    Self::verify_existing_open_join(member, open_join, parent_state, parameters)?;
+                    continue;
+                }
                 // A former owner rejoins as a member after handing the board
                 // over; it signs its own record because the new owner cannot
                 // sign on its behalf.
@@ -92,6 +92,9 @@ impl ComposableState for MembersV1 {
 
             // Verify the full invite chain with Ed25519 signature checks
             self.get_invite_chain_with_lookup(member, parameters, &members_by_id)?;
+            if let Some(cred) = &member.member.open_join {
+                Self::verify_attached_credential_integrity(member, cred, parent_state)?;
+            }
         }
         Self::verify_unique_external_credentials(self.members.iter())?;
         Ok(())
@@ -145,6 +148,11 @@ impl ComposableState for MembersV1 {
             let owner_id = parameters.owner_id();
             // Verify that all new members have valid invites
             for member in &delta.added {
+                // Already-admitted identical member records are idempotent
+                // no-ops even if board admission policy was tightened later.
+                if self.members.iter().any(|existing| existing == member) {
+                    continue;
+                }
                 if member.member.owner_member_id != owner_id {
                     return Err(format!(
                         "Member {:?} belongs to a different board",
@@ -153,21 +161,23 @@ impl ComposableState for MembersV1 {
                 }
                 if let Some(proof) = &member.member.join_proof {
                     Self::verify_token_join(member, proof, parent_state, parameters)?;
-                } else if let Some(open_join) = &member.member.open_join {
-                    Self::verify_open_join(member, open_join, parent_state, parameters)?;
                 } else if member.member.invited_by == member.member.id() {
-                    if !parent_state.ownership.was_owner(&member.member.id()) {
-                        return Err("Self-invitation detected".to_string());
+                    if let Some(open_join) = &member.member.open_join {
+                        Self::verify_open_join(member, open_join, parent_state, parameters)?;
+                    } else {
+                        if !parent_state.ownership.was_owner(&member.member.id()) {
+                            return Err("Self-invitation detected".to_string());
+                        }
+                        member
+                            .verify_signature(&member.member.member_vk)
+                            .map_err(|e| {
+                                format!(
+                                    "Invalid self-registration signature for member {:?}: {}",
+                                    member.member.id(),
+                                    e
+                                )
+                            })?;
                     }
-                    member
-                        .verify_signature(&member.member.member_vk)
-                        .map_err(|e| {
-                            format!(
-                                "Invalid self-registration signature for member {:?}: {}",
-                                member.member.id(),
-                                e
-                            )
-                        })?;
                 } else {
                     self.verify_member_invite_with_lookup(
                         member,
@@ -193,6 +203,13 @@ impl ComposableState for MembersV1 {
                                 return Err("This GhostKey is banned from this board".to_string());
                             }
                         }
+                        if let Some(vpk) = &verified.viso_pk {
+                            if parent_state.bans.is_viso_pk_banned(vpk) {
+                                return Err("This Viso identity is banned from this board".to_string());
+                            }
+                        }
+                    } else if let Some(cred) = &member.member.open_join {
+                        Self::verify_attached_credential_integrity(member, cred, parent_state)?;
                     }
                 }
             }
@@ -214,20 +231,86 @@ impl ComposableState for MembersV1 {
         // Always check for and remove banned members
         self.remove_banned_members(&parent_state.bans, parameters);
 
-        // Enforce uniqueness of GhostKey fingerprints and Viso persona keys
-        // across all active members in this board.
-        Self::verify_unique_external_credentials(self.members.iter())?;
-
         // Sort for deterministic ordering (CRDT convergence requirement)
         self.members.sort_by_key(|m| m.member.id());
+
+        // Deterministically resolve concurrent duplicate GhostKey / Viso
+        // credentials by keeping the member with the smallest MemberId so
+        // `merge(A, B) == merge(B, A)` always converges.
+        self.deduplicate_external_credentials();
 
         Ok(())
     }
 }
 
 impl MembersV1 {
+    /// Verify cryptographic integrity and ban status of an optional attached
+    /// `OpenJoinCredentialV1` without enforcing current board admission thresholds.
+    pub(crate) fn verify_attached_credential_integrity(
+        member: &AuthorizedMember,
+        cred: &crate::board_state::identity_proof::OpenJoinCredentialV1,
+        parent_state: &ChatBoardStateV1,
+    ) -> Result<(), String> {
+        let verified = cred.verify_against_policy(&member.member.member_vk, 0, None, false)?;
+        if let Some(gk) = &verified.ghostkey {
+            if parent_state.bans.is_ghostkey_banned(&gk.fingerprint) {
+                return Err("This GhostKey is banned from this board".to_string());
+            }
+        }
+        if let Some(vpk) = &verified.viso_pk {
+            if parent_state.bans.is_viso_pk_banned(vpk) {
+                return Err("This Viso identity is banned from this board".to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Verify an already-admitted token-joined member during full state
+    /// verification. Allows tombstoned/revoked tokens and deleted roles so
+    /// revoking an invite link or tightening admission policy never bricks
+    /// verification of existing members.
+    pub(crate) fn verify_existing_token_join(
+        member: &AuthorizedMember,
+        proof: &crate::board_state::invites::JoinProof,
+        parent_state: &ChatBoardStateV1,
+        parameters: &ChatBoardParametersV1,
+    ) -> Result<(), String> {
+        if member.member.owner_member_id != parameters.owner_id() {
+            return Err("Token-joined member belongs to a different board".to_string());
+        }
+        if member.member.invited_by != member.member.id() {
+            return Err("A token-joined member must be self-signed".to_string());
+        }
+        member.verify_signature(&member.member.member_vk)?;
+
+        let token = parent_state
+            .invites
+            .token_including_deleted(&proof.token_id)
+            .ok_or_else(|| "Invite token is not known".to_string())?;
+        if !parent_state
+            .roles
+            .roles
+            .iter()
+            .any(|r| r.role.id == token.role_id)
+        {
+            return Err("The invite token grants a role that no longer exists".to_string());
+        }
+
+        proof.verify(
+            &token.verifying_key,
+            &crate::board_state::invites::join_message(&parameters.owner, &member.member.member_vk),
+        )?;
+
+        if let Some(cred) = &member.member.open_join {
+            Self::verify_attached_credential_integrity(member, cred, parent_state)?;
+        }
+
+        Ok(())
+    }
+
     /// A member who joined through a link signs their own record, and the link
-    /// key signs the join proof. No inviter is involved.
+    /// key signs the join proof. No inviter is involved. Enforces current
+    /// admission policy for newly arriving joins in `apply_delta`.
     pub(crate) fn verify_token_join(
         member: &AuthorizedMember,
         proof: &crate::board_state::invites::JoinProof,
@@ -295,8 +378,28 @@ impl MembersV1 {
         Ok(())
     }
 
+    /// Verify cryptographic integrity and ban status of an already-admitted
+    /// open-join member without requiring current `open_join_enabled`,
+    /// `PrivacyMode::Public`, `min_identity_pow_bits`, or `ghostkey_only_join`.
+    pub(crate) fn verify_existing_open_join(
+        member: &AuthorizedMember,
+        cred: &crate::board_state::identity_proof::OpenJoinCredentialV1,
+        parent_state: &ChatBoardStateV1,
+        parameters: &ChatBoardParametersV1,
+    ) -> Result<(), String> {
+        if member.member.owner_member_id != parameters.owner_id() {
+            return Err("Open-joined member belongs to a different board".to_string());
+        }
+        if member.member.invited_by != member.member.id() {
+            return Err("An open-joined member must be self-signed".to_string());
+        }
+        member.verify_signature(&member.member.member_vk)?;
+        Self::verify_attached_credential_integrity(member, cred, parent_state)
+    }
+
     /// A member who joined a public board via Open Join signs their own record
     /// and attaches a verified Identity PoW, Viso `ante` proof, or GhostKey.
+    /// Enforces current admission policy for newly arriving joins in `apply_delta`.
     pub(crate) fn verify_open_join(
         member: &AuthorizedMember,
         cred: &crate::board_state::identity_proof::OpenJoinCredentialV1,
@@ -339,7 +442,7 @@ impl MembersV1 {
 
     /// Enforce at most 1 active member per GhostKey fingerprint and at most 1
     /// active member per Viso persona key on a single board.
-    fn verify_unique_external_credentials<'a>(
+    pub(crate) fn verify_unique_external_credentials<'a>(
         members: impl Iterator<Item = &'a AuthorizedMember>,
     ) -> Result<(), String> {
         let mut seen_gk: HashSet<[u8; 8]> = HashSet::new();
@@ -363,6 +466,47 @@ impl MembersV1 {
             }
         }
         Ok(())
+    }
+
+    /// Deterministically resolve concurrent duplicate GhostKey fingerprints or
+    /// Viso persona public keys by keeping the member with the smallest
+    /// `MemberId` (and dropping any downstream invitees of dropped duplicates).
+    /// Requires `self.members` to be sorted by `MemberId` ascending.
+    fn deduplicate_external_credentials(&mut self) {
+        let mut seen_gk: HashSet<[u8; 8]> = HashSet::new();
+        let mut seen_viso: HashSet<[u8; 32]> = HashSet::new();
+        let mut dropped_ids: HashSet<MemberId> = HashSet::new();
+
+        for m in &self.members {
+            let Some(oj) = &m.member.open_join else {
+                continue;
+            };
+            let gk_fp = oj.ghostkey_fingerprint_if_valid();
+            let viso_pk = oj.viso_pk().map(|vk| *vk.as_bytes());
+            let dup_gk = gk_fp.is_some_and(|fp| seen_gk.contains(&fp));
+            let dup_viso = viso_pk.is_some_and(|vpk| seen_viso.contains(&vpk));
+            if dup_gk || dup_viso {
+                dropped_ids.insert(m.member.id());
+                continue;
+            }
+            if let Some(fp) = gk_fp {
+                seen_gk.insert(fp);
+            }
+            if let Some(vpk) = viso_pk {
+                seen_viso.insert(vpk);
+            }
+        }
+
+        if dropped_ids.is_empty() {
+            return;
+        }
+
+        let initial_dropped: Vec<MemberId> = dropped_ids.iter().copied().collect();
+        for id in initial_dropped {
+            dropped_ids.extend(self.get_downstream_members(id));
+        }
+        self.members
+            .retain(|m| !dropped_ids.contains(&m.member.id()));
     }
 
     /// Verify a member's invite chain using a pre-built lookup map.
@@ -432,29 +576,29 @@ impl MembersV1 {
 
     /// Removes banned members or members downstream of banned members in the invite chain
     fn remove_banned_members(&mut self, bans_v1: &BansV1, _parameters: &ChatBoardParametersV1) {
-        let mut banned_ids = HashSet::new();
+        let mut directly_banned = HashSet::new();
         for ban in &bans_v1.0 {
-            banned_ids.insert(ban.ban.banned_user);
-            banned_ids.extend(self.get_downstream_members(ban.ban.banned_user));
+            directly_banned.insert(ban.ban.banned_user);
         }
-        self.members.retain(|m| {
-            if banned_ids.contains(&m.member.id()) {
-                return false;
-            }
+        for m in &self.members {
             if let Some(oj) = &m.member.open_join {
-                if let Some(fp) = oj.ghostkey_fingerprint_if_valid() {
-                    if bans_v1.is_ghostkey_banned(&fp) {
-                        return false;
-                    }
-                }
-                if let Some(vpk) = oj.viso_pk() {
-                    if bans_v1.is_viso_pk_banned(&vpk) {
-                        return false;
-                    }
+                if oj
+                    .ghostkey_fingerprint_if_valid()
+                    .is_some_and(|fp| bans_v1.is_ghostkey_banned(&fp))
+                    || oj
+                        .viso_pk()
+                        .is_some_and(|vpk| bans_v1.is_viso_pk_banned(&vpk))
+                {
+                    directly_banned.insert(m.member.id());
                 }
             }
-            true
-        });
+        }
+        let mut banned_ids = directly_banned.clone();
+        for id in directly_banned {
+            banned_ids.extend(self.get_downstream_members(id));
+        }
+        self.members
+            .retain(|m| !banned_ids.contains(&m.member.id()));
     }
 
     /// Helper function to get all downstream members of a given member
@@ -484,10 +628,23 @@ impl MembersV1 {
         bans_v1: &BansV1,
         parameters: &ChatBoardParametersV1,
     ) -> Option<HashSet<MemberId>> {
-        let banned_user_ids: HashSet<MemberId> =
-            bans_v1.0.iter().map(|b| b.ban.banned_user).collect();
-        if banned_user_ids.is_empty() {
+        if bans_v1.0.is_empty() {
             return None;
+        }
+        let mut banned_user_ids: HashSet<MemberId> =
+            bans_v1.0.iter().map(|b| b.ban.banned_user).collect();
+        for m in &self.members {
+            if let Some(oj) = &m.member.open_join {
+                if oj
+                    .ghostkey_fingerprint_if_valid()
+                    .is_some_and(|fp| bans_v1.is_ghostkey_banned(&fp))
+                    || oj
+                        .viso_pk()
+                        .is_some_and(|vpk| bans_v1.is_viso_pk_banned(&vpk))
+                {
+                    banned_user_ids.insert(m.member.id());
+                }
+            }
         }
 
         let members_by_id = self.members_by_member_id();
@@ -1531,5 +1688,355 @@ mod tests {
         assert!(result
             .unwrap_err()
             .contains("Owner should not be included in the members list"));
+    }
+
+    fn make_test_viso_cred(
+        viso_sk: &SigningKey,
+        member_vk: &VerifyingKey,
+    ) -> crate::board_state::identity_proof::OpenJoinCredentialV1 {
+        use crate::board_state::identity_proof::{
+            viso_connect_message, OpenJoinCredentialV1, VisoDelegationCertV1, VisoIdentityProofV1,
+        };
+        use data_encoding::HEXLOWER;
+        use ed25519_dalek::Signer;
+
+        let base = "http://127.0.0.1:7509/v1/contract/web/TestBoard/".to_string();
+        let challenge = format!("wd1.{}.nonce1", HEXLOWER.encode(member_vk.as_bytes()));
+        let ts = 1_796_000_000_000u64;
+        let msg = viso_connect_message(&viso_sk.verifying_key(), &base, &challenge, ts);
+        OpenJoinCredentialV1 {
+            pow: None,
+            viso: Some(VisoIdentityProofV1 {
+                viso_pk: viso_sk.verifying_key(),
+                delegation: VisoDelegationCertV1 {
+                    base,
+                    challenge,
+                    ts,
+                    sig: viso_sk.sign(&msg),
+                },
+                ante: None,
+            }),
+            ghostkey: None,
+            joined_at: 1_000,
+        }
+    }
+
+    #[test]
+    fn has_banned_members_detects_viso_ban_and_downstream_invitees() {
+        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
+        let alice_sk = SigningKey::from_bytes(&[2u8; 32]);
+        let bob_sk = SigningKey::from_bytes(&[3u8; 32]);
+        let viso_sk = SigningKey::from_bytes(&[9u8; 32]);
+        let owner_id = MemberId::from(&owner_sk.verifying_key());
+        let alice_id = MemberId::from(&alice_sk.verifying_key());
+        let params = ChatBoardParametersV1 {
+            owner: owner_sk.verifying_key(),
+        };
+
+        let alice = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: alice_id,
+                member_vk: alice_sk.verifying_key(),
+                join_proof: None,
+                open_join: Some(make_test_viso_cred(&viso_sk, &alice_sk.verifying_key())),
+            },
+            &alice_sk,
+        );
+        let bob = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: alice_id,
+                member_vk: bob_sk.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &alice_sk,
+        );
+
+        let mut members = MembersV1 {
+            members: vec![alice, bob],
+        };
+        let bans = BansV1(vec![AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: owner_id,
+                banned_at: SystemTime::UNIX_EPOCH,
+                banned_user: MemberId::from_bytes([0xEEu8; 32]),
+                expires_at: None,
+                target_member: None,
+                invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: Some(viso_sk.verifying_key()),
+            },
+            owner_id,
+            &owner_sk,
+        )]);
+
+        assert!(members.has_banned_members(&bans, &params));
+        let found = members.check_banned_members(&bans, &params).unwrap();
+        assert_eq!(found.len(), 2);
+        members.remove_banned_members(&bans, &params);
+        assert!(members.members.is_empty());
+    }
+
+    #[test]
+    fn direct_invite_with_attached_credential_dispatches_as_direct_invite() {
+        use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+
+        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
+        let alice_sk = SigningKey::from_bytes(&[2u8; 32]);
+        let viso_sk = SigningKey::from_bytes(&[9u8; 32]);
+        let owner_id = MemberId::from(&owner_sk.verifying_key());
+        let params = ChatBoardParametersV1 {
+            owner: owner_sk.verifying_key(),
+        };
+
+        // Board with open_join_enabled = false: direct invite carrying open_join
+        // credential must NOT be routed into verify_open_join.
+        let mut state = ChatBoardStateV1 {
+            configuration: AuthorizedConfigurationV1::new(
+                Configuration {
+                    owner_member_id: owner_id,
+                    open_join_enabled: false,
+                    ..Default::default()
+                },
+                &owner_sk,
+            ),
+            ..Default::default()
+        };
+        let alice = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: owner_id,
+                member_vk: alice_sk.verifying_key(),
+                join_proof: None,
+                open_join: Some(make_test_viso_cred(&viso_sk, &alice_sk.verifying_key())),
+            },
+            &owner_sk,
+        );
+        let parent = state.clone();
+        state
+            .members
+            .apply_delta(&parent, &params, &Some(MembersDelta::new(vec![alice.clone()])))
+            .expect("direct invite with valid attached credential must succeed even with open_join disabled");
+        state.verify(&state, &params).unwrap();
+
+        // On ghostkey_only_join && !allow_invites_without_ghostkey, a direct
+        // invite carrying only a Viso credential hits the direct-invite GhostKey
+        // check (not the open-join self-signed error).
+        let gk_state = ChatBoardStateV1 {
+            configuration: AuthorizedConfigurationV1::new(
+                Configuration {
+                    owner_member_id: owner_id,
+                    open_join_enabled: false,
+                    ghostkey_only_join: true,
+                    ghostkey_bypass_min_usd: Some(5),
+                    allow_invites_without_ghostkey: false,
+                    ..Default::default()
+                },
+                &owner_sk,
+            ),
+            ..Default::default()
+        };
+        let mut gk_members = MembersV1::default();
+        let err = gk_members
+            .apply_delta(&gk_state, &params, &Some(MembersDelta::new(vec![alice])))
+            .unwrap_err();
+        assert!(
+            err.contains("GhostKey"),
+            "expected GhostKey policy error from direct-invite branch, got: {err}"
+        );
+    }
+
+    #[test]
+    fn tightening_open_join_policy_keeps_existing_members_valid_but_blocks_new_joins() {
+        use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+        use crate::board_state::identity_proof::{grind_identity_pow_sync, OpenJoinCredentialV1};
+
+        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
+        let alice_sk = SigningKey::from_bytes(&[2u8; 32]);
+        let bob_sk = SigningKey::from_bytes(&[3u8; 32]);
+        let owner_id = MemberId::from(&owner_sk.verifying_key());
+        let alice_id = MemberId::from(&alice_sk.verifying_key());
+        let bob_id = MemberId::from(&bob_sk.verifying_key());
+        let params = ChatBoardParametersV1 {
+            owner: owner_sk.verifying_key(),
+        };
+
+        let mut cfg = Configuration {
+            owner_member_id: owner_id,
+            open_join_enabled: true,
+            min_identity_pow_bits: 4,
+            ..Default::default()
+        };
+        let mut state = ChatBoardStateV1 {
+            configuration: AuthorizedConfigurationV1::new(cfg.clone(), &owner_sk),
+            ..Default::default()
+        };
+
+        let alice = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: alice_id,
+                member_vk: alice_sk.verifying_key(),
+                join_proof: None,
+                open_join: Some(OpenJoinCredentialV1 {
+                    pow: Some(grind_identity_pow_sync(&alice_sk.verifying_key(), 4)),
+                    viso: None,
+                    ghostkey: None,
+                    joined_at: 1_000,
+                }),
+            },
+            &alice_sk,
+        );
+        let parent = state.clone();
+        state
+            .apply_delta(
+                &parent,
+                &params,
+                &Some(crate::board_state::ChatBoardStateV1Delta {
+                    members: Some(MembersDelta::new(vec![alice.clone()])),
+                    ..Default::default()
+                }),
+            )
+            .expect("alice joins under open_join_enabled = true");
+        state.verify(&state, &params).unwrap();
+
+        // Owner disables open join and requires GhostKey + higher PoW.
+        cfg.configuration_version = 2;
+        cfg.open_join_enabled = false;
+        cfg.min_identity_pow_bits = 24;
+        cfg.ghostkey_only_join = true;
+        cfg.ghostkey_bypass_min_usd = Some(10);
+        let parent = state.clone();
+        state
+            .apply_delta(
+                &parent,
+                &params,
+                &Some(crate::board_state::ChatBoardStateV1Delta {
+                    configuration: Some(AuthorizedConfigurationV1::new(cfg, &owner_sk)),
+                    ..Default::default()
+                }),
+            )
+            .expect("policy tightening applies");
+
+        // Existing open-join member Alice still verifies!
+        state
+            .verify(&state, &params)
+            .expect("tightening admission policy must not brick verify() for existing members");
+
+        // Re-applying Alice's identical record is idempotent.
+        let parent = state.clone();
+        state
+            .members
+            .apply_delta(&parent, &params, &Some(MembersDelta::new(vec![alice])))
+            .expect("existing open-join member delta is idempotent");
+
+        // New open-join member Bob is rejected by apply_delta under tightened policy.
+        let bob = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: bob_id,
+                member_vk: bob_sk.verifying_key(),
+                join_proof: None,
+                open_join: Some(OpenJoinCredentialV1 {
+                    pow: Some(grind_identity_pow_sync(&bob_sk.verifying_key(), 4)),
+                    viso: None,
+                    ghostkey: None,
+                    joined_at: 2_000,
+                }),
+            },
+            &bob_sk,
+        );
+        let mut attempt = state.clone();
+        assert!(attempt
+            .members
+            .apply_delta(&state, &params, &Some(MembersDelta::new(vec![bob])))
+            .is_err());
+    }
+
+    #[test]
+    fn concurrent_duplicate_viso_open_joins_converge_to_smallest_member_id() {
+        use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+
+        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
+        let sk_a = SigningKey::from_bytes(&[2u8; 32]);
+        let sk_b = SigningKey::from_bytes(&[3u8; 32]);
+        let shared_viso_sk = SigningKey::from_bytes(&[9u8; 32]);
+        let owner_id = MemberId::from(&owner_sk.verifying_key());
+        let id_a = MemberId::from(&sk_a.verifying_key());
+        let id_b = MemberId::from(&sk_b.verifying_key());
+        let params = ChatBoardParametersV1 {
+            owner: owner_sk.verifying_key(),
+        };
+
+        let base = ChatBoardStateV1 {
+            configuration: AuthorizedConfigurationV1::new(
+                Configuration {
+                    owner_member_id: owner_id,
+                    open_join_enabled: true,
+                    min_identity_pow_bits: 0,
+                    ..Default::default()
+                },
+                &owner_sk,
+            ),
+            ..Default::default()
+        };
+
+        let member_a = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: id_a,
+                member_vk: sk_a.verifying_key(),
+                join_proof: None,
+                open_join: Some(make_test_viso_cred(&shared_viso_sk, &sk_a.verifying_key())),
+            },
+            &sk_a,
+        );
+        let member_b = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: id_b,
+                member_vk: sk_b.verifying_key(),
+                join_proof: None,
+                open_join: Some(make_test_viso_cred(&shared_viso_sk, &sk_b.verifying_key())),
+            },
+            &sk_b,
+        );
+
+        let mut peer_a = base.clone();
+        peer_a
+            .apply_delta(
+                &base,
+                &params,
+                &Some(crate::board_state::ChatBoardStateV1Delta {
+                    members: Some(MembersDelta::new(vec![member_a])),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let mut peer_b = base.clone();
+        peer_b
+            .apply_delta(
+                &base,
+                &params,
+                &Some(crate::board_state::ChatBoardStateV1Delta {
+                    members: Some(MembersDelta::new(vec![member_b])),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+
+        let mut ab = peer_a.clone();
+        ab.merge(&peer_a, &params, &peer_b)
+            .expect("merge(A, B) resolves duplicate Viso open-join deterministically");
+        let mut ba = peer_b.clone();
+        ba.merge(&peer_b, &params, &peer_a)
+            .expect("merge(B, A) resolves duplicate Viso open-join deterministically");
+
+        assert_eq!(ab, ba);
+        assert_eq!(ab.members.members.len(), 1);
+        assert_eq!(ab.members.members[0].member.id(), id_a.min(id_b));
+        ab.verify(&ab, &params).unwrap();
     }
 }

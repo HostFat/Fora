@@ -647,6 +647,7 @@ impl BoardSynchronizer {
                             owner: board_owner_vk,
                         };
                         board_data.decrypt_board_secrets();
+                        board_data.decrypt_pq_board_secrets();
                         board_data.decrypt_category_secrets();
 
                         // Keep cached self membership data up to date
@@ -678,6 +679,16 @@ impl BoardSynchronizer {
                                     distributed_secrets = true;
                                 }
                             }
+                        }
+
+                        // Hybrid PQ sets for the board and restricted categories.
+                        let mut pq_changed = board_data.generate_missing_pq_category_secrets();
+                        if board_data.is_private() && board_data.is_current_owner() {
+                            pq_changed |= board_data.generate_missing_pq_secrets();
+                        }
+                        if pq_changed {
+                            info!("Distributed PQ secrets to new members");
+                            distributed_secrets = true;
                         }
 
                         // Register board in SYNC_INFO and update baseline to INCOMING contract state.

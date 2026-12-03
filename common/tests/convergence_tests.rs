@@ -2319,7 +2319,11 @@ fn moderation_record_with_historical_authority_converges() {
                 member_id: moderator_id,
                 generation,
                 revoked,
-                signed_at: std::time::SystemTime::UNIX_EPOCH,
+                signed_at: if revoked {
+                    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10)
+                } else {
+                    std::time::SystemTime::UNIX_EPOCH
+                },
             },
             &owner_sk,
         )

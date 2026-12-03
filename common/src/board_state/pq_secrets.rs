@@ -839,7 +839,7 @@ mod tests {
                     suite: PqSuite::MlKem,
                     x25519_public: None,
                 }],
-                signed_at: 0,
+                signed_at: 100_000,
             },
             signer,
         )
@@ -852,7 +852,7 @@ mod tests {
             RoleAssignment {
                 generation: assignment.generation + 1,
                 revoked: true,
-                signed_at: std::time::SystemTime::UNIX_EPOCH,
+                signed_at: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(200),
                 ..assignment
             },
             owner_sk,
@@ -938,7 +938,7 @@ mod tests {
             Role {
                 generation: role.generation + 1,
                 deleted: true,
-                signed_at: std::time::SystemTime::UNIX_EPOCH,
+                signed_at: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(200),
                 ..role
             },
             &owner_sk,

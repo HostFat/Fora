@@ -114,7 +114,7 @@ pub async fn load_directory(force: bool) -> Result<(), String> {
         let contract_id = directory_contract_id();
         let res = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
             key: contract_id,
-            return_contract_code: false,
+            return_contract_code: true,
             subscribe: true,
             blocking_subscribe: false,
         }))
@@ -338,6 +338,13 @@ pub fn maybe_ping_board_activity(board_owner: VerifyingKey, author_vk: Verifying
             }
         });
     }
+}
+
+/// Mark the directory as synced (empty) when the Freenet node reports the
+/// global directory contract has not been published yet (`not found`).
+pub fn handle_directory_not_found() {
+    *DIRECTORY_LOADING.write() = false;
+    *DIRECTORY_SYNCED.write() = true;
 }
 
 pub async fn handle_contract_response(response: ContractResponse) -> Result<(), String> {

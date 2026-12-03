@@ -335,7 +335,7 @@ pub fn ExploreView() -> Element {
                 div { class: "flex items-center gap-2.5 min-w-0",
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
+                        class: "md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors flex-shrink-0",
                         title: "Back",
                         onclick: move |_| {
                             if let Some(win) = window() {
@@ -343,7 +343,6 @@ pub fn ExploreView() -> Element {
                             }
                         },
                         BackHomeIcons { size: 14 }
-                        span { class: "hidden md:inline", "Back" }
                     }
                     h2 { class: "text-base sm:text-lg font-semibold text-text flex items-center gap-2 truncate",
                         Ld { icon: LdGlobe, size: 18, class: "text-accent flex-shrink-0" }
@@ -369,7 +368,7 @@ pub fn ExploreView() -> Element {
                         span { class: "hidden sm:inline", "Settings" }
                         if hidden_count > 0 {
                             span {
-                                class: "px-1.5 py-0.2 rounded-full bg-panel border border-border text-[11px] text-text-muted",
+                                class: "px-1.5 py-0.5 rounded-full bg-panel border border-border text-[11px] text-text-muted",
                                 title: "{hidden_count} hidden forum(s)",
                                 "{hidden_count}"
                             }
@@ -437,9 +436,9 @@ pub fn ExploreView() -> Element {
                                 span { "New" }
                                 if recent_new_count > 0 {
                                     span { class: if show_new_only {
-                                        "px-1.5 py-0.2 rounded-full bg-white/20 text-[11px]"
+                                        "px-1.5 py-0.5 rounded-full bg-white/20 text-[11px]"
                                     } else {
-                                        "px-1.5 py-0.2 rounded-full bg-panel text-text-muted text-[11px]"
+                                        "px-1.5 py-0.5 rounded-full bg-panel text-text-muted text-[11px]"
                                     },
                                         "{recent_new_count}"
                                     }
@@ -671,6 +670,8 @@ pub fn ExploreView() -> Element {
         if *blacklist_modal_open.read() {
             div {
                 class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                role: "dialog",
+                aria_modal: "true",
                 tabindex: "0",
                 onkeydown: move |evt: KeyboardEvent| {
                     if evt.key() == Key::Escape {

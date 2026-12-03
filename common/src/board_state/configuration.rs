@@ -10,6 +10,23 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::SystemTime;
 
+/// Compact summary for `AuthorizedConfigurationV1` that captures version,
+/// ownership epoch, and a signature hash so concurrent equal-version updates
+/// and post-transfer configs converge over `delta()`.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ConfigurationSummaryV1 {
+    pub configuration_version: u32,
+    pub owner_epoch: u32,
+    pub signature_hash: [u8; 8],
+}
+
+fn config_signature_hash(signature: &Signature) -> [u8; 8] {
+    let digest = blake3::hash(&signature.to_bytes());
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&digest.as_bytes()[..8]);
+    out
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct AuthorizedConfigurationV1 {
     pub configuration: Configuration,
@@ -18,7 +35,7 @@ pub struct AuthorizedConfigurationV1 {
 
 impl ComposableState for AuthorizedConfigurationV1 {
     type ParentState = ChatBoardStateV1;
-    type Summary = u32;
+    type Summary = ConfigurationSummaryV1;
     type Delta = AuthorizedConfigurationV1;
     type Parameters = ChatBoardParametersV1;
 
@@ -39,23 +56,42 @@ impl ComposableState for AuthorizedConfigurationV1 {
 
     fn summarize(
         &self,
-        _parent_state: &Self::ParentState,
+        parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
     ) -> Self::Summary {
-        self.configuration.configuration_version
+        ConfigurationSummaryV1 {
+            configuration_version: self.configuration.configuration_version,
+            owner_epoch: parent_state
+                .ownership
+                .epoch_at(self.configuration.updated_at) as u32,
+            signature_hash: config_signature_hash(&self.signature),
+        }
     }
 
     fn delta(
         &self,
-        _parent_state: &Self::ParentState,
+        parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
-        old_version: &Self::Summary,
+        old_summary: &Self::Summary,
     ) -> Option<Self::Delta> {
-        if self.configuration.configuration_version > *old_version {
-            Some(self.clone())
-        } else {
-            None
+        let my_epoch = parent_state
+            .ownership
+            .epoch_at(self.configuration.updated_at) as u32;
+        if my_epoch > old_summary.owner_epoch {
+            return Some(self.clone());
         }
+        if my_epoch < old_summary.owner_epoch {
+            return None;
+        }
+        if self.configuration.configuration_version > old_summary.configuration_version {
+            return Some(self.clone());
+        }
+        if self.configuration.configuration_version == old_summary.configuration_version
+            && config_signature_hash(&self.signature) != old_summary.signature_hash
+        {
+            return Some(self.clone());
+        }
+        None
     }
 
     fn apply_delta(
@@ -77,8 +113,14 @@ impl ComposableState for AuthorizedConfigurationV1 {
                 return Ok(());
             }
 
+            // Verify that the owner_member_id hasn't changed
+            if delta.configuration.owner_member_id != self.configuration.owner_member_id {
+                return Err("Cannot change the owner_member_id".to_string());
+            }
+
             // Prevent a deposed former owner from overwriting a newer owner's
-            // configuration by backdating `updated_at`.
+            // configuration by backdating `updated_at`, while treating genuinely
+            // signed strictly older epochs as idempotent no-ops during sync/merge.
             let incoming_epoch = parent_state
                 .ownership
                 .epoch_at(delta.configuration.updated_at);
@@ -86,34 +128,33 @@ impl ComposableState for AuthorizedConfigurationV1 {
                 .ownership
                 .epoch_at(self.configuration.updated_at);
             if incoming_epoch < current_epoch {
-                return Err(
-                    "Configuration signed by a former owner cannot overwrite a newer owner's configuration"
-                        .to_string(),
-                );
-            }
-            if !parent_state.ownership.transfers.is_empty()
-                && delta.configuration.updated_at == std::time::SystemTime::UNIX_EPOCH
-            {
-                return Err(
-                    "Configuration update after ownership transfer must carry a post-transfer timestamp"
-                        .to_string(),
-                );
-            }
-
-            // Verify that the owner_member_id hasn't changed
-            if delta.configuration.owner_member_id != self.configuration.owner_member_id {
-                return Err("Cannot change the owner_member_id".to_string());
+                let enforce_encrypted_name = delta.configuration.configuration_version > 1
+                    || delta.configuration.updated_at != SystemTime::UNIX_EPOCH;
+                delta
+                    .configuration
+                    .validate_with_mode(enforce_encrypted_name)?;
+                return Ok(());
             }
 
             // Shared bounds and private-mode validation.
-            delta.configuration.validate()?;
+            let enforce_encrypted_name = delta.configuration.configuration_version > 1
+                || delta.configuration.updated_at != SystemTime::UNIX_EPOCH;
+            delta
+                .configuration
+                .validate_with_mode(enforce_encrypted_name)?;
 
             if incoming_epoch == current_epoch {
                 if delta.configuration.configuration_version
                     < self.configuration.configuration_version
                 {
+                    // Strictly older config version in the same epoch: idempotent no-op.
+                    return Ok(());
+                }
+                if !parent_state.ownership.transfers.is_empty()
+                    && delta.configuration.updated_at == std::time::SystemTime::UNIX_EPOCH
+                {
                     return Err(
-                        "New configuration version must be greater than the current version"
+                        "Configuration update after ownership transfer must carry a post-transfer timestamp"
                             .to_string(),
                     );
                 }
@@ -127,6 +168,15 @@ impl ComposableState for AuthorizedConfigurationV1 {
                     }
                     return Ok(());
                 }
+            }
+
+            if !parent_state.ownership.transfers.is_empty()
+                && delta.configuration.updated_at == std::time::SystemTime::UNIX_EPOCH
+            {
+                return Err(
+                    "Configuration update after ownership transfer must carry a post-transfer timestamp"
+                        .to_string(),
+                );
             }
 
             // If all checks pass, apply the delta
@@ -641,7 +691,11 @@ mod tests {
 
         assert_eq!(
             authorized_configuration.summarize(&parent_state, &parameters),
-            configuration.configuration_version
+            ConfigurationSummaryV1 {
+                configuration_version: configuration.configuration_version,
+                owner_epoch: 0,
+                signature_hash: config_signature_hash(&authorized_configuration.signature),
+            }
         );
     }
 
@@ -660,6 +714,7 @@ mod tests {
         let parameters = ChatBoardParametersV1 {
             owner: owner_verifying_key,
         };
+        let old_summary = authorized_configuration.summarize(&parent_state, &parameters);
 
         let new_configuration = Configuration {
             configuration_version: 2,
@@ -670,7 +725,7 @@ mod tests {
             AuthorizedConfigurationV1::new(new_configuration.clone(), &owner_signing_key);
 
         assert_eq!(
-            new_authorized_configuration.delta(&parent_state, &parameters, &1),
+            new_authorized_configuration.delta(&parent_state, &parameters, &old_summary),
             Some(new_authorized_configuration)
         );
     }
@@ -699,8 +754,13 @@ mod tests {
 
         // Test against a newer version (2)
         // The delta should return None since our configuration is older
+        let newer_summary = ConfigurationSummaryV1 {
+            configuration_version: 2,
+            owner_epoch: 0,
+            signature_hash: [0u8; 8],
+        };
         assert_eq!(
-            old_authorized_configuration.delta(&parent_state, &parameters, &2),
+            old_authorized_configuration.delta(&parent_state, &parameters, &newer_summary),
             None
         );
     }
@@ -766,17 +826,14 @@ mod tests {
         let new_authorized_configuration =
             AuthorizedConfigurationV1::new(new_configuration.clone(), &owner_signing_key);
 
+        // Strictly older valid config delta is an idempotent no-op (keeps current config).
         let result = authorized_configuration.apply_delta(
             &parent_state,
             &parameters,
             &Some(new_authorized_configuration),
         );
 
-        assert!(result.is_err());
-        assert_eq!(
-            result.unwrap_err(),
-            "New configuration version must be greater than the current version"
-        );
+        assert!(result.is_ok());
         assert_eq!(authorized_configuration, orig_authorized_configuration);
     }
 
@@ -846,5 +903,109 @@ mod tests {
 
         assert!(result.is_err());
         assert_eq!(result.unwrap_err(), "Invalid configuration values");
+    }
+
+    #[test]
+    fn concurrent_equal_version_and_post_transfer_configs_converge_over_delta() {
+        use crate::board_state::ownership::{
+            AuthorizedOwnerTransfer, OutgoingOwnerAction, OwnerTransferV1,
+        };
+        use std::time::Duration;
+
+        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
+        let next_owner_sk = SigningKey::from_bytes(&[2u8; 32]);
+        let owner_id = MemberId::from(&owner_sk.verifying_key());
+        let next_owner_id = MemberId::from(&next_owner_sk.verifying_key());
+        let params = ChatBoardParametersV1 {
+            owner: owner_sk.verifying_key(),
+        };
+
+        let mut cfg_a = Configuration {
+            owner_member_id: owner_id,
+            configuration_version: 2,
+            max_message_size: 12_000,
+            ..Default::default()
+        };
+        let mut cfg_b = Configuration {
+            owner_member_id: owner_id,
+            configuration_version: 2,
+            max_message_size: 15_000,
+            ..Default::default()
+        };
+        let auth_a = AuthorizedConfigurationV1::new(cfg_a.clone(), &owner_sk);
+        let auth_b = AuthorizedConfigurationV1::new(cfg_b.clone(), &owner_sk);
+
+        let state_a = ChatBoardStateV1 {
+            configuration: auth_a.clone(),
+            ..Default::default()
+        };
+        let state_b = ChatBoardStateV1 {
+            configuration: auth_b.clone(),
+            ..Default::default()
+        };
+
+        let sum_a = auth_a.summarize(&state_a, &params);
+        let sum_b = auth_b.summarize(&state_b, &params);
+        assert_ne!(sum_a, sum_b);
+
+        let delta_b_to_a = auth_b.delta(&state_b, &params, &sum_a);
+        let delta_a_to_b = auth_a.delta(&state_a, &params, &sum_b);
+        assert!(delta_b_to_a.is_some());
+        assert!(delta_a_to_b.is_some());
+
+        let mut merged_ab = auth_a.clone();
+        merged_ab
+            .apply_delta(&state_a, &params, &delta_b_to_a)
+            .unwrap();
+        let mut merged_ba = auth_b.clone();
+        merged_ba
+            .apply_delta(&state_b, &params, &delta_a_to_b)
+            .unwrap();
+        assert_eq!(merged_ab, merged_ba);
+
+        // Post-transfer config (epoch 1, same version 2) produces a delta against epoch 0.
+        let t_transfer = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let transfer = AuthorizedOwnerTransfer::new(
+            OwnerTransferV1 {
+                from: owner_id,
+                to: next_owner_id,
+                to_key: next_owner_sk.verifying_key(),
+                generation: 1,
+                transferred_at: t_transfer,
+                outgoing: OutgoingOwnerAction::KeepAdmin,
+            },
+            &owner_sk,
+        );
+        cfg_a.updated_at = SystemTime::UNIX_EPOCH + Duration::from_secs(500);
+        let pre_transfer = AuthorizedConfigurationV1::new(cfg_a, &owner_sk);
+        cfg_b.updated_at = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000);
+        let post_transfer = AuthorizedConfigurationV1::new(cfg_b, &next_owner_sk);
+
+        let mut transferred_state = ChatBoardStateV1 {
+            configuration: post_transfer.clone(),
+            ..Default::default()
+        };
+        transferred_state.ownership.transfers.push(transfer);
+
+        let pre_summary = pre_transfer.summarize(&transferred_state, &params);
+        assert_eq!(pre_summary.owner_epoch, 0);
+        let post_summary = post_transfer.summarize(&transferred_state, &params);
+        assert_eq!(post_summary.owner_epoch, 1);
+
+        assert_eq!(
+            post_transfer.delta(&transferred_state, &params, &pre_summary),
+            Some(post_transfer.clone())
+        );
+        assert_eq!(
+            pre_transfer.delta(&transferred_state, &params, &post_summary),
+            None
+        );
+
+        // Applying stale pre-transfer epoch config onto post-transfer state is an idempotent no-op.
+        let mut current = post_transfer.clone();
+        current
+            .apply_delta(&transferred_state, &params, &Some(pre_transfer))
+            .expect("stale pre-transfer config delta is an idempotent no-op");
+        assert_eq!(current, post_transfer);
     }
 }

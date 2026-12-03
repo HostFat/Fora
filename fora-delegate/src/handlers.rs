@@ -167,6 +167,16 @@ fn wipe_bytes(buf: &mut [u8]) {
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Guard that zeroizes its inner secret buffer on every exit path, including
+/// early `?` error returns.
+struct WipeOnDrop<T: AsMut<[u8]>>(T);
+
+impl<T: AsMut<[u8]>> Drop for WipeOnDrop<T> {
+    fn drop(&mut self) {
+        wipe_bytes(self.0.as_mut());
+    }
+}
+
 fn write_secret<S: SecretStore>(
     ctx: &mut S,
     key: &[u8],
@@ -352,8 +362,8 @@ fn handle_list_request<S: SecretStore>(
 ///
 /// Combines the per-origin key indexes (`{origin}:idx`, `{origin}:sk_idx`) with
 /// host prefix enumeration (`list_secrets`) so no origin-owned secret is missed.
-/// Refuses to return a partial snapshot if enumeration hits `HOST_ENUMERATION_CAP`
-/// (`entries: Vec::new(), truncated: true`).
+/// Refuses to return a partial snapshot if enumeration exceeds `HOST_ENUMERATION_CAP`
+/// or `MAX_INDEX_KEYS` (`entries: Vec::new(), truncated: true`).
 fn handle_export_all_request<S: SecretStore>(
     ctx: &mut S,
     origin: &Origin,
@@ -368,12 +378,12 @@ fn handle_export_all_request<S: SecretStore>(
     let sk_prefix = create_signing_key_prefix(origin);
     let listed_sk_keys = ctx.list_secrets(&sk_prefix);
 
-    if key_index.keys.len() >= HOST_ENUMERATION_CAP
-        || listed_data_keys.len() >= HOST_ENUMERATION_CAP
-        || sk_index.keys.len() >= HOST_ENUMERATION_CAP
-        || listed_sk_keys.len() >= HOST_ENUMERATION_CAP
+    if key_index.keys.len() > MAX_INDEX_KEYS
+        || listed_data_keys.len() > HOST_ENUMERATION_CAP
+        || sk_index.keys.len() > MAX_INDEX_KEYS
+        || listed_sk_keys.len() > HOST_ENUMERATION_CAP
     {
-        logging::info("ExportAllRequest refused: enumeration hit truncation cap");
+        logging::info("ExportAllRequest refused: enumeration exceeded truncation cap");
         let response = ChatDelegateResponseMsg::ExportAllResponse {
             entries: Vec::new(),
             truncated: true,
@@ -383,6 +393,8 @@ fn handle_export_all_request<S: SecretStore>(
 
     // Collect deduplicated KV keys belonging strictly to `origin`.
     let mut kv_keys: Vec<ChatDelegateKey> = key_index.keys;
+    let mut seen_kv: std::collections::BTreeSet<Vec<u8>> =
+        kv_keys.iter().map(|k| k.0.clone()).collect();
     for raw_key in listed_data_keys {
         let Some(hex_suffix) = raw_key.strip_prefix(data_prefix.as_slice()) else {
             continue;
@@ -390,14 +402,15 @@ fn handle_export_all_request<S: SecretStore>(
         let Some(decoded) = hex_decode(hex_suffix) else {
             continue;
         };
-        let k = ChatDelegateKey(decoded);
-        if !kv_keys.contains(&k) {
-            kv_keys.push(k);
+        if seen_kv.insert(decoded.clone()) {
+            kv_keys.push(ChatDelegateKey(decoded));
         }
     }
 
     // Collect deduplicated signing-key board IDs belonging strictly to `origin`.
     let mut board_keys: Vec<BoardKey> = sk_index.keys;
+    let mut seen_boards: std::collections::BTreeSet<BoardKey> =
+        board_keys.iter().copied().collect();
     for raw_key in listed_sk_keys {
         let Some(b58_suffix) = raw_key.strip_prefix(sk_prefix.as_slice()) else {
             continue;
@@ -409,14 +422,14 @@ fn handle_export_all_request<S: SecretStore>(
             continue;
         };
         if let Ok(board_key) = <[u8; 32]>::try_from(decoded.as_slice()) {
-            if !board_keys.contains(&board_key) {
+            if seen_boards.insert(board_key) {
                 board_keys.push(board_key);
             }
         }
     }
 
-    if kv_keys.len().saturating_add(board_keys.len()) >= HOST_ENUMERATION_CAP {
-        logging::info("ExportAllRequest refused: combined key count hit truncation cap");
+    if kv_keys.len().saturating_add(board_keys.len()) > MAX_INDEX_KEYS * 2 {
+        logging::info("ExportAllRequest refused: combined key count exceeded cap");
         let response = ChatDelegateResponseMsg::ExportAllResponse {
             entries: Vec::new(),
             truncated: true,
@@ -496,9 +509,10 @@ fn handle_store_signing_key<S: SecretStore>(
     ctx: &mut S,
     origin: &Origin,
     board_key: BoardKey,
-    mut signing_key_bytes: [u8; 32],
+    signing_key_bytes: [u8; 32],
 ) -> Result<Vec<OutboundDelegateMsg>, DelegateError> {
-    if signing_key_bytes == [0u8; 32] {
+    let signing_key_bytes = WipeOnDrop(signing_key_bytes);
+    if signing_key_bytes.0 == [0u8; 32] {
         let response = ChatDelegateResponseMsg::StoreSigningKeyResponse {
             board_key,
             result: Err("Signing key cannot be all zeroes".to_string()),
@@ -511,7 +525,6 @@ fn handle_store_signing_key<S: SecretStore>(
     let mut sk_index = get_signing_key_index(ctx, &sk_index_key)?;
     let is_new_key = !sk_index.keys.contains(&board_key);
     if is_new_key && sk_index.keys.len() >= MAX_INDEX_KEYS {
-        wipe_bytes(&mut signing_key_bytes);
         let response = ChatDelegateResponseMsg::StoreSigningKeyResponse {
             board_key,
             result: Err(format!("Signing key index cap of {MAX_INDEX_KEYS} reached")),
@@ -523,10 +536,10 @@ fn handle_store_signing_key<S: SecretStore>(
     let write_result = write_secret(
         ctx,
         &secret_key,
-        &signing_key_bytes,
+        &signing_key_bytes.0,
         "Failed to store signing key via host function",
     );
-    wipe_bytes(&mut signing_key_bytes);
+    drop(signing_key_bytes);
     write_result?;
 
     if is_new_key {
@@ -554,21 +567,19 @@ fn handle_get_public_key<S: SecretStore>(
     let secret_key = create_signing_key_secret_key(origin, &board_key);
 
     // Get the signing key directly via host function
-    let public_key = ctx.get_secret(&secret_key).and_then(|mut sk_bytes| {
-        let pk = if sk_bytes.len() == 32 {
-            <[u8; 32]>::try_from(sk_bytes.as_slice())
+    let public_key = ctx.get_secret(&secret_key).and_then(|sk_bytes| {
+        let sk_bytes = WipeOnDrop(sk_bytes);
+        if sk_bytes.0.len() == 32 {
+            <[u8; 32]>::try_from(sk_bytes.0.as_slice())
                 .ok()
-                .map(|mut sk_array| {
-                    let signing_key = SigningKey::from_bytes(&sk_array);
-                    let vk = signing_key.verifying_key().to_bytes();
-                    wipe_bytes(&mut sk_array);
-                    vk
+                .map(|sk_array| {
+                    let sk_array = WipeOnDrop(sk_array);
+                    let signing_key = SigningKey::from_bytes(&sk_array.0);
+                    signing_key.verifying_key().to_bytes()
                 })
         } else {
             None
-        };
-        wipe_bytes(&mut sk_bytes);
-        pk
+        }
     });
 
     logging::info(&format!(
@@ -608,21 +619,20 @@ fn handle_sign_request<S: SecretStore>(
 
     // Get the signing key and sign directly
     let signature: Result<Vec<u8>, String> = match ctx.get_secret(&secret_key) {
-        Some(mut sk_bytes) => {
-            let res = match <[u8; 32]>::try_from(sk_bytes.as_slice()) {
-                Ok(mut sk_array) => {
-                    let signing_key = SigningKey::from_bytes(&sk_array);
+        Some(sk_bytes) => {
+            let sk_bytes = WipeOnDrop(sk_bytes);
+            match <[u8; 32]>::try_from(sk_bytes.0.as_slice()) {
+                Ok(sk_array) => {
+                    let sk_array = WipeOnDrop(sk_array);
+                    let signing_key = SigningKey::from_bytes(&sk_array.0);
                     let sig = signing_key.sign(&data_to_sign);
-                    wipe_bytes(&mut sk_array);
                     Ok(sig.to_bytes().to_vec())
                 }
                 Err(_) => Err(format!(
                     "Invalid signing key length: expected 32, got {}",
-                    sk_bytes.len()
+                    sk_bytes.0.len()
                 )),
-            };
-            wipe_bytes(&mut sk_bytes);
-            res
+            }
         }
         None => Err("Signing key not found for this board".to_string()),
     };
@@ -1276,8 +1286,8 @@ mod tests {
         let origin_raw = Origin([5u8; 32].to_vec());
         let origin = Some(MessageOrigin::WebApp(ContractInstanceId::new([5u8; 32])));
 
-        // Seed HOST_ENUMERATION_CAP raw secrets under origin's data prefix.
-        for i in 0..HOST_ENUMERATION_CAP {
+        // Seed HOST_ENUMERATION_CAP + 1 raw secrets under origin's data prefix.
+        for i in 0..=HOST_ENUMERATION_CAP {
             let k = ChatDelegateKey(format!("k_{i}").into_bytes());
             let raw_key = create_origin_key(&origin_raw, &k);
             store.set_secret(&raw_key, b"v");
@@ -1291,7 +1301,10 @@ mod tests {
         .unwrap();
         match resp {
             ChatDelegateResponseMsg::ExportAllResponse { entries, truncated } => {
-                assert!(truncated, "expected truncated=true at HOST_ENUMERATION_CAP");
+                assert!(
+                    truncated,
+                    "expected truncated=true above HOST_ENUMERATION_CAP"
+                );
                 assert!(
                     entries.is_empty(),
                     "expected fail-closed empty entries when truncated"
@@ -1299,6 +1312,132 @@ mod tests {
             }
             other => panic!("Expected ExportAllResponse, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_export_all_succeeds_at_full_capacity() {
+        let mut store = MockSecretStore::default();
+        let origin_raw = Origin([6u8; 32].to_vec());
+        let origin = Some(MessageOrigin::WebApp(ContractInstanceId::new([6u8; 32])));
+
+        // Fill KV store to exact MAX_INDEX_KEYS (4096) AND signing-key store to exact MAX_INDEX_KEYS (4096).
+        let mut key_index = KeyIndex::default();
+        for i in 0..MAX_INDEX_KEYS {
+            let k = ChatDelegateKey(format!("kv_{i}").into_bytes());
+            let raw_key = create_origin_key(&origin_raw, &k);
+            store.set_secret(&raw_key, b"v");
+            key_index.keys.push(k);
+        }
+        set_key_index(&mut store, &create_index_key(&origin_raw), &key_index).unwrap();
+
+        let mut sk_index = SigningKeyIndex::default();
+        for i in 0..MAX_INDEX_KEYS {
+            let mut board = [0u8; 32];
+            board[..4].copy_from_slice(&(i as u32).to_le_bytes());
+            let raw_sk_key = create_signing_key_secret_key(&origin_raw, &board);
+            store.set_secret(&raw_sk_key, &[0x33u8; 32]);
+            sk_index.keys.push(board);
+        }
+        set_signing_key_index(
+            &mut store,
+            &create_signing_key_index_key(&origin_raw),
+            &sk_index,
+        )
+        .unwrap();
+
+        let resp = send_with_store(
+            &mut store,
+            origin,
+            ChatDelegateRequestMsg::ExportAllRequest,
+        )
+        .unwrap();
+        match resp {
+            ChatDelegateResponseMsg::ExportAllResponse { entries, truncated } => {
+                assert!(
+                    !truncated,
+                    "expected full-capacity export (MAX_INDEX_KEYS KV + MAX_INDEX_KEYS signing keys) to succeed"
+                );
+                assert_eq!(entries.len(), MAX_INDEX_KEYS * 2);
+            }
+            other => panic!("Expected ExportAllResponse, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_export_all_refuses_when_combined_keys_exceed_double_cap() {
+        let mut store = MockSecretStore::default();
+        let origin_raw = Origin([7u8; 32].to_vec());
+        let origin = Some(MessageOrigin::WebApp(ContractInstanceId::new([7u8; 32])));
+
+        // 4096 indexed KV keys + 1 distinct unindexed KV key in store (total listed_data_keys = 1 <= 4096,
+        // key_index.len() = 4096 <= 4096, deduplicated kv_keys = 4097) + 4096 signing keys = 8193 > 8192.
+        let mut key_index = KeyIndex::default();
+        for i in 0..MAX_INDEX_KEYS {
+            key_index
+                .keys
+                .push(ChatDelegateKey(format!("idx_{i}").into_bytes()));
+        }
+        set_key_index(&mut store, &create_index_key(&origin_raw), &key_index).unwrap();
+        let unindexed = ChatDelegateKey(b"unindexed_extra".to_vec());
+        store.set_secret(&create_origin_key(&origin_raw, &unindexed), b"extra");
+
+        let mut sk_index = SigningKeyIndex::default();
+        for i in 0..MAX_INDEX_KEYS {
+            let mut board = [0u8; 32];
+            board[..4].copy_from_slice(&(i as u32).to_le_bytes());
+            sk_index.keys.push(board);
+        }
+        set_signing_key_index(
+            &mut store,
+            &create_signing_key_index_key(&origin_raw),
+            &sk_index,
+        )
+        .unwrap();
+
+        let resp = send_with_store(
+            &mut store,
+            origin,
+            ChatDelegateRequestMsg::ExportAllRequest,
+        )
+        .unwrap();
+        match resp {
+            ChatDelegateResponseMsg::ExportAllResponse { entries, truncated } => {
+                assert!(
+                    truncated,
+                    "expected truncated=true when combined keys exceed MAX_INDEX_KEYS * 2"
+                );
+                assert!(entries.is_empty());
+            }
+            other => panic!("Expected ExportAllResponse, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_wipe_on_drop_zeroizes_on_early_error_return() {
+        let mut backing = vec![0xABu8; 32];
+        let ptr = backing.as_ptr();
+        {
+            let _guard = WipeOnDrop(&mut backing[..]);
+            let early = (|| -> Result<(), ()> { Err(()) })();
+            assert!(early.is_err());
+        }
+        assert_eq!(backing, vec![0u8; 32]);
+        let _ = ptr;
+
+        // Also verify StoreSigningKey returns an error cleanly when signing key index is corrupt.
+        let mut store = MockSecretStore::default();
+        let origin_raw = Origin([8u8; 32].to_vec());
+        let origin = Some(MessageOrigin::WebApp(ContractInstanceId::new([8u8; 32])));
+        store.set_secret(&create_signing_key_index_key(&origin_raw), &[0xFF, 0xFF]);
+        let err = send_with_store(
+            &mut store,
+            origin,
+            ChatDelegateRequestMsg::StoreSigningKey {
+                board_key: [1u8; 32],
+                signing_key_bytes: [0x99u8; 32],
+            },
+        );
+        assert!(matches!(err, Err(DelegateError::Deser(_))));
     }
 
     #[test]

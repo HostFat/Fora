@@ -1,4 +1,4 @@
-//! Client for the `plaza-topic` contract.
+//! Client for the `fora-topic` contract.
 //!
 //! Creates a topic contract, loads it on demand, publishes replies as deltas
 //! and keeps the board index in sync. The UI for index boards sits on top of
@@ -59,7 +59,8 @@ use fora_core::board_state::topics::{
 };
 use fora_core::board_state::{BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1Delta};
 use fora_topic_core::{
-    decode_page_state, decode_state, encode, AuthorizedParticipantV1, AuthorizedSectionSnapshotV1,
+    decode_delta, decode_page_delta, decode_page_state, decode_state, encode,
+    AuthorizedParticipantV1, AuthorizedSectionSnapshotV1,
     AuthorizedTopicApprovalV1, AuthorizedTopicHeaderV1, AuthorizedTopicPageHeaderV1,
     AuthorizedTopicPageSealV1, AuthorizedTopicPolicyV1, AuthorizedTopicPostV1, AuthorizedTrustV1,
     ParticipantCertificateV1, ParticipantRecordV1, PostEditV1, SectionSnapshotV1,
@@ -2381,7 +2382,9 @@ pub async fn retry_pending_topic_deltas() {
         return;
     }
     let pending = {
-        let mut queue = PENDING_TOPIC_DELTAS.lock().unwrap();
+        let mut queue = PENDING_TOPIC_DELTAS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *queue)
     };
     let mut keep = Vec::new();
@@ -2407,7 +2410,10 @@ pub async fn retry_pending_topic_deltas() {
             }
         }
     }
-    PENDING_TOPIC_DELTAS.lock().unwrap().extend(keep);
+    PENDING_TOPIC_DELTAS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extend(keep);
     RETRY_RUNNING.store(false, Ordering::SeqCst);
 }
 
@@ -2463,6 +2469,107 @@ fn mark_synced(key: &ContractKey) {
     });
 }
 
+fn apply_topic_update_notification(
+    id: &ContractInstanceId,
+    update: UpdateData<'_>,
+) -> bool {
+    let Some((params, mut next_state)) = TOPIC_CACHE
+        .read()
+        .get(id)
+        .map(|conv| (conv.params.clone(), conv.state.clone()))
+    else {
+        return true;
+    };
+
+    let applied: Result<(), String> = match (&mut next_state, update) {
+        (TopicPartState::Head(head), UpdateData::State(bytes)) => {
+            if bytes.as_ref().is_empty() {
+                Err("empty state update".to_string())
+            } else {
+                decode_state(bytes.as_ref()).and_then(|incoming| {
+                    if head.header.is_none() {
+                        *head = incoming;
+                        Ok(())
+                    } else {
+                        head.merge(&params, &incoming)
+                    }
+                })
+            }
+        }
+        (TopicPartState::Head(head), UpdateData::Delta(bytes)) => {
+            if bytes.as_ref().is_empty() {
+                Err("empty delta update".to_string())
+            } else {
+                decode_delta(bytes.as_ref()).and_then(|delta| head.apply_delta(&params, &delta))
+            }
+        }
+        (TopicPartState::Head(head), UpdateData::StateAndDelta { state, delta }) => {
+            let mut ok = Ok(());
+            if !state.as_ref().is_empty() {
+                ok = decode_state(state.as_ref()).and_then(|incoming| {
+                    if head.header.is_none() {
+                        *head = incoming;
+                        Ok(())
+                    } else {
+                        head.merge(&params, &incoming)
+                    }
+                });
+            }
+            if ok.is_ok() && !delta.as_ref().is_empty() {
+                ok = decode_delta(delta.as_ref()).and_then(|d| head.apply_delta(&params, &d));
+            }
+            ok
+        }
+        (TopicPartState::Page(page), UpdateData::State(bytes)) => {
+            if bytes.as_ref().is_empty() {
+                Err("empty page state update".to_string())
+            } else {
+                decode_page_state(bytes.as_ref())
+                    .and_then(|incoming| page.merge(&params, &incoming))
+            }
+        }
+        (TopicPartState::Page(page), UpdateData::Delta(bytes)) => {
+            if bytes.as_ref().is_empty() {
+                Err("empty page delta update".to_string())
+            } else {
+                decode_page_delta(bytes.as_ref())
+                    .and_then(|delta| page.apply_delta(&params, &delta))
+            }
+        }
+        (TopicPartState::Page(page), UpdateData::StateAndDelta { state, delta }) => {
+            let mut ok = Ok(());
+            if !state.as_ref().is_empty() {
+                ok = decode_page_state(state.as_ref())
+                    .and_then(|incoming| page.merge(&params, &incoming));
+            }
+            if ok.is_ok() && !delta.as_ref().is_empty() {
+                ok = decode_page_delta(delta.as_ref()).and_then(|d| page.apply_delta(&params, &d));
+            }
+            ok
+        }
+        _ => Err("unsupported UpdateData variant for topic contract".to_string()),
+    };
+
+    match applied {
+        Ok(()) => {
+            TOPIC_CACHE.with_mut(|topics| {
+                if let Some(conversation) = topics.get_mut(id) {
+                    conversation.state = next_state;
+                    conversation.synced = true;
+                    conversation.last_used = system_time_ms(get_current_system_time());
+                }
+            });
+            true
+        }
+        Err(err) => {
+            dioxus::logger::tracing::debug!(
+                "Topic UpdateNotification decode/apply failed for {id}, falling back to GET: {err}"
+            );
+            false
+        }
+    }
+}
+
 /// Route a contract response that belongs to a topic contract.
 pub async fn handle_contract_response(response: ContractResponse) -> Result<(), String> {
     match response {
@@ -2497,8 +2604,8 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         ContractResponse::UpdateResponse { key, .. } => {
             mark_synced(&key);
         }
-        ContractResponse::UpdateNotification { key, .. } => {
-            if is_known_topic(key.id()) {
+        ContractResponse::UpdateNotification { key, update } => {
+            if is_known_topic(key.id()) && !apply_topic_update_notification(key.id(), update) {
                 fetch_topic(*key.id()).await?;
             }
         }

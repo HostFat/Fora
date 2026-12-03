@@ -448,22 +448,25 @@ impl MemberShardEntryV1 {
             );
         }
 
-        if let Some(open_join) = &self.member.member.open_join {
-            return Self::verify_open_join_member(
-                &self.member,
-                open_join,
-                self.board_config.as_ref(),
-                founding_owner,
-                owner_epochs,
-            );
+        if self.member.member.invited_by == member_id {
+            if let Some(open_join) = &self.member.member.open_join {
+                return Self::verify_open_join_member(
+                    &self.member,
+                    open_join,
+                    self.board_config.as_ref(),
+                    founding_owner,
+                    owner_epochs,
+                );
+            }
+            // Self-signed non-token entries cannot be verified without the parent
+            // board's ownership history (former owners remain on the parent board),
+            // so accepting them in a standalone shard would allow unauthenticated
+            // shard filling.
+            return Err("self-signed non-token members are not accepted in member shards".to_string());
         }
 
-        // Self-signed non-token entries cannot be verified without the parent
-        // board's ownership history (former owners remain on the parent board),
-        // so accepting them in a standalone shard would allow unauthenticated
-        // shard filling.
-        if self.member.member.invited_by == member_id {
-            return Err("self-signed non-token members are not accepted in member shards".to_string());
+        if let Some(cred) = &self.member.member.open_join {
+            cred.verify_against_policy(&self.member.member.member_vk, 0, None, false)?;
         }
 
         if let Some(inviter_owner_key) = owner_by_id.get(&self.member.member.invited_by) {
@@ -497,24 +500,27 @@ impl MemberShardEntryV1 {
                     owner_epochs,
                 );
             }
-            if let Some(open_join) = &current.member.open_join {
-                return Self::verify_open_join_member(
-                    current,
-                    open_join,
-                    self.board_config.as_ref(),
-                    founding_owner,
-                    owner_epochs,
+            if current.member.invited_by == current_id {
+                if let Some(open_join) = &current.member.open_join {
+                    return Self::verify_open_join_member(
+                        current,
+                        open_join,
+                        self.board_config.as_ref(),
+                        founding_owner,
+                        owner_epochs,
+                    );
+                }
+                return Err(
+                    "self-signed non-token ancestor is not accepted in member shards".to_string(),
                 );
+            }
+            if let Some(cred) = &current.member.open_join {
+                cred.verify_against_policy(&current.member.member_vk, 0, None, false)?;
             }
             if let Some(inviter_owner_key) = owner_by_id.get(&current.member.invited_by) {
                 return current
                     .verify_signature(inviter_owner_key)
                     .map_err(|error| format!("invalid invite chain owner signature: {error}"));
-            }
-            if current.member.invited_by == current_id {
-                return Err(
-                    "self-signed non-token ancestor is not accepted in member shards".to_string(),
-                );
             }
             let inviter = chain_by_id
                 .get(&current.member.invited_by)
@@ -927,9 +933,29 @@ pub fn merge_into_members<'a>(
         if entry
             .invite_chain
             .iter()
-            .any(|ancestor| banned_ids.contains(&ancestor.member.id()))
+            .any(|ancestor| {
+                banned_ids.contains(&ancestor.member.id())
+                    || ancestor.member.open_join.as_ref().is_some_and(|oj| {
+                        oj.ghostkey_fingerprint_if_valid()
+                            .is_some_and(|fp| board.bans.is_ghostkey_banned(&fp))
+                            || oj
+                                .viso_pk()
+                                .is_some_and(|vpk| board.bans.is_viso_pk_banned(&vpk))
+                    })
+            })
         {
             continue;
+        }
+        if let Some(oj) = &entry.member.member.open_join {
+            if oj
+                .ghostkey_fingerprint_if_valid()
+                .is_some_and(|fp| board.bans.is_ghostkey_banned(&fp))
+                || oj
+                    .viso_pk()
+                    .is_some_and(|vpk| board.bans.is_viso_pk_banned(&vpk))
+            {
+                continue;
+            }
         }
 
         // Token-joined entries must match an active token and existing role on
@@ -951,9 +977,22 @@ pub fn merge_into_members<'a>(
                 continue;
             }
         } else if entry.member.member.invited_by == id {
-            // Self-registered former owner: only valid if this key actually
-            // owned the board before a transfer.
-            if !board.ownership.was_owner(&id) {
+            if let Some(open_join) = &entry.member.member.open_join {
+                // Valid open-join member: verify self-signature and credential
+                // cryptographic integrity (ban checks already ran above).
+                if entry
+                    .member
+                    .verify_signature(&entry.member.member.member_vk)
+                    .is_err()
+                    || open_join
+                        .verify_against_policy(&entry.member.member.member_vk, 0, None, false)
+                        .is_err()
+                {
+                    continue;
+                }
+            } else if !board.ownership.was_owner(&id) {
+                // Self-registered former owner: only valid if this key actually
+                // owned the board before a transfer.
                 continue;
             }
         }
@@ -1755,5 +1794,113 @@ mod tests {
         let mut unsorted = ab.clone();
         unsorted.entries.reverse();
         assert!(unsorted.verify(&params).is_err());
+    }
+
+    #[test]
+    fn merge_into_members_preserves_valid_open_join_and_filters_viso_banned() {
+        use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+        use crate::board_state::identity_proof::{
+            viso_connect_message, OpenJoinCredentialV1, VisoDelegationCertV1, VisoIdentityProofV1,
+        };
+        use data_encoding::HEXLOWER;
+        use ed25519_dalek::Signer;
+
+        let owner = key(1);
+        let alice = key(2);
+        let viso_sk = key(9);
+        let owner_id = MemberId::from(&owner.verifying_key());
+        let alice_id = MemberId::from(&alice.verifying_key());
+
+        let base = "http://127.0.0.1:7509/v1/contract/web/TestBoard/".to_string();
+        let challenge = format!(
+            "wd1.{}.nonce1",
+            HEXLOWER.encode(alice.verifying_key().as_bytes())
+        );
+        let ts = 1_796_000_000_000u64;
+        let msg = viso_connect_message(&viso_sk.verifying_key(), &base, &challenge, ts);
+        let cred = OpenJoinCredentialV1 {
+            pow: None,
+            viso: Some(VisoIdentityProofV1 {
+                viso_pk: viso_sk.verifying_key(),
+                delegation: VisoDelegationCertV1 {
+                    base,
+                    challenge,
+                    ts,
+                    sig: viso_sk.sign(&msg),
+                },
+                ante: None,
+            }),
+            ghostkey: None,
+            joined_at: 1_000,
+        };
+        let alice_member = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: alice_id,
+                member_vk: alice.verifying_key(),
+                join_proof: None,
+                open_join: Some(cred),
+            },
+            &alice,
+        );
+        let auth_cfg = AuthorizedConfigurationV1::new(
+            Configuration {
+                owner_member_id: owner_id,
+                open_join_enabled: true,
+                min_identity_pow_bits: 0,
+                ..Default::default()
+            },
+            &owner,
+        );
+        let entry = MemberShardEntryV1 {
+            member: alice_member,
+            invite_chain: Vec::new(),
+            invite_token: None,
+            ownership_transfers: Vec::new(),
+            transfer_admins: Vec::new(),
+            board_config: Some(auth_cfg.clone()),
+        };
+        let shard_params = MemberShardParametersV1 {
+            owner: owner.verifying_key(),
+            bucket: member_shard_bucket(&alice_id),
+        };
+        entry.verify(&shard_params).unwrap();
+
+        let board_params = ChatBoardParametersV1 {
+            owner: owner.verifying_key(),
+        };
+        let mut board = ChatBoardStateV1 {
+            configuration: auth_cfg,
+            ..Default::default()
+        };
+
+        let mut target = MembersV1::default();
+        merge_into_members(std::iter::once(&entry), &board, &board_params, &mut target);
+        assert_eq!(target.members.len(), 1);
+        assert_eq!(target.members[0].member.id(), alice_id);
+
+        // Once the Viso key is banned on the board, merge_into_members filters Alice out.
+        board.bans.0.push(AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: owner_id,
+                banned_at: SystemTime::UNIX_EPOCH,
+                banned_user: MemberId::from_bytes([0xDDu8; 32]),
+                expires_at: None,
+                target_member: None,
+                invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: Some(viso_sk.verifying_key()),
+            },
+            owner_id,
+            &owner,
+        ));
+        let mut target_after_ban = MembersV1::default();
+        merge_into_members(
+            std::iter::once(&entry),
+            &board,
+            &board_params,
+            &mut target_after_ban,
+        );
+        assert!(target_after_ban.members.is_empty());
     }
 }

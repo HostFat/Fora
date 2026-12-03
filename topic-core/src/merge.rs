@@ -5,7 +5,7 @@ use crate::{
     value_hash, AuthorizedAuthorityRootV1, MemberStatusProofV1, AUTHORITY_ROOT_VERSION,
     MAX_JOIN_DEPTH, MAX_POSTS, MAX_POST_BYTES,
 };
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use fora_core::board_state::admin::{AdminsV1, AuthorizedAdmin};
 use fora_core::board_state::ban::{BanRevocationsV1, BansV1};
@@ -22,7 +22,7 @@ use fora_core::board_state::roles::{
 use fora_core::board_state::ChatBoardParametersV1;
 use fora_core::util::verify_struct;
 use fora_core::ChatBoardStateV1;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::SystemTime;
 
 pub(crate) fn policy_applies_at(policy: &TopicPolicyV1, created_at: i64) -> bool {
@@ -161,6 +161,133 @@ pub(crate) fn verify_participants_list(
     Ok(())
 }
 
+fn verify_board_config_snapshot(
+    authority: &TopicAuthorityV1,
+    board_params: &ChatBoardParametersV1,
+    owner_id: MemberId,
+    auth_cfg: &AuthorizedConfigurationV1,
+) -> Result<(), String> {
+    let cfg = &auth_cfg.configuration;
+    if cfg.owner_member_id != owner_id {
+        return Err("open-join configuration belongs to another board".to_string());
+    }
+    let cfg_owner_key = authority
+        .ownership
+        .owner_key_at(board_params, cfg.updated_at);
+    auth_cfg
+        .verify_signature(&cfg_owner_key)
+        .map_err(|error| format!("invalid open-join configuration signature: {error}"))?;
+    cfg.validate()
+}
+
+/// Resolve the authoritative board configuration for join policy enforcement.
+///
+/// Prefers `authority.source_configuration` whenever present unless a verified
+/// owner-signed `certificate.board_config` has a strictly higher
+/// `(owner_epoch, configuration_version)`, preventing callers from supplying a
+/// stale `certificate.board_config` to bypass newer board join restrictions.
+fn resolve_join_configuration<'a>(
+    authority: &'a TopicAuthorityV1,
+    certificate: &'a ParticipantCertificateV1,
+    board_params: &ChatBoardParametersV1,
+    owner_id: MemberId,
+) -> Result<Option<&'a AuthorizedConfigurationV1>, String> {
+    let auth_cfg = authority.source_configuration.as_ref();
+    let cert_cfg = certificate.board_config.as_ref();
+    if let Some(c) = cert_cfg {
+        verify_board_config_snapshot(authority, board_params, owner_id, c)?;
+    }
+    if let Some(a) = auth_cfg {
+        verify_board_config_snapshot(authority, board_params, owner_id, a)?;
+    }
+    let chosen = match (auth_cfg, cert_cfg) {
+        (Some(a), Some(c)) => {
+            let a_rank = (
+                authority.ownership.epoch_at(a.configuration.updated_at),
+                a.configuration.configuration_version,
+            );
+            let c_rank = (
+                authority.ownership.epoch_at(c.configuration.updated_at),
+                c.configuration.configuration_version,
+            );
+            if c_rank > a_rank {
+                Some(c)
+            } else {
+                Some(a)
+            }
+        }
+        (Some(a), None) => Some(a),
+        (None, Some(c)) => Some(c),
+        (None, None) => None,
+    };
+    Ok(chosen)
+}
+
+fn verify_invite_join_credential(
+    authority: &TopicAuthorityV1,
+    member: &fora_core::board_state::member::Member,
+    joined_at: i64,
+    join_cfg: Option<&AuthorizedConfigurationV1>,
+    is_token_join: bool,
+) -> Result<(), String> {
+    let kind_label = if is_token_join {
+        "invite links"
+    } else {
+        "direct invites"
+    };
+    if let Some(auth_cfg) = join_cfg {
+        let cfg = &auth_cfg.configuration;
+        let require_gk_on_invite =
+            cfg.ghostkey_only_join && !cfg.allow_invites_without_ghostkey;
+        if let Some(cred) = &member.open_join {
+            let min_bits = if !require_gk_on_invite && cfg.require_pow_for_invites {
+                cfg.min_identity_pow_bits
+            } else {
+                0
+            };
+            let verified = cred.verify_against_policy(
+                &member.member_vk,
+                min_bits,
+                cfg.ghostkey_bypass_min_usd,
+                require_gk_on_invite,
+            )?;
+            if let Some(gk) = &verified.ghostkey {
+                if is_ghostkey_banned(authority, &gk.fingerprint, member.id(), joined_at) {
+                    return Err("this GhostKey is banned from this board".to_string());
+                }
+            }
+            if let Some(vpk) = &verified.viso_pk {
+                if is_viso_pk_banned(authority, vpk, member.id(), joined_at) {
+                    return Err("this Viso identity is banned from this board".to_string());
+                }
+            }
+        } else if require_gk_on_invite {
+            let min_usd = cfg.ghostkey_bypass_min_usd.unwrap_or(1).max(1);
+            return Err(format!(
+                "this board requires a GhostKey certificate (>= ${min_usd}) even for {kind_label}"
+            ));
+        } else if cfg.require_pow_for_invites && cfg.min_identity_pow_bits > 0 {
+            return Err(format!(
+                "this board requires a {}-bit identity PoW (or eligible GhostKey) even for {kind_label}",
+                cfg.min_identity_pow_bits
+            ));
+        }
+    } else if let Some(cred) = &member.open_join {
+        let verified = cred.verify_against_policy(&member.member_vk, 0, None, false)?;
+        if let Some(gk) = &verified.ghostkey {
+            if is_ghostkey_banned(authority, &gk.fingerprint, member.id(), joined_at) {
+                return Err("this GhostKey is banned from this board".to_string());
+            }
+        }
+        if let Some(vpk) = &verified.viso_pk {
+            if is_viso_pk_banned(authority, vpk, member.id(), joined_at) {
+                return Err("this Viso identity is banned from this board".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_participant_certificate(
     authority: &TopicAuthorityV1,
     participants: &[AuthorizedParticipantV1],
@@ -178,6 +305,7 @@ pub(crate) fn verify_participant_certificate(
     if member.owner_member_id != owner_id {
         return Err("the member record belongs to another board".to_string());
     }
+    let join_cfg = resolve_join_configuration(authority, certificate, board_params, owner_id)?;
 
     if certificate.token.is_some() || certificate.join_proof.is_some() {
         let token = certificate
@@ -237,56 +365,43 @@ pub(crate) fn verify_participant_certificate(
                 .map_err(|error| format!("invalid invite token signature: {error}"))?;
         }
         verify_token_manager_for(authority, view, &signer, token, board_params, manager_at)?;
+        verify_invite_join_credential(authority, member, joined_at, join_cfg, true)?;
         return Ok(());
     }
 
-    if let Some(open_join) = &member.open_join {
-        if member.invited_by != member.id() {
-            return Err("an open-joined participant must be self-signed".to_string());
-        }
-        certificate
-            .member
-            .verify_signature(&member.member_vk)
-            .map_err(|error| format!("invalid open-joined participant signature: {error}"))?;
-        let auth_cfg = certificate
-            .board_config
-            .as_ref()
-            .or(authority.source_configuration.as_ref())
-            .ok_or("an open-joined participant requires an owner-signed board configuration")?;
-        let cfg = &auth_cfg.configuration;
-        if cfg.owner_member_id != owner_id {
-            return Err("open-join configuration belongs to another board".to_string());
-        }
-        let cfg_owner_key = authority
-            .ownership
-            .owner_key_at(board_params, cfg.updated_at);
-        auth_cfg
-            .verify_signature(&cfg_owner_key)
-            .map_err(|error| format!("invalid open-join configuration signature: {error}"))?;
-        cfg.validate()?;
-        if cfg.privacy_mode != fora_core::board_state::privacy::PrivacyMode::Public {
-            return Err("open join is only allowed on public boards".to_string());
-        }
-        if !cfg.open_join_enabled {
-            return Err("open join is not enabled on this board".to_string());
-        }
-        let verified = open_join.verify_against_policy(
-            &member.member_vk,
-            cfg.min_identity_pow_bits,
-            cfg.ghostkey_bypass_min_usd,
-            cfg.ghostkey_only_join,
-        )?;
-        if let Some(gk) = &verified.ghostkey {
-            if authority.bans.is_ghostkey_banned(&gk.fingerprint) {
-                return Err("this GhostKey is banned from this board".to_string());
+    if member.invited_by == member.id() {
+        if let Some(open_join) = &member.open_join {
+            certificate
+                .member
+                .verify_signature(&member.member_vk)
+                .map_err(|error| format!("invalid open-joined participant signature: {error}"))?;
+            let auth_cfg = join_cfg
+                .ok_or("an open-joined participant requires an owner-signed board configuration")?;
+            let cfg = &auth_cfg.configuration;
+            if cfg.privacy_mode != fora_core::board_state::privacy::PrivacyMode::Public {
+                return Err("open join is only allowed on public boards".to_string());
             }
-        }
-        if let Some(vpk) = &verified.viso_pk {
-            if authority.bans.is_viso_pk_banned(vpk) {
-                return Err("this Viso identity is banned from this board".to_string());
+            if !cfg.open_join_enabled {
+                return Err("open join is not enabled on this board".to_string());
             }
+            let verified = open_join.verify_against_policy(
+                &member.member_vk,
+                cfg.min_identity_pow_bits,
+                cfg.ghostkey_bypass_min_usd,
+                cfg.ghostkey_only_join,
+            )?;
+            if let Some(gk) = &verified.ghostkey {
+                if is_ghostkey_banned(authority, &gk.fingerprint, member.id(), joined_at) {
+                    return Err("this GhostKey is banned from this board".to_string());
+                }
+            }
+            if let Some(vpk) = &verified.viso_pk {
+                if is_viso_pk_banned(authority, vpk, member.id(), joined_at) {
+                    return Err("this Viso identity is banned from this board".to_string());
+                }
+            }
+            return Ok(());
         }
-        return Ok(());
     }
 
     // Invite chain up to the owner.
@@ -295,6 +410,7 @@ pub(crate) fn verify_participant_certificate(
     let current_owner = authority
         .ownership
         .owner_at(board_params, system_time_from_ms(joined_at));
+    let mut chain_verified = false;
     for _ in 0..MAX_JOIN_DEPTH {
         let current_member = &current.member;
         let inviter = current_member.invited_by;
@@ -302,13 +418,15 @@ pub(crate) fn verify_participant_certificate(
             current
                 .verify_signature(&params.board_owner)
                 .map_err(|error| format!("invalid invite chain signature: {error}"))?;
-            return Ok(());
+            chain_verified = true;
+            break;
         }
         if inviter == current_owner {
             current
                 .verify_signature(&owner_key)
                 .map_err(|error| format!("invalid invite chain signature: {error}"))?;
-            return Ok(());
+            chain_verified = true;
+            break;
         }
         if !seen.insert(current_member.id()) {
             return Err("circular invite chain".to_string());
@@ -323,7 +441,11 @@ pub(crate) fn verify_participant_certificate(
             .map_err(|error| format!("invalid invite chain signature: {error}"))?;
         current = parent;
     }
-    Err("the invite chain is too deep".to_string())
+    if !chain_verified {
+        return Err("the invite chain is too deep".to_string());
+    }
+    verify_invite_join_credential(authority, member, joined_at, join_cfg, false)?;
+    Ok(())
 }
 
 pub(crate) fn verify_token_manager_for(
@@ -543,6 +665,152 @@ pub(crate) fn is_member_banned(
                 .unwrap_or(false);
             banned_at <= at_ms && !expired && !revoked.contains(&ban.id())
         })
+}
+
+pub(crate) fn is_ghostkey_banned(
+    authority: &TopicAuthorityV1,
+    fingerprint: &[u8; 8],
+    member_id: MemberId,
+    joined_at: i64,
+) -> bool {
+    let proofs = if authority.root.is_some() {
+        authority.member_proofs.as_slice()
+    } else {
+        &[]
+    };
+    let revoked: HashSet<_> = authority
+        .ban_revocations
+        .revocations
+        .iter()
+        .map(|revocation| revocation.revocation.ban_id.clone())
+        .chain(
+            proofs
+                .iter()
+                .flat_map(|proof| proof.status.revocations.iter())
+                .map(|revocation| revocation.revocation.ban_id.clone()),
+        )
+        .collect();
+    authority
+        .bans
+        .0
+        .iter()
+        .chain(proofs.iter().flat_map(|proof| proof.status.bans.iter()))
+        .any(|ban| {
+            if revoked.contains(&ban.id()) {
+                return false;
+            }
+            let matches = ban.ban.banned_ghostkey_fingerprint.as_ref() == Some(fingerprint)
+                || ban
+                    .ban
+                    .target_member
+                    .as_ref()
+                    .and_then(|m| m.member.open_join.as_ref())
+                    .and_then(|oj| oj.ghostkey_fingerprint_if_valid())
+                    .as_ref()
+                    == Some(fingerprint);
+            if !matches {
+                return false;
+            }
+            if ban.ban.banned_user == member_id {
+                let banned_at = system_time_ms(ban.ban.banned_at);
+                let expired = ban
+                    .ban
+                    .expires_at
+                    .map(|expires| system_time_ms(expires) <= joined_at)
+                    .unwrap_or(false);
+                banned_at <= joined_at && !expired
+            } else {
+                true
+            }
+        })
+}
+
+pub(crate) fn is_viso_pk_banned(
+    authority: &TopicAuthorityV1,
+    viso_pk: &VerifyingKey,
+    member_id: MemberId,
+    joined_at: i64,
+) -> bool {
+    let proofs = if authority.root.is_some() {
+        authority.member_proofs.as_slice()
+    } else {
+        &[]
+    };
+    let revoked: HashSet<_> = authority
+        .ban_revocations
+        .revocations
+        .iter()
+        .map(|revocation| revocation.revocation.ban_id.clone())
+        .chain(
+            proofs
+                .iter()
+                .flat_map(|proof| proof.status.revocations.iter())
+                .map(|revocation| revocation.revocation.ban_id.clone()),
+        )
+        .collect();
+    authority
+        .bans
+        .0
+        .iter()
+        .chain(proofs.iter().flat_map(|proof| proof.status.bans.iter()))
+        .any(|ban| {
+            if revoked.contains(&ban.id()) {
+                return false;
+            }
+            let matches = ban.ban.banned_viso_pk.as_ref() == Some(viso_pk)
+                || ban
+                    .ban
+                    .target_member
+                    .as_ref()
+                    .and_then(|m| m.member.open_join.as_ref())
+                    .and_then(|oj| oj.viso_pk())
+                    .as_ref()
+                    == Some(viso_pk);
+            if !matches {
+                return false;
+            }
+            if ban.ban.banned_user == member_id {
+                let banned_at = system_time_ms(ban.ban.banned_at);
+                let expired = ban
+                    .ban
+                    .expires_at
+                    .map(|expires| system_time_ms(expires) <= joined_at)
+                    .unwrap_or(false);
+                banned_at <= joined_at && !expired
+            } else {
+                true
+            }
+        })
+}
+
+/// Verify and cache per `MemberId` whether a participant carries a valid GhostKey
+/// meeting the effective minimum USD threshold.
+pub(crate) fn participant_has_valid_ghostkey_cached(
+    authority: &TopicAuthorityV1,
+    participants: &[AuthorizedParticipantV1],
+    member_id: MemberId,
+    cache: &mut HashMap<MemberId, bool>,
+) -> bool {
+    if let Some(&cached) = cache.get(&member_id) {
+        return cached;
+    }
+    let min_usd = authority.effective_ghostkey_bypass_min_usd();
+    let valid = participants
+        .iter()
+        .find(|p| p.record.member_id == member_id)
+        .and_then(|p| {
+            p.record
+                .certificate
+                .member
+                .member
+                .open_join
+                .as_ref()
+                .and_then(|oj| oj.ghostkey.as_ref())
+                .map(|gk| (gk, &p.record.member_vk))
+        })
+        .is_some_and(|(gk, vk)| gk.verify(vk).is_ok_and(|v| v.amount_usd >= min_usd));
+    cache.insert(member_id, valid);
+    valid
 }
 
 pub(crate) fn is_member_suspended(
@@ -983,10 +1251,9 @@ pub(crate) fn merge_participant(
         .iter_mut()
         .find(|entry| entry.record.member_id == incoming.record.member_id)
     {
-        if incoming.record.joined_at < existing.record.joined_at {
-            *existing = incoming.clone();
-        } else if incoming.record.joined_at == existing.record.joined_at
-            && value_hash(incoming) < value_hash(existing)
+        if incoming.record.joined_at < existing.record.joined_at
+            || (incoming.record.joined_at == existing.record.joined_at
+                && value_hash(incoming) < value_hash(existing))
         {
             *existing = incoming.clone();
         }

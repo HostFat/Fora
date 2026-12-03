@@ -1280,22 +1280,35 @@ impl SectionPageStateV1 {
                     );
                 }
                 if let Some(proof) = &member.member.join_proof {
-                    MembersV1::verify_token_join(member, proof, &board, &board_params)?;
+                    MembersV1::verify_existing_token_join(member, proof, &board, &board_params)?;
                 } else if member.member.invited_by == member.member.id() {
-                    if !board.ownership.was_owner(&member.member.id()) {
-                        return Err("Self-invitation detected".to_string());
+                    if let Some(open_join) = &member.member.open_join {
+                        MembersV1::verify_existing_open_join(
+                            member,
+                            open_join,
+                            &board,
+                            &board_params,
+                        )?;
+                    } else {
+                        if !board.ownership.was_owner(&member.member.id()) {
+                            return Err("Self-invitation detected".to_string());
+                        }
+                        member
+                            .verify_signature(&member.member.member_vk)
+                            .map_err(|e| format!("Invalid self-registration signature: {e}"))?;
                     }
-                    member
-                        .verify_signature(&member.member.member_vk)
-                        .map_err(|e| format!("Invalid self-registration signature: {e}"))?;
                 } else {
                     board.members.get_invite_chain_with_lookup(
                         member,
                         &board_params,
                         &members_by_id,
                     )?;
+                    if let Some(cred) = &member.member.open_join {
+                        MembersV1::verify_attached_credential_integrity(member, cred, &board)?;
+                    }
                 }
             }
+            MembersV1::verify_unique_external_credentials(board.members.members.iter())?;
         }
 
         let max_entries = (header.header.page_size as usize).min(MAX_TOPICS_PER_PAGE);
@@ -2212,5 +2225,87 @@ mod tests {
         let own = delta_own.ownership.expect("ownership delta");
         assert_eq!(own.deactivations.len(), 1);
         assert_eq!(own.succession_votes.len(), 1);
+    }
+
+    #[test]
+    fn extra_section_page_accepts_open_join_author() {
+        use crate::board_state::identity_proof::{grind_identity_pow_sync, OpenJoinCredentialV1};
+        use crate::board_state::member::Member;
+        use crate::board_state::message::MessageId;
+        use crate::board_state::privacy::SealedBytes;
+        use crate::board_state::topics::{AuthorizedTopicEntryV1, TopicEntryV1};
+
+        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
+        let alice_sk = SigningKey::from_bytes(&[7u8; 32]);
+        let owner_id = MemberId::from(&owner_sk.verifying_key());
+        let alice_id = MemberId::from(&alice_sk.verifying_key());
+        let section = MessageId::from_bytes([0x44u8; 32]);
+        let params = SectionParametersV1 {
+            owner: owner_sk.verifying_key(),
+            section,
+            page: 1,
+        };
+
+        let mut page = SectionPageStateV1 {
+            header: Some(AuthorizedSectionPageHeaderV1::new(
+                SectionPageHeaderV1 {
+                    board: owner_sk.verifying_key().to_bytes(),
+                    section,
+                    section_chain: vec![section],
+                    page: 1,
+                    page_size: 10,
+                    allowed_roles: Vec::new(),
+                    created_at: 1_000,
+                },
+                &owner_sk,
+            )),
+            ..Default::default()
+        };
+        page.verify(&params).unwrap();
+
+        let open_join_alice = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: alice_id,
+                member_vk: alice_sk.verifying_key(),
+                join_proof: None,
+                open_join: Some(OpenJoinCredentialV1 {
+                    pow: Some(grind_identity_pow_sync(&alice_sk.verifying_key(), 4)),
+                    viso: None,
+                    ghostkey: None,
+                    joined_at: 1_500,
+                }),
+            },
+            &alice_sk,
+        );
+        let topic = AuthorizedTopicEntryV1::new(
+            TopicEntryV1 {
+                topic_id: MessageId::from_bytes([0x55u8; 32]),
+                part: 0,
+                protocol_version: 1,
+                author: alice_id,
+                section: Some(section),
+                section_chain: vec![section],
+                title: SealedBytes::public(b"Open join post".to_vec()),
+                preview: SealedBytes::public(b"Hello".to_vec()),
+                header_hash: [0x66u8; 32],
+                created_at: 2_000,
+                generation: 1,
+            },
+            &alice_sk,
+        );
+
+        page.apply_delta(
+            &params,
+            &SectionPageDeltaV1 {
+                authors: vec![open_join_alice],
+                entries: vec![topic],
+                ..Default::default()
+            },
+        )
+        .expect("extra section page accepts open-join author delta");
+        assert_eq!(page.entries.len(), 1);
+        page.verify(&params)
+            .expect("extra section page verifies with open-join author");
     }
 }

@@ -1179,11 +1179,15 @@ async fn save_boards_once() -> Result<(), String> {
     }
     {
         let boards = BOARDS.read();
-        if boards.map.is_empty() && boards.removed.is_empty() {
-            // An empty map with no removal tombstones is never a valid
-            // incremental state: it is either the result of a load race or a
-            // reset. Writing it would wipe the board store (seen after a
-            // profile switch).
+        let had_boards = *crate::components::app::DELEGATE_HAD_BOARDS.read();
+        if boards.map.is_empty()
+            && boards.removed.is_empty()
+            && (had_boards || boards.profiles.is_empty())
+        {
+            // An empty map with no removal tombstones (and no profiles on a
+            // fresh device) is never a valid incremental state: it is either
+            // the result of a load race or a reset. Writing it would wipe the
+            // board store (seen after a profile switch).
             info!("Skipping delegate save of an empty board map");
             return Ok(());
         }

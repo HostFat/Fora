@@ -62,6 +62,10 @@ fn verify_member_proof(
         }
     }
 
+    if let Some(oj) = &target.member.open_join {
+        oj.verify_against_policy(&target.member.member_vk, 0, None, false)?;
+    }
+
     let mut current = target.member.id();
     let mut visited = HashSet::new();
     let mut saw_banner = false;
@@ -116,6 +120,10 @@ pub enum BanValidationError {
 
     /// The number of bans exceeds the maximum allowed
     ExceededMaximumBans,
+
+    /// A non-admin ban attached a GhostKey fingerprint or Viso public key that
+    /// does not belong to the banned member
+    ExternalCredentialMismatch,
 }
 
 impl fmt::Display for BanValidationError {
@@ -149,6 +157,12 @@ impl fmt::Display for BanValidationError {
             }
             BanValidationError::ExceededMaximumBans => {
                 write!(f, "Exceeded maximum number of user bans")
+            }
+            BanValidationError::ExternalCredentialMismatch => {
+                write!(
+                    f,
+                    "Non-admin ban cannot ban a GhostKey or Viso identity that does not match the banned member"
+                )
             }
         }
     }
@@ -293,7 +307,8 @@ impl BansV1 {
             return;
         }
 
-        let is_owner = ban.banned_by == ownership.owner_at(parameters, ban.ban.banned_at);
+        let is_owner = ban.banned_by == ownership.owner_at(parameters, ban.ban.banned_at)
+            || ban.banned_by == ownership.current_owner(parameters);
         let proof_admin = ban
             .authority
             .as_ref()
@@ -308,6 +323,26 @@ impl BansV1 {
             .unwrap_or(false);
         let is_admin = admin_ids.contains(&ban.banned_by) || proof_admin;
         if !is_owner && !is_admin {
+            let has_external_ban = ban.ban.banned_ghostkey_fingerprint.is_some()
+                || ban.ban.banned_viso_pk.is_some();
+
+            // Helper checking that any GhostKey/Viso ban fields on a non-admin
+            // ban match the target member's actual verified `open_join` credential.
+            let external_credentials_match = |subject: &AuthorizedMember| -> bool {
+                let oj = subject.member.open_join.as_ref();
+                if let Some(expected_fp) = ban.ban.banned_ghostkey_fingerprint {
+                    if oj.and_then(|c| c.ghostkey_fingerprint_if_valid()) != Some(expected_fp) {
+                        return false;
+                    }
+                }
+                if let Some(expected_vpk) = ban.ban.banned_viso_pk {
+                    if oj.and_then(|c| c.viso_pk()) != Some(expected_vpk) {
+                        return false;
+                    }
+                }
+                true
+            };
+
             // A signed membership proof names the target and the invite chain,
             // so it works after the banner or the target has been pruned.
             if ban.ban.target_member.is_some() {
@@ -315,8 +350,30 @@ impl BansV1 {
                 if let Err(error) = verify_member_proof(parameters, ban) {
                     let _ = error;
                     invalid_bans.insert(ban.id(), BanValidationError::InvalidMembershipProof);
+                    return;
+                }
+                if has_external_ban {
+                    let subject = member_map
+                        .get(&ban.ban.banned_user)
+                        .copied()
+                        .or(ban.ban.target_member.as_ref());
+                    if !subject.is_some_and(external_credentials_match) {
+                        invalid_bans
+                            .insert(ban.id(), BanValidationError::ExternalCredentialMismatch);
+                    }
                 }
                 return;
+            }
+
+            if has_external_ban {
+                match member_map.get(&ban.ban.banned_user) {
+                    Some(banned_member) if external_credentials_match(banned_member) => {}
+                    _ => {
+                        invalid_bans
+                            .insert(ban.id(), BanValidationError::ExternalCredentialMismatch);
+                        return;
+                    }
+                }
             }
 
             let Some(banning_member) = member_map.get(&ban.banned_by) else {
@@ -2157,5 +2214,176 @@ mod revocation_tests {
         ba.apply_delta(&base, &params, &delta_a).unwrap();
         assert_eq!(ab.0.len(), 4);
         assert_eq!(ab, ba);
+    }
+
+    #[test]
+    fn non_admin_cannot_inject_arbitrary_ghostkey_or_viso_bans() {
+        use crate::board_state::identity_proof::{
+            viso_connect_message, OpenJoinCredentialV1, VisoDelegationCertV1, VisoIdentityProofV1,
+        };
+        use data_encoding::HEXLOWER;
+        use ed25519_dalek::Signer;
+
+        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
+        let inviter_sk = SigningKey::from_bytes(&[2u8; 32]);
+        let invitee_sk = SigningKey::from_bytes(&[3u8; 32]);
+        let victim_viso_sk = SigningKey::from_bytes(&[9u8; 32]);
+        let invitee_viso_sk = SigningKey::from_bytes(&[10u8; 32]);
+        let owner_id = MemberId::from(&owner_sk.verifying_key());
+        let inviter_id = MemberId::from(&inviter_sk.verifying_key());
+        let invitee_id = MemberId::from(&invitee_sk.verifying_key());
+        let params = ChatBoardParametersV1 {
+            owner: owner_sk.verifying_key(),
+        };
+
+        let make_viso_cred = |viso_sk: &SigningKey, member_vk: &VerifyingKey| {
+            let base = "http://127.0.0.1:7509/v1/contract/web/TestBoard/".to_string();
+            let challenge = format!("wd1.{}.nonce1", HEXLOWER.encode(member_vk.as_bytes()));
+            let ts = 1_796_000_000_000u64;
+            let msg = viso_connect_message(&viso_sk.verifying_key(), &base, &challenge, ts);
+            OpenJoinCredentialV1 {
+                pow: None,
+                viso: Some(VisoIdentityProofV1 {
+                    viso_pk: viso_sk.verifying_key(),
+                    delegation: VisoDelegationCertV1 {
+                        base,
+                        challenge,
+                        ts,
+                        sig: viso_sk.sign(&msg),
+                    },
+                    ante: None,
+                }),
+                ghostkey: None,
+                joined_at: 1_000,
+            }
+        };
+
+        let inviter_member = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: owner_id,
+                member_vk: inviter_sk.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &owner_sk,
+        );
+        let invitee_member = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: inviter_id,
+                member_vk: invitee_sk.verifying_key(),
+                join_proof: None,
+                open_join: Some(make_viso_cred(&invitee_viso_sk, &invitee_sk.verifying_key())),
+            },
+            &inviter_sk,
+        );
+
+        let mut base = ChatBoardStateV1 {
+            configuration: AuthorizedConfigurationV1::new(
+                Configuration {
+                    owner_member_id: owner_id,
+                    ..Default::default()
+                },
+                &owner_sk,
+            ),
+            ..Default::default()
+        };
+        base.members.members.push(inviter_member.clone());
+        base.members.members.push(invitee_member.clone());
+        base.verify(&base, &params).unwrap();
+
+        // Non-admin injects an arbitrary GhostKey fingerprint -> REJECTED.
+        let forged_gk_ban = AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: owner_id,
+                banned_at: SystemTime::UNIX_EPOCH + Duration::from_secs(10),
+                banned_user: invitee_id,
+                expires_at: None,
+                target_member: Some(invitee_member.clone()),
+                invite_chain: vec![inviter_member.clone()],
+                banned_ghostkey_fingerprint: Some([0xAAu8; 8]),
+                banned_viso_pk: None,
+            },
+            inviter_id,
+            &inviter_sk,
+        );
+        let mut attempt = base.clone();
+        assert!(attempt
+            .bans
+            .apply_delta(&base, &params, &Some(vec![forged_gk_ban]))
+            .is_err());
+
+        // Non-admin injects a victim's Viso public key -> REJECTED.
+        let forged_viso_ban = AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: owner_id,
+                banned_at: SystemTime::UNIX_EPOCH + Duration::from_secs(11),
+                banned_user: invitee_id,
+                expires_at: None,
+                target_member: None,
+                invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: Some(victim_viso_sk.verifying_key()),
+            },
+            inviter_id,
+            &inviter_sk,
+        );
+        let mut attempt = base.clone();
+        assert!(attempt
+            .bans
+            .apply_delta(&base, &params, &Some(vec![forged_viso_ban]))
+            .is_err());
+
+        // Non-admin bans invitee WITH invitee's actual verified Viso pubkey -> ALLOWED.
+        let legit_viso_ban = AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: owner_id,
+                banned_at: SystemTime::UNIX_EPOCH + Duration::from_secs(12),
+                banned_user: invitee_id,
+                expires_at: None,
+                target_member: Some(invitee_member.clone()),
+                invite_chain: vec![inviter_member.clone()],
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: Some(invitee_viso_sk.verifying_key()),
+            },
+            inviter_id,
+            &inviter_sk,
+        );
+        let mut legit = base.clone();
+        legit
+            .apply_delta(
+                &base,
+                &params,
+                &Some(crate::board_state::ChatBoardStateV1Delta {
+                    bans: Some(vec![legit_viso_ban]),
+                    ..Default::default()
+                }),
+            )
+            .expect("non-admin ban matching invitee's real Viso key succeeds");
+        assert_eq!(legit.bans.0.len(), 1);
+        legit.verify(&legit, &params).unwrap();
+
+        // Owner CAN ban with arbitrary GhostKey/Viso pubkey unconditionally.
+        let owner_ban = AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: owner_id,
+                banned_at: SystemTime::UNIX_EPOCH + Duration::from_secs(13),
+                banned_user: invitee_id,
+                expires_at: None,
+                target_member: None,
+                invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: Some([0xBBu8; 8]),
+                banned_viso_pk: Some(victim_viso_sk.verifying_key()),
+            },
+            owner_id,
+            &owner_sk,
+        );
+        let mut by_owner = base.clone();
+        by_owner
+            .bans
+            .apply_delta(&base, &params, &Some(vec![owner_ban]))
+            .expect("owner can ban arbitrary GhostKey/Viso credentials");
+        assert_eq!(by_owner.bans.0.len(), 1);
     }
 }

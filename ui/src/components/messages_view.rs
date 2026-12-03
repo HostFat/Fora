@@ -618,7 +618,7 @@ pub fn MessagesView() -> Element {
                 div { class: "flex items-center gap-2.5",
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
+                        class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
                         title: "Back to forum",
                         onclick: move |_| {
                             let target = format!("/forum/{back_board_id}");
@@ -693,11 +693,7 @@ pub fn MessagesView() -> Element {
                             // Blocked users list icon button
                             button {
                                 r#type: "button",
-                                class: if blocked_count > 0 {
-                                    "relative w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors"
-                                } else {
-                                    "relative w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors"
-                                },
+                                class: "relative w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors",
                                 title: if blocked_count > 0 {
                                     format!("Blocked users ({blocked_count})")
                                 } else {
@@ -1202,7 +1198,6 @@ pub fn MessagesView() -> Element {
                                 }
                             }
                         }
-                        crate::components::app::AppFooter {}
                     }
                 }
 
@@ -1232,12 +1227,22 @@ pub fn MessagesView() -> Element {
         if *blocked_modal_open.read() {
             div {
                 class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+                tabindex: "0",
+                onkeydown: move |evt: KeyboardEvent| {
+                    if evt.key() == Key::Escape {
+                        evt.prevent_default();
+                        blocked_modal_open.set(false);
+                    }
+                },
                 div {
                     class: "absolute inset-0 bg-black/50",
                     onclick: move |_| blocked_modal_open.set(false),
                 }
                 div {
                     class: "relative z-10 w-full max-w-md bg-panel rounded-xl shadow-xl border border-border overflow-hidden",
+                    role: "dialog",
+                    aria_modal: "true",
+                    aria_label: "Blocked users",
                     onclick: move |evt| evt.stop_propagation(),
                     div { class: "px-5 py-4 border-b border-border flex items-center justify-between",
                         h3 { class: "text-base font-semibold text-text inline-flex items-center gap-2",

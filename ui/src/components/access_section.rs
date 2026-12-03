@@ -90,11 +90,7 @@ pub fn RolesSection() -> Element {
     let mut role_name = use_signal(String::new);
     let mut role_manages = use_signal(|| false);
     let mut role_distributes = use_signal(|| false);
-    let mut role_edit = use_signal(|| false);
     let mut role_delete = use_signal(|| false);
-    let mut role_close = use_signal(|| false);
-    let mut role_pin = use_signal(|| false);
-    let mut role_move = use_signal(|| false);
     let mut role_scope = use_signal(|| Vec::<fora_core::board_state::message::MessageId>::new());
     let mut assign_search = use_signal(std::collections::HashMap::<RoleId, String>::new);
     let mut error = use_signal(|| None::<String>);
@@ -207,29 +203,12 @@ pub fn RolesSection() -> Element {
                 }
                 div { class: "w-full flex flex-wrap items-center gap-3 text-sm text-text-muted",
                     label { class: "flex items-center gap-1.5 cursor-pointer",
-                        input { r#type: "checkbox", checked: *role_edit.read(), onchange: move |e| role_edit.set(e.checked()) }
-                        span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium", "edit" }
-                        span { class: "text-xs", "Edit posts" }
-                    }
-                    label { class: "flex items-center gap-1.5 cursor-pointer",
                         input { r#type: "checkbox", checked: *role_delete.read(), onchange: move |e| role_delete.set(e.checked()) }
                         span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium", "delete" }
-                        span { class: "text-xs", "Delete posts" }
+                        span { class: "text-xs", "Delete & approve posts" }
                     }
-                    label { class: "flex items-center gap-1.5 cursor-pointer",
-                        input { r#type: "checkbox", checked: *role_close.read(), onchange: move |e| role_close.set(e.checked()) }
-                        span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium", "close" }
-                        span { class: "text-xs", "Close/lock topics" }
-                    }
-                    label { class: "flex items-center gap-1.5 cursor-pointer",
-                        input { r#type: "checkbox", checked: *role_pin.read(), onchange: move |e| role_pin.set(e.checked()) }
-                        span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium", "pin" }
-                        span { class: "text-xs", "Pin topics" }
-                    }
-                    label { class: "flex items-center gap-1.5 cursor-pointer",
-                        input { r#type: "checkbox", checked: *role_move.read(), onchange: move |e| role_move.set(e.checked()) }
-                        span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium", "move" }
-                        span { class: "text-xs", "Move topics" }
+                    span { class: "text-[11px] text-text-muted",
+                        "Edit, close, pin, and move are currently owner-only. Trash and image permissions can be configured under Edit permissions after creating the role."
                     }
                 }
                 div { class: "w-full",
@@ -273,25 +252,17 @@ pub fn RolesSection() -> Element {
                         let name = role_name.read().clone();
                         let manages = *role_manages.read();
                         let distributes = *role_distributes.read();
-                        let edit = *role_edit.read();
                         let delete = *role_delete.read();
-                        let close = *role_close.read();
-                        let pin = *role_pin.read();
-                        let move_posts = *role_move.read();
                         let scope = role_scope.read().clone();
                         match access::create_role(
-                            name, manages, distributes, edit, delete, close, pin, move_posts,
+                            name, manages, distributes, false, delete, false, false, false,
                             scope,
                         ) {
                             Ok(()) => {
                                 role_name.set(String::new());
                                 role_manages.set(false);
                                 role_distributes.set(false);
-                                role_edit.set(false);
                                 role_delete.set(false);
-                                role_close.set(false);
-                                role_pin.set(false);
-                                role_move.set(false);
                                 role_scope.set(Vec::new());
                                 error.set(None);
                             }
@@ -353,11 +324,7 @@ pub fn RolesSection() -> Element {
                                         }
                                     }
                                     for (enabled, label, tooltip) in [
-                                        (can_edit_posts, "edit", "Can edit posts"),
-                                        (can_delete_posts, "delete", "Can delete posts"),
-                                        (can_close_posts, "close", "Can close/lock topics"),
-                                        (can_pin_posts, "pin", "Can pin topics"),
-                                        (can_move_posts, "move", "Can move topics"),
+                                        (can_delete_posts, "delete", "Can delete and approve posts"),
                                         (role.role.can_manage_trash, "trash", "Can view and restore trashed items"),
                                         (role.role.can_attach_images, "images", "Can attach images to posts"),
                                         (role.role.can_retire_images, "retire", "Can retire images forum-wide"),
@@ -371,124 +338,15 @@ pub fn RolesSection() -> Element {
                                         }
                                     }
                                     span { class: "text-xs text-text-muted",
-                                        "{assigned.len()} members"
+                                        "{assigned.len()} members · Scope: {scope_label}"
                                     }
                                     if can_define_roles {
-                                        div { class: "ml-auto flex items-center gap-2 text-xs text-text-muted",
-                                            for (label, enabled, idx) in [
-                                                ("edit", can_edit_posts, 0u8),
-                                                ("delete", can_delete_posts, 1u8),
-                                                ("close", can_close_posts, 2u8),
-                                                ("pin", can_pin_posts, 3u8),
-                                                ("move", can_move_posts, 4u8),
-                                            ] {
-                                                {
-                                                    let scope = role_scope_ids.clone();
-                                                    rsx! {
-                                                        label { class: "flex items-center gap-1",
-                                                            input {
-                                                                r#type: "checkbox",
-                                                                checked: enabled,
-                                                                onchange: move |evt| {
-                                                                    let edit = if idx == 0 { evt.checked() } else { can_edit_posts };
-                                                                    let delete = if idx == 1 { evt.checked() } else { can_delete_posts };
-                                                                    let close = if idx == 2 { evt.checked() } else { can_close_posts };
-                                                                    let pin = if idx == 3 { evt.checked() } else { can_pin_posts };
-                                                                    let move_posts = if idx == 4 { evt.checked() } else { can_move_posts };
-                                                                    crate::util::feedback::submit(access::update_role_moderation(
-                                                                        role_id, edit, delete, close, pin,
-                                                                        move_posts, scope.clone(),
-                                                                    ), "Role updated");
-                                                                },
-                                                            }
-                                                            "{label}"
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if can_define_roles {
-                                        div { class: "ml-auto flex items-center gap-1",
-                                            label {
-                                                class: "flex items-center gap-1 text-xs text-text-muted",
-                                                title: "Allow this role's members to distribute the keys of restricted categories to new members. The owner can always do it.",
-                                                input {
-                                                    r#type: "checkbox",
-                                                    checked: distributes,
-                                                    onchange: move |evt| {
-                                                        crate::util::feedback::submit(access::set_role_can_distribute_keys(
-                                                            role_id,
-                                                            evt.checked(),
-                                                        ), "Role updated");
-                                                    },
-                                                }
-                                                "keys"
-                                            }
-                                            InfoHint {
-                                                text: "Allow this role's members to distribute the keys of restricted categories to new members. The owner can always do it.".to_string(),
-                                            }
-                                            label {
-                                                class: "flex items-center gap-1 text-xs text-text-muted",
-                                                title: "Members with this role can see and restore trashed items. Permanent purge stays with the owner and admins.",
-                                                input {
-                                                    r#type: "checkbox",
-                                                    checked: role.role.can_manage_trash,
-                                                    onchange: move |evt| {
-                                                        crate::util::feedback::submit(access::set_role_can_manage_trash(
-                                                            role_id,
-                                                            evt.checked(),
-                                                        ), "Role updated");
-                                                    },
-                                                }
-                                                "trash"
-                                            }
-                                            InfoHint {
-                                                text: "Members with this role can see and restore trashed items. Permanent purge stays with the owner and admins.".to_string(),
-                                            }
-                                            label {
-                                                class: "flex items-center gap-1 text-xs text-text-muted",
-                                                title: "Members with this role can attach images to posts. A section that forbids images still wins.",
-                                                input {
-                                                    r#type: "checkbox",
-                                                    checked: role.role.can_attach_images,
-                                                    onchange: move |evt| {
-                                                        crate::util::feedback::submit(access::set_role_can_attach_images(
-                                                            role_id,
-                                                            evt.checked(),
-                                                        ), "Role updated");
-                                                    },
-                                                }
-                                                "images"
-                                            }
-                                            InfoHint {
-                                                text: "Members with this role can attach images to posts. A section that forbids images still wins.".to_string(),
-                                            }
-                                            label {
-                                                class: "flex items-center gap-1 text-xs text-text-muted",
-                                                title: "Members with this role can retire an image for the whole forum, including images uploaded by others.",
-                                                input {
-                                                    r#type: "checkbox",
-                                                    checked: role.role.can_retire_images,
-                                                    onchange: move |evt| {
-                                                        crate::util::feedback::submit(access::set_role_can_retire_images(
-                                                            role_id,
-                                                            evt.checked(),
-                                                        ), "Role updated");
-                                                    },
-                                                }
-                                                "retire"
-                                            }
-                                            InfoHint {
-                                                text: "Members with this role can retire an image for the whole forum, including images uploaded by others.".to_string(),
-                                            }
-                                        }
                                         {
                                             let role_name_for_delete = role_name.clone();
                                             rsx! {
                                                 button {
                                                     r#type: "button",
-                                                    class: "text-xs text-red-400 hover:bg-red-500/10 rounded px-2 py-1",
+                                                    class: "ml-auto text-xs text-red-400 hover:bg-red-500/10 rounded px-2 py-1",
                                                     onclick: move |_| {
                                                         let name = role_name_for_delete.clone();
                                                         crate::components::confirm_modal::ask_confirm(
@@ -527,40 +385,155 @@ pub fn RolesSection() -> Element {
                                     }
                                 }
                                 if can_define_roles {
-                                    div { class: "mt-2 text-xs text-text-muted",
-                                        details {
-                                            summary { class: "cursor-pointer select-none", "Scope: {scope_label}" }
-                                            div { class: "mt-2 max-h-40 overflow-y-auto border border-border rounded p-2 space-y-1",
-                                                p { class: "text-xs text-text-muted", "No selection = whole forum." }
-                                                for (scope_id, scope_name) in scope_options.iter() {
-                                                    {
-                                                        let id = *scope_id;
-                                                        let checked = role_scope_ids.contains(&id);
-                                                        let current_scope = role_scope_ids.clone();
-                                                        rsx! {
-                                                            label { key: "{id:?}", class: "flex items-center gap-2 text-xs text-text-muted",
-                                                                input {
-                                                                    r#type: "checkbox",
-                                                                    checked: checked,
-                                                                    onchange: move |evt| {
-                                                                        let mut selected = current_scope.clone();
-                                                                        if evt.checked() {
-                                                                            if !selected.contains(&id) { selected.push(id); }
-                                                                        } else {
-                                                                            selected.retain(|entry| *entry != id);
-                                                                        }
-                                                                        crate::util::feedback::submit(access::update_role_moderation(
-                                                                            role_id,
-                                                                            can_edit_posts,
-                                                                            can_delete_posts,
-                                                                            can_close_posts,
-                                                                            can_pin_posts,
-                                                                            can_move_posts,
-                                                                            selected,
-                                                                        ), "Role updated");
-                                                                    },
+                                    details { class: "mt-2 rounded-lg border border-border/60 bg-panel/50 px-3 py-2 text-xs text-text-muted",
+                                        summary { class: "cursor-pointer select-none font-medium text-text hover:text-accent",
+                                            "Edit permissions"
+                                        }
+                                        div { class: "mt-2.5 space-y-3",
+                                            div { class: "flex flex-wrap items-center gap-x-3 gap-y-2",
+                                                {
+                                                    let scope_for_del = role_scope_ids.clone();
+                                                    rsx! {
+                                                        label {
+                                                            class: "flex items-center gap-1.5 cursor-pointer",
+                                                            title: "Can delete posts and approve/reject pending posts in scoped sections.",
+                                                            input {
+                                                                r#type: "checkbox",
+                                                                checked: can_delete_posts,
+                                                                onchange: move |evt| {
+                                                                    crate::util::feedback::submit(access::update_role_moderation(
+                                                                        role_id,
+                                                                        can_edit_posts,
+                                                                        evt.checked(),
+                                                                        can_close_posts,
+                                                                        can_pin_posts,
+                                                                        can_move_posts,
+                                                                        scope_for_del.clone(),
+                                                                    ), "Role updated");
+                                                                },
+                                                            }
+                                                            "delete"
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "inline-flex items-center gap-1",
+                                                    label {
+                                                        class: "flex items-center gap-1.5 cursor-pointer",
+                                                        title: "Allow this role's members to distribute the keys of restricted sections to new members. The owner can always do it.",
+                                                        input {
+                                                            r#type: "checkbox",
+                                                            checked: distributes,
+                                                            onchange: move |evt| {
+                                                                crate::util::feedback::submit(access::set_role_can_distribute_keys(
+                                                                    role_id,
+                                                                    evt.checked(),
+                                                                ), "Role updated");
+                                                            },
+                                                        }
+                                                        "shares section keys"
+                                                    }
+                                                    InfoHint {
+                                                        text: "Allow this role's members to distribute the keys of restricted sections to new members. The owner can always do it.".to_string(),
+                                                    }
+                                                }
+                                                div { class: "inline-flex items-center gap-1",
+                                                    label {
+                                                        class: "flex items-center gap-1.5 cursor-pointer",
+                                                        title: "Members with this role can see and restore trashed items. Permanent purge stays with the owner and admins.",
+                                                        input {
+                                                            r#type: "checkbox",
+                                                            checked: role.role.can_manage_trash,
+                                                            onchange: move |evt| {
+                                                                crate::util::feedback::submit(access::set_role_can_manage_trash(
+                                                                    role_id,
+                                                                    evt.checked(),
+                                                                ), "Role updated");
+                                                            },
+                                                        }
+                                                        "trash"
+                                                    }
+                                                    InfoHint {
+                                                        text: "Members with this role can see and restore trashed items. Permanent purge stays with the owner and admins.".to_string(),
+                                                    }
+                                                }
+                                                div { class: "inline-flex items-center gap-1",
+                                                    label {
+                                                        class: "flex items-center gap-1.5 cursor-pointer",
+                                                        title: "Members with this role can attach images to posts. A section that forbids images still wins.",
+                                                        input {
+                                                            r#type: "checkbox",
+                                                            checked: role.role.can_attach_images,
+                                                            onchange: move |evt| {
+                                                                crate::util::feedback::submit(access::set_role_can_attach_images(
+                                                                    role_id,
+                                                                    evt.checked(),
+                                                                ), "Role updated");
+                                                            },
+                                                        }
+                                                        "images"
+                                                    }
+                                                    InfoHint {
+                                                        text: "Members with this role can attach images to posts. A section that forbids images still wins.".to_string(),
+                                                    }
+                                                }
+                                                div { class: "inline-flex items-center gap-1",
+                                                    label {
+                                                        class: "flex items-center gap-1.5 cursor-pointer",
+                                                        title: "Members with this role can retire an image for the whole forum, including images uploaded by others.",
+                                                        input {
+                                                            r#type: "checkbox",
+                                                            checked: role.role.can_retire_images,
+                                                            onchange: move |evt| {
+                                                                crate::util::feedback::submit(access::set_role_can_retire_images(
+                                                                    role_id,
+                                                                    evt.checked(),
+                                                                ), "Role updated");
+                                                            },
+                                                        }
+                                                        "retire"
+                                                    }
+                                                    InfoHint {
+                                                        text: "Members with this role can retire an image for the whole forum, including images uploaded by others.".to_string(),
+                                                    }
+                                                }
+                                            }
+                                            p { class: "text-[11px] text-text-muted",
+                                                "Editing others' posts and closing, pinning, or moving topics are currently owner-only."
+                                            }
+                                            div { class: "space-y-1",
+                                                p { class: "text-xs font-medium text-text", "Scope: {scope_label}" }
+                                                div { class: "max-h-40 overflow-y-auto border border-border rounded p-2 space-y-1 bg-surface/50",
+                                                    p { class: "text-[11px] text-text-muted", "No selection = whole forum." }
+                                                    for (scope_id, scope_name) in scope_options.iter() {
+                                                        {
+                                                            let id = *scope_id;
+                                                            let checked = role_scope_ids.contains(&id);
+                                                            let current_scope = role_scope_ids.clone();
+                                                            rsx! {
+                                                                label { key: "{id:?}", class: "flex items-center gap-2 text-xs text-text-muted",
+                                                                    input {
+                                                                        r#type: "checkbox",
+                                                                        checked: checked,
+                                                                        onchange: move |evt| {
+                                                                            let mut selected = current_scope.clone();
+                                                                            if evt.checked() {
+                                                                                if !selected.contains(&id) { selected.push(id); }
+                                                                            } else {
+                                                                                selected.retain(|entry| *entry != id);
+                                                                            }
+                                                                            crate::util::feedback::submit(access::update_role_moderation(
+                                                                                role_id,
+                                                                                can_edit_posts,
+                                                                                can_delete_posts,
+                                                                                can_close_posts,
+                                                                                can_pin_posts,
+                                                                                can_move_posts,
+                                                                                selected,
+                                                                            ), "Role updated");
+                                                                        },
+                                                                    }
+                                                                    "{scope_name}"
                                                                 }
-                                                                "{scope_name}"
                                                             }
                                                         }
                                                     }
@@ -850,12 +823,12 @@ pub fn InviteLinksSection() -> Element {
                 }
                 if *includes_keys {
                     p { class: "text-xs text-yellow-400 mb-2",
-                        "This link carries {key_count} category key(s). Treat it as a stronger secret than a link without keys."
+                        "This link carries {key_count} restricted-section key(s). Treat it as a stronger secret than a link without keys."
                     }
                 }
                 div { class: "flex items-center gap-2",
                     input {
-                        class: "flex-1 px-2 py-1 bg-surface border border-border rounded text-xs font-mono text-text",
+                        class: "flex-1 min-w-0 px-2 py-1 bg-surface border border-border rounded text-xs font-mono text-text",
                         readonly: true,
                         value: "{url}",
                     }
@@ -916,7 +889,7 @@ pub fn InviteLinksSection() -> Element {
                         rsx! {
                             div {
                                 class: "bg-surface rounded-lg p-3",
-                                title: "Link {token_code}: the board stores only this token, not the URL with its signing key.",
+                                title: "Link {token_code}: the forum stores only this token, not the URL with its signing key.",
                                 div { class: "flex items-start gap-3",
                                     div { class: "flex-1 min-w-0",
                                         div { class: "flex items-center gap-2 flex-wrap",
@@ -924,7 +897,7 @@ pub fn InviteLinksSection() -> Element {
                                             if includes_keys {
                                                 span {
                                                     class: "text-[10px] px-2 py-0.5 rounded-full bg-yellow-500/10 text-yellow-400 border border-yellow-500/30",
-                                                    title: "This link carried category keys when it was created.",
+                                                    title: "This link carried restricted-section keys when it was created.",
                                                     "with keys"
                                                 }
                                             }
@@ -941,7 +914,7 @@ pub fn InviteLinksSection() -> Element {
                                         if editing_this {
                                             div { class: "flex items-center gap-2 mt-2",
                                                 input {
-                                                    class: "flex-1 px-2 py-1 bg-panel border border-border rounded text-xs text-text",
+                                                    class: "flex-1 min-w-0 px-2 py-1 bg-panel border border-border rounded text-xs text-text",
                                                     maxlength: "80",
                                                     value: "{label_edit}",
                                                     oninput: move |evt| label_edit.set(evt.value()),

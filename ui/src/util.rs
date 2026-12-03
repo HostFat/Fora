@@ -355,7 +355,7 @@ extern "C" {
     fn js_parent_shell_origin() -> String;
 }
 
-/// Default live web-container contract id for FreeTalk Plaza, used as fallback
+/// Default live web-container contract id for Fora, used as fallback
 /// when the current URL does not carry `/v1/contract/web/<id>/`.
 pub const DEFAULT_SITE_CONTRACT_ID: &str = "BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW";
 

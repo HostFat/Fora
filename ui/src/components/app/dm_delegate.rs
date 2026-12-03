@@ -1,4 +1,4 @@
-//! Client for the `plaza-dm` delegate.
+//! Client for the `fora-dm` delegate.
 //!
 //! The delegate owns the DM identity seed, device seeds and conversation keys.
 //! This module registers it, correlates request/response envelopes and exposes
@@ -41,6 +41,8 @@ const DEFAULT_NONCE: [u8; 24] = [
 
 static REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static ENSURE_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static ENSURE_DIRTY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static DELEGATE_READY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -273,7 +275,10 @@ fn active_profile_seed() -> Option<[u8; 32]> {
         .read()
         .owner_key
         .or(boards.current_board_key);
-    let board = current.and_then(|key| boards.map.get(&key));
+    let board = current
+        .and_then(|key| boards.map.get(&key))
+        .filter(|board| !board.spectator)
+        .or_else(|| boards.map.values().find(|board| !board.spectator));
     let profile = board.and_then(|board| boards.profile_for_board(board)).cloned();
     if let Some(profile) = &profile {
         info!("DM active profile: {}", profile.name);
@@ -570,26 +575,37 @@ pub async fn decrypt_message(
 /// profile even if the delegate was registered while no board was selected.
 pub fn ensure_identity_for_active_board() {
     if ENSURE_RUNNING.swap(true, Ordering::SeqCst) {
+        ENSURE_DIRTY.store(true, Ordering::SeqCst);
         return;
     }
     info!("DM identity: board became active");
     wasm_bindgen_futures::spawn_local(async {
-        for attempt in 0..6 {
-            if attempt > 0 {
-                crate::util::sleep(std::time::Duration::from_millis(400)).await;
+        loop {
+            ENSURE_DIRTY.store(false, Ordering::SeqCst);
+            for attempt in 0..6 {
+                if attempt > 0 {
+                    crate::util::sleep(std::time::Duration::from_millis(400)).await;
+                }
+                match ensure_identity_and_device().await {
+                    Ok(()) => {
+                        let _ = crate::components::app::dm_contract::load_conversations().await;
+                        break;
+                    }
+                    Err(error) => {
+                        warn!("DM identity setup after board selection (attempt {attempt}): {error}")
+                    }
+                }
             }
-            match ensure_identity_and_device().await {
-                Ok(()) => {
-                    let _ = crate::components::app::dm_contract::load_conversations().await;
-                    ENSURE_RUNNING.store(false, Ordering::SeqCst);
+            if !ENSURE_DIRTY.swap(false, Ordering::SeqCst) {
+                ENSURE_RUNNING.store(false, Ordering::SeqCst);
+                if !ENSURE_DIRTY.swap(false, Ordering::SeqCst) {
                     return;
                 }
-                Err(error) => {
-                    warn!("DM identity setup after board selection (attempt {attempt}): {error}")
+                if ENSURE_RUNNING.swap(true, Ordering::SeqCst) {
+                    return;
                 }
             }
         }
-        ENSURE_RUNNING.store(false, Ordering::SeqCst);
     });
 }
 

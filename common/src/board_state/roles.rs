@@ -287,29 +287,37 @@ fn verify_role_grant(
         return Err("The proof assignment does not grant this role".to_string());
     }
 
-    // Reject proofs for roles deleted or assignments revoked at or before `at`.
-    if at != SystemTime::UNIX_EPOCH {
-        let at_ms = crate::board_state::rate_limit::system_time_ms(at);
-        if state.roles.roles.iter().any(|current| {
-            current.role.id == grant.role.role.id
-                && current.role.deleted
-                && current.role.generation >= grant.role.role.generation
-                && current.role.signed_at != SystemTime::UNIX_EPOCH
-                && crate::board_state::rate_limit::system_time_ms(current.role.signed_at) <= at_ms
-        }) {
-            return Err("Role was deleted before this action".to_string());
-        }
-        if state.roles.assignments.iter().any(|current| {
-            current.assignment.role_id == grant.role.role.id
-                && current.assignment.member_id == *signer
-                && current.assignment.revoked
-                && current.assignment.generation >= grant.assignment.assignment.generation
-                && current.assignment.signed_at != SystemTime::UNIX_EPOCH
-                && crate::board_state::rate_limit::system_time_ms(current.assignment.signed_at)
-                    <= at_ms
-        }) {
-            return Err("Role assignment was revoked before this action".to_string());
-        }
+    if at != SystemTime::UNIX_EPOCH
+        && grant.assignment.assignment.signed_at != SystemTime::UNIX_EPOCH
+        && grant.assignment.assignment.signed_at > at
+    {
+        return Err("Role assignment is newer than the record being verified".to_string());
+    }
+
+    // Reject proofs for roles deleted or assignments revoked at or before `at`
+    // (or when either the action or the deletion/revocation is epoch-dated).
+    let at_ms = crate::board_state::rate_limit::system_time_ms(at);
+    if state.roles.roles.iter().any(|current| {
+        current.role.id == grant.role.role.id
+            && current.role.deleted
+            && current.role.generation >= grant.role.role.generation
+            && (at == SystemTime::UNIX_EPOCH
+                || current.role.signed_at == SystemTime::UNIX_EPOCH
+                || crate::board_state::rate_limit::system_time_ms(current.role.signed_at) <= at_ms)
+    }) {
+        return Err("Role was deleted before this action".to_string());
+    }
+    if state.roles.assignments.iter().any(|current| {
+        current.assignment.role_id == grant.role.role.id
+            && current.assignment.member_id == *signer
+            && current.assignment.revoked
+            && current.assignment.generation >= grant.assignment.assignment.generation
+            && (at == SystemTime::UNIX_EPOCH
+                || current.assignment.signed_at == SystemTime::UNIX_EPOCH
+                || crate::board_state::rate_limit::system_time_ms(current.assignment.signed_at)
+                    <= at_ms)
+    }) {
+        return Err("Role assignment was revoked before this action".to_string());
     }
 
     let role_signer = grant.role.signer_id(parameters);
@@ -1625,6 +1633,8 @@ mod delegation_tests {
             .members
             .push(member_record(&other, owner_id, &owner));
 
+        let t_assign = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let t_revoke = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(200);
         let proof = manager_authority_proof(&state, &manager_id).expect("manager proof");
         state.roles.assignments.push(
             AuthorizedRoleAssignment::signed_by(
@@ -1633,7 +1643,7 @@ mod delegation_tests {
                     member_id: other_id,
                     generation: 1,
                     revoked: false,
-                    signed_at: std::time::SystemTime::UNIX_EPOCH,
+                    signed_at: t_assign,
                 },
                 manager_id,
                 &manager,
@@ -1642,7 +1652,7 @@ mod delegation_tests {
         );
         state.verify(&state.clone(), &params).unwrap();
 
-        // Revoke the manager's own assignment, then prune the member.
+        // Revoke the manager's own assignment after t_assign, then prune the member.
         state
             .roles
             .assignments
@@ -1653,7 +1663,7 @@ mod delegation_tests {
                 member_id: manager_id,
                 generation: 2,
                 revoked: true,
-                signed_at: std::time::SystemTime::UNIX_EPOCH,
+                signed_at: t_revoke,
             },
             &owner,
         ));

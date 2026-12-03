@@ -1,8 +1,8 @@
-//! Document title management for FreeTalk chat application.
+//! Document title management for Fora.
 //!
 //! Handles:
 //! - Setting document.title to board name when a board is selected
-//! - Setting document.title to "FreeTalk" when no board is selected
+//! - Setting document.title to "Fora" when no board is selected
 //! - Showing unread message count in title when tab is hidden
 //! - Tracking document visibility state
 //! - Marking messages as read when tab becomes visible
@@ -73,7 +73,7 @@ fn set_document_title(title: &str) {
         );
         let _ =
             js_sys::Reflect::set(&msg, &JsValue::from_str("title"), &JsValue::from_str(title));
-        // Post to parent window (FreeTalk runs inside an iframe)
+        // Post to parent window (Fora runs inside an iframe)
         let target = window.parent().ok().flatten().unwrap_or(window);
         let target_origin = crate::util::parent_shell_origin();
         let _ = target.post_message(&msg, &target_origin);
@@ -108,7 +108,7 @@ fn get_current_board_name() -> Option<String> {
     }
 }
 
-/// Count unread topics in a board (0 when muted or archived).
+/// Count unread topics in a board (0 when spectator, muted, or archived).
 pub fn count_unread_messages_in_board(board_owner: &ed25519_dalek::VerifyingKey) -> usize {
     let boards = BOARDS.read();
     if boards.is_archived(*board_owner) {
@@ -117,21 +117,22 @@ pub fn count_unread_messages_in_board(board_owner: &ed25519_dalek::VerifyingKey)
     let Some(board_data) = boards.map.get(board_owner) else {
         return 0;
     };
-    if board_data.notification_mode == crate::board_data::NotificationMode::Muted {
+    if board_data.spectator || board_data.notification_mode == crate::board_data::NotificationMode::Muted {
         return 0;
     }
     let board = board_data.clone().with_merged_topics();
     crate::util::notifications::count_unread_topics(&board)
 }
 
-/// Count total unread topics across all non-archived, non-muted boards
+/// Count total unread topics across all joined, non-archived, non-muted boards
 pub fn count_total_unread_messages() -> usize {
     let boards = BOARDS.read();
     boards
         .map
         .iter()
         .filter(|(owner, board_data)| {
-            !boards.is_archived(**owner)
+            !board_data.spectator
+                && !boards.is_archived(**owner)
                 && board_data.notification_mode != crate::board_data::NotificationMode::Muted
         })
         .map(|(_, board_data)| {
@@ -186,12 +187,12 @@ fn on_visibility_change() {
     update_document_title();
 }
 
-/// Plaza's logo, embedded so the shell receives a self-contained `data:` URI.
+/// Fora's logo, embedded so the shell receives a self-contained `data:` URI.
 /// The shell rejects `http:` favicons, which is what a page URL becomes on a
 /// local node, and accepts `data:` on any scheme.
 const FORA_LOGO_SVG: &str = include_str!("../../../assets/fora_logo.svg");
 
-/// Give the in-iframe tab and the parent shell the plaza logo.
+/// Give the in-iframe tab and the parent shell the Fora logo.
 fn set_favicon() {
     let encoded = String::from(js_sys::encode_uri_component(FORA_LOGO_SVG));
     let href = format!("data:image/svg+xml,{encoded}");
@@ -254,7 +255,9 @@ pub fn init_document_title_manager() {
     // Add visibility change listener
     if let Some(document) = web_sys::window().and_then(|w| w.document()) {
         let callback = Closure::wrap(Box::new(move || {
-            on_visibility_change();
+            crate::util::defer(|| {
+                on_visibility_change();
+            });
         }) as Box<dyn Fn()>);
 
         document
@@ -273,11 +276,13 @@ pub fn init_document_title_manager() {
             *CURRENT_HASH.write() = hash;
         }
         let callback = Closure::wrap(Box::new(move || {
-            if let Some(window) = web_sys::window() {
-                if let Ok(hash) = window.location().hash() {
-                    *CURRENT_HASH.write() = hash;
+            crate::util::defer(|| {
+                if let Some(window) = web_sys::window() {
+                    if let Ok(hash) = window.location().hash() {
+                        *CURRENT_HASH.write() = hash;
+                    }
                 }
-            }
+            });
         }) as Box<dyn Fn()>);
         let _ = window
             .add_event_listener_with_callback("hashchange", callback.as_ref().unchecked_ref());

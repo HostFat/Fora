@@ -166,7 +166,7 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
             div { class: "flex items-center gap-2.5 mb-3 sm:mb-4",
                 button {
                     r#type: "button",
-                    class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
+                    class: "md:hidden inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
                     title: "Back to forum",
                     onclick: move |_| {
                         let target = format!("/forum/{back_board_id}");
@@ -175,7 +175,6 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                         }
                     },
                     crate::components::icons::BackHomeIcons { size: 14 }
-                    span { class: "hidden md:inline", "Forum" }
                 }
                 h1 { class: "text-xl sm:text-2xl font-bold text-text inline-flex items-center gap-2",
                     crate::components::icons::Ld {
@@ -226,15 +225,16 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                             title: "Forum Settings",
                             aria_label: "Forum Settings",
                             class: if is_settings_tab {
-                                "px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm bg-accent text-white font-medium inline-flex items-center justify-center transition-colors"
+                                "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm bg-accent text-white font-medium inline-flex items-center gap-1.5 justify-center transition-colors"
                             } else {
-                                "px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm text-text-muted hover:text-text inline-flex items-center justify-center transition-colors"
+                                "px-3 sm:px-4 py-1.5 sm:py-2 rounded-md text-xs sm:text-sm text-text-muted hover:text-text inline-flex items-center gap-1.5 justify-center transition-colors"
                             },
                             onclick: move |_| navigate_admin_tab(&tab_board_settings, "settings"),
                             crate::components::icons::Ld {
                                 icon: dioxus_free_icons::icons::ld_icons::LdSettings,
-                                size: 16,
+                                size: 15,
                             }
+                            span { "Settings" }
                         }
                     }
                 }
@@ -375,7 +375,16 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
                 RolesSection {}
             } else if is_settings_tab {
                 if let Some(board_vk) = current_owner_vk {
-                    BoardSettingsContent { board_vk, is_modal: false }
+                    {
+                        let board_key_str = bs58::encode(board_vk.as_bytes()).into_string();
+                        rsx! {
+                            BoardSettingsContent {
+                                key: "{board_key_str}",
+                                board_vk,
+                                is_modal: false,
+                            }
+                        }
+                    }
                 }
             } else if active == "ownership" {
                 OwnershipView {}

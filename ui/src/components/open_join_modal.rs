@@ -28,6 +28,7 @@ pub fn OpenJoinModal() -> Element {
     // All hooks MUST stay unconditionally above any early return!
     let mut selected_profile_id = use_signal(String::new);
     let mut nickname = use_signal(String::new);
+    let mut nickname_customized = use_signal(|| false);
     let mut include_ghostkey = use_signal(|| true);
     let mut include_viso = use_signal(|| true);
     let mut mining = use_signal(|| false);
@@ -37,23 +38,28 @@ pub fn OpenJoinModal() -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut last_board = use_signal(|| None::<VerifyingKey>);
 
+    // Reset modal inputs when opened for a different board.
+    use_effect(move || {
+        let target = *OPEN_JOIN_MODAL.read();
+        if *last_board.peek() != target {
+            last_board.set(target);
+            error.set(None);
+            busy_label.set(None);
+            mining.set(false);
+            nickname_customized.set(false);
+            let first = BOARDS.peek().profiles.first().cloned();
+            if let Some(first) = first {
+                selected_profile_id.set(first.id);
+                nickname.set(first.name);
+            } else {
+                selected_profile_id.set(String::new());
+                nickname.set(String::new());
+            }
+        }
+    });
+
     let target_board = *OPEN_JOIN_MODAL.read();
     let profiles = BOARDS.read().profiles.clone();
-
-    // Reset modal inputs when opened for a different board.
-    if *last_board.read() != target_board {
-        last_board.set(target_board);
-        error.set(None);
-        busy_label.set(None);
-        mining.set(false);
-        if let Some(first) = profiles.first() {
-            selected_profile_id.set(first.id.clone());
-            nickname.set(first.name.clone());
-        } else {
-            selected_profile_id.set(String::new());
-            nickname.set(String::new());
-        }
-    }
 
     let Some(owner_vk) = target_board else {
         return rsx! {};
@@ -82,11 +88,11 @@ pub fn OpenJoinModal() -> Element {
     let required_gk_usd = gk_min_usd.unwrap_or(1).max(1);
 
     let cur_id = selected_profile_id.read().clone();
-    let active_profile: Option<IdentityProfile> = profiles
-        .iter()
-        .find(|p| p.id == cur_id)
-        .or_else(|| profiles.first())
-        .cloned();
+    let active_profile: Option<IdentityProfile> = if cur_id.is_empty() {
+        None
+    } else {
+        profiles.iter().find(|p| p.id == cur_id).cloned()
+    };
 
     let use_gk = if ghostkey_only {
         true
@@ -121,6 +127,8 @@ pub fn OpenJoinModal() -> Element {
     rsx! {
         div {
             class: "fixed inset-0 z-50 flex items-center justify-center p-4",
+            role: "dialog",
+            aria_modal: "true",
             tabindex: "0",
             onkeydown: move |evt: KeyboardEvent| {
                 if evt.key() == Key::Escape && !*mining.read() {
@@ -184,12 +192,14 @@ pub fn OpenJoinModal() -> Element {
                             select {
                                 class: "w-full px-3 py-2 rounded-lg bg-surface border border-border text-sm text-text",
                                 disabled: is_busy,
-                                value: "{active_profile.as_ref().map(|p| p.id.as_str()).unwrap_or(\"\")}",
+                                value: "{cur_id}",
                                 onchange: move |evt| {
                                     let val = evt.value();
                                     selected_profile_id.set(val.clone());
-                                    if let Some(p) = BOARDS.read().profiles.iter().find(|p| p.id == val) {
-                                        if nickname.read().trim().is_empty() {
+                                    if !*nickname_customized.peek() {
+                                        if val.is_empty() {
+                                            nickname.set(String::new());
+                                        } else if let Some(p) = BOARDS.read().profiles.iter().find(|p| p.id == val) {
                                             nickname.set(p.name.clone());
                                         }
                                     }
@@ -219,6 +229,11 @@ pub fn OpenJoinModal() -> Element {
                                         }
                                     }
                                 }
+                                option {
+                                    key: "__new__",
+                                    value: "",
+                                    "New identity (unlinkable)"
+                                }
                             }
                         } else {
                             p { class: "text-xs text-text-muted",
@@ -235,7 +250,9 @@ pub fn OpenJoinModal() -> Element {
                             disabled: is_busy,
                             value: "{nickname}",
                             oninput: move |evt| {
-                                nickname.set(evt.value());
+                                let val = evt.value();
+                                nickname_customized.set(!val.trim().is_empty());
+                                nickname.set(val);
                                 error.set(None);
                             },
                         }

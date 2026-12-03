@@ -514,8 +514,8 @@ pub fn ComposeTopicModal(
             // Live full-width Preview above the composer (matches real reading width)
             if *show_preview.read() {
                 div { class: "border border-border rounded-lg overflow-hidden bg-panel",
-                    div { class: "px-3 sm:px-4 py-2 bg-surface/60 border-b border-border flex items-center justify-between text-xs",
-                        span { class: "font-semibold text-text truncate",
+                    div { class: "px-3 sm:px-4 py-2 bg-surface/60 border-b border-border flex items-center justify-between gap-2 text-xs",
+                        span { class: "font-semibold text-text truncate min-w-0",
                             if title.read().trim().is_empty() {
                                 "Preview — (Untitled topic)"
                             } else {
@@ -602,7 +602,7 @@ pub fn ComposeTopicModal(
                         }
                         div { class: "flex items-center gap-2",
                             input {
-                                class: "flex-1 px-3 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent",
+                                class: "flex-1 min-w-0 px-3 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent",
                                 dir: "auto",
                                 placeholder: "Add a title...",
                                 maxlength: max_title as i64,
@@ -981,7 +981,7 @@ pub fn ComposeTopicModal(
                                                         class: "flex items-center justify-between gap-2 px-2 py-1 rounded bg-panel border border-border text-xs",
                                                         button {
                                                             r#type: "button",
-                                                            class: "flex-1 text-left text-text hover:text-accent truncate",
+                                                            class: "flex-1 min-w-0 text-left text-text hover:text-accent truncate",
                                                             onclick: move |_| {
                                                                 title.set(d_title.clone());
                                                                 body.set(d_body.clone());
@@ -1024,100 +1024,11 @@ pub fn ComposeTopicModal(
 
                                 // Optional poll attached to the new topic
                                 if *poll_enabled.read() {
-                                    div { class: "border border-border rounded-lg bg-surface/50 p-3 space-y-2",
-                                        div { class: "flex items-center justify-between",
-                                            span { class: "text-xs font-semibold text-text", "Poll options" }
-                                            span { class: "text-[11px] text-text-muted", "The subject is the question" }
-                                        }
-                                        for (index, opt) in poll_options.read().iter().enumerate() {
-                                            div { key: "topic-poll-opt-{index}", class: "flex items-center gap-2",
-                                                input {
-                                                    class: "flex-1 px-3 py-1.5 bg-panel border border-border rounded-lg text-sm text-text placeholder-text-muted",
-                                                    placeholder: "Option {index + 1}",
-                                                    value: "{opt}",
-                                                    oninput: move |event| {
-                                                        let val = event.value();
-                                                        poll_options.with_mut(|list| {
-                                                            if let Some(slot) = list.get_mut(index) {
-                                                                *slot = val;
-                                                            }
-                                                        });
-                                                    },
-                                                }
-                                                if poll_options.read().len() > 2 {
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "px-2 py-1 text-xs text-text-muted hover:text-red-400",
-                                                        onclick: move |_| {
-                                                            poll_options.with_mut(|list| {
-                                                                if list.len() > 2 && index < list.len() {
-                                                                    list.remove(index);
-                                                                }
-                                                            });
-                                                        },
-                                                        "×"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        div { class: "flex items-center justify-between gap-2 flex-wrap",
-                                            button {
-                                                r#type: "button",
-                                                class: "text-xs text-accent hover:underline",
-                                                onclick: move |_| {
-                                                    poll_options.with_mut(|list| {
-                                                        if list.len() < 10 {
-                                                            list.push(String::new());
-                                                        }
-                                                    });
-                                                },
-                                                "+ Add option"
-                                            }
-                                            label { class: "flex items-center gap-1.5 text-xs text-text-muted cursor-pointer",
-                                                input {
-                                                    r#type: "checkbox",
-                                                    checked: *poll_multiselect.read(),
-                                                    onchange: move |e| poll_multiselect.set(e.checked()),
-                                                }
-                                                "Allow multiple choices"
-                                            }
-                                        }
-                                        div { class: "flex flex-wrap items-center gap-3 text-xs text-text-muted",
-                                            label { class: "flex items-center gap-1.5",
-                                                "Closes in"
-                                                input {
-                                                    r#type: "number",
-                                                    min: "0",
-                                                    max: "365",
-                                                    class: "w-16 px-2 py-1 bg-panel border border-border rounded text-xs text-text",
-                                                    value: "{poll_days}",
-                                                    oninput: move |e| poll_days.set(e.value()),
-                                                }
-                                                "days (0 = never)"
-                                            }
-                                            label { class: "flex items-center gap-1.5",
-                                                "Results"
-                                                select {
-                                                    class: "px-2 py-1 bg-panel border border-border rounded text-xs text-text",
-                                                    value: match *poll_results.read() {
-                                                        PollResultsVisibility::Always => "always",
-                                                        PollResultsVisibility::AfterVote => "after_vote",
-                                                        PollResultsVisibility::AfterClose => "after_close",
-                                                    },
-                                                    onchange: move |e| {
-                                                        let vis = match e.value().as_str() {
-                                                            "after_vote" => PollResultsVisibility::AfterVote,
-                                                            "after_close" => PollResultsVisibility::AfterClose,
-                                                            _ => PollResultsVisibility::Always,
-                                                        };
-                                                        poll_results.set(vis);
-                                                    },
-                                                    option { value: "always", "Always" }
-                                                    option { value: "after_vote", "After voting" }
-                                                    option { value: "after_close", "After close" }
-                                                }
-                                            }
-                                        }
+                                    PollBuilderSection {
+                                        options: poll_options,
+                                        multiselect: poll_multiselect,
+                                        days: poll_days,
+                                        results: poll_results,
                                     }
                                 }
 
@@ -1211,15 +1122,6 @@ pub fn ComposeTopicModal(
                         }
                         button {
                             r#type: "button",
-                            class: "px-3 py-1.5 rounded-lg border border-border text-xs sm:text-sm text-text hover:bg-surface",
-                            onclick: move |_| {
-                                let next = !*show_preview.peek();
-                                show_preview.set(next);
-                            },
-                            if *show_preview.read() { "Hide Preview" } else { "Preview" }
-                        }
-                        button {
-                            r#type: "button",
                             class: "px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-xs sm:text-sm font-medium",
                             disabled: *busy.read()
                                 || title.read().trim().is_empty()
@@ -1235,6 +1137,128 @@ pub fn ComposeTopicModal(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Shared poll builder section used by both new-topic (`ComposeTopicModal`) and
+/// reply (`ReplyComposerView`) composers.
+#[component]
+pub(crate) fn PollBuilderSection(
+    #[props(default)] question: Option<Signal<String>>,
+    mut options: Signal<Vec<String>>,
+    mut multiselect: Signal<bool>,
+    mut days: Signal<String>,
+    mut results: Signal<PollResultsVisibility>,
+    #[props(default)] footer: Option<Element>,
+) -> Element {
+    rsx! {
+        div { class: "border border-border rounded-lg bg-surface/50 p-3 space-y-2",
+            if let Some(mut poll_question) = question {
+                input {
+                    class: "w-full min-w-0 px-3 py-2 bg-panel border border-border rounded-lg text-sm text-text placeholder-text-muted",
+                    placeholder: "Poll question",
+                    value: "{poll_question}",
+                    oninput: move |event| poll_question.set(event.value()),
+                }
+            } else {
+                div { class: "flex items-center justify-between gap-2 flex-wrap",
+                    span { class: "text-xs font-semibold text-text", "Poll options" }
+                    span { class: "text-[11px] text-text-muted", "The subject is the question" }
+                }
+            }
+            for (index, opt) in options.read().iter().enumerate() {
+                div { key: "poll-opt-{index}", class: "flex items-center gap-2",
+                    input {
+                        class: "flex-1 min-w-0 px-3 py-1.5 bg-panel border border-border rounded-lg text-sm text-text placeholder-text-muted",
+                        placeholder: "Option {index + 1}",
+                        value: "{opt}",
+                        oninput: move |event| {
+                            let val = event.value();
+                            options.with_mut(|list| {
+                                if let Some(slot) = list.get_mut(index) {
+                                    *slot = val;
+                                }
+                            });
+                        },
+                    }
+                    if options.read().len() > 2 {
+                        button {
+                            r#type: "button",
+                            class: "px-2 py-1 text-xs text-text-muted hover:text-red-400 flex-shrink-0",
+                            onclick: move |_| {
+                                options.with_mut(|list| {
+                                    if list.len() > 2 && index < list.len() {
+                                        list.remove(index);
+                                    }
+                                });
+                            },
+                            "×"
+                        }
+                    }
+                }
+            }
+            div { class: "flex items-center justify-between gap-2 flex-wrap",
+                button {
+                    r#type: "button",
+                    class: "text-xs text-accent hover:underline",
+                    onclick: move |_| {
+                        options.with_mut(|list| {
+                            if list.len() < 10 {
+                                list.push(String::new());
+                            }
+                        });
+                    },
+                    "+ Add option"
+                }
+                label { class: "flex items-center gap-1.5 text-xs text-text-muted cursor-pointer select-none",
+                    input {
+                        r#type: "checkbox",
+                        checked: *multiselect.read(),
+                        onchange: move |e| multiselect.set(e.checked()),
+                    }
+                    "Allow multiple choices"
+                }
+            }
+            div { class: "flex flex-wrap items-center gap-3 text-xs text-text-muted",
+                label { class: "flex items-center gap-1.5",
+                    "Closes in"
+                    input {
+                        r#type: "number",
+                        min: "0",
+                        max: "365",
+                        class: "w-16 px-2 py-1 bg-panel border border-border rounded text-xs text-text",
+                        value: "{days}",
+                        oninput: move |e| days.set(e.value()),
+                    }
+                    "days (0 = never)"
+                }
+                label { class: "flex items-center gap-1.5",
+                    "Results"
+                    select {
+                        class: "px-2 py-1 bg-panel border border-border rounded text-xs text-text",
+                        value: match *results.read() {
+                            PollResultsVisibility::Always => "always",
+                            PollResultsVisibility::AfterVote => "after_vote",
+                            PollResultsVisibility::AfterClose => "after_close",
+                        },
+                        onchange: move |e| {
+                            let vis = match e.value().as_str() {
+                                "after_vote" => PollResultsVisibility::AfterVote,
+                                "after_close" => PollResultsVisibility::AfterClose,
+                                _ => PollResultsVisibility::Always,
+                            };
+                            results.set(vis);
+                        },
+                        option { value: "always", "Always" }
+                        option { value: "after_vote", "After voting" }
+                        option { value: "after_close", "After close" }
+                    }
+                }
+            }
+            if let Some(footer_el) = footer {
+                {footer_el}
             }
         }
     }
