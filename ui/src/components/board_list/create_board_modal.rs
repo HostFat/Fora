@@ -15,7 +15,7 @@ pub fn CreateBoardModal() -> Element {
     let mut nickname = use_signal(String::new);
     let mut error_msg = use_signal(|| None::<String>);
     let mut is_private = use_signal(|| false);
-    let mut list_in_directory = use_signal(|| false);
+    let mut list_in_directory = use_signal(|| true);
     let mut directory_description = use_signal(String::new);
     let mut directory_tag = use_signal(String::new);
     let mut selected_profile = use_signal(|| 0usize);
@@ -168,7 +168,7 @@ pub fn CreateBoardModal() -> Element {
         board_name.set(String::new());
         nickname.set(String::new());
         is_private.set(false);
-        list_in_directory.set(false);
+        list_in_directory.set(true);
         directory_description.set(String::new());
         directory_tag.set(String::new());
         selected_profile.set(0);
@@ -330,6 +330,8 @@ pub fn CreateBoardModal() -> Element {
                                 is_private.set(priv_val);
                                 if priv_val {
                                     list_in_directory.set(false);
+                                } else {
+                                    list_in_directory.set(true);
                                 }
                             },
                         }

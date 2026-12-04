@@ -447,6 +447,10 @@ pub fn BoardSettingsContent(
                 }
 
                 if is_public_board {
+                    crate::components::board_list::board_features_field::PublicForumLinkCard {
+                        board_vk,
+                        open_join_enabled: config.open_join_enabled,
+                    }
                     div { class: "rounded-xl border border-border/70 bg-bg/40 p-4 space-y-1.5",
                         div { class: "flex items-start justify-between gap-2",
                             label { class: "flex items-start gap-3 cursor-pointer flex-1",

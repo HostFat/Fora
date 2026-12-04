@@ -722,7 +722,21 @@ pub fn InviteLinksSection() -> Element {
         .cloned()
         .collect::<Vec<_>>();
 
+    let is_public_board = data.board_state.configuration.configuration.privacy_mode
+        == fora_core::board_state::privacy::PrivacyMode::Public;
+    let open_join_enabled = data.board_state.configuration.configuration.open_join_enabled;
+    let board_vk = data.owner_vk;
+
     rsx! {
+        if is_public_board {
+            div { class: "mb-4",
+                crate::components::board_list::board_features_field::PublicForumLinkCard {
+                    board_vk,
+                    open_join_enabled,
+                }
+            }
+        }
+
         if let Some(err) = error.read().as_ref() {
             div { class: "bg-red-500/10 border border-red-500/30 rounded-lg p-3 mb-3 text-icon-danger text-sm",
                 "{err}"

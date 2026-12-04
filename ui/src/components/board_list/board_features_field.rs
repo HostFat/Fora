@@ -290,6 +290,58 @@ pub fn BoardFeatureSwitchesField(
     }
 }
 
+/// Shareable public link card for public forums (read-only preview and optional open join).
+#[component]
+pub fn PublicForumLinkCard(board_vk: KeySetId, open_join_enabled: bool) -> Element {
+    let mut copied = use_signal(|| false);
+    let preview_link = crate::util::freenet_open_url(&format!(
+        "/view/{}",
+        bs58::encode(board_vk.as_bytes()).into_string()
+    ));
+    let copy_link = preview_link.clone();
+    let heading = if open_join_enabled {
+        t("Public forum link (read & join)")
+    } else {
+        t("Public preview link (read-only)")
+    };
+    let description = if open_join_enabled {
+        t("Share this link so anyone can read the forum and click Join Forum to enter — no invite link required.")
+    } else {
+        t("Share this link for read-only preview. New members still need an invite link to join.")
+    };
+
+    rsx! {
+        div { class: "rounded-lg border border-accent/30 bg-accent/5 p-3 space-y-2",
+            div { class: "space-y-0.5",
+                label { class: "block text-xs font-semibold text-text",
+                    "{heading}"
+                }
+                p { class: "text-[11px] text-text-muted",
+                    "{description}"
+                }
+            }
+            div { class: "flex items-center gap-2",
+                input {
+                    r#type: "text",
+                    readonly: true,
+                    class: "flex-1 min-w-0 px-2.5 py-1.5 bg-surface border border-border rounded-lg text-text text-xs font-mono cursor-text select-all",
+                    value: "{preview_link}",
+                }
+                button {
+                    r#type: "button",
+                    class: "px-3 py-1.5 bg-accent hover:bg-accent/85 text-white text-xs font-medium rounded-lg transition-colors flex-shrink-0",
+                    onclick: move |_| {
+                        let _ = crate::util::copy_to_clipboard(&copy_link);
+                        copied.set(true);
+                        crate::components::app::toasts::show(t("Public forum link copied."));
+                    },
+                    {if *copied.read() { t("Copied!") } else { t("Copy") }}
+                }
+            }
+        }
+    }
+}
+
 /// Owner settings for Entry Policy, Identity PoW / GhostKey bypass, and Posting PoW.
 #[component]
 pub fn BoardEntryPolicyField(
@@ -373,6 +425,12 @@ pub fn BoardEntryPolicyField(
                                     c.open_join_enabled = true;
                                     c.ghostkey_only_join = false;
                                     c.allow_invites_without_ghostkey = false;
+                                    if c.min_identity_pow_bits == 0 {
+                                        c.min_identity_pow_bits = 16;
+                                    }
+                                    if c.ghostkey_bypass_min_usd.is_none() {
+                                        c.ghostkey_bypass_min_usd = Some(usd_val);
+                                    }
                                 }
                                 "open_ghostkey" => {
                                     c.open_join_enabled = true;
@@ -428,6 +486,13 @@ pub fn BoardEntryPolicyField(
                     } else {
                         t("New members need an invite link from the owner or an authorized member.")
                     }}
+                }
+            }
+
+            if is_public {
+                PublicForumLinkCard {
+                    board_vk,
+                    open_join_enabled,
                 }
             }
 

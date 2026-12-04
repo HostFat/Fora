@@ -1041,6 +1041,9 @@ impl Boards {
                 description: None,
             },
             updated_at: get_current_system_time(),
+            open_join_enabled: !is_private,
+            min_identity_pow_bits: if !is_private { 16 } else { 0 },
+            ghostkey_bypass_min_usd: if !is_private { Some(1) } else { None },
             ..Configuration::default()
         };
         board_state.configuration = AuthorizedConfigurationV1::new(config, &owner_sk);
