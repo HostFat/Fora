@@ -121,11 +121,9 @@ pub fn BoardSettingsContent(
             h1 { class: "text-xl font-semibold text-text", {t("Forum Settings")} }
 
             if is_owner {
-                // 1. General (open by default)
-                details {
-                    class: "rounded-xl border border-border/70 bg-bg/40 p-4",
-                    open: true,
-                    summary { class: "text-sm font-semibold text-text cursor-pointer select-none",
+                // 1. General
+                section { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
+                    h3 { class: "text-sm font-semibold text-text",
                         {t("General")}
                     }
                     div { class: "mt-3",
@@ -148,9 +146,8 @@ pub fn BoardSettingsContent(
                 }
 
                 // 2. Entry & Anti-Spam
-                details {
-                    class: "rounded-xl border border-border/70 bg-bg/40 p-4",
-                    summary { class: "text-sm font-semibold text-text cursor-pointer select-none",
+                section { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
+                    h3 { class: "text-sm font-semibold text-text",
                         {t("Entry & Anti-Spam")}
                     }
                     div { class: "mt-3",
@@ -163,9 +160,8 @@ pub fn BoardSettingsContent(
                 }
 
                 // 3. Features & Images
-                details {
-                    class: "rounded-xl border border-border/70 bg-bg/40 p-4",
-                    summary { class: "text-sm font-semibold text-text cursor-pointer select-none",
+                section { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
+                    h3 { class: "text-sm font-semibold text-text",
                         {t("Features & Images")}
                     }
                     div { class: "mt-3",
@@ -184,10 +180,11 @@ pub fn BoardSettingsContent(
 
                 // 4. Public Directory (public forums only)
                 if is_public_board {
-                    details {
-                        class: "rounded-xl border border-border/70 bg-bg/40 p-4",
-                        summary { class: "flex items-center justify-between gap-2 text-sm font-semibold text-text cursor-pointer select-none",
-                            span { {t("Public Directory")} }
+                    section { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
+                        div { class: "flex items-center justify-between gap-2",
+                            h3 { class: "text-sm font-semibold text-text",
+                                {t("Public Directory")}
+                            }
                             if existing_listing.is_some() {
                                 span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-medium flex-shrink-0",
                                     {t("Listed")}
