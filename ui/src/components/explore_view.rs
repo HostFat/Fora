@@ -22,7 +22,7 @@ use dioxus_free_icons::icons::ld_icons::{
     LdClock, LdEyeOff, LdFlame, LdGlobe, LdLink, LdNewspaper, LdRefreshCw, LdSearch, LdSettings,
     LdSparkles, LdUsers, LdX,
 };
-use ed25519_dalek::VerifyingKey;
+use fora_core::crypto::KeySetId;
 use fora_directory_core::{DirectoryBoardEntryV1, MS_PER_DAY};
 use std::collections::BTreeSet;
 use web_sys::window;
@@ -51,9 +51,10 @@ fn format_short_board_id(id: &str) -> String {
 
 fn open_public_board(owner_bytes: [u8; 32]) {
     let b58 = bs58::encode(owner_bytes).into_string();
-    let already_joined = VerifyingKey::from_bytes(&owner_bytes)
-        .ok()
-        .is_some_and(|vk| BOARDS.peek().map.contains_key(&vk));
+    let already_joined = BOARDS
+        .peek()
+        .map
+        .contains_key(&KeySetId::from_bytes(owner_bytes));
     let target = if already_joined {
         format!("/forum/{b58}")
     } else {
@@ -84,9 +85,10 @@ fn DirectoryBoardCard(
     now: i64,
 ) -> Element {
     let owner_bytes = entry.listing.board_owner;
-    let already_joined = VerifyingKey::from_bytes(&owner_bytes)
-        .ok()
-        .is_some_and(|vk| BOARDS.read().map.contains_key(&vk));
+    let already_joined = BOARDS
+        .read()
+        .map
+        .contains_key(&KeySetId::from_bytes(owner_bytes));
     let score_7d = entry.score_7d(ref_day);
     let score_30d = entry.score_30d(ref_day);
     let last_act = entry.last_activity_at();

@@ -2,8 +2,10 @@ use crate::board_state::member::MemberId;
 use crate::board_state::privacy::SealedBytes;
 use crate::board_state::ChatBoardParametersV1;
 use crate::board_state::ChatBoardStateV1;
-use crate::util::{sign_struct, verify_struct};
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
+use crate::crypto::{
+    sig_tie_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+};
+use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -23,6 +25,10 @@ impl MemberInfoV1 {
         parameters: &ChatBoardParametersV1,
         records: &[AuthorizedMemberInfo],
     ) -> Result<(), String> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let required_algs = parent_state.required_sig_algs()?;
         let members_by_id = parent_state.members.members_by_member_id();
         let owner_id = parameters.owner_id();
         let current_owner_id = parent_state.ownership.current_owner(parameters);
@@ -41,10 +47,13 @@ impl MemberInfoV1 {
 
             if member_id == owner_id {
                 // If this is the founding owner's member info, verify against founding owner's key
-                member_info.verify_signature(parameters)?;
+                let founding_owner_key = parent_state.founding_owner_keys(parameters)?.clone();
+                member_info.verify_signature_with_algs(&founding_owner_key, &required_algs)?;
             } else if member_id == current_owner_id {
-                let current_owner_key = parent_state.ownership.current_owner_key(parameters);
-                member_info.verify_signature_with_key(&current_owner_key)?;
+                let current_owner_key = parent_state
+                    .ownership
+                    .current_owner_key(parent_state, parameters)?;
+                member_info.verify_signature_with_algs(&current_owner_key, &required_algs)?;
             } else {
                 // For non-owner members, verify they exist in members list
                 let member = members_by_id.get(&member_id).ok_or_else(|| {
@@ -52,7 +61,7 @@ impl MemberInfoV1 {
                 })?;
 
                 // Verify the signature with member's key
-                member_info.verify_signature_with_key(&member.member.member_vk)?;
+                member_info.verify_signature_with_algs(&member.member.member_vk, &required_algs)?;
             }
         }
         Ok(())
@@ -129,6 +138,7 @@ impl ComposableState for MemberInfoV1 {
         let current_owner_id = parent_state.ownership.current_owner(parameters);
 
         if let Some(delta) = delta {
+            let required_algs = parent_state.required_sig_algs()?;
             let members = parent_state.members.members_by_member_id();
             for member_info in delta {
                 let member_id = &member_info.member_info.member_id;
@@ -146,10 +156,13 @@ impl ComposableState for MemberInfoV1 {
                 // Check if this is the board owner
                 if *member_id == owner_id {
                     // If it's the founding owner, verify against the board owner's key
-                    member_info.verify_signature(parameters)?;
+                    let founding_owner_key = parent_state.founding_owner_keys(parameters)?.clone();
+                    member_info.verify_signature_with_algs(&founding_owner_key, &required_algs)?;
                 } else if *member_id == current_owner_id {
-                    let current_owner_key = parent_state.ownership.current_owner_key(parameters);
-                    member_info.verify_signature_with_key(&current_owner_key)?;
+                    let current_owner_key = parent_state
+                        .ownership
+                        .current_owner_key(parent_state, parameters)?;
+                    member_info.verify_signature_with_algs(&current_owner_key, &required_algs)?;
                 } else {
                     // For non-owners, verify they exist and check their signature.
                     // If the member was removed (e.g. banned), skip this entry —
@@ -158,7 +171,8 @@ impl ComposableState for MemberInfoV1 {
                         Some(m) => m,
                         None => continue,
                     };
-                    member_info.verify_signature_with_key(&member.member.member_vk)?;
+                    member_info
+                        .verify_signature_with_algs(&member.member.member_vk, &required_algs)?;
                 }
 
                 // Update or add the member info
@@ -172,13 +186,14 @@ impl ComposableState for MemberInfoV1 {
                             > existing_info.member_info.version
                             || (member_info.member_info.version
                                 == existing_info.member_info.version
-                                && member_info.signature.to_bytes()
-                                    < existing_info.signature.to_bytes());
+                                && sig_tie_hash(&member_info.signature)
+                                    < sig_tie_hash(&existing_info.signature));
                         if take {
                             *existing_info = member_info.clone();
                         }
                     } else if member_info.member_info.version == existing_info.member_info.version
-                        && member_info.signature.to_bytes() < existing_info.signature.to_bytes()
+                        && sig_tie_hash(&member_info.signature)
+                            < sig_tie_hash(&existing_info.signature)
                     {
                         // Deterministic tie-break for concurrent equal-version initial publishes;
                         // higher-version self-rewrites by non-owners remain ignored.
@@ -208,11 +223,11 @@ impl ComposableState for MemberInfoV1 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuthorizedMemberInfo {
     pub member_info: MemberInfo,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedMemberInfo {
-    pub fn new(member_info: MemberInfo, owner_signing_key: &SigningKey) -> Self {
+    pub fn new(member_info: MemberInfo, owner_signing_key: &ForaSigningKey) -> Self {
         let signature = sign_struct(&member_info, owner_signing_key);
         Self {
             member_info,
@@ -220,7 +235,10 @@ impl AuthorizedMemberInfo {
         }
     }
 
-    pub fn new_with_member_key(member_info: MemberInfo, member_signing_key: &SigningKey) -> Self {
+    pub fn new_with_member_key(
+        member_info: MemberInfo,
+        member_signing_key: &ForaSigningKey,
+    ) -> Self {
         let signature = sign_struct(&member_info, member_signing_key);
         Self {
             member_info,
@@ -230,26 +248,47 @@ impl AuthorizedMemberInfo {
 
     /// Create an AuthorizedMemberInfo with a pre-computed signature.
     /// Use this when signing is done externally (e.g., via delegate).
-    pub fn with_signature(member_info: MemberInfo, signature: Signature) -> Self {
+    pub fn with_signature(member_info: MemberInfo, signature: SignatureSet) -> Self {
         Self {
             member_info,
             signature,
         }
     }
 
-    pub fn verify_signature(&self, parameters: &ChatBoardParametersV1) -> Result<(), String> {
-        self.verify_signature_with_key(&parameters.owner)
+    pub fn verify_signature(
+        &self,
+        parent_state: &ChatBoardStateV1,
+        parameters: &ChatBoardParametersV1,
+    ) -> Result<(), String> {
+        let founding_owner_key = parent_state.founding_owner_keys(parameters)?.clone();
+        let required_algs = parent_state.required_sig_algs()?;
+        self.verify_signature_with_algs(&founding_owner_key, &required_algs)
     }
 
-    pub fn verify_signature_with_key(&self, verifying_key: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature_with_key(&self, verifying_key: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.member_info, &self.signature, verifying_key)
             .map_err(|e| format!("Invalid signature: {}", e))
     }
 
-    // Helper method for tests
+    pub fn verify_signature_with_algs(
+        &self,
+        verifying_key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.member_info,
+            &self.signature,
+            verifying_key,
+            required,
+        )
+        .map_err(|e| format!("Invalid signature: {}", e))
+    }
+
+    // Helper method for tests (produces an empty SignatureSet, always rejected by verify_exact)
     #[cfg(test)]
     pub fn with_invalid_signature(mut self) -> Self {
-        self.signature = Signature::from_bytes(&[0; 64]);
+        self.signature = SignatureSet::new(vec![]).unwrap();
         self
     }
 }
@@ -297,8 +336,25 @@ impl MemberInfo {
 mod tests {
     use super::*;
     use crate::board_state::member::{AuthorizedMember, Member};
-    use ed25519_dalek::{Signer, SigningKey};
-    use rand::rngs::OsRng;
+    use crate::board_state::OwnerKeysV1;
+    use rand::RngCore;
+
+    fn random_sk() -> ForaSigningKey {
+        let mut seed = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        ForaSigningKey::from_bytes(&seed)
+    }
+
+    fn state_for_owner(owner_sk: &ForaSigningKey) -> (ChatBoardStateV1, ChatBoardParametersV1) {
+        let state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
+            ..Default::default()
+        };
+        let params = ChatBoardParametersV1 {
+            owner: owner_sk.key_set_id(),
+        };
+        (state, params)
+    }
 
     fn create_test_member_info(member_id: MemberId) -> MemberInfo {
         MemberInfo::new_public(member_id, 1, "TestUser".to_string())
@@ -306,11 +362,11 @@ mod tests {
 
     #[test]
     fn a_member_cannot_change_its_own_nickname() {
-        let owner_sk = SigningKey::from_bytes(&[61u8; 32]);
-        let member_sk = SigningKey::from_bytes(&[62u8; 32]);
-        let owner_id = MemberId::from(&owner_sk.verifying_key());
-        let member_id = MemberId::from(&member_sk.verifying_key());
-        let mut state = ChatBoardStateV1::default();
+        let owner_sk = ForaSigningKey::from_bytes(&[61u8; 32]);
+        let member_sk = ForaSigningKey::from_bytes(&[62u8; 32]);
+        let owner_id = owner_sk.member_id();
+        let member_id = member_sk.member_id();
+        let (mut state, parameters) = state_for_owner(&owner_sk);
         state.members.members.push(AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id,
@@ -321,9 +377,6 @@ mod tests {
             },
             &owner_sk,
         ));
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_sk.verifying_key(),
-        };
 
         let mut info = MemberInfoV1::default();
         info.apply_delta(
@@ -378,13 +431,12 @@ mod tests {
 
     #[test]
     fn test_member_info_v1_verify() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = owner_signing_key.verifying_key();
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
-        let member_signing_key = SigningKey::generate(&mut OsRng);
+        let member_signing_key = random_sk();
         let member_verifying_key = member_signing_key.verifying_key();
-        let member_id = member_verifying_key.into();
+        let member_id = member_signing_key.member_id();
 
         let member_info = create_test_member_info(member_id);
         let authorized_member_info = AuthorizedMemberInfo::new(member_info, &member_signing_key);
@@ -394,7 +446,7 @@ mod tests {
             .member_info
             .push(authorized_member_info.clone());
 
-        let mut parent_state = ChatBoardStateV1::default();
+        let (mut parent_state, parameters) = state_for_owner(&owner_signing_key);
         let member = Member {
             owner_member_id: owner_id,
             invited_by: owner_id,
@@ -405,10 +457,6 @@ mod tests {
         let authorized_member = AuthorizedMember::new(member, &owner_signing_key);
         parent_state.members.members.push(authorized_member);
 
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
-
         let result = member_info_v1.verify(&parent_state, &parameters);
         assert!(
             result.is_ok(),
@@ -417,7 +465,7 @@ mod tests {
         );
 
         // Test with non-existent member
-        let non_existent_member_id = SigningKey::generate(&mut OsRng).verifying_key().into();
+        let non_existent_member_id = random_sk().member_id();
         let non_existent_member_info = create_test_member_info(non_existent_member_id);
         let non_existent_authorized_member_info =
             AuthorizedMemberInfo::new(non_existent_member_info, &owner_signing_key);
@@ -461,18 +509,15 @@ mod tests {
 
     #[test]
     fn test_member_info_v1_summarize() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let member_id = SigningKey::generate(&mut OsRng).verifying_key().into();
+        let owner_signing_key = random_sk();
+        let member_id = random_sk().member_id();
         let member_info = create_test_member_info(member_id);
         let authorized_member_info = AuthorizedMemberInfo::new(member_info, &owner_signing_key);
 
         let mut member_info_v1 = MemberInfoV1::default();
         member_info_v1.member_info.push(authorized_member_info);
 
-        let parent_state = ChatBoardStateV1::default();
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_signing_key.verifying_key(),
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         let summary = member_info_v1.summarize(&parent_state, &parameters);
         assert_eq!(summary.len(), 1);
@@ -482,9 +527,9 @@ mod tests {
 
     #[test]
     fn test_member_info_v1_delta() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let member_id1 = SigningKey::generate(&mut OsRng).verifying_key().into();
-        let member_id2 = SigningKey::generate(&mut OsRng).verifying_key().into();
+        let owner_signing_key = random_sk();
+        let member_id1 = random_sk().member_id();
+        let member_id2 = random_sk().member_id();
 
         let member_info1 = create_test_member_info(member_id1);
         let member_info2 = create_test_member_info(member_id2);
@@ -496,12 +541,8 @@ mod tests {
         member_info_v1.member_info.push(authorized_member_info1);
         member_info_v1.member_info.push(authorized_member_info2);
 
-        let parent_state = ChatBoardStateV1::default();
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_signing_key.verifying_key(),
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
-        // Create a HashMap with member_id1 and version 1
         let mut old_summary = BTreeMap::new();
         old_summary.insert(member_id1, 1);
 
@@ -515,13 +556,12 @@ mod tests {
 
     #[test]
     fn test_member_info_v1_apply_delta() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = owner_signing_key.verifying_key();
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
-        let member_signing_key = SigningKey::generate(&mut OsRng);
+        let member_signing_key = random_sk();
         let member_verifying_key = member_signing_key.verifying_key();
-        let member_id = member_verifying_key.into();
+        let member_id = member_signing_key.member_id();
 
         let member_info = create_test_member_info(member_id);
         let authorized_member_info =
@@ -530,35 +570,25 @@ mod tests {
         let mut member_info_v1 = MemberInfoV1::default();
         let delta = vec![authorized_member_info.clone()];
 
-        let mut parent_state = ChatBoardStateV1::default();
-        parent_state.members.members.push(AuthorizedMember {
-            member: Member {
+        let (mut parent_state, parameters) = state_for_owner(&owner_signing_key);
+        parent_state.members.members.push(AuthorizedMember::new(
+            Member {
                 owner_member_id: owner_id,
                 invited_by: owner_id,
                 member_vk: member_verifying_key,
                 join_proof: None,
                 open_join: None,
             },
-            signature: owner_signing_key
-                .sign("TestUser".as_bytes())
-                .to_bytes()
-                .into(),
-        });
-
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+            &owner_signing_key,
+        ));
 
         // Test applying delta with a new member
-        println!("Applying delta with a new member");
         let result = member_info_v1.apply_delta(&parent_state, &parameters, &Some(delta));
-        println!("Result: {:?}", result);
         assert!(result.is_ok(), "Failed to apply delta: {:?}", result.err());
         assert_eq!(member_info_v1.member_info.len(), 1);
         assert_eq!(member_info_v1.member_info[0], authorized_member_info);
 
         // A member cannot rewrite its own name after joining.
-        println!("Applying a self-signed nickname update (ignored)");
         let updated_member_info =
             MemberInfo::new_public(member_id, 2, "UpdatedNickname".to_string());
         let updated_authorized_member_info =
@@ -575,19 +605,15 @@ mod tests {
         assert_eq!(member_info_v1.member_info[0], authorized_member_info);
 
         // Test applying delta with a non-existent member (should succeed, entry silently dropped)
-        println!("Applying delta with a non-existent member");
-        let non_existent_member_id = SigningKey::generate(&mut OsRng).verifying_key().into();
+        let non_existent_member_id = random_sk().member_id();
         let non_existent_member_info = create_test_member_info(non_existent_member_id);
-        let non_existent_authorized_member_info = AuthorizedMemberInfo::new_with_member_key(
-            non_existent_member_info,
-            &SigningKey::generate(&mut OsRng),
-        );
+        let non_existent_authorized_member_info =
+            AuthorizedMemberInfo::new_with_member_key(non_existent_member_info, &random_sk());
         let non_existent_delta = vec![non_existent_authorized_member_info];
 
         let prev_len = member_info_v1.member_info.len();
         let result =
             member_info_v1.apply_delta(&parent_state, &parameters, &Some(non_existent_delta));
-        println!("Result: {:?}", result);
         assert!(
             result.is_ok(),
             "Non-existent member should be silently skipped"
@@ -599,14 +625,12 @@ mod tests {
         );
 
         // Test applying delta with an older version (should not update)
-        println!("Applying delta with an older version");
         let older_member_info = MemberInfo::new_public(member_id, 1, "TestUser".to_string());
         let older_authorized_member_info =
             AuthorizedMemberInfo::new_with_member_key(older_member_info, &member_signing_key);
         let older_delta = vec![older_authorized_member_info];
 
         let result = member_info_v1.apply_delta(&parent_state, &parameters, &Some(older_delta));
-        println!("Result: {:?}", result);
         assert!(
             result.is_ok(),
             "Failed to apply older version delta: {:?}",
@@ -616,27 +640,23 @@ mod tests {
         assert_eq!(member_info_v1.member_info[0].member_info.version, 1);
 
         // Test applying delta with multiple members
-        println!("Applying delta with multiple members");
-        let new_member_signing_key = SigningKey::generate(&mut OsRng);
+        let new_member_signing_key = random_sk();
         let new_member_verifying_key = new_member_signing_key.verifying_key();
-        let new_member_id = new_member_verifying_key.into();
+        let new_member_id = new_member_signing_key.member_id();
         let new_member_info = create_test_member_info(new_member_id);
         let new_authorized_member_info =
             AuthorizedMemberInfo::new_with_member_key(new_member_info, &new_member_signing_key);
 
-        parent_state.members.members.push(AuthorizedMember {
-            member: Member {
+        parent_state.members.members.push(AuthorizedMember::new(
+            Member {
                 owner_member_id: owner_id,
                 invited_by: owner_id,
                 member_vk: new_member_verifying_key,
                 join_proof: None,
                 open_join: None,
             },
-            signature: owner_signing_key
-                .sign("NewTestUser".as_bytes())
-                .to_bytes()
-                .into(),
-        });
+            &owner_signing_key,
+        ));
 
         let multi_delta = vec![
             updated_authorized_member_info.clone(),
@@ -644,7 +664,6 @@ mod tests {
         ];
 
         let result = member_info_v1.apply_delta(&parent_state, &parameters, &Some(multi_delta));
-        println!("Result: {:?}", result);
         assert!(
             result.is_ok(),
             "Failed to apply multi-member delta: {:?}",
@@ -661,42 +680,38 @@ mod tests {
 
     #[test]
     fn test_authorized_member_info_new_and_verify() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let member_id = SigningKey::generate(&mut OsRng).verifying_key().into();
+        let owner_signing_key = random_sk();
+        let member_id = random_sk().member_id();
         let member_info = create_test_member_info(member_id);
 
         let authorized_member_info =
             AuthorizedMemberInfo::new(member_info.clone(), &owner_signing_key);
 
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_signing_key.verifying_key(),
-        };
+        let (state, parameters) = state_for_owner(&owner_signing_key);
 
-        assert!(authorized_member_info.verify_signature(&parameters).is_ok());
+        assert!(authorized_member_info
+            .verify_signature(&state, &parameters)
+            .is_ok());
 
         // Test with wrong key
-        let wrong_key = SigningKey::generate(&mut OsRng).verifying_key();
-        let wrong_parameters = ChatBoardParametersV1 { owner: wrong_key };
+        let wrong_sk = random_sk();
+        let (wrong_state, wrong_parameters) = state_for_owner(&wrong_sk);
         assert!(authorized_member_info
-            .verify_signature(&wrong_parameters)
+            .verify_signature(&wrong_state, &wrong_parameters)
             .is_err());
     }
 
     #[test]
     fn test_member_info_v1_delta_scenarios() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = owner_signing_key.verifying_key();
+        let owner_signing_key = random_sk();
 
         let mut member_info_v1 = MemberInfoV1::default();
-        let parent_state = ChatBoardStateV1::default();
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         // Generate 5 member infos
         let member_infos: Vec<AuthorizedMemberInfo> = (0..5)
             .map(|_| {
-                let member_id = SigningKey::generate(&mut OsRng).verifying_key().into();
+                let member_id = random_sk().member_id();
                 let member_info = create_test_member_info(member_id);
                 AuthorizedMemberInfo::new(member_info, &owner_signing_key)
             })
@@ -733,14 +748,13 @@ mod tests {
 
     #[test]
     fn test_member_info_version_handling() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = owner_signing_key.verifying_key();
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         // Create a member
-        let member_signing_key = SigningKey::generate(&mut OsRng);
+        let member_signing_key = random_sk();
         let member_verifying_key = member_signing_key.verifying_key();
-        let member_id = member_verifying_key.into();
+        let member_id = member_signing_key.member_id();
 
         // Create initial member info with version 1
         let member_info_v1 = create_test_member_info(member_id);
@@ -759,7 +773,7 @@ mod tests {
             .push(authorized_member_info_v1.clone());
 
         // Create parent state with the member
-        let mut parent_state = ChatBoardStateV1::default();
+        let (mut parent_state, parameters) = state_for_owner(&owner_signing_key);
         let member = Member {
             owner_member_id: owner_id,
             invited_by: owner_id,
@@ -769,10 +783,6 @@ mod tests {
         };
         let authorized_member = AuthorizedMember::new(member, &owner_signing_key);
         parent_state.members.members.push(authorized_member);
-
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
 
         // Create summary with version 1
         let summary = member_info_state.summarize(&parent_state, &parameters);
@@ -800,9 +810,8 @@ mod tests {
 
     #[test]
     fn test_board_owner_member_info() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = owner_signing_key.verifying_key();
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         let owner_member_info = create_test_member_info(owner_id);
         let authorized_owner_info =
@@ -811,24 +820,7 @@ mod tests {
         let mut member_info_v1 = MemberInfoV1::default();
         member_info_v1.member_info.push(authorized_owner_info);
 
-        let mut parent_state = ChatBoardStateV1::default();
-        parent_state.members.members.push(AuthorizedMember {
-            member: Member {
-                owner_member_id: owner_id,
-                invited_by: owner_id,
-                member_vk: owner_verifying_key,
-                join_proof: None,
-                open_join: None,
-            },
-            signature: owner_signing_key
-                .sign("TestOwner".as_bytes())
-                .to_bytes()
-                .into(),
-        });
-
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         let result = member_info_v1.verify(&parent_state, &parameters);
         assert!(
@@ -840,9 +832,8 @@ mod tests {
 
     #[test]
     fn test_member_info_retention() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = owner_signing_key.verifying_key();
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         // Create owner's member info
         let owner_member_info = create_test_member_info(owner_id);
@@ -850,9 +841,9 @@ mod tests {
             AuthorizedMemberInfo::new(owner_member_info, &owner_signing_key);
 
         // Create regular member's info
-        let member_signing_key = SigningKey::generate(&mut OsRng);
+        let member_signing_key = random_sk();
         let member_verifying_key = member_signing_key.verifying_key();
-        let member_id = member_verifying_key.into();
+        let member_id = member_signing_key.member_id();
         let member_info = create_test_member_info(member_id);
         let authorized_member_info =
             AuthorizedMemberInfo::new_with_member_key(member_info, &member_signing_key);
@@ -867,24 +858,17 @@ mod tests {
             .push(authorized_member_info.clone());
 
         // Set up parent state with only the regular member
-        let mut parent_state = ChatBoardStateV1::default();
-        parent_state.members.members.push(AuthorizedMember {
-            member: Member {
+        let (mut parent_state, parameters) = state_for_owner(&owner_signing_key);
+        parent_state.members.members.push(AuthorizedMember::new(
+            Member {
                 owner_member_id: owner_id,
                 invited_by: owner_id,
                 member_vk: member_verifying_key,
                 join_proof: None,
                 open_join: None,
             },
-            signature: owner_signing_key
-                .sign("TestMember".as_bytes())
-                .to_bytes()
-                .into(),
-        });
-
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+            &owner_signing_key,
+        ));
 
         // Apply an empty delta to trigger retention logic
         let result = member_info_v1.apply_delta(&parent_state, &parameters, &Some(vec![]));
@@ -927,13 +911,11 @@ mod tests {
     /// parent_state.members (e.g. ban).
     #[test]
     fn test_apply_delta_with_removed_member_info() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = owner_signing_key.verifying_key();
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
-        let member_signing_key = SigningKey::generate(&mut OsRng);
-        let member_verifying_key = member_signing_key.verifying_key();
-        let member_id = member_verifying_key.into();
+        let member_signing_key = random_sk();
+        let member_id = member_signing_key.member_id();
 
         // Start with the member present in both member_info and members list
         let member_info = create_test_member_info(member_id);
@@ -945,10 +927,7 @@ mod tests {
         };
 
         // Parent state with member REMOVED (simulates ban)
-        let parent_state = ChatBoardStateV1::default();
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         // Delta includes member_info for the now-removed member
         let updated_info = MemberInfo::new_public(member_id, 2, "NewNick".to_string());

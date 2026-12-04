@@ -217,9 +217,10 @@ pub fn is_local_member_in_conversation(contract_id: ContractInstanceId) -> bool 
 async fn sign_conversation_meta(
     identity: fora_dm_core::DmIdentityId,
     state: &DmStateV1,
-) -> Result<ed25519_dalek::Signature, String> {
+) -> Result<fora_dm_core::SignatureSet, String> {
     match dm_delegate::send_request(DmDelegateRequestMsg::SignIdentity {
         identity,
+        domain: fora_dm_core::DM_META_SIGN_DOMAIN.to_vec(),
         bytes: state.meta_sign_bytes(),
     })
     .await?
@@ -1312,10 +1313,11 @@ async fn sign_generation_with_device(
     identity: fora_dm_core::DmIdentityId,
     device_id: fora_dm_core::DmDeviceId,
     gen: &fora_dm_core::DmGenerationV1,
-) -> Result<ed25519_dalek::Signature, String> {
+) -> Result<fora_dm_core::SignatureSet, String> {
     match dm_delegate::send_request(DmDelegateRequestMsg::SignDevice {
         identity,
         device_id,
+        domain: fora_dm_core::DM_SIGN_DOMAIN.to_vec(),
         bytes: fora_dm_core::generation_sign_bytes(gen),
     })
     .await?
@@ -1415,9 +1417,9 @@ async fn publish_message_with_rotation(
             next_contract: Some(next_bytes),
             closed_at: Some(chrono::Utc::now().timestamp_millis()),
             signer: device_id,
-            signature: ed25519_dalek::Signature::from_bytes(&[0u8; 64]),
+            signature: None,
         };
-        gen.signature = sign_generation_with_device(identity, device_id, &gen).await?;
+        gen.signature = Some(sign_generation_with_device(identity, device_id, &gen).await?);
         publish_delta(
             root_id,
             DmStateDeltaV1 {
@@ -1514,7 +1516,25 @@ pub async fn decrypt_message(
             .as_bytes()
             .try_into()
             .map_err(|_| "contract instance id is not 32 bytes".to_string())?;
-        let bytes = dm_delegate::decrypt_message(identity, key_bytes, message).await?;
+        let device_vks = {
+            let convs = DM_CONVERSATIONS.peek();
+            let conv = convs
+                .get(&contract_id)
+                .ok_or_else(|| "unknown DM conversation".to_string())?;
+            conv.state
+                .device(&message.message.author, &message.message.device)
+                .or_else(|| conv.state.device_any(&message.message.device))
+                .or_else(|| {
+                    conv.parts.values().find_map(|p| {
+                        p.state
+                            .device(&message.message.author, &message.message.device)
+                            .or_else(|| p.state.device_any(&message.message.device))
+                    })
+                })
+                .map(|dev| dev.verifying_keys.clone())
+                .ok_or_else(|| "sender device verifying keys not found in conversation".to_string())?
+        };
+        let bytes = dm_delegate::decrypt_message(identity, key_bytes, device_vks, message).await?;
         Ok::<String, String>(String::from_utf8_lossy(&bytes).to_string())
     }
     .await;

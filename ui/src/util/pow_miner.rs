@@ -4,12 +4,12 @@
 //! loop (`setTimeout(..., 0)`) between chunks so the UI stays 100% responsive
 //! inside Freenet's sandbox CSP without needing `new Worker(Blob)`.
 
-use ed25519_dalek::VerifyingKey;
 use fora_core::board_state::identity_proof::{
     grind_identity_pow_chunk, grind_post_pow_chunk, IdentityPowV1, MAX_IDENTITY_POW_BITS,
     MAX_POST_POW_BITS,
 };
 use fora_core::board_state::member::MemberId;
+use fora_core::crypto::KeySetId;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -94,9 +94,9 @@ async fn yield_to_browser() {
     }
 }
 
-/// Asynchronously mine an upgradable global Identity PoW for `member_vk`.
+/// Asynchronously mine an upgradable global Identity PoW for `member_id`.
 pub async fn mine_identity_pow<F>(
-    member_vk: VerifyingKey,
+    member_id: MemberId,
     min_bits: u8,
     cancel: Rc<Cell<bool>>,
     mut on_progress: F,
@@ -115,7 +115,7 @@ where
         if cancel.get() {
             return Err("PoW mining cancelled.".to_string());
         }
-        if let Some((nonce, bits)) = grind_identity_pow_chunk(&member_vk, target, start, GRIND_CHUNK)
+        if let Some((nonce, bits)) = grind_identity_pow_chunk(&member_id, target, start, GRIND_CHUNK)
         {
             return Ok((IdentityPowV1 { nonce }, bits));
         }
@@ -131,7 +131,7 @@ where
 
 /// Asynchronously mine a posting PoW nonce for a topic header or reply.
 pub async fn mine_post_pow<F>(
-    board_owner: VerifyingKey,
+    board_owner: KeySetId,
     topic_id: [u8; 32],
     author: MemberId,
     created_at: i64,

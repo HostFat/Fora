@@ -82,6 +82,7 @@ impl ContractInterface for ModerationContract {
                     feed.apply_delta(
                         &params,
                         &ReportFeedDeltaV1 {
+                            owner_keys: next.owner_keys,
                             reports: next.reports,
                             resolutions: next.resolutions,
                             ownership_transfers: next.ownership_transfers,
@@ -123,6 +124,7 @@ impl ContractInterface for ModerationContract {
                         feed.apply_delta(
                             &params,
                             &ReportFeedDeltaV1 {
+                                owner_keys: next.owner_keys,
                                 reports: next.reports,
                                 resolutions: next.resolutions,
                                 ownership_transfers: next.ownership_transfers,
@@ -213,8 +215,7 @@ pub extern "C" fn fora_moderation_contract_revision() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
-    use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+    use fora_core::board_state::member::{AuthorizedMember, Member};
     use fora_core::board_state::member_shards::{MemberProofV1, MemberShardEntryV1};
     use fora_core::board_state::message::MessageId;
     use fora_core::board_state::privacy::SealedBytes;
@@ -223,6 +224,7 @@ mod tests {
         AuthorizedTopicReportResolutionV1, AuthorizedTopicReportV1, TopicReportResolutionV1,
         TopicReportV1,
     };
+    use fora_core::crypto::ForaSigningKey;
     use fora_core::util::sign_struct;
 
     macro_rules! cbor {
@@ -234,22 +236,22 @@ mod tests {
     }
 
     fn make_report(
-        owner: &SigningKey,
+        owner: &ForaSigningKey,
         topic: u8,
-        reporter: &SigningKey,
+        reporter: &ForaSigningKey,
         generation: u64,
     ) -> AuthorizedTopicReportV1 {
-        let owner_id = MemberId::from(&owner.verifying_key());
+        let owner_id = owner.member_id();
         let value = TopicReportV1 {
             topic_id: MessageId::from_bytes([topic; 32]),
             post_id: None,
-            reporter: MemberId::from(&reporter.verifying_key()),
+            reporter: reporter.member_id(),
             reason: ReportReason::Spam,
             body: SealedBytes::public(b"Spam".to_vec()),
             created_at: 1_000 + generation as i64,
             generation,
         };
-        let proof = if reporter.verifying_key() == owner.verifying_key() {
+        let proof = if reporter.key_set_id() == owner.key_set_id() {
             None
         } else {
             Some(Box::new(MemberProofV1 {
@@ -262,7 +264,6 @@ mod tests {
                             invited_by: owner_id,
                             member_vk: reporter.verifying_key(),
                             join_proof: None,
-
                             open_join: None,
                         },
                         owner,
@@ -271,7 +272,6 @@ mod tests {
                     invite_token: None,
                     ownership_transfers: Vec::new(),
                     transfer_admins: Vec::new(),
-
                     board_config: None,
                 })),
             }))
@@ -286,15 +286,15 @@ mod tests {
 
     fn make_resolution(
         topic: u8,
-        reporter: &SigningKey,
-        resolver: &SigningKey,
+        reporter: &ForaSigningKey,
+        resolver: &ForaSigningKey,
         generation: u64,
     ) -> AuthorizedTopicReportResolutionV1 {
         let value = TopicReportResolutionV1 {
             topic_id: MessageId::from_bytes([topic; 32]),
             post_id: None,
-            reporter: MemberId::from(&reporter.verifying_key()),
-            resolved_by: MemberId::from(&resolver.verifying_key()),
+            reporter: reporter.member_id(),
+            resolved_by: resolver.member_id(),
             created_at: 2_000 + generation as i64,
             generation,
         };
@@ -310,10 +310,10 @@ mod tests {
 
     #[test]
     fn summarize_and_get_state_delta_round_trip() {
-        let reporter = SigningKey::from_bytes(&[1u8; 32]);
-        let resolver = SigningKey::from_bytes(&[2u8; 32]);
+        let reporter = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let resolver = ForaSigningKey::from_bytes(&[2u8; 32]);
         let params = Parameters::from(cbor!(&ModerationParametersV1 {
-            owner: resolver.verifying_key(),
+            owner: resolver.key_set_id(),
             section: Some(MessageId::from_bytes([9u8; 32])),
         }));
 
@@ -322,10 +322,11 @@ mod tests {
             State::from(Vec::new()),
             vec![UpdateData::Delta(
                 cbor!(&ReportFeedDeltaV1 {
+                    owner_keys: Some(resolver.verifying_key()),
                     reports: vec![make_report(&resolver, 1, &reporter, 1)],
                     resolutions: Vec::new(),
-                ..Default::default()
-            })
+                    ..Default::default()
+                })
                 .into(),
             )],
         )

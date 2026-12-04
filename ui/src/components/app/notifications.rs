@@ -2,8 +2,8 @@
 
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use fora_core::board_state::member::MemberId;
+use fora_core::crypto::KeySetId;
 use std::collections::HashSet;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -64,7 +64,7 @@ pub fn river_test_notification() {
 }
 
 /// Tracks which boards have completed initial sync (don't notify for initial message load)
-pub static INITIAL_SYNC_COMPLETE: GlobalSignal<HashSet<VerifyingKey>> = Global::new(HashSet::new);
+pub static INITIAL_SYNC_COMPLETE: GlobalSignal<HashSet<KeySetId>> = Global::new(HashSet::new);
 
 fn has_notification_api() -> bool {
     web_sys::window()
@@ -108,7 +108,7 @@ pub async fn request_permission() -> bool {
 
 /// Mark a board as having completed initial sync
 /// Should be called after first successful state load
-pub fn mark_initial_sync_complete(board_key: &VerifyingKey) {
+pub fn mark_initial_sync_complete(board_key: &KeySetId) {
     INITIAL_SYNC_COMPLETE.write().insert(*board_key);
     info!(
         "Marked initial sync complete for forum: {:?}",

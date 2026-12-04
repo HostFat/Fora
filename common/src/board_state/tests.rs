@@ -3,17 +3,24 @@ use crate::board_state::ban::{AuthorizedUserBan, UserBan};
 use crate::board_state::configuration::Configuration;
 use crate::board_state::member::{AuthorizedMember, Member};
 use crate::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
-use ed25519_dalek::SigningKey;
+use crate::crypto::ForaSigningKey;
+use rand::RngCore;
 use std::fmt::Debug;
 use std::time::SystemTime;
+
+fn random_sk() -> ForaSigningKey {
+    let mut seed = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut seed);
+    ForaSigningKey::from_bytes(&seed)
+}
 
 #[test]
 fn cleanup_is_idempotent_and_enforces_the_ban_cap() {
     let (mut state, parameters, owner_key) = create_empty_chat_board_state();
     let owner_id = parameters.owner_id();
 
-    let member_key = SigningKey::generate(&mut rand::thread_rng());
-    let member_id = MemberId::from(member_key.verifying_key());
+    let member_key = random_sk();
+    let member_id = member_key.member_id();
     state.members.members.push(AuthorizedMember::new(
         Member {
             owner_member_id: owner_id,
@@ -80,8 +87,8 @@ fn cleanup_is_idempotent_and_enforces_the_ban_cap() {
 fn an_owner_invitation_survives_cleanup_until_the_first_message() {
     let (mut state, parameters, owner_key) = create_empty_chat_board_state();
     let owner_id = parameters.owner_id();
-    let member_key = SigningKey::generate(&mut rand::thread_rng());
-    let member_id = MemberId::from(member_key.verifying_key());
+    let member_key = random_sk();
+    let member_id = member_key.member_id();
     state.members.members.push(AuthorizedMember::new(
         Member {
             owner_member_id: owner_id,
@@ -171,17 +178,15 @@ where
 
     assert_eq!(new_state, modified_state);
 }
-fn create_empty_chat_board_state() -> (ChatBoardStateV1, ChatBoardParametersV1, SigningKey) {
-    // Create a test board_state with a single member and two messages, one written by
-    // the owner and one by the member - the member must be invited by the owner
-    let rng = &mut rand::thread_rng();
-    let owner_signing_key = SigningKey::generate(rng);
+fn create_empty_chat_board_state() -> (ChatBoardStateV1, ChatBoardParametersV1, ForaSigningKey) {
+    let owner_signing_key = random_sk();
     let owner_verifying_key = owner_signing_key.verifying_key();
 
     let config = AuthorizedConfigurationV1::new(Configuration::default(), &owner_signing_key);
 
     (
         ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_verifying_key),
             configuration: config,
             bans: BansV1::default(),
             roles: RolesV1::default(),
@@ -194,7 +199,7 @@ fn create_empty_chat_board_state() -> (ChatBoardStateV1, ChatBoardParametersV1, 
             ..Default::default()
         },
         ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         },
         owner_signing_key,
     )
@@ -206,13 +211,13 @@ fn create_empty_chat_board_state() -> (ChatBoardStateV1, ChatBoardParametersV1, 
 /// See: technic corrupted state incident (Feb 2026)
 #[test]
 fn test_orphaned_ban_cleanup_after_cascade_removal() {
-    let rng = &mut rand::thread_rng();
-
     // Create owner
-    let owner_sk = SigningKey::generate(rng);
+    let owner_sk = random_sk();
     let owner_vk = owner_sk.verifying_key();
-    let owner_id = MemberId::from(&owner_vk);
-    let params = ChatBoardParametersV1 { owner: owner_vk };
+    let owner_id = owner_sk.member_id();
+    let params = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
 
     // Configuration allowing bans and members
     let config = Configuration {
@@ -223,13 +228,13 @@ fn test_orphaned_ban_cleanup_after_cascade_removal() {
     let auth_config = AuthorizedConfigurationV1::new(config, &owner_sk);
 
     // Create member A (invited by owner) and member B (invited by A)
-    let a_sk = SigningKey::generate(rng);
+    let a_sk = random_sk();
     let a_vk = a_sk.verifying_key();
-    let a_id = MemberId::from(&a_vk);
+    let a_id = a_sk.member_id();
 
-    let b_sk = SigningKey::generate(rng);
+    let b_sk = random_sk();
     let b_vk = b_sk.verifying_key();
-    let b_id = MemberId::from(&b_vk);
+    let b_id = b_sk.member_id();
 
     let member_a = AuthorizedMember::new(
         Member {
@@ -271,6 +276,7 @@ fn test_orphaned_ban_cleanup_after_cascade_removal() {
 
     // Initial state: A is a member, B already removed (ban took effect)
     let initial_state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk.clone()),
         configuration: auth_config.clone(),
         bans: BansV1(vec![ban_b_by_a.clone()]),
         members: MembersV1 {
@@ -304,6 +310,7 @@ fn test_orphaned_ban_cleanup_after_cascade_removal() {
 
     // Modified state for delta computation: add owner's ban of A
     let modified_for_delta = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk),
         configuration: auth_config,
         bans: BansV1(vec![ban_b_by_a.clone(), ban_a_by_owner.clone()]),
         members: MembersV1 {
@@ -409,7 +416,7 @@ fn test_state_with_none_deltas() {
     );
 }
 
-fn sign_owner_root(state: &mut ChatBoardStateV1, owner: &SigningKey) {
+fn sign_owner_root(state: &mut ChatBoardStateV1, owner: &ForaSigningKey) {
     let tree = crate::board_state::authority::AuthorityTreeV1::from_board(state);
     let mut root = tree.root(1_000);
     root.content_hash = tree.content_hash();
@@ -421,7 +428,7 @@ fn sign_owner_root(state: &mut ChatBoardStateV1, owner: &SigningKey) {
 #[test]
 fn an_owner_root_skips_the_authority_record_signatures() {
     let (mut state, parameters, owner_key) = create_empty_chat_board_state();
-    let member_key = SigningKey::generate(&mut rand::thread_rng());
+    let member_key = random_sk();
     state.members.members.push(AuthorizedMember::new(
         Member {
             owner_member_id: parameters.owner_id(),
@@ -439,8 +446,7 @@ fn an_owner_root_skips_the_authority_record_signatures() {
 
     // Change the signed member data. The root no longer commits to it, so
     // the board falls back to the full verification and rejects it.
-    state.members.members[0].member.member_vk =
-        SigningKey::generate(&mut rand::thread_rng()).verifying_key();
+    state.members.members[0].member.member_vk = random_sk().verifying_key();
     assert!(
         state.verify_with_section(&parameters, None).is_err(),
         "a stale root must not hide an invalid record"
@@ -463,8 +469,8 @@ fn prune_expired_records_drops_old_suspensions_and_unreferenced_expired_invites_
     use crate::board_state::reports::ReportReason;
 
     let (mut state, parameters, owner_key) = create_empty_chat_board_state();
-    let member_key = SigningKey::generate(&mut rand::thread_rng());
-    let member_id = MemberId::from(&member_key.verifying_key());
+    let member_key = random_sk();
+    let member_id = member_key.member_id();
     state.members.members.push(AuthorizedMember::new(
         Member {
             owner_member_id: parameters.owner_id(),
@@ -494,11 +500,11 @@ fn prune_expired_records_drops_old_suspensions_and_unreferenced_expired_invites_
     ));
 
     // Old expired invite token -> should be pruned; fresh token -> kept.
-    let token_key = SigningKey::generate(&mut rand::thread_rng());
+    let token_key = random_sk();
     state.invites.tokens.push(AuthorizedInviteToken::new(
         InviteToken {
             id: [1u8; 16],
-            verifying_key: token_key.verifying_key(),
+            verifying_key: token_key.token_verifying_key(),
             role_id: [0u8; 16],
             max_uses: None,
             not_after: Some(system_time_from_ms(2_000)),
@@ -513,7 +519,7 @@ fn prune_expired_records_drops_old_suspensions_and_unreferenced_expired_invites_
     state.invites.tokens.push(AuthorizedInviteToken::new(
         InviteToken {
             id: [2u8; 16],
-            verifying_key: token_key.verifying_key(),
+            verifying_key: token_key.token_verifying_key(),
             role_id: [0u8; 16],
             max_uses: None,
             not_after: Some(system_time_from_ms(now_ms + 10_000)),
@@ -541,14 +547,14 @@ fn post_apply_cleanup_guards_current_owner_in_ban_filter() {
     };
     use std::time::{Duration, SystemTime};
 
-    let founder_sk = SigningKey::from_bytes(&[1u8; 32]);
-    let next_owner_sk = SigningKey::from_bytes(&[2u8; 32]);
-    let victim_sk = SigningKey::from_bytes(&[3u8; 32]);
-    let founder_id = MemberId::from(&founder_sk.verifying_key());
-    let next_owner_id = MemberId::from(&next_owner_sk.verifying_key());
-    let victim_id = MemberId::from(&victim_sk.verifying_key());
+    let founder_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+    let next_owner_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+    let victim_sk = ForaSigningKey::from_bytes(&[3u8; 32]);
+    let founder_id = founder_sk.member_id();
+    let next_owner_id = next_owner_sk.member_id();
+    let victim_id = victim_sk.member_id();
     let params = ChatBoardParametersV1 {
-        owner: founder_sk.verifying_key(),
+        owner: founder_sk.key_set_id(),
     };
 
     let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
@@ -556,6 +562,7 @@ fn post_apply_cleanup_guards_current_owner_in_ban_filter() {
     let t_ban = SystemTime::UNIX_EPOCH + Duration::from_secs(300);
 
     let mut state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(founder_sk.verifying_key()),
         configuration: AuthorizedConfigurationV1::new(
             Configuration {
                 owner_member_id: founder_id,

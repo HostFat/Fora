@@ -1,6 +1,7 @@
 use super::*;
-use ed25519_dalek::{Signer, SigningKey};
 use fora_core::chat_delegate::{BoardKey, RequestId, SIGNING_KEY_EXPORT_PREFIX};
+use fora_core::crypto::{ForaSigningKey, SIGNING_DOMAIN_BOARD};
+use freenet_crypto::{SigningKeySet, HYBRID_DEFAULT};
 
 /// Handle an application message using the host function API for direct secret access.
 pub(crate) fn handle_application_message<S: SecretStore>(
@@ -67,7 +68,15 @@ pub(crate) fn handle_application_message<S: SecretStore>(
             logging::info(
                 format!("Delegate received SignMessage for board: {board_key:?}").as_str(),
             );
-            handle_sign_request(ctx, origin, board_key, request_id, message_bytes)
+            handle_sign_request(
+                ctx,
+                origin,
+                board_key,
+                request_id,
+                SIGNING_DOMAIN_BOARD,
+                false,
+                message_bytes,
+            )
         }
         ChatDelegateRequestMsg::SignMember {
             board_key,
@@ -77,7 +86,15 @@ pub(crate) fn handle_application_message<S: SecretStore>(
             logging::info(
                 format!("Delegate received SignMember for board: {board_key:?}").as_str(),
             );
-            handle_sign_request(ctx, origin, board_key, request_id, member_bytes)
+            handle_sign_request(
+                ctx,
+                origin,
+                board_key,
+                request_id,
+                SIGNING_DOMAIN_BOARD,
+                false,
+                member_bytes,
+            )
         }
         ChatDelegateRequestMsg::SignBan {
             board_key,
@@ -85,7 +102,15 @@ pub(crate) fn handle_application_message<S: SecretStore>(
             ban_bytes,
         } => {
             logging::info(format!("Delegate received SignBan for board: {board_key:?}").as_str());
-            handle_sign_request(ctx, origin, board_key, request_id, ban_bytes)
+            handle_sign_request(
+                ctx,
+                origin,
+                board_key,
+                request_id,
+                SIGNING_DOMAIN_BOARD,
+                false,
+                ban_bytes,
+            )
         }
         ChatDelegateRequestMsg::SignConfig {
             board_key,
@@ -95,7 +120,15 @@ pub(crate) fn handle_application_message<S: SecretStore>(
             logging::info(
                 format!("Delegate received SignConfig for board: {board_key:?}").as_str(),
             );
-            handle_sign_request(ctx, origin, board_key, request_id, config_bytes)
+            handle_sign_request(
+                ctx,
+                origin,
+                board_key,
+                request_id,
+                SIGNING_DOMAIN_BOARD,
+                false,
+                config_bytes,
+            )
         }
         ChatDelegateRequestMsg::SignMemberInfo {
             board_key,
@@ -105,7 +138,15 @@ pub(crate) fn handle_application_message<S: SecretStore>(
             logging::info(
                 format!("Delegate received SignMemberInfo for board: {board_key:?}").as_str(),
             );
-            handle_sign_request(ctx, origin, board_key, request_id, member_info_bytes)
+            handle_sign_request(
+                ctx,
+                origin,
+                board_key,
+                request_id,
+                SIGNING_DOMAIN_BOARD,
+                false,
+                member_info_bytes,
+            )
         }
         ChatDelegateRequestMsg::SignSecretVersion {
             board_key,
@@ -115,7 +156,15 @@ pub(crate) fn handle_application_message<S: SecretStore>(
             logging::info(
                 format!("Delegate received SignSecretVersion for board: {board_key:?}").as_str(),
             );
-            handle_sign_request(ctx, origin, board_key, request_id, record_bytes)
+            handle_sign_request(
+                ctx,
+                origin,
+                board_key,
+                request_id,
+                SIGNING_DOMAIN_BOARD,
+                false,
+                record_bytes,
+            )
         }
         ChatDelegateRequestMsg::SignEncryptedSecret {
             board_key,
@@ -125,7 +174,15 @@ pub(crate) fn handle_application_message<S: SecretStore>(
             logging::info(
                 format!("Delegate received SignEncryptedSecret for board: {board_key:?}").as_str(),
             );
-            handle_sign_request(ctx, origin, board_key, request_id, secret_bytes)
+            handle_sign_request(
+                ctx,
+                origin,
+                board_key,
+                request_id,
+                SIGNING_DOMAIN_BOARD,
+                false,
+                secret_bytes,
+            )
         }
         ChatDelegateRequestMsg::SignUpgrade {
             board_key,
@@ -135,7 +192,15 @@ pub(crate) fn handle_application_message<S: SecretStore>(
             logging::info(
                 format!("Delegate received SignUpgrade for board: {board_key:?}").as_str(),
             );
-            handle_sign_request(ctx, origin, board_key, request_id, upgrade_bytes)
+            handle_sign_request(
+                ctx,
+                origin,
+                board_key,
+                request_id,
+                SIGNING_DOMAIN_BOARD,
+                false,
+                upgrade_bytes,
+            )
         }
         ChatDelegateRequestMsg::SignAdmin {
             board_key,
@@ -143,7 +208,38 @@ pub(crate) fn handle_application_message<S: SecretStore>(
             admin_bytes,
         } => {
             logging::info(format!("Delegate received SignAdmin for board: {board_key:?}").as_str());
-            handle_sign_request(ctx, origin, board_key, request_id, admin_bytes)
+            handle_sign_request(
+                ctx,
+                origin,
+                board_key,
+                request_id,
+                SIGNING_DOMAIN_BOARD,
+                false,
+                admin_bytes,
+            )
+        }
+        ChatDelegateRequestMsg::SignRequest {
+            board_key,
+            request_id,
+            domain,
+            governance,
+            payload,
+        } => {
+            logging::info(
+                format!(
+                    "Delegate received SignRequest for board: {board_key:?}, governance: {governance}"
+                )
+                .as_str(),
+            );
+            handle_sign_request(
+                ctx,
+                origin,
+                board_key,
+                request_id,
+                &domain,
+                governance,
+                payload,
+            )
         }
     }
 }
@@ -157,6 +253,7 @@ const MAX_VALUE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_INDEX_KEYS: usize = 4_096;
 pub(crate) const HOST_ENUMERATION_CAP: usize = 4_096;
 const MAX_SIGN_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SIGN_DOMAIN_BYTES: usize = 256;
 
 fn wipe_bytes(buf: &mut [u8]) {
     for byte in buf.iter_mut() {
@@ -566,21 +663,29 @@ fn handle_get_public_key<S: SecretStore>(
 ) -> Result<Vec<OutboundDelegateMsg>, DelegateError> {
     let secret_key = create_signing_key_secret_key(origin, &board_key);
 
-    // Get the signing key directly via host function
-    let public_key = ctx.get_secret(&secret_key).and_then(|sk_bytes| {
+    // Get the 32-byte master seed directly via host function and derive the
+    // canonical 3-algorithm VerifyingKeySet + 32-byte KeySetId.
+    let derived: Option<([u8; 32], Vec<u8>)> = ctx.get_secret(&secret_key).and_then(|sk_bytes| {
         let sk_bytes = WipeOnDrop(sk_bytes);
         if sk_bytes.0.len() == 32 {
             <[u8; 32]>::try_from(sk_bytes.0.as_slice())
                 .ok()
                 .map(|sk_array| {
                     let sk_array = WipeOnDrop(sk_array);
-                    let signing_key = SigningKey::from_bytes(&sk_array.0);
-                    signing_key.verifying_key().to_bytes()
+                    let signing_key = ForaSigningKey::from_bytes(&sk_array.0);
+                    let key_set_id = signing_key.key_set_id().to_bytes();
+                    let verifying_keys = signing_key.verifying_key().to_bytes();
+                    (key_set_id, verifying_keys)
                 })
         } else {
             None
         }
     });
+
+    let (public_key, verifying_keys) = match derived {
+        Some((id, vks)) => (Some(id), Some(vks)),
+        None => (None, None),
+    };
 
     logging::info(&format!(
         "Retrieved public key for board, key present: {}",
@@ -591,19 +696,46 @@ fn handle_get_public_key<S: SecretStore>(
     let response = ChatDelegateResponseMsg::GetPublicKeyResponse {
         board_key,
         public_key,
+        verifying_keys,
     };
 
     Ok(vec![create_app_response(&response)?])
 }
 
-/// Handle a sign request (for any signable type)
+/// Handle a hybrid signing request (`Ed25519 + ML-DSA-65`).
+///
+/// Governance `SLH-DSA` signing is explicitly rejected so the delegate never
+/// risks hitting the 5-second delegate execution timeout.
 fn handle_sign_request<S: SecretStore>(
     ctx: &mut S,
     origin: &Origin,
     board_key: BoardKey,
     request_id: RequestId,
+    domain: &[u8],
+    governance: bool,
     data_to_sign: Vec<u8>,
 ) -> Result<Vec<OutboundDelegateMsg>, DelegateError> {
+    if governance {
+        let response = ChatDelegateResponseMsg::SignResponse {
+            board_key,
+            request_id,
+            signature: Err(
+                "governance SLH-DSA signing must run in the browser UI, not in fora-delegate"
+                    .to_string(),
+            ),
+        };
+        return Ok(vec![create_app_response(&response)?]);
+    }
+    if domain.is_empty() || domain.len() > MAX_SIGN_DOMAIN_BYTES {
+        let response = ChatDelegateResponseMsg::SignResponse {
+            board_key,
+            request_id,
+            signature: Err(format!(
+                "Signing domain length must be between 1 and {MAX_SIGN_DOMAIN_BYTES} bytes"
+            )),
+        };
+        return Ok(vec![create_app_response(&response)?]);
+    }
     if data_to_sign.is_empty() || data_to_sign.len() > MAX_SIGN_PAYLOAD_BYTES {
         let response = ChatDelegateResponseMsg::SignResponse {
             board_key,
@@ -617,16 +749,20 @@ fn handle_sign_request<S: SecretStore>(
 
     let secret_key = create_signing_key_secret_key(origin, &board_key);
 
-    // Get the signing key and sign directly
+    // Get the 32-byte master seed and produce a domain-separated hybrid SignatureSet.
     let signature: Result<Vec<u8>, String> = match ctx.get_secret(&secret_key) {
         Some(sk_bytes) => {
             let sk_bytes = WipeOnDrop(sk_bytes);
             match <[u8; 32]>::try_from(sk_bytes.0.as_slice()) {
                 Ok(sk_array) => {
                     let sk_array = WipeOnDrop(sk_array);
-                    let signing_key = SigningKey::from_bytes(&sk_array.0);
-                    let sig = signing_key.sign(&data_to_sign);
-                    Ok(sig.to_bytes().to_vec())
+                    SigningKeySet::from_seed(&sk_array.0, HYBRID_DEFAULT)
+                        .map_err(|e| format!("Failed to derive signing key set: {e}"))
+                        .and_then(|sks| {
+                            sks.sign(domain, &data_to_sign)
+                                .map(|sig| sig.to_bytes())
+                                .map_err(|e| format!("Failed to sign payload: {e}"))
+                        })
                 }
                 Err(_) => Err(format!(
                     "Invalid signing key length: expected 32, got {}",
@@ -1008,10 +1144,12 @@ mod tests {
             ChatDelegateResponseMsg::GetPublicKeyResponse {
                 board_key: resp_board_key,
                 public_key,
+                verifying_keys,
             } => {
                 assert_eq!(resp_board_key, board_key);
                 // In non-WASM test environment, get_secret returns None
                 assert!(public_key.is_none());
+                assert!(verifying_keys.is_none());
             }
             _ => panic!("Expected GetPublicKeyResponse, got {:?}", response),
         }
@@ -1442,14 +1580,17 @@ mod tests {
 
     #[test]
     fn test_signing_key_round_trip_and_origin_isolation() {
-        use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+        use fora_core::crypto::{SIGNING_DOMAIN_BOARD, SIGNING_DOMAIN_SECTION};
+        use freenet_crypto::{SignatureSet, VerifyingKeySet};
 
         let mut store = MockSecretStore::default();
         let origin_a = Some(MessageOrigin::WebApp(ContractInstanceId::new([10u8; 32])));
         let origin_b = Some(MessageOrigin::WebApp(ContractInstanceId::new([20u8; 32])));
         let board_key = [33u8; 32];
         let sk_bytes = [44u8; 32];
-        let expected_vk = SigningKey::from_bytes(&sk_bytes).verifying_key();
+        let expected_sk = ForaSigningKey::from_bytes(&sk_bytes);
+        let expected_id = expected_sk.key_set_id().to_bytes();
+        let expected_vks = expected_sk.verifying_key();
 
         let _ = send_with_store(
             &mut store,
@@ -1461,25 +1602,31 @@ mod tests {
         )
         .unwrap();
 
-        // Origin A retrieves the public key and signs successfully.
+        // Origin A retrieves the canonical 3-algorithm VerifyingKeySet and KeySetId.
         let pk_resp = send_with_store(
             &mut store,
             origin_a.clone(),
             ChatDelegateRequestMsg::GetPublicKey { board_key },
         )
         .unwrap();
-        assert!(matches!(
-            pk_resp,
+        match pk_resp {
             ChatDelegateResponseMsg::GetPublicKeyResponse {
                 public_key: Some(pk),
+                verifying_keys: Some(vks_bytes),
                 ..
-            } if pk == expected_vk.to_bytes()
-        ));
+            } => {
+                assert_eq!(pk, expected_id);
+                let parsed_vks = VerifyingKeySet::from_bytes(&vks_bytes).unwrap();
+                assert_eq!(parsed_vks, expected_vks);
+            }
+            other => panic!("Expected populated GetPublicKeyResponse, got {other:?}"),
+        }
 
+        // Legacy SignMessage signs under SIGNING_DOMAIN_BOARD with HYBRID_DEFAULT.
         let payload = b"board message".to_vec();
         let sign_resp = send_with_store(
             &mut store,
-            origin_a,
+            origin_a.clone(),
             ChatDelegateRequestMsg::SignMessage {
                 board_key,
                 request_id: 7,
@@ -1494,11 +1641,66 @@ mod tests {
         else {
             panic!("Expected Ok SignResponse, got {sign_resp:?}");
         };
-        let sig = Signature::from_slice(&sig_bytes).unwrap();
-        VerifyingKey::from_bytes(&expected_vk.to_bytes())
-            .unwrap()
-            .verify(&payload, &sig)
+        let sig = SignatureSet::from_bytes(&sig_bytes).unwrap();
+        expected_vks
+            .verify_exact(HYBRID_DEFAULT, SIGNING_DOMAIN_BOARD, &payload, &sig)
             .unwrap();
+        // Domain separation: must fail under a different domain.
+        assert!(expected_vks
+            .verify_exact(HYBRID_DEFAULT, SIGNING_DOMAIN_SECTION, &payload, &sig)
+            .is_err());
+
+        // Generic SignRequest with custom domain and governance=false verifies under that domain.
+        let custom_resp = send_with_store(
+            &mut store,
+            origin_a.clone(),
+            ChatDelegateRequestMsg::SignRequest {
+                board_key,
+                request_id: 8,
+                domain: SIGNING_DOMAIN_SECTION.to_vec(),
+                governance: false,
+                payload: payload.clone(),
+            },
+        )
+        .unwrap();
+        let ChatDelegateResponseMsg::SignResponse {
+            signature: Ok(custom_sig_bytes),
+            ..
+        } = custom_resp
+        else {
+            panic!("Expected Ok custom SignResponse, got {custom_resp:?}");
+        };
+        let custom_sig = SignatureSet::from_bytes(&custom_sig_bytes).unwrap();
+        expected_vks
+            .verify_exact(HYBRID_DEFAULT, SIGNING_DOMAIN_SECTION, &payload, &custom_sig)
+            .unwrap();
+
+        // Governance SLH-DSA signing MUST be rejected in fora-delegate.
+        let gov_resp = send_with_store(
+            &mut store,
+            origin_a,
+            ChatDelegateRequestMsg::SignRequest {
+                board_key,
+                request_id: 9,
+                domain: SIGNING_DOMAIN_BOARD.to_vec(),
+                governance: true,
+                payload: payload.clone(),
+            },
+        )
+        .unwrap();
+        match gov_resp {
+            ChatDelegateResponseMsg::SignResponse {
+                request_id: 9,
+                signature: Err(msg),
+                ..
+            } => {
+                assert!(
+                    msg.contains("governance SLH-DSA signing must run in the browser UI"),
+                    "unexpected governance error: {msg}"
+                );
+            }
+            other => panic!("Expected governance Err SignResponse, got {other:?}"),
+        }
 
         // Origin B cannot see or sign with Origin A's key.
         let pk_b = send_with_store(
@@ -1511,6 +1713,7 @@ mod tests {
             pk_b,
             ChatDelegateResponseMsg::GetPublicKeyResponse {
                 public_key: None,
+                verifying_keys: None,
                 ..
             }
         ));
@@ -1519,7 +1722,7 @@ mod tests {
             origin_b,
             ChatDelegateRequestMsg::SignMessage {
                 board_key,
-                request_id: 8,
+                request_id: 10,
                 message_bytes: payload,
             },
         )

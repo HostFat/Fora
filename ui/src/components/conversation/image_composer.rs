@@ -14,9 +14,9 @@ use crate::util::image_processing::{prepare_image, transform, ImageMode, Transfo
 use crate::util::images::{request_image, ImageStatus, IMAGES};
 use dioxus::html::HasFileData;
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use fora_core::board_state::images::{ImageAlign, ImagePlacement, ImageRef};
 use fora_core::board_state::message::MessageId;
+use fora_core::crypto::KeySetId;
 use fora_topic_core::MAX_IMAGES_PER_POST;
 use wasm_bindgen::JsCast;
 
@@ -355,7 +355,7 @@ pub fn selected_files_from(input_id: &str) -> Option<Vec<web_sys::File>> {
 /// Run an upload for an existing `PendingUpload` record, updating `UPLOAD_PROGRESS`,
 /// `owned_images`, `pending_uploads`, and the matching `ComposerAttachment` slot.
 pub fn run_upload_record(
-    owner: VerifyingKey,
+    owner: KeySetId,
     record: PendingUpload,
     mut attachments: Signal<Vec<ComposerAttachment>>,
     preserve_layout: Option<(u16, ImagePlacement, ImageAlign)>,
@@ -414,7 +414,7 @@ pub fn run_upload_record(
 /// Restore persisted pending uploads for `owner` when a composer opens with an
 /// empty attachment list, resuming any entries that have not finished uploading.
 pub fn restore_pending_uploads(
-    owner: VerifyingKey,
+    owner: KeySetId,
     mut attachments: Signal<Vec<ComposerAttachment>>,
 ) {
     if !attachments.peek().is_empty() {
@@ -461,7 +461,7 @@ pub fn restore_pending_uploads(
 
 pub fn upload_files(
     files: Vec<web_sys::File>,
-    owner: VerifyingKey,
+    owner: KeySetId,
     section_id: Option<MessageId>,
     mode: ImageMode,
     mut attachments: Signal<Vec<ComposerAttachment>>,
@@ -568,7 +568,7 @@ impl Drop for PasteListenerGuard {
 #[cfg(target_arch = "wasm32")]
 pub fn install_paste_listener(
     active: Signal<bool>,
-    fallback_owner: VerifyingKey,
+    fallback_owner: KeySetId,
     section_id: Signal<Option<MessageId>>,
     image_mode: Signal<ImageMode>,
     attachments: Signal<Vec<ComposerAttachment>>,
@@ -629,7 +629,7 @@ struct CropSource {
 #[component]
 pub fn ImageComposerPanel(
     input_id: String,
-    owner: VerifyingKey,
+    owner: KeySetId,
     section_id: Option<MessageId>,
     mut attachments: Signal<Vec<ComposerAttachment>>,
     next_id: Signal<u64>,
@@ -1504,7 +1504,7 @@ fn transform_attachment(
     bytes: Vec<u8>,
     mime: String,
     edit: Transform,
-    owner: VerifyingKey,
+    owner: KeySetId,
     section_id: Option<MessageId>,
     mut attachments: Signal<Vec<ComposerAttachment>>,
 ) {

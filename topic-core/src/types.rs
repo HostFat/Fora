@@ -3,10 +3,10 @@
 use crate::merge::merge_authority;
 use crate::pages::AuthorizedTopicPageSealV1;
 use crate::{
-    default_true, value_hash, AuthorizedAuthorityRootV1, MemberStatusProofV1, SectionId,
+    default_true, sign_topic_struct, sign_topic_struct_with_algs, value_hash,
+    verify_topic_struct_with_algs, AuthorizedAuthorityRootV1, MemberStatusProofV1, SectionId,
     MAX_BODY_BYTES, MAX_PARTS, MAX_POST_BYTES, MAX_TITLE_BYTES, PROTOCOL_VERSION,
 };
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use fora_core::board_state::admin::AdminsV1;
 use fora_core::board_state::ban::{BanRevocationsV1, BansV1};
 use fora_core::board_state::configuration::{
@@ -25,23 +25,28 @@ use fora_core::board_state::privacy::SealedBytes;
 use fora_core::board_state::rate_limit::system_time_ms;
 use fora_core::board_state::roles::{AuthorityProof, ModerationPower, RoleId, RolesV1};
 use fora_core::board_state::ChatBoardParametersV1;
-use fora_core::util::{sign_struct, verify_struct};
+use fora_core::crypto::{
+    payload_id_hash, sig_tie_hash, AlgId, ForaSigningKey, KeySetId, SignatureSet, VerifyingKeySet,
+    REQUIRED_DEFAULT,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+const ACTION_ID_DOMAIN: &[u8] = b"fora-topic-action-v2";
 
 /// Contract parameters. They never change, so the key is derivable by anyone.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct TopicParamsV1 {
     pub protocol_version: u16,
-    /// Founding owner of the board. Ownership transfers travel in the state.
-    pub board_owner: VerifyingKey,
+    /// Founding owner of the board (32-byte `KeySetId`). Ownership transfers travel in the state.
+    pub board_owner: KeySetId,
     pub topic_id: [u8; 32],
     /// Part of a long topic; 0 for the first contract.
     pub part: u32,
 }
 
 impl TopicParamsV1 {
-    pub fn new(board_owner: VerifyingKey, topic_id: [u8; 32], part: u32) -> Self {
+    pub fn new(board_owner: KeySetId, topic_id: [u8; 32], part: u32) -> Self {
         Self {
             protocol_version: PROTOCOL_VERSION,
             board_owner,
@@ -64,7 +69,7 @@ impl TopicParamsV1 {
     }
 
     pub fn owner_id(&self) -> MemberId {
-        MemberId::from(&self.board_owner)
+        self.board_owner.to_member_id()
     }
 
     pub fn board_parameters(&self) -> ChatBoardParametersV1 {
@@ -79,7 +84,7 @@ impl TopicParamsV1 {
 pub struct TopicHeaderV1 {
     pub topic_id: [u8; 32],
     pub author: MemberId,
-    pub author_key: VerifyingKey,
+    pub author_key: VerifyingKeySet,
     pub section: Option<SectionId>,
     #[serde(default)]
     pub section_chain: Vec<SectionId>,
@@ -108,6 +113,13 @@ impl TopicHeaderV1 {
         }
         if MemberId::from(&self.author_key) != self.author {
             return Err("header author key does not match the author".to_string());
+        }
+        if self.author_key.get(AlgId::ED25519).is_none()
+            || self.author_key.get(AlgId::ML_DSA_65).is_none()
+        {
+            return Err(
+                "header author key must include Ed25519 and ML-DSA-65 verifying keys".to_string(),
+            );
         }
         if self.title.declared_len() > MAX_TITLE_BYTES {
             return Err("topic title is too large".to_string());
@@ -147,21 +159,45 @@ impl TopicHeaderV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct AuthorizedTopicHeaderV1 {
     pub header: TopicHeaderV1,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedTopicHeaderV1 {
-    pub fn new(header: TopicHeaderV1, signing_key: &SigningKey) -> Self {
+    pub fn new(header: TopicHeaderV1, signing_key: &ForaSigningKey) -> Self {
         Self {
-            signature: sign_struct(&header, signing_key),
+            signature: sign_topic_struct(&header, signing_key),
+            header,
+        }
+    }
+
+    pub fn new_with_algs(
+        header: TopicHeaderV1,
+        signing_key: &ForaSigningKey,
+        algs: &[AlgId],
+    ) -> Self {
+        Self {
+            signature: sign_topic_struct_with_algs(&header, signing_key, algs),
             header,
         }
     }
 
     pub fn verify(&self, params: &TopicParamsV1) -> Result<(), String> {
+        self.verify_with_algs(params, REQUIRED_DEFAULT)
+    }
+
+    pub fn verify_with_algs(
+        &self,
+        params: &TopicParamsV1,
+        required: &[AlgId],
+    ) -> Result<(), String> {
         self.header.verify(params)?;
-        verify_struct(&self.header, &self.signature, &self.header.author_key)
-            .map_err(|error| format!("invalid topic header signature: {error}"))
+        verify_topic_struct_with_algs(
+            &self.header,
+            &self.signature,
+            &self.header.author_key,
+            required,
+        )
+        .map_err(|error| format!("invalid topic header signature: {error}"))
     }
 
     pub fn is_erased(&self) -> bool {
@@ -219,26 +255,43 @@ pub struct SectionSnapshotV1 {
 pub struct AuthorizedSectionSnapshotV1 {
     pub snapshot: SectionSnapshotV1,
     pub signer: Option<MemberId>,
-    pub signer_key: Option<VerifyingKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedSectionSnapshotV1 {
     pub fn new(
         snapshot: SectionSnapshotV1,
-        signing_key: &SigningKey,
+        signing_key: &ForaSigningKey,
         authority: Option<AuthorityProof>,
     ) -> Self {
-        let signer = MemberId::from(&signing_key.verifying_key());
+        Self::new_with_algs(snapshot, signing_key, authority, REQUIRED_DEFAULT)
+    }
+
+    pub fn new_with_algs(
+        snapshot: SectionSnapshotV1,
+        signing_key: &ForaSigningKey,
+        authority: Option<AuthorityProof>,
+        algs: &[AlgId],
+    ) -> Self {
+        let signer = signing_key.member_id();
         Self {
-            signature: sign_struct(&snapshot, signing_key),
+            signature: sign_topic_struct_with_algs(&snapshot, signing_key, algs),
             snapshot,
             signer: Some(signer),
             signer_key: Some(signing_key.verifying_key()),
             authority: authority.map(Box::new),
         }
+    }
+
+    /// Omit `signer_key` when the signer can be resolved from `board_owner_keys`,
+    /// `ownership`, or `participants` to avoid duplicating the key set.
+    pub fn without_signer_key(mut self) -> Self {
+        self.signer_key = None;
+        self
     }
 
     pub fn hash(&self) -> [u8; 32] {
@@ -310,39 +363,51 @@ impl TopicPolicyV1 {
 pub struct AuthorizedTopicPolicyV1 {
     pub policy: TopicPolicyV1,
     pub signer: Option<MemberId>,
-    pub signer_key: Option<VerifyingKey>,
-    pub signature: Signature,
-}
-
-impl Default for AuthorizedTopicPolicyV1 {
-    fn default() -> Self {
-        Self {
-            policy: TopicPolicyV1::default(),
-            signer: None,
-            signer_key: None,
-            signature: Signature::from_bytes(&[0u8; 64]),
-        }
-    }
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_key: Option<VerifyingKeySet>,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedTopicPolicyV1 {
-    pub fn new(policy: TopicPolicyV1, owner_sk: &SigningKey) -> Self {
+    pub fn new(policy: TopicPolicyV1, owner_sk: &ForaSigningKey) -> Self {
+        Self::new_with_algs(policy, owner_sk, REQUIRED_DEFAULT)
+    }
+
+    pub fn new_with_algs(
+        policy: TopicPolicyV1,
+        owner_sk: &ForaSigningKey,
+        algs: &[AlgId],
+    ) -> Self {
         Self {
-            signature: sign_struct(&policy, owner_sk),
+            signature: sign_topic_struct_with_algs(&policy, owner_sk, algs),
             policy,
             signer: None,
             signer_key: None,
         }
     }
 
-    pub fn verify(&self, owner_key: &VerifyingKey, owner_id: MemberId) -> Result<(), String> {
+    pub fn verify(&self, owner_key: &VerifyingKeySet, owner_id: MemberId) -> Result<(), String> {
+        self.verify_with_algs(owner_key, owner_id, REQUIRED_DEFAULT)
+    }
+
+    pub fn verify_with_algs(
+        &self,
+        owner_key: &VerifyingKeySet,
+        owner_id: MemberId,
+        required: &[AlgId],
+    ) -> Result<(), String> {
         self.policy.verify()?;
         if let Some(signer) = self.signer {
             if signer != owner_id {
                 return Err("only the board owner can change the topic policy".to_string());
             }
         }
-        verify_struct(&self.policy, &self.signature, owner_key)
+        if let Some(key) = &self.signer_key {
+            if key != owner_key {
+                return Err("topic policy signer key does not match the board owner".to_string());
+            }
+        }
+        verify_topic_struct_with_algs(&self.policy, &self.signature, owner_key, required)
             .map_err(|error| format!("invalid topic policy signature: {error}"))
     }
 }
@@ -394,6 +459,15 @@ impl TopicAuthorityV1 {
 
     pub fn policy(&self) -> TopicPolicyV1 {
         self.effective_policy()
+    }
+
+    /// Required signature algorithms for ordinary operations on this topic,
+    /// derived from `source_configuration` (or `REQUIRED_DEFAULT` if absent).
+    pub fn required_sig_algs(&self) -> Result<Vec<AlgId>, String> {
+        match &self.source_configuration {
+            Some(cfg) => cfg.configuration.required_sig_algs(),
+            None => Ok(REQUIRED_DEFAULT.to_vec()),
+        }
     }
 
     /// Effective minimum GhostKey USD threshold for posting PoW bypass (>= $1),
@@ -459,7 +533,7 @@ pub struct ParticipantCertificateV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct ParticipantRecordV1 {
     pub member_id: MemberId,
-    pub member_vk: VerifyingKey,
+    pub member_vk: VerifyingKeySet,
     pub certificate: ParticipantCertificateV1,
     pub joined_at: i64,
 }
@@ -467,19 +541,28 @@ pub struct ParticipantRecordV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct AuthorizedParticipantV1 {
     pub record: ParticipantRecordV1,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedParticipantV1 {
-    pub fn new(record: ParticipantRecordV1, member_sk: &SigningKey) -> Self {
+    pub fn new(record: ParticipantRecordV1, member_sk: &ForaSigningKey) -> Self {
+        Self::new_with_algs(record, member_sk, REQUIRED_DEFAULT)
+    }
+
+    pub fn new_with_algs(
+        record: ParticipantRecordV1,
+        member_sk: &ForaSigningKey,
+        algs: &[AlgId],
+    ) -> Self {
         Self {
-            signature: sign_struct(&record, member_sk),
+            signature: sign_topic_struct_with_algs(&record, member_sk, algs),
             record,
         }
     }
 
+    /// Summary change-detection digest (keyed by `record.member_id`, not a primary ID).
     pub fn hash(&self) -> [u8; 32] {
-        value_hash(self)
+        value_hash(&(&self.record, sig_tie_hash(&self.signature)))
     }
 }
 
@@ -495,10 +578,31 @@ pub struct TrustV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedTrustV1 {
     pub trust: TrustV1,
-    pub signer_key: Option<VerifyingKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
-    pub signature: Signature,
+    pub signature: SignatureSet,
+}
+
+impl AuthorizedTrustV1 {
+    pub fn new(
+        trust: TrustV1,
+        signing_key: &ForaSigningKey,
+        authority: Option<AuthorityProof>,
+    ) -> Self {
+        Self {
+            signature: sign_topic_struct(&trust, signing_key),
+            trust,
+            signer_key: authority.as_ref().map(|_| signing_key.verifying_key()),
+            authority: authority.map(Box::new),
+        }
+    }
+
+    pub fn with_signer_key(mut self, key: VerifyingKeySet) -> Self {
+        self.signer_key = Some(key);
+        self
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -542,15 +646,23 @@ impl TopicPostV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct AuthorizedTopicPostV1 {
     pub post: TopicPostV1,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purged_id: Option<MessageId>,
 }
 
 impl AuthorizedTopicPostV1 {
-    pub fn new(post: TopicPostV1, signing_key: &SigningKey) -> Self {
+    pub fn new(post: TopicPostV1, signing_key: &ForaSigningKey) -> Self {
+        Self::new_with_algs(post, signing_key, REQUIRED_DEFAULT)
+    }
+
+    pub fn new_with_algs(
+        post: TopicPostV1,
+        signing_key: &ForaSigningKey,
+        algs: &[AlgId],
+    ) -> Self {
         Self {
-            signature: sign_struct(&post, signing_key),
+            signature: sign_topic_struct_with_algs(&post, signing_key, algs),
             post,
             purged_id: None,
         }
@@ -582,7 +694,7 @@ impl AuthorizedTopicPostV1 {
     }
 
     pub fn hash(&self) -> [u8; 32] {
-        value_hash(self)
+        value_hash(&self.post)
     }
 }
 
@@ -673,15 +785,48 @@ pub struct TopicActionV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct AuthorizedTopicActionV1 {
     pub action: TopicActionV1,
-    pub signer_key: Option<VerifyingKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedTopicActionV1 {
+    pub fn new(
+        action: TopicActionV1,
+        signing_key: &ForaSigningKey,
+        authority: Option<AuthorityProof>,
+    ) -> Self {
+        Self::new_with_algs(action, signing_key, authority, REQUIRED_DEFAULT)
+    }
+
+    pub fn new_with_algs(
+        action: TopicActionV1,
+        signing_key: &ForaSigningKey,
+        authority: Option<AuthorityProof>,
+        algs: &[AlgId],
+    ) -> Self {
+        Self {
+            signature: sign_topic_struct_with_algs(&action, signing_key, algs),
+            action,
+            signer_key: authority.as_ref().map(|_| signing_key.verifying_key()),
+            authority: authority.map(Box::new),
+        }
+    }
+
+    /// Attach `signer_key` explicitly (needed for post-seal author edits on
+    /// sealed pages where `participants` was stripped, or for detached admin/mod
+    /// actions not in `participants`).
+    pub fn with_signer_key(mut self, key: VerifyingKeySet) -> Self {
+        self.signer_key = Some(key);
+        self
+    }
+
+    /// Canonical payload-only action identifier (independent of randomized
+    /// PQ signature bytes and optional attached keys/proofs).
     pub fn id(&self) -> [u8; 32] {
-        value_hash(self)
+        payload_id_hash(ACTION_ID_DOMAIN, &self.action)
     }
 }
 
@@ -699,10 +844,31 @@ pub struct TopicApprovalV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedTopicApprovalV1 {
     pub approval: TopicApprovalV1,
-    pub signer_key: Option<VerifyingKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
-    pub signature: Signature,
+    pub signature: SignatureSet,
+}
+
+impl AuthorizedTopicApprovalV1 {
+    pub fn new(
+        approval: TopicApprovalV1,
+        signing_key: &ForaSigningKey,
+        authority: Option<AuthorityProof>,
+    ) -> Self {
+        Self {
+            signature: sign_topic_struct(&approval, signing_key),
+            approval,
+            signer_key: authority.as_ref().map(|_| signing_key.verifying_key()),
+            authority: authority.map(Box::new),
+        }
+    }
+
+    pub fn with_signer_key(mut self, key: VerifyingKeySet) -> Self {
+        self.signer_key = Some(key);
+        self
+    }
 }
 
 /// Signed authorization to close a topic part at capacity without a seal.
@@ -717,24 +883,36 @@ pub struct TopicCloseV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedTopicCloseV1 {
     pub close: TopicCloseV1,
-    pub signer_key: VerifyingKey,
-    pub signature: Signature,
+    pub signer_key: VerifyingKeySet,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedTopicCloseV1 {
-    pub fn new(close: TopicCloseV1, signing_key: &SigningKey) -> Self {
+    pub fn new(close: TopicCloseV1, signing_key: &ForaSigningKey) -> Self {
+        Self::new_with_algs(close, signing_key, REQUIRED_DEFAULT)
+    }
+
+    pub fn new_with_algs(
+        close: TopicCloseV1,
+        signing_key: &ForaSigningKey,
+        algs: &[AlgId],
+    ) -> Self {
         Self {
-            signature: sign_struct(&close, signing_key),
+            signature: sign_topic_struct_with_algs(&close, signing_key, algs),
             signer_key: signing_key.verifying_key(),
             close,
         }
     }
 
     pub fn verify_signature(&self) -> Result<(), String> {
+        self.verify_signature_with_algs(REQUIRED_DEFAULT)
+    }
+
+    pub fn verify_signature_with_algs(&self, required: &[AlgId]) -> Result<(), String> {
         if MemberId::from(&self.signer_key) != self.close.signer {
             return Err("topic close signer key does not match signer".to_string());
         }
-        verify_struct(&self.close, &self.signature, &self.signer_key)
+        verify_topic_struct_with_algs(&self.close, &self.signature, &self.signer_key, required)
             .map_err(|error| format!("invalid topic close signature: {error}"))
     }
 }
@@ -775,6 +953,9 @@ impl Default for TopicGenerationV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct TopicStateV1 {
     pub version: u16,
+    /// Founding board owner's full hybrid [`VerifyingKeySet`], bound to `TopicParamsV1.board_owner`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_owner_keys: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<AuthorizedTopicHeaderV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -802,6 +983,7 @@ impl Default for TopicStateV1 {
     fn default() -> Self {
         Self {
             version: PROTOCOL_VERSION,
+            board_owner_keys: None,
             header: None,
             section: None,
             authority: TopicAuthorityV1::default(),
@@ -818,6 +1000,8 @@ impl Default for TopicStateV1 {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct TopicDeltaV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_owner_keys: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<AuthorizedTopicHeaderV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -843,6 +1027,8 @@ pub struct TopicDeltaV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct TopicStateSummaryV1 {
     pub version: u16,
+    #[serde(default)]
+    pub has_board_owner_keys: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header_hash: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -871,6 +1057,7 @@ impl Default for TopicStateSummaryV1 {
     fn default() -> Self {
         Self {
             version: PROTOCOL_VERSION,
+            has_board_owner_keys: false,
             header_hash: None,
             section_hash: None,
             authority_hash: None,

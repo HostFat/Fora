@@ -7,19 +7,21 @@
 //! `created_at`.
 
 use crate::board_state::member::MemberId;
-use crate::board_state::member_shards::{verify_member_proof, MemberProofV1};
+use crate::board_state::member_shards::{
+    merge_owner_keys, verify_member_proof, verify_owner_keys_binding, MemberProofV1,
+};
 use crate::board_state::message::MessageId;
 use crate::board_state::sections::SectionId;
 use crate::board_state::topics::{AuthorizedTopicActivityV1, TopicActivityV1};
+use crate::crypto::{sig_tie_hash, sig_tie_u64, KeySetId, SignatureSet, VerifyingKeySet};
 use crate::util::verify_struct;
-use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-pub const MAX_ACTIVITY_ENTRIES: usize = 200;
+pub const MAX_ACTIVITY_ENTRIES: usize = 100;
 /// Anti-spam per-member quota on a single activity feed: no single non-owner
-/// member can evict everyone else by flooding all 200 slots.
-pub const MAX_ACTIVITY_ENTRIES_PER_AUTHOR: usize = 32;
+/// member can evict everyone else by flooding all slots.
+pub const MAX_ACTIVITY_ENTRIES_PER_AUTHOR: usize = 16;
 pub const MAX_ACTIVITY_COUNT: u32 = 1_000_000;
 pub const MAX_PENDING_APPROVALS: u32 = 10_000;
 
@@ -30,7 +32,7 @@ pub const MAX_PENDING_APPROVALS: u32 = 10_000;
 /// or fan out to readers of other sections.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct ActivityParametersV1 {
-    pub owner: VerifyingKey,
+    pub owner: KeySetId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<SectionId>,
 }
@@ -48,12 +50,16 @@ pub struct ActivityEntryV1 {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct ActivityStateV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_keys: Option<VerifyingKeySet>,
     #[serde(default)]
     pub entries: Vec<ActivityEntryV1>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct ActivityDeltaV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_keys: Option<VerifyingKeySet>,
     #[serde(default)]
     pub entries: Vec<ActivityEntryV1>,
 }
@@ -64,16 +70,15 @@ pub struct ActivityDeltaV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct ActivitySummaryV1 {
     #[serde(default)]
+    pub has_owner_keys: bool,
+    #[serde(default)]
     pub entries: BTreeMap<(MessageId, u32), (u64, i64, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_floor: Option<(i64, MessageId, u32)>,
 }
 
-fn sig_tie(signature: &ed25519_dalek::Signature) -> u64 {
-    let bytes = signature.to_bytes();
-    u64::from_be_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ])
+fn sig_tie(signature: &SignatureSet) -> u64 {
+    sig_tie_u64(signature)
 }
 
 impl ActivityEntryV1 {
@@ -96,7 +101,11 @@ impl ActivityEntryV1 {
         )
     }
 
-    pub fn verify(&self, params: &ActivityParametersV1) -> Result<(), String> {
+    pub fn verify(
+        &self,
+        _params: &ActivityParametersV1,
+        owner_keys: &VerifyingKeySet,
+    ) -> Result<(), String> {
         if self.activity.activity.topic_id != self.topic_id {
             return Err("activity entry names another topic".to_string());
         }
@@ -122,17 +131,14 @@ impl ActivityEntryV1 {
         let key = self
             .activity
             .signer_key
+            .as_ref()
             .ok_or("activity has no signer key")?;
-        if MemberId::from(&key) != signer {
+        if MemberId::from(key) != signer {
             return Err("activity signer key does not match its id".to_string());
         }
-        verify_struct(
-            &self.activity.activity,
-            &self.activity.signature,
-            &key,
-        )
-        .map_err(|error| format!("invalid activity signature: {error}"))?;
-        verify_member_proof(&params.owner, &signer, &key, self.proof.as_deref())
+        verify_struct(&self.activity.activity, &self.activity.signature, key)
+            .map_err(|error| format!("invalid activity signature: {error}"))?;
+        verify_member_proof(owner_keys, &signer, key, self.proof.as_deref())
     }
 }
 
@@ -141,11 +147,21 @@ impl ActivityStateV1 {
         if self.entries.len() > MAX_ACTIVITY_ENTRIES {
             return Err("too many activity entries".to_string());
         }
+        if let Some(keys) = &self.owner_keys {
+            verify_owner_keys_binding(keys, &params.owner)?;
+        }
+        if self.entries.is_empty() {
+            return Ok(());
+        }
+        let owner_keys = self
+            .owner_keys
+            .as_ref()
+            .ok_or_else(|| "activity state is missing owner_keys".to_string())?;
         let owner_id = MemberId::from(&params.owner);
         let mut seen = HashSet::new();
         let mut per_author: BTreeMap<MemberId, usize> = BTreeMap::new();
         for entry in &self.entries {
-            entry.verify(params)?;
+            entry.verify(params, owner_keys)?;
             if !seen.insert(entry.key()) {
                 return Err("duplicate activity entry".to_string());
             }
@@ -179,9 +195,17 @@ impl ActivityStateV1 {
         params: &ActivityParametersV1,
         delta: &ActivityDeltaV1,
     ) -> Result<(), String> {
-        for entry in &delta.entries {
-            entry.verify(params)?;
+        let mut next_owner_keys = self.owner_keys.clone();
+        merge_owner_keys(&mut next_owner_keys, &delta.owner_keys, &params.owner)?;
+        if !delta.entries.is_empty() {
+            let owner_keys = next_owner_keys
+                .as_ref()
+                .ok_or_else(|| "activity delta is missing owner_keys".to_string())?;
+            for entry in &delta.entries {
+                entry.verify(params, owner_keys)?;
+            }
         }
+        self.owner_keys = next_owner_keys;
         for entry in &delta.entries {
             match self
                 .entries
@@ -191,8 +215,8 @@ impl ActivityStateV1 {
                 Some(existing) => {
                     let take = entry.version_tuple() > existing.version_tuple()
                         || (entry.version_tuple() == existing.version_tuple()
-                            && entry.activity.signature.to_bytes()
-                                < existing.activity.signature.to_bytes());
+                            && sig_tie_hash(&entry.activity.signature)
+                                < sig_tie_hash(&existing.activity.signature));
                     if take {
                         *existing = entry.clone();
                     }
@@ -222,6 +246,7 @@ impl ActivityStateV1 {
             None
         };
         ActivitySummaryV1 {
+            has_owner_keys: self.owner_keys.is_some(),
             entries: self
                 .entries
                 .iter()
@@ -232,6 +257,11 @@ impl ActivityStateV1 {
     }
 
     pub fn delta(&self, summary: &ActivitySummaryV1) -> Option<ActivityDeltaV1> {
+        let owner_keys = if !summary.has_owner_keys {
+            self.owner_keys.clone()
+        } else {
+            None
+        };
         let missing: Vec<ActivityEntryV1> = self
             .entries
             .iter()
@@ -257,10 +287,13 @@ impl ActivityStateV1 {
             })
             .cloned()
             .collect();
-        if missing.is_empty() {
+        if owner_keys.is_none() && missing.is_empty() {
             None
         } else {
-            Some(ActivityDeltaV1 { entries: missing })
+            Some(ActivityDeltaV1 {
+                owner_keys,
+                entries: missing,
+            })
         }
     }
 
@@ -300,6 +333,7 @@ impl ActivityStateV1 {
     ) -> ActivityStateV1 {
         let mut merged = self.clone();
         let delta = ActivityDeltaV1 {
+            owner_keys: other.owner_keys.clone(),
             entries: other.entries.clone(),
         };
         let _ = merged.apply_delta(params, &delta);
@@ -326,18 +360,18 @@ impl ActivityStateV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::ForaSigningKey;
     use crate::util::sign_struct;
-    use ed25519_dalek::SigningKey;
 
-    fn params_for(owner: &SigningKey) -> ActivityParametersV1 {
+    fn params_for(owner: &ForaSigningKey) -> ActivityParametersV1 {
         ActivityParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             section: None,
         }
     }
 
     fn activity(
-        key: &SigningKey,
+        key: &ForaSigningKey,
         topic: u8,
         generation: u64,
         last: i64,
@@ -359,7 +393,7 @@ mod tests {
             activity: AuthorizedTopicActivityV1 {
                 signature: sign_struct(&value, key),
                 activity: value,
-                signer: Some(MemberId::from(&key.verifying_key())),
+                signer: Some(key.member_id()),
                 signer_key: Some(key.verifying_key()),
             },
             proof: None,
@@ -368,13 +402,14 @@ mod tests {
 
     #[test]
     fn an_activity_delta_upserts_and_sorts() {
-        let key = SigningKey::from_bytes(&[1u8; 32]);
+        let key = ForaSigningKey::from_bytes(&[1u8; 32]);
         let params = params_for(&key);
         let mut state = ActivityStateV1::default();
         state
             .apply_delta(
                 &params,
                 &ActivityDeltaV1 {
+                    owner_keys: Some(key.verifying_key()),
                     entries: vec![activity(&key, 1, 1, 10, 1)],
                 },
             )
@@ -383,6 +418,7 @@ mod tests {
             .apply_delta(
                 &params,
                 &ActivityDeltaV1 {
+                    owner_keys: None,
                     entries: vec![
                         activity(&key, 2, 1, 20, 1),
                         activity(&key, 1, 2, 30, 2),
@@ -398,7 +434,7 @@ mod tests {
 
     #[test]
     fn the_activity_window_is_bounded() {
-        let key = SigningKey::from_bytes(&[1u8; 32]);
+        let key = ForaSigningKey::from_bytes(&[1u8; 32]);
         let params = params_for(&key);
         let mut state = ActivityStateV1::default();
         let entries = (0..(MAX_ACTIVITY_ENTRIES + 20))
@@ -421,7 +457,7 @@ mod tests {
                     activity: AuthorizedTopicActivityV1 {
                         signature: sign_struct(&value, &key),
                         activity: value,
-                        signer: Some(MemberId::from(&key.verifying_key())),
+                        signer: Some(key.member_id()),
                         signer_key: Some(key.verifying_key()),
                     },
                     proof: None,
@@ -429,7 +465,13 @@ mod tests {
             })
             .collect();
         state
-            .apply_delta(&params, &ActivityDeltaV1 { entries })
+            .apply_delta(
+                &params,
+                &ActivityDeltaV1 {
+                    owner_keys: Some(key.verifying_key()),
+                    entries,
+                },
+            )
             .unwrap();
         assert_eq!(state.entries.len(), MAX_ACTIVITY_ENTRIES);
         assert_eq!(
@@ -441,7 +483,7 @@ mod tests {
 
     #[test]
     fn a_tampered_activity_is_rejected() {
-        let key = SigningKey::from_bytes(&[1u8; 32]);
+        let key = ForaSigningKey::from_bytes(&[1u8; 32]);
         let params = params_for(&key);
         let mut entry = activity(&key, 1, 1, 10, 1);
         entry.activity.activity.reply_count = 99;
@@ -450,6 +492,7 @@ mod tests {
             .apply_delta(
                 &params,
                 &ActivityDeltaV1 {
+                    owner_keys: Some(key.verifying_key()),
                     entries: vec![entry],
                 },
             )
@@ -458,14 +501,15 @@ mod tests {
 
     #[test]
     fn unauthenticated_non_member_activity_is_rejected() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let stranger = SigningKey::from_bytes(&[99u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let stranger = ForaSigningKey::from_bytes(&[99u8; 32]);
         let params = params_for(&owner);
         let mut state = ActivityStateV1::default();
         assert!(state
             .apply_delta(
                 &params,
                 &ActivityDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
                     entries: vec![activity(&stranger, 1, 1, 10, 1)],
                 },
             )
@@ -474,13 +518,14 @@ mod tests {
 
     #[test]
     fn summarize_and_delta_sync_incrementally() {
-        let key = SigningKey::from_bytes(&[1u8; 32]);
+        let key = ForaSigningKey::from_bytes(&[1u8; 32]);
         let params = params_for(&key);
         let mut peer_a = ActivityStateV1::default();
         peer_a
             .apply_delta(
                 &params,
                 &ActivityDeltaV1 {
+                    owner_keys: Some(key.verifying_key()),
                     entries: vec![activity(&key, 1, 1, 10, 1), activity(&key, 2, 1, 20, 1)],
                 },
             )
@@ -491,6 +536,7 @@ mod tests {
             .apply_delta(
                 &params,
                 &ActivityDeltaV1 {
+                    owner_keys: None,
                     entries: vec![activity(&key, 2, 2, 30, 2), activity(&key, 3, 1, 40, 1)],
                 },
             )
@@ -511,13 +557,13 @@ mod tests {
         use crate::board_state::member::{AuthorizedMember, Member};
         use crate::board_state::member_shards::MemberShardEntryV1;
 
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let member = SigningKey::from_bytes(&[2u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let member = ForaSigningKey::from_bytes(&[2u8; 32]);
         let params = params_for(&owner);
         let auth_member = AuthorizedMember::new(
             Member {
-                owner_member_id: MemberId::from(&owner.verifying_key()),
-                invited_by: MemberId::from(&owner.verifying_key()),
+                owner_member_id: owner.member_id(),
+                invited_by: owner.member_id(),
                 member_vk: member.verifying_key(),
                 join_proof: None,
                 open_join: None,
@@ -545,7 +591,13 @@ mod tests {
             })
             .collect();
         state
-            .apply_delta(&params, &ActivityDeltaV1 { entries })
+            .apply_delta(
+                &params,
+                &ActivityDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
+                    entries,
+                },
+            )
             .unwrap();
         assert_eq!(state.entries.len(), MAX_ACTIVITY_ENTRIES_PER_AUTHOR);
         state.verify(&params).unwrap();
@@ -553,7 +605,7 @@ mod tests {
 
     #[test]
     fn activity_entry_rejects_forged_part_mismatch() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let params = params_for(&owner);
 
         // Signed for part 0, forged into entry.part = 1 -> rejected
@@ -564,6 +616,7 @@ mod tests {
             .apply_delta(
                 &params,
                 &ActivityDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
                     entries: vec![forged],
                 },
             )
@@ -586,7 +639,7 @@ mod tests {
             activity: AuthorizedTopicActivityV1 {
                 signature: sign_struct(&value, &owner),
                 activity: value,
-                signer: Some(MemberId::from(&owner.verifying_key())),
+                signer: Some(owner.member_id()),
                 signer_key: Some(owner.verifying_key()),
             },
             proof: None,
@@ -595,6 +648,7 @@ mod tests {
             .apply_delta(
                 &params,
                 &ActivityDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
                     entries: vec![valid],
                 },
             )
@@ -605,7 +659,7 @@ mod tests {
 
     #[test]
     fn activity_tie_breaker_retention_floor_and_fixpoint_verify() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let params = params_for(&owner);
 
         // 1) Equal-generation tie heals via summary sig_tie
@@ -615,6 +669,7 @@ mod tests {
             .apply_delta(
                 &params,
                 &ActivityDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
                     entries: vec![activity(&owner, 1, 1, 100, 1)],
                 },
             )
@@ -623,6 +678,7 @@ mod tests {
             .apply_delta(
                 &params,
                 &ActivityDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
                     entries: vec![activity(&owner, 1, 1, 100, 2)],
                 },
             )
@@ -661,14 +717,21 @@ mod tests {
                     activity: AuthorizedTopicActivityV1 {
                         signature: sign_struct(&value, &owner),
                         activity: value,
-                        signer: Some(MemberId::from(&owner.verifying_key())),
+                        signer: Some(owner.member_id()),
                         signer_key: Some(owner.verifying_key()),
                     },
                     proof: None,
                 }
             })
             .collect();
-        full.apply_delta(&params, &ActivityDeltaV1 { entries }).unwrap();
+        full.apply_delta(
+            &params,
+            &ActivityDeltaV1 {
+                owner_keys: Some(owner.verifying_key()),
+                entries,
+            },
+        )
+        .unwrap();
         let full_summary = full.summarize();
         assert!(full_summary.retention_floor.is_some());
 
@@ -677,6 +740,7 @@ mod tests {
             .apply_delta(
                 &params,
                 &ActivityDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
                     entries: vec![activity(&owner, 99, 1, 1, 1)],
                 },
             )
@@ -685,6 +749,7 @@ mod tests {
 
         // 3) Unsorted state fails verify() fixpoint check
         let mut unsorted = ActivityStateV1::default();
+        unsorted.owner_keys = Some(owner.verifying_key());
         unsorted.entries.push(activity(&owner, 1, 1, 10, 1));
         unsorted.entries.push(activity(&owner, 2, 1, 20, 1));
         assert!(unsorted.verify(&params).is_err());

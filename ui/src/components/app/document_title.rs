@@ -109,7 +109,7 @@ fn get_current_board_name() -> Option<String> {
 }
 
 /// Count unread topics in a board (0 when spectator, muted, or archived).
-pub fn count_unread_messages_in_board(board_owner: &ed25519_dalek::VerifyingKey) -> usize {
+pub fn count_unread_messages_in_board(board_owner: &fora_core::crypto::KeySetId) -> usize {
     let boards = BOARDS.read();
     if boards.is_archived(*board_owner) {
         return 0;

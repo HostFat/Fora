@@ -6,8 +6,8 @@ use crate::i18n::{t, tf};
 use crate::util::ecies::unseal_bytes_with_secrets;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{LdCopy, LdRefreshCw, LdX};
-use ed25519_dalek::SigningKey;
 use fora_core::board_state::member::{AuthorizedMember, Member};
+use fora_core::crypto::ForaSigningKey;
 use std::rc::Rc;
 
 /// Build a universal `https://freenet.org/open` invitation link so recipients
@@ -30,22 +30,27 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
     });
 
     let invitation_future = use_resource(move || {
-        let _trigger = *regenerate_trigger.read(); // Use underscore to indicate intentional unused variable
-                                                   // Using trigger value to force re-execution when regenerate_trigger changes
+        let is_open = *is_active.read();
+        let owner_key = CURRENT_BOARD.read().owner_key;
+        let _trigger = *regenerate_trigger.read(); // Force re-execution on regenerate
         async move {
-            if !*is_active.read() {
+            if !is_open {
                 return Err(t("Modal closed"));
             }
-            let board_data = current_board_data_signal();
+            let board_data = owner_key.and_then(|key| BOARDS.peek().map.get(&key).cloned());
             if let Some(board_data) = board_data {
-                // Generate new signing key for invitee
-                let invitee_signing_key = SigningKey::generate(&mut rand::thread_rng());
+                let owner_vk = board_data.owner_vk;
+
+                // Generate new hybrid PQ signing key for invitee from a 32-byte seed
+                let seed: [u8; 32] = rand::random();
+                let invitee_signing_key = ForaSigningKey::from_bytes(&seed);
                 let invitee_verifying_key = invitee_signing_key.verifying_key();
 
                 // Create member struct
+                let inviter_id = board_data.self_sk.member_id();
                 let member = Member {
-                    owner_member_id: board_data.owner_vk.into(),
-                    invited_by: board_data.self_sk.verifying_key().into(),
+                    owner_member_id: owner_vk.into(),
+                    invited_by: inviter_id,
                     member_vk: invitee_verifying_key,
                     join_proof: None,
                     open_join: None,
@@ -67,11 +72,81 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
                 // Create authorized member with pre-computed signature
                 let authorized_member = AuthorizedMember::with_signature(member, signature);
 
-                // Create invitation
+                // Publish the invitee's AuthorizedMember immediately so the
+                // compact QR invite link only needs to carry the 32-byte board
+                // ID and 32-byte seed (no kilobyte PQ key/signature in URL).
+                let extra_ancestors =
+                    crate::components::app::member_contract::records_for_parent_board(
+                        owner_vk,
+                        &board_data.board_state,
+                        inviter_id,
+                    );
+                BOARDS.with_mut(|boards| {
+                    if let Some(board) = boards.map.get_mut(&owner_vk) {
+                        for ancestor in extra_ancestors {
+                            if !board
+                                .board_state
+                                .members
+                                .members
+                                .iter()
+                                .any(|m| m.member.id() == ancestor.member.id())
+                            {
+                                board.board_state.members.members.push(ancestor);
+                            }
+                        }
+                        if !board
+                            .board_state
+                            .members
+                            .members
+                            .iter()
+                            .any(|m| m.member.id() == authorized_member.member.id())
+                        {
+                            board
+                                .board_state
+                                .members
+                                .members
+                                .push(authorized_member.clone());
+                        }
+                        board
+                            .board_state
+                            .members
+                            .members
+                            .sort_by_key(|m| m.member.id());
+                    }
+                });
+                crate::components::app::mark_needs_sync(owner_vk);
+
+                let shard_entry = BOARDS.peek().map.get(&owner_vk).map(|board| {
+                    crate::components::app::member_contract::build_member_shard_entry(
+                        board,
+                        authorized_member.clone(),
+                    )
+                });
+                if let Some(entry) = shard_entry {
+                    crate::util::safe_spawn_local(async move {
+                        if let Err(err) =
+                            crate::components::app::member_contract::record_member(owner_vk, entry)
+                                .await
+                        {
+                            dioxus::logger::tracing::warn!(
+                                "Failed to publish personal invite member shard entry: {err}"
+                            );
+                        }
+                    });
+                }
+
+                let sealed_name = &board_data.board_state.configuration.configuration.display.name;
+                let board_name = match unseal_bytes_with_secrets(sealed_name, &board_data.secrets) {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+                    Err(_) => sealed_name.to_string_lossy(),
+                };
+
+                // Build compact QR-friendly invitation (invitee record is already published on Freenet)
                 let invitation = Invitation {
-                    board: board_data.owner_vk,
+                    board: owner_vk,
                     invitee_signing_key,
-                    invitee: authorized_member,
+                    board_name: (!board_name.trim().is_empty()).then_some(board_name),
+                    invitee: None,
                 };
 
                 Ok::<Invitation, String>(invitation)

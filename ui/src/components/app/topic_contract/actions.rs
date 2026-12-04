@@ -69,7 +69,7 @@ pub fn reactions_for(
 }
 
 pub async fn toggle_reaction(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     target: MessageId,
@@ -111,12 +111,8 @@ pub async fn toggle_reaction(
         created_at: now,
         signer,
     };
-    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
-        signature: fora_core::util::sign_struct(&action, &board.self_sk),
-        action,
-        signer_key: Some(board.self_sk.verifying_key()),
-        authority: None,
-    };
+    let authorized =
+        fora_topic_core::AuthorizedTopicActionV1::new(action, &board.self_sk, None);
     let mut participants = Vec::new();
     if signer != board.current_owner_id()
         && signer != MemberId::from(&owner)
@@ -205,7 +201,7 @@ pub fn poll_votes(
 }
 
 pub async fn vote(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     poll_id: MessageId,
@@ -251,12 +247,8 @@ pub async fn vote(
         created_at: now,
         signer,
     };
-    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
-        signature: fora_core::util::sign_struct(&action, &board.self_sk),
-        action,
-        signer_key: Some(board.self_sk.verifying_key()),
-        authority: None,
-    };
+    let authorized =
+        fora_topic_core::AuthorizedTopicActionV1::new(action, &board.self_sk, None);
     let mut participants = Vec::new();
     if signer != board.current_owner_id()
         && signer != MemberId::from(&owner)
@@ -461,7 +453,7 @@ pub fn effective_post_content(
 /// Edit the topic title and body. Topic-level edits always target `part == 0`
 /// (the topic head). Only the topic author updates the board index entry.
 pub async fn edit_topic(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     _part: u32,
     title: String,
@@ -502,12 +494,8 @@ pub async fn edit_topic(
         created_at: now,
         signer: self_id,
     };
-    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
-        signature: fora_core::util::sign_struct(&action, &board.self_sk),
-        action,
-        signer_key: Some(board.self_sk.verifying_key()),
-        authority: None,
-    };
+    let authorized =
+        fora_topic_core::AuthorizedTopicActionV1::new(action, &board.self_sk, None);
     publish_topic_delta(
         *conversation.key.id(),
         TopicDeltaV1 {
@@ -542,7 +530,7 @@ pub async fn edit_topic(
 
 /// Edit one reply. The author or the board owner may edit it.
 pub async fn edit_post(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     post_id: MessageId,
@@ -582,19 +570,18 @@ pub async fn edit_post(
         created_at: now,
         signer,
     };
-    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
-        signature: fora_core::util::sign_struct(&action, &signer_sk),
-        action,
-        signer_key: Some(signer_sk.verifying_key()),
-        authority: None,
-    };
+    let mut authorized =
+        fora_topic_core::AuthorizedTopicActionV1::new(action, &signer_sk, None);
+    if matches!(&conversation.state, TopicPartState::Page(_)) {
+        authorized = authorized.with_signer_key(signer_sk.verifying_key());
+    }
     publish_part_action(&conversation, authorized).await
 }
 
 /// Edit one poll reply using `TopicActionKind::EditPoll`. The author or the
 /// board owner may edit it.
 pub async fn edit_poll(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     post_id: MessageId,
@@ -647,12 +634,11 @@ pub async fn edit_poll(
         created_at: now,
         signer,
     };
-    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
-        signature: fora_core::util::sign_struct(&action, &signer_sk),
-        action,
-        signer_key: Some(signer_sk.verifying_key()),
-        authority: None,
-    };
+    let mut authorized =
+        fora_topic_core::AuthorizedTopicActionV1::new(action, &signer_sk, None);
+    if matches!(&conversation.state, TopicPartState::Page(_)) {
+        authorized = authorized.with_signer_key(signer_sk.verifying_key());
+    }
     publish_part_action(&conversation, authorized).await
 }
 
@@ -704,7 +690,7 @@ pub(super) fn delete_authority(
 /// and, when approving, also trusts the author so later replies are visible
 /// immediately.
 pub async fn approve_post(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     post_id: MessageId,
@@ -754,12 +740,8 @@ pub async fn approve_post(
         signed_by: signer,
         created_at: now,
     };
-    let authorized = AuthorizedTopicApprovalV1 {
-        signature: fora_core::util::sign_struct(&approval, &signer_sk),
-        approval,
-        signer_key: Some(signer_sk.verifying_key()),
-        authority: authority.clone().map(Box::new),
-    };
+    let authorized =
+        AuthorizedTopicApprovalV1::new(approval, &signer_sk, authority.clone());
     let trust_record = if approved {
         let author = post.post.author;
         let trust_generation = conversation
@@ -777,12 +759,7 @@ pub async fn approve_post(
             signed_by: signer,
             created_at: now,
         };
-        Some(AuthorizedTrustV1 {
-            signature: fora_core::util::sign_struct(&trust, &signer_sk),
-            trust,
-            signer_key: Some(signer_sk.verifying_key()),
-            authority: authority.clone().map(Box::new),
-        })
+        Some(AuthorizedTrustV1::new(trust, &signer_sk, authority.clone()))
     } else {
         None
     };
@@ -857,7 +834,7 @@ pub async fn approve_post(
 /// auto-moderated topic (can raise or lower freely; effective reply PoW is
 /// `max(board_min_post_pow, topic_post_pow)`).
 pub async fn set_topic_post_pow(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     pow_bits: u8,
 ) -> Result<(), String> {
@@ -886,7 +863,7 @@ pub async fn set_topic_post_pow(
         (
             board.self_sk.clone(),
             self_id,
-            delete_authority(&board, &self_id).map(Box::new),
+            delete_authority(&board, &self_id),
         )
     } else {
         return Err(
@@ -915,12 +892,8 @@ pub async fn set_topic_post_pow(
         created_at: now,
         signer,
     };
-    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
-        signature: fora_core::util::sign_struct(&action, &signer_sk),
-        action,
-        signer_key: Some(signer_sk.verifying_key()),
-        authority,
-    };
+    let authorized =
+        fora_topic_core::AuthorizedTopicActionV1::new(action, &signer_sk, authority);
     let mut participants = Vec::new();
     if signer != owner_id
         && signer != MemberId::from(&owner)

@@ -9,6 +9,12 @@ use crate::util::message_actions::ActionContext;
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use fora_core::board_state::member::MemberId;
+use fora_core::crypto::{ForaSigningKey, KeySetId};
+
+fn generate_signing_key() -> ForaSigningKey {
+    let seed: [u8; 32] = rand::random();
+    ForaSigningKey::from_bytes(&seed)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DeviceTab {
@@ -112,10 +118,9 @@ fn switch_state(profile: &crate::board_data::IdentityProfile) -> (bool, bool) {
     let Some(board) = boards.map.get(&current) else {
         return (false, false);
     };
-    let vk = profile.signing_key.verifying_key();
-    let is_current = board.self_sk.verifying_key() == vk;
-    let is_owner = board.owner_vk == vk;
-    let member_id = MemberId::from(&vk);
+    let member_id = profile.signing_key.member_id();
+    let is_current = board.self_sk.member_id() == member_id;
+    let is_owner = board.owner_vk == profile.signing_key.key_set_id();
     let not_deactivated = !board.board_state.ownership.is_deactivated_now(&member_id);
     let is_member = not_deactivated
         && (board
@@ -123,7 +128,7 @@ fn switch_state(profile: &crate::board_data::IdentityProfile) -> (bool, bool) {
             .members
             .members
             .iter()
-            .any(|member| member.member.member_vk == vk)
+            .any(|member| member.member.id() == member_id)
             || crate::components::app::member_contract::find_member_entry(current, member_id)
                 .is_some());
     ((is_owner || is_member) && !is_current, is_current)
@@ -597,13 +602,13 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                             disabled: *pow_mining.read() || identity_action_busy.read().is_some(),
                                                             onclick: {
                                                                 let id = profile.id.clone();
-                                                                let vk = profile.signing_key.verifying_key();
+                                                                let member_id = profile.signing_key.member_id();
                                                                 move |_| {
                                                                     let id = id.clone();
                                                                     identity_action_error.set(None);
                                                                     identity_action_busy.set(Some(t("Waiting for GhostKey delegate approval…")));
                                                                     wasm_bindgen_futures::spawn_local(async move {
-                                                                        match crate::components::app::ghostkey::bind_ghostkey_with_picker(&vk).await {
+                                                                        match crate::components::app::ghostkey::bind_ghostkey_with_picker(&member_id).await {
                                                                             Ok((proof, verified, _label)) => {
                                                                                 BOARDS.with_mut(|b| {
                                                                                     if let Some(p) = b.profiles.iter_mut().find(|p| p.id == id) {
@@ -637,12 +642,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                     disabled: *pow_mining.read() || identity_action_busy.read().is_some(),
                                                                     onclick: {
                                                                         let id = profile.id.clone();
-                                                                        let vk = profile.signing_key.verifying_key();
+                                                                        let member_id = profile.signing_key.member_id();
                                                                         move |_| {
                                                                             let id = id.clone();
                                                                             identity_action_error.set(None);
                                                                             wasm_bindgen_futures::spawn_local(async move {
-                                                                                if let Err(e) = crate::components::app::viso_client::start_viso_delegation_connect(id, vk).await {
+                                                                                if let Err(e) = crate::components::app::viso_client::start_viso_delegation_connect(id, member_id).await {
                                                                                     identity_action_error.set(Some(e));
                                                                                 }
                                                                             });
@@ -729,7 +734,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                     disabled: *pow_mining.read(),
                                                                     onclick: {
                                                                         let id = profile.id.clone();
-                                                                        let vk = profile.signing_key.verifying_key();
+                                                                        let member_id = profile.signing_key.member_id();
                                                                         move |_| {
                                                                             let id = id.clone();
                                                                             let target = (*raise_target_bits.peek()).max(default_target);
@@ -738,7 +743,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                             pow_mining.set(true);
                                                                             identity_action_error.set(None);
                                                                             wasm_bindgen_futures::spawn_local(async move {
-                                                                                match crate::util::pow_miner::mine_identity_pow(vk, target, flag, move |prog| {
+                                                                                match crate::util::pow_miner::mine_identity_pow(member_id, target, flag, move |prog| {
                                                                                     pow_progress.set(prog);
                                                                                 }).await {
                                                                                     Ok((pow, bits)) => {
@@ -863,8 +868,8 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 return;
                                             }
                                             let target = *new_id_pow_bits.peek();
-                                            let sk = ed25519_dalek::SigningKey::generate(&mut rand::thread_rng());
-                                            let vk = sk.verifying_key();
+                                            let sk = generate_signing_key();
+                                            let member_id = sk.member_id();
                                             identity_action_error.set(None);
                                             if target == 0 {
                                                 let profile = crate::board_data::IdentityProfile::new(name.clone(), sk);
@@ -880,7 +885,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 pow_cancel.set(flag.clone());
                                                 pow_mining.set(true);
                                                 wasm_bindgen_futures::spawn_local(async move {
-                                                    match crate::util::pow_miner::mine_identity_pow(vk, target, flag, move |prog| {
+                                                    match crate::util::pow_miner::mine_identity_pow(member_id, target, flag, move |prog| {
                                                         pow_progress.set(prog);
                                                     }).await {
                                                         Ok((pow, bits)) => {
@@ -921,9 +926,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                     identity_action_error.set(None);
                                                     identity_action_busy.set(Some(t("Waiting for GhostKey delegate approval…")));
                                                     wasm_bindgen_futures::spawn_local(async move {
-                                                        let sk = ed25519_dalek::SigningKey::generate(&mut rand::thread_rng());
-                                                        let vk = sk.verifying_key();
-                                                        match crate::components::app::ghostkey::bind_ghostkey_with_picker(&vk).await {
+                                                        let sk = generate_signing_key();
+                                                        let member_id = sk.member_id();
+                                                        match crate::components::app::ghostkey::bind_ghostkey_with_picker(&member_id).await {
                                                             Ok((proof, verified, vault_label)) => {
                                                                 let name = if !typed_name.is_empty() {
                                                                     typed_name
@@ -1414,7 +1419,7 @@ fn publish_mail_address(value: Option<String>) {
 
 fn change_mail_visibility(
     profile_id: String,
-    board_key: ed25519_dalek::VerifyingKey,
+    board_key: KeySetId,
     next: MailVisibility,
     is_private: bool,
     raw: String,

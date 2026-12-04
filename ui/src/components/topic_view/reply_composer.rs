@@ -16,18 +16,18 @@ use crate::i18n::{t, tf};
 use crate::util::image_processing::ImageMode;
 use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use fora_core::board_state::content::PollResultsVisibility;
 use fora_core::board_state::images::ImageRef;
 use fora_core::board_state::member::MemberId;
 use fora_core::board_state::message::MessageId;
+use fora_core::crypto::KeySetId;
 
 #[component]
 pub fn ReplyComposerView(
     board_id: String,
     title: String,
     section_name: Option<String>,
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     effective_section_id: Option<MessageId>,

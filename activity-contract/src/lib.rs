@@ -14,7 +14,7 @@ use fora_core::board_state::activity::{
 };
 
 const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
-const MAX_STATE_BYTES: usize = 1 * 1024 * 1024;
+const MAX_STATE_BYTES: usize = 2 * 1024 * 1024;
 
 fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError> {
     if bytes.len() > max {
@@ -84,6 +84,7 @@ impl ContractInterface for ActivityContract {
                         .apply_delta(
                             &params,
                             &ActivityDeltaV1 {
+                                owner_keys: next.owner_keys,
                                 entries: next.entries,
                             },
                         )
@@ -120,6 +121,7 @@ impl ContractInterface for ActivityContract {
                             .apply_delta(
                                 &params,
                                 &ActivityDeltaV1 {
+                                    owner_keys: next.owner_keys,
                                     entries: next.entries,
                                 },
                             )
@@ -204,11 +206,10 @@ pub extern "C" fn fora_activity_contract_revision() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
     use fora_core::board_state::activity::ActivityEntryV1;
-    use fora_core::board_state::member::MemberId;
     use fora_core::board_state::message::MessageId;
     use fora_core::board_state::topics::{AuthorizedTopicActivityV1, TopicActivityV1};
+    use fora_core::crypto::ForaSigningKey;
     use fora_core::util::sign_struct;
 
     macro_rules! cbor {
@@ -219,7 +220,7 @@ mod tests {
         }};
     }
 
-    fn make_entry(key: &SigningKey, topic: u8, generation: u64, last: i64) -> ActivityEntryV1 {
+    fn make_entry(key: &ForaSigningKey, topic: u8, generation: u64, last: i64) -> ActivityEntryV1 {
         let topic_id = MessageId::from_bytes([topic; 32]);
         let value = TopicActivityV1 {
             topic_id,
@@ -236,7 +237,7 @@ mod tests {
             activity: AuthorizedTopicActivityV1 {
                 signature: sign_struct(&value, key),
                 activity: value,
-                signer: Some(MemberId::from(&key.verifying_key())),
+                signer: Some(key.member_id()),
                 signer_key: Some(key.verifying_key()),
             },
             proof: None,
@@ -245,9 +246,9 @@ mod tests {
 
     #[test]
     fn summarize_and_get_state_delta_round_trip() {
-        let key = SigningKey::from_bytes(&[3u8; 32]);
+        let key = ForaSigningKey::from_bytes(&[3u8; 32]);
         let params = Parameters::from(cbor!(&ActivityParametersV1 {
-            owner: key.verifying_key(),
+            owner: key.key_set_id(),
             section: Some(MessageId::from_bytes([9u8; 32])),
         }));
 
@@ -256,6 +257,7 @@ mod tests {
             State::from(Vec::new()),
             vec![UpdateData::Delta(
                 cbor!(&ActivityDeltaV1 {
+                    owner_keys: Some(key.verifying_key()),
                     entries: vec![make_entry(&key, 1, 1, 100)],
                 })
                 .into(),
@@ -270,6 +272,7 @@ mod tests {
             peer_a.clone(),
             vec![UpdateData::Delta(
                 cbor!(&ActivityDeltaV1 {
+                    owner_keys: None,
                     entries: vec![make_entry(&key, 1, 2, 200), make_entry(&key, 2, 1, 300)],
                 })
                 .into(),

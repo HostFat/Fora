@@ -8,18 +8,18 @@
 mod tests {
     use crate::Contract;
     use ciborium::ser::into_writer;
-    use ed25519_dalek::SigningKey;
     use freenet_stdlib::prelude::{ContractInterface, Parameters, RelatedContracts, State};
     use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
     use fora_core::board_state::member::{AuthorizedMember, Member};
-    use fora_core::board_state::ChatBoardParametersV1;
+    use fora_core::board_state::{ChatBoardParametersV1, OwnerKeysV1};
+    use fora_core::crypto::ForaSigningKey;
     use fora_core::ChatBoardStateV1;
 
-    fn parameters(owner: &SigningKey) -> Parameters<'static> {
+    fn parameters(owner: &ForaSigningKey) -> Parameters<'static> {
         let mut bytes = Vec::new();
         into_writer(
             &ChatBoardParametersV1 {
-                owner: owner.verifying_key(),
+                owner: owner.key_set_id(),
             },
             &mut bytes,
         )
@@ -33,10 +33,9 @@ mod tests {
         State::from(bytes)
     }
 
-    /// Deterministic signing key: the contract crate builds ed25519-dalek
-    /// without the `rand_core` feature.
-    fn key(seed: u8) -> SigningKey {
-        SigningKey::from_bytes(&[seed; 32])
+    /// Deterministic signing key from a fixed 32-byte master seed.
+    fn key(seed: u8) -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[seed; 32])
     }
 
     /// A board whose admin list is not in canonical order would be rewritten
@@ -45,12 +44,12 @@ mod tests {
     fn validate_state_rejects_a_state_cleanup_would_change() {
         let owner = key(1);
         let owner_params = ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
         };
 
         let admin_a = fora_core::board_state::admin::AuthorizedAdmin::new(
             fora_core::board_state::admin::Admin {
-                member_id: fora_core::board_state::member::MemberId::from(&key(2).verifying_key()),
+                member_id: key(2).member_id(),
                 generation: 1,
                 signed_at: std::time::SystemTime::UNIX_EPOCH,
             },
@@ -58,13 +57,14 @@ mod tests {
         );
         let admin_b = fora_core::board_state::admin::AuthorizedAdmin::new(
             fora_core::board_state::admin::Admin {
-                member_id: fora_core::board_state::member::MemberId::from(&key(3).verifying_key()),
+                member_id: key(3).member_id(),
                 generation: 1,
                 signed_at: std::time::SystemTime::UNIX_EPOCH,
             },
             &owner,
         );
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner),
             ..Default::default()
         };

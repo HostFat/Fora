@@ -9,7 +9,6 @@
 //! empty feeds. The first write to an unsynced feed uses an additive PUT.
 
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
@@ -21,6 +20,7 @@ use fora_core::board_state::activity::{
 use fora_core::board_state::message::MessageId;
 use fora_core::board_state::sections::SectionId;
 use fora_core::board_state::topics::AuthorizedTopicActivityV1;
+use fora_core::crypto::KeySetId;
 use std::collections::HashMap;
 
 use crate::components::app::send_client_request;
@@ -74,7 +74,7 @@ pub static ACTIVITY_BOARDS: GlobalSignal<HashMap<ContractInstanceId, ActivityBoa
 
 #[cfg(feature = "example-data")]
 pub fn seed_activity(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: Option<SectionId>,
     records: Vec<AuthorizedTopicActivityV1>,
 ) {
@@ -89,7 +89,8 @@ pub fn seed_activity(
             proof: None,
         })
         .collect();
-    let state = ActivityStateV1 { entries };
+    let owner_keys = crate::components::app::member_contract::owner_verifying_keys_for(owner);
+    let state = ActivityStateV1 { owner_keys, entries };
     ACTIVITY_BOARDS.with_mut(|boards| {
         boards.insert(
             contract_id,
@@ -104,14 +105,14 @@ pub fn seed_activity(
     });
 }
 
-pub fn activity_key(owner: VerifyingKey, section: Option<SectionId>) -> ContractKey {
+pub fn activity_key(owner: KeySetId, section: Option<SectionId>) -> ContractKey {
     let params = ActivityParametersV1 { owner, section };
     let parameters = Parameters::from(to_cbor_vec(&params));
     contract_key_for(WasmAsset::ActivityContract, parameters)
 }
 
 async fn activity_contract(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: Option<SectionId>,
 ) -> Result<ContractContainer, String> {
     let params = ActivityParametersV1 { owner, section };
@@ -137,7 +138,7 @@ pub fn is_activity_contract_response(response: &ContractResponse) -> bool {
 }
 
 pub async fn load_activity(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: Option<SectionId>,
 ) -> Result<(), String> {
     #[cfg(feature = "no-sync")]
@@ -205,6 +206,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     board.state = if board.dirty {
                         let mut merged = board.state.clone();
                         let delta = ActivityDeltaV1 {
+                            owner_keys: network.owner_keys.clone(),
                             entries: network.entries.clone(),
                         };
                         if merged.apply_delta(&params, &delta).is_ok() {
@@ -244,6 +246,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             ciborium::de::from_reader::<ActivityStateV1, _>(bytes.as_ref())
                                 .map_err(|error| format!("decode activity update: {error}"))?;
                         let delta = ActivityDeltaV1 {
+                            owner_keys: network.owner_keys,
                             entries: network.entries,
                         };
                         activity
@@ -276,6 +279,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             ciborium::de::from_reader::<ActivityStateV1, _>(state_bytes.as_ref())
                                 .map_err(|error| format!("decode activity update: {error}"))?;
                         let delta = ActivityDeltaV1 {
+                            owner_keys: network.owner_keys,
                             entries: network.entries,
                         };
                         activity
@@ -301,7 +305,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
 /// on a board index. Legacy activity rows stay as a fallback for topics outside
 /// the contract window.
 pub fn apply_to_index(
-    owner: VerifyingKey,
+    owner: KeySetId,
     members: &std::collections::HashSet<fora_core::board_state::member::MemberId>,
     index: &mut fora_core::board_state::topics::TopicIndexV1,
 ) {
@@ -334,7 +338,7 @@ pub fn apply_to_index(
 /// proof (or founding owner), so shard-only authors show up even before their
 /// member shard is fetched.
 fn entries_for(
-    owner: VerifyingKey,
+    owner: KeySetId,
     members: &std::collections::HashSet<fora_core::board_state::member::MemberId>,
 ) -> Vec<ActivityEntryV1> {
     let owner_id = fora_core::board_state::member::MemberId::from(&owner);
@@ -358,7 +362,7 @@ fn entries_for(
 }
 
 pub async fn record_activity(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: Option<SectionId>,
     topic_id: MessageId,
     part: u32,
@@ -366,7 +370,10 @@ pub async fn record_activity(
 ) -> Result<(), String> {
     let proof = activity
         .signer_key
-        .and_then(|signer_key| crate::components::app::member_contract::build_member_proof(owner, signer_key))
+        .as_ref()
+        .and_then(|signer_key| {
+            crate::components::app::member_contract::build_member_proof(owner, signer_key)
+        })
         .map(Box::new);
     let entry = ActivityEntryV1 {
         topic_id,
@@ -375,15 +382,24 @@ pub async fn record_activity(
         proof,
     };
     let params = ActivityParametersV1 { owner, section };
-    entry.verify(&params)?;
     let key = activity_key(owner, section);
     let contract_id = *key.id();
+    let owner_keys = crate::components::app::member_contract::owner_verifying_keys_for(owner)
+        .or_else(|| {
+            ACTIVITY_BOARDS
+                .peek()
+                .get(&contract_id)
+                .and_then(|board| board.state.owner_keys.clone())
+        })
+        .ok_or_else(|| "missing board owner verifying keys for activity feed".to_string())?;
+    entry.verify(&params, &owner_keys)?;
     let already_synced = ACTIVITY_BOARDS
         .read()
         .get(&contract_id)
         .map(|board| board.synced)
         .unwrap_or(false);
     let delta = ActivityDeltaV1 {
+        owner_keys: Some(owner_keys),
         entries: vec![entry],
     };
     let now = now_ms();

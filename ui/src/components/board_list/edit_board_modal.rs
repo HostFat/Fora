@@ -9,10 +9,10 @@ use crate::util::ecies::unseal_bytes_with_secrets;
 use dioxus::logger::tracing::{error, info};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{LdRefreshCw, LdX};
-use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
 use fora_core::board_state::privacy::PrivacyMode;
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::crypto::KeySetId;
 use std::ops::Deref;
 
 /// Board settings view, reusable both as an inline page under `Manage` and
@@ -20,7 +20,7 @@ use std::ops::Deref;
 /// `board_key_str` so switching forums resets every signal cleanly.
 #[component]
 pub fn BoardSettingsContent(
-    board_vk: VerifyingKey,
+    board_vk: KeySetId,
     #[props(default = false)] is_modal: bool,
 ) -> Element {
     let editing_board = use_memo(move || BOARDS.read().map.get(&board_vk).cloned());

@@ -6,6 +6,7 @@
 //! clock dependency).
 
 use crate::board_state::member::MemberId;
+use crate::crypto::KeySetId;
 use data_encoding::HEXLOWER;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use ghostkey_lib::armorable::Armorable;
@@ -47,43 +48,43 @@ pub fn leading_zero_bits(bytes: &[u8]) -> u8 {
 }
 
 // ============================================================================
-// Native Global Identity Proof-of-Work (upgradable without changing member_vk)
+// Native Global Identity Proof-of-Work (upgradable without changing MemberId)
 // ============================================================================
 
-/// Upgradable BLAKE3 Proof-of-Work bound to a member's Ed25519 verifying key.
+/// Upgradable BLAKE3 Proof-of-Work bound to a member's 32-byte `MemberId`.
 /// Raising the difficulty simply searches for a better `nonce` on the same
-/// `member_vk`, preserving the user's identity and reputation.
+/// `MemberId`, preserving the user's identity and reputation.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct IdentityPowV1 {
     pub nonce: u64,
 }
 
-pub fn identity_pow_hash(member_vk: &VerifyingKey, nonce: u64) -> [u8; 32] {
+pub fn identity_pow_hash(member_id: &MemberId, nonce: u64) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(IDENTITY_POW_DOMAIN);
-    hasher.update(member_vk.as_bytes());
+    hasher.update(member_id.as_bytes());
     hasher.update(&nonce.to_le_bytes());
     *hasher.finalize().as_bytes()
 }
 
-pub fn identity_pow_bits(member_vk: &VerifyingKey, nonce: u64) -> u8 {
-    leading_zero_bits(&identity_pow_hash(member_vk, nonce))
+pub fn identity_pow_bits(member_id: &MemberId, nonce: u64) -> u8 {
+    leading_zero_bits(&identity_pow_hash(member_id, nonce))
 }
 
 /// Search `chunk_size` sequential nonces starting at `start_nonce`.
 /// Returns `Some((nonce, bits))` on the first match with `bits >= min_bits`.
 pub fn grind_identity_pow_chunk(
-    member_vk: &VerifyingKey,
+    member_id: &MemberId,
     min_bits: u8,
     start_nonce: u64,
     chunk_size: u64,
 ) -> Option<(u64, u8)> {
     if min_bits == 0 {
-        return Some((start_nonce, identity_pow_bits(member_vk, start_nonce)));
+        return Some((start_nonce, identity_pow_bits(member_id, start_nonce)));
     }
     let mut prefix = blake3::Hasher::new();
     prefix.update(IDENTITY_POW_DOMAIN);
-    prefix.update(member_vk.as_bytes());
+    prefix.update(member_id.as_bytes());
 
     let mut nonce = start_nonce;
     for _ in 0..chunk_size {
@@ -99,10 +100,10 @@ pub fn grind_identity_pow_chunk(
 }
 
 /// Synchronously grind an identity PoW nonce (intended for unit tests and fast targets).
-pub fn grind_identity_pow_sync(member_vk: &VerifyingKey, min_bits: u8) -> IdentityPowV1 {
+pub fn grind_identity_pow_sync(member_id: &MemberId, min_bits: u8) -> IdentityPowV1 {
     let mut nonce = 0u64;
     loop {
-        if let Some((found, _)) = grind_identity_pow_chunk(member_vk, min_bits, nonce, 65_536) {
+        if let Some((found, _)) = grind_identity_pow_chunk(member_id, min_bits, nonce, 65_536) {
             return IdentityPowV1 { nonce: found };
         }
         nonce = nonce.wrapping_add(65_536);
@@ -114,7 +115,7 @@ pub fn grind_identity_pow_sync(member_vk: &VerifyingKey, min_bits: u8) -> Identi
 // ============================================================================
 
 pub fn post_pow_hash(
-    board_owner: &VerifyingKey,
+    board_owner: &KeySetId,
     topic_id: &[u8; 32],
     author: &MemberId,
     created_at: i64,
@@ -133,7 +134,7 @@ pub fn post_pow_hash(
 }
 
 pub fn post_pow_bits(
-    board_owner: &VerifyingKey,
+    board_owner: &KeySetId,
     topic_id: &[u8; 32],
     author: &MemberId,
     created_at: i64,
@@ -151,7 +152,7 @@ pub fn post_pow_bits(
 }
 
 pub fn grind_post_pow_chunk(
-    board_owner: &VerifyingKey,
+    board_owner: &KeySetId,
     topic_id: &[u8; 32],
     author: &MemberId,
     created_at: i64,
@@ -195,7 +196,7 @@ pub fn grind_post_pow_chunk(
 }
 
 pub fn grind_post_pow_sync(
-    board_owner: &VerifyingKey,
+    board_owner: &KeySetId,
     topic_id: &[u8; 32],
     author: &MemberId,
     created_at: i64,
@@ -333,9 +334,9 @@ impl VisoAnteProofV1 {
 }
 
 impl VisoIdentityProofV1 {
-    /// Verify the Viso delegation certificate binding `viso_pk` -> `member_vk`
+    /// Verify the Viso delegation certificate binding `viso_pk` -> `member_id`
     /// and (if present) verify the `ante` PoW proof, returning `Some(ante_bits)`.
-    pub fn verify(&self, member_vk: &VerifyingKey) -> Result<Option<u8>, String> {
+    pub fn verify(&self, member_id: &MemberId) -> Result<Option<u8>, String> {
         if self.delegation.base.is_empty() || self.delegation.base.len() > MAX_VISO_BASE_BYTES {
             return Err("Viso delegation base URL out of bounds".to_string());
         }
@@ -347,10 +348,10 @@ impl VisoIdentityProofV1 {
         if !self.delegation.base.contains("/v1/contract/web/") {
             return Err("Viso delegation base must reference a Freenet web contract path".to_string());
         }
-        let expected_prefix = format!("wd1.{}.", HEXLOWER.encode(member_vk.as_bytes()));
+        let expected_prefix = format!("wd1.{}.", HEXLOWER.encode(member_id.as_bytes()));
         let Some(nonce_part) = self.delegation.challenge.strip_prefix(&expected_prefix) else {
             return Err(
-                "Viso delegation challenge does not authorize this member public key".to_string(),
+                "Viso delegation challenge does not authorize this member identity".to_string(),
             );
         };
         if nonce_part.is_empty() {
@@ -378,11 +379,11 @@ impl VisoIdentityProofV1 {
 // ============================================================================
 
 /// Domain-separated payload signed inside the GhostKeys delegate's
-/// `ScopedPayload` to bind a GhostKey certificate to a FreeTalk-Plaza key.
-pub fn ghostkey_bind_message(member_vk: &VerifyingKey) -> Vec<u8> {
+/// `ScopedPayload` to bind a GhostKey certificate to a FreeTalk-Plaza `MemberId`.
+pub fn ghostkey_bind_message(member_id: &MemberId) -> Vec<u8> {
     let mut out = Vec::with_capacity(GHOSTKEY_BIND_DOMAIN.len() + 32);
     out.extend_from_slice(GHOSTKEY_BIND_DOMAIN);
-    out.extend_from_slice(member_vk.as_bytes());
+    out.extend_from_slice(member_id.as_bytes());
     out
 }
 
@@ -400,7 +401,7 @@ enum GhostkeyRequestorWire {
     Delegate(#[allow(dead_code)] ciborium::Value),
 }
 
-/// Cryptographic proof binding a Freenet GhostKey certificate to `member_vk`.
+/// Cryptographic proof binding a Freenet GhostKey certificate to `member_id`.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct GhostKeyProofV1 {
     #[serde(with = "serde_bytes")]
@@ -459,15 +460,15 @@ pub fn ghostkey_fingerprint_bytes(vk: &VerifyingKey) -> [u8; 8] {
 
 impl GhostKeyProofV1 {
     /// Verify against Freenet's built-in production master verifying key.
-    pub fn verify(&self, member_vk: &VerifyingKey) -> Result<VerifiedGhostKey, String> {
-        self.verify_with_master_key(member_vk, &None)
+    pub fn verify(&self, member_id: &MemberId) -> Result<VerifiedGhostKey, String> {
+        self.verify_with_master_key(member_id, &None)
     }
 
     /// Verify with an explicit optional master key (used by unit tests with
     /// synthetic master/notary chains; production callers always pass `&None`).
     pub fn verify_with_master_key(
         &self,
-        member_vk: &VerifyingKey,
+        member_id: &MemberId,
         master_key: &Option<VerifyingKey>,
     ) -> Result<VerifiedGhostKey, String> {
         if self.certificate_pem.is_empty() || self.certificate_pem.len() > MAX_GHOSTKEY_CERT_BYTES {
@@ -496,9 +497,9 @@ impl GhostKeyProofV1 {
         if !matches!(scoped.requestor, GhostkeyRequestorWire::WebApp(_)) {
             return Err("GhostKey signature must be scoped to a Freenet WebApp".to_string());
         }
-        let expected_payload = ghostkey_bind_message(member_vk);
+        let expected_payload = ghostkey_bind_message(member_id);
         if scoped.payload != expected_payload {
-            return Err("GhostKey signed payload does not bind this member public key".to_string());
+            return Err("GhostKey signed payload does not bind this member identity".to_string());
         }
 
         let fingerprint = ghostkey_fingerprint_bytes(&cert.verifying_key);
@@ -550,13 +551,13 @@ impl OpenJoinCredentialV1 {
     /// minimum identity PoW or GhostKey bypass policy is satisfied.
     pub fn verify_against_policy(
         &self,
-        member_vk: &VerifyingKey,
+        member_id: &MemberId,
         min_identity_pow_bits: u8,
         ghostkey_bypass_min_usd: Option<u32>,
         ghostkey_only: bool,
     ) -> Result<VerifiedOpenJoin, String> {
         self.verify_against_policy_with_master(
-            member_vk,
+            member_id,
             min_identity_pow_bits,
             ghostkey_bypass_min_usd,
             ghostkey_only,
@@ -566,7 +567,7 @@ impl OpenJoinCredentialV1 {
 
     pub fn verify_against_policy_with_master(
         &self,
-        member_vk: &VerifyingKey,
+        member_id: &MemberId,
         min_identity_pow_bits: u8,
         ghostkey_bypass_min_usd: Option<u32>,
         ghostkey_only: bool,
@@ -575,19 +576,19 @@ impl OpenJoinCredentialV1 {
         let native_pow_bits = self
             .pow
             .as_ref()
-            .map(|p| identity_pow_bits(member_vk, p.nonce))
+            .map(|p| identity_pow_bits(member_id, p.nonce))
             .unwrap_or(0);
 
         let (viso_pk, viso_ante_bits) = match &self.viso {
             Some(viso) => {
-                let ante_bits = viso.verify(member_vk)?;
+                let ante_bits = viso.verify(member_id)?;
                 (Some(viso.viso_pk), ante_bits)
             }
             None => (None, None),
         };
 
         let ghostkey = match &self.ghostkey {
-            Some(gk) => Some(gk.verify_with_master_key(member_vk, ghostkey_master)?),
+            Some(gk) => Some(gk.verify_with_master_key(member_id, ghostkey_master)?),
             None => None,
         };
 
@@ -651,42 +652,50 @@ impl OpenJoinCredentialV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto::ForaSigningKey;
     use rand::rngs::OsRng;
+    use rand::RngCore;
+
+    fn random_fora_sk() -> ForaSigningKey {
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        ForaSigningKey::from_bytes(&seed)
+    }
 
     #[test]
     fn identity_pow_upgrades_on_same_key() {
-        let sk = SigningKey::generate(&mut OsRng);
-        let vk = sk.verifying_key();
+        let sk = random_fora_sk();
+        let member_id = sk.member_id();
 
-        let p1 = grind_identity_pow_sync(&vk, 8);
-        assert!(identity_pow_bits(&vk, p1.nonce) >= 8);
+        let p1 = grind_identity_pow_sync(&member_id, 8);
+        assert!(identity_pow_bits(&member_id, p1.nonce) >= 8);
 
-        let p2 = grind_identity_pow_sync(&vk, 12);
-        assert!(identity_pow_bits(&vk, p2.nonce) >= 12);
+        let p2 = grind_identity_pow_sync(&member_id, 12);
+        assert!(identity_pow_bits(&member_id, p2.nonce) >= 12);
 
-        // Proof for another key is rejected at higher difficulty.
-        let other_vk = SigningKey::generate(&mut OsRng).verifying_key();
+        // Proof for another identity is rejected at higher difficulty.
+        let other_id = random_fora_sk().member_id();
         let cred = OpenJoinCredentialV1 {
             pow: Some(p2),
             ..Default::default()
         };
-        assert!(cred.verify_against_policy(&vk, 12, None, false).is_ok());
-        // With very high probability (1 - 2^-12), fails on a different key or lower target check.
-        assert!(cred.verify_against_policy(&vk, 28, None, false).is_err());
+        assert!(cred.verify_against_policy(&member_id, 12, None, false).is_ok());
+        // Fails at unattainable target check.
+        assert!(cred.verify_against_policy(&member_id, 28, None, false).is_err());
         // GhostKey-only mode rejects native PoW even when bit difficulty is met.
-        assert!(cred.verify_against_policy(&vk, 0, Some(1), true).is_err());
-        let _ = other_vk;
+        assert!(cred.verify_against_policy(&member_id, 0, Some(1), true).is_err());
+        let _ = other_id;
     }
 
     #[test]
     fn viso_delegation_and_ante_pow_verify_and_reject_tampering() {
         let viso_sk = SigningKey::generate(&mut OsRng);
         let viso_pk = viso_sk.verifying_key();
-        let member_sk = SigningKey::generate(&mut OsRng);
-        let member_vk = member_sk.verifying_key();
+        let member_sk = random_fora_sk();
+        let member_id = member_sk.member_id();
 
         let base = "http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/".to_string();
-        let challenge = format!("wd1.{}.deadbeef", HEXLOWER.encode(member_vk.as_bytes()));
+        let challenge = format!("wd1.{}.deadbeef", HEXLOWER.encode(member_id.as_bytes()));
         let ts = 1_796_000_000_000u64;
         let msg = viso_connect_message(&viso_pk, &base, &challenge, ts);
         let sig = viso_sk.sign(&msg);
@@ -709,22 +718,22 @@ mod tests {
             ante: Some(ante),
         };
 
-        let bits = proof.verify(&member_vk).expect("valid Viso proof");
+        let bits = proof.verify(&member_id).expect("valid Viso proof");
         assert!(bits.unwrap() >= 11);
 
-        // Rejects binding to a different member_vk
-        let other_vk = SigningKey::generate(&mut OsRng).verifying_key();
-        assert!(proof.verify(&other_vk).is_err());
+        // Rejects binding to a different member_id
+        let other_id = random_fora_sk().member_id();
+        assert!(proof.verify(&other_id).is_err());
 
         // Policy check passes at <= 11 bits, fails at 20 bits
         let cred = OpenJoinCredentialV1 {
             viso: Some(proof),
             ..Default::default()
         };
-        assert!(cred.verify_against_policy(&member_vk, 11, None, false).is_ok());
-        assert!(cred.verify_against_policy(&member_vk, 20, None, false).is_err());
+        assert!(cred.verify_against_policy(&member_id, 11, None, false).is_ok());
+        assert!(cred.verify_against_policy(&member_id, 20, None, false).is_err());
         // GhostKey-only mode rejects Viso ante PoW when no GhostKey is attached.
-        assert!(cred.verify_against_policy(&member_vk, 0, Some(5), true).is_err());
+        assert!(cred.verify_against_policy(&member_id, 0, Some(5), true).is_err());
     }
 
     #[test]
@@ -743,8 +752,8 @@ mod tests {
 
     #[test]
     fn post_pow_binds_all_fields() {
-        let owner = SigningKey::generate(&mut OsRng).verifying_key();
-        let author = MemberId::from(&SigningKey::generate(&mut OsRng).verifying_key());
+        let owner = random_fora_sk().key_set_id();
+        let author = random_fora_sk().member_id();
         let topic_id = [7u8; 32];
         let post_nonce = [9u8; 16];
         let created_at = 1_796_000_000_000i64;

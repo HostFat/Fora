@@ -9,7 +9,6 @@
 //! empty feeds. The first write to an unsynced feed uses an additive PUT.
 
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
@@ -28,6 +27,7 @@ use fora_core::board_state::topics::{
     AuthorizedTopicReportResolutionV1, AuthorizedTopicReportV1, TopicIndexV1, TopicReportKey,
 };
 use fora_core::board_state::{BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::crypto::KeySetId;
 use fora_core::util::verify_struct;
 use std::collections::{HashMap, HashSet};
 
@@ -80,14 +80,14 @@ pub struct ModerationBoard {
 pub static MODERATION_BOARDS: GlobalSignal<HashMap<ContractInstanceId, ModerationBoard>> =
     Global::new(HashMap::new);
 
-pub fn moderation_key(owner: VerifyingKey, section: Option<SectionId>) -> ContractKey {
+pub fn moderation_key(owner: KeySetId, section: Option<SectionId>) -> ContractKey {
     let params = ModerationParametersV1 { owner, section };
     let parameters = Parameters::from(to_cbor_vec(&params));
     contract_key_for(WasmAsset::ModerationContract, parameters)
 }
 
 async fn moderation_contract(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: Option<SectionId>,
 ) -> Result<ContractContainer, String> {
     let params = ModerationParametersV1 { owner, section };
@@ -115,7 +115,7 @@ pub fn is_moderation_contract_response(response: &ContractResponse) -> bool {
 }
 
 pub async fn load_moderation(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: Option<SectionId>,
 ) -> Result<(), String> {
     let key = moderation_key(owner, section);
@@ -153,7 +153,7 @@ pub async fn load_moderation(
 
 /// Load the moderation feeds for a `SectionedTopicIndex` board (one feed per
 /// active section). Called on demand by the moderation view.
-pub async fn load_moderation_for_board(owner: VerifyingKey) {
+pub async fn load_moderation_for_board(owner: KeySetId) {
     let targets: Vec<Option<SectionId>> = {
         let boards = crate::components::app::BOARDS.read();
         let Some(board) = boards.map.get(&owner) else {
@@ -180,7 +180,7 @@ pub async fn load_moderation_for_board(owner: VerifyingKey) {
 /// a topic not yet present in `index.entries` (e.g., living on an unloaded extra
 /// section page). Allows the moderation view to load extra pages only for those
 /// specific sections instead of every section on the board.
-pub fn missing_report_sections(owner: VerifyingKey, index: &TopicIndexV1) -> Vec<SectionId> {
+pub fn missing_report_sections(owner: KeySetId, index: &TopicIndexV1) -> Vec<SectionId> {
     let boards = MODERATION_BOARDS.read();
     let mut resolved: HashSet<TopicReportKey> = index
         .report_resolutions
@@ -231,7 +231,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             network
                 .verify(&params)
                 .map_err(|error| format!("moderation state does not verify: {error}"))?;
-            let mut hydrate_board: Option<(VerifyingKey, ReportFeedStateV1)> = None;
+            let mut hydrate_board: Option<(KeySetId, ReportFeedStateV1)> = None;
             MODERATION_BOARDS.with_mut(|boards| {
                 if let Some(board) = boards.get_mut(key.id()) {
                     // A Get can still carry the state from before our delta.
@@ -239,6 +239,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     board.state = if board.dirty {
                         let mut merged = board.state.clone();
                         let delta = ReportFeedDeltaV1 {
+                            owner_keys: network.owner_keys.clone(),
                             reports: network.reports.clone(),
                             resolutions: network.resolutions.clone(),
                             ownership_transfers: network.ownership_transfers.clone(),
@@ -294,6 +295,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             ciborium::de::from_reader::<ReportFeedStateV1, _>(bytes.as_ref())
                                 .map_err(|error| format!("decode moderation update: {error}"))?;
                         let delta = ReportFeedDeltaV1 {
+                            owner_keys: network.owner_keys,
                             reports: network.reports,
                             resolutions: network.resolutions,
                             ownership_transfers: network.ownership_transfers,
@@ -335,6 +337,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         )
                         .map_err(|error| format!("decode moderation update: {error}"))?;
                         let delta = ReportFeedDeltaV1 {
+                            owner_keys: network.owner_keys,
                             reports: network.reports,
                             resolutions: network.resolutions,
                             ownership_transfers: network.ownership_transfers,
@@ -392,7 +395,7 @@ fn resolution_key(entry: &AuthorizedTopicReportResolutionV1) -> TopicReportKey {
 /// reporters appear immediately even before their member shard is fetched);
 /// a resolution requires moderation power over the topic's section.
 pub fn apply_to_index(
-    owner: VerifyingKey,
+    owner: KeySetId,
     state: &ChatBoardStateV1,
     index: &mut TopicIndexV1,
 ) {
@@ -410,23 +413,28 @@ pub fn apply_to_index(
         return;
     }
     let parameters = ChatBoardParametersV1 { owner };
+    let founding_owner_keys = state.founding_owner_keys(&parameters).ok();
     for entry in all_reports {
         if index.entry(&entry.report.topic_id).is_none() {
             continue;
         }
         let verified = match resolve_signer_key(state, &parameters, &entry.report.reporter, None) {
             Ok(key) => verify_struct(&entry.report, &entry.signature, &key).is_ok(),
-            Err(_) => entry.signer_key.is_some_and(|signer_key| {
-                MemberId::from(&signer_key) == entry.report.reporter
-                    && verify_struct(&entry.report, &entry.signature, &signer_key).is_ok()
-                    && verify_member_proof(
-                        &owner,
-                        &entry.report.reporter,
-                        &signer_key,
-                        entry.proof.as_deref(),
-                    )
-                    .is_ok()
-            }),
+            Err(_) => {
+                founding_owner_keys.as_ref().is_some_and(|owner_keys| {
+                    entry.signer_key.as_ref().is_some_and(|signer_key| {
+                        MemberId::from(signer_key) == entry.report.reporter
+                            && verify_struct(&entry.report, &entry.signature, signer_key).is_ok()
+                            && verify_member_proof(
+                                owner_keys,
+                                &entry.report.reporter,
+                                signer_key,
+                                entry.proof.as_deref(),
+                            )
+                            .is_ok()
+                    })
+                })
+            }
         };
         if !verified {
             continue;
@@ -439,13 +447,13 @@ pub fn apply_to_index(
         if !reports.iter().any(|report| report_key(report) == key) {
             continue;
         }
-        let Some(signer_key) = entry.signer_key else {
+        let Some(signer_key) = entry.signer_key.as_ref() else {
             continue;
         };
-        if MemberId::from(&signer_key) != entry.resolution.resolved_by {
+        if MemberId::from(signer_key) != entry.resolution.resolved_by {
             continue;
         }
-        if verify_struct(&entry.resolution, &entry.signature, &signer_key).is_err() {
+        if verify_struct(&entry.resolution, &entry.signature, signer_key).is_err() {
             continue;
         }
         let chain = index.section_of(&entry.resolution.topic_id).1;
@@ -497,13 +505,22 @@ fn merge_resolution(index: &mut TopicIndexV1, entry: &AuthorizedTopicReportResol
 }
 
 async fn send_delta(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: Option<SectionId>,
-    delta: ReportFeedDeltaV1,
+    mut delta: ReportFeedDeltaV1,
 ) -> Result<(), String> {
     let params = ModerationParametersV1 { owner, section };
     let key = moderation_key(owner, section);
     let contract_id = *key.id();
+    if delta.owner_keys.is_none() {
+        delta.owner_keys = crate::components::app::member_contract::owner_verifying_keys_for(owner)
+            .or_else(|| {
+                MODERATION_BOARDS
+                    .peek()
+                    .get(&contract_id)
+                    .and_then(|board| board.state.owner_keys.clone())
+            });
+    }
     let already_synced = MODERATION_BOARDS
         .read()
         .get(&contract_id)
@@ -558,7 +575,7 @@ async fn send_delta(
 }
 
 pub async fn record_report(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: Option<SectionId>,
     report: AuthorizedTopicReportV1,
 ) -> Result<(), String> {
@@ -568,14 +585,14 @@ pub async fn record_report(
         ReportFeedDeltaV1 {
             reports: vec![report],
             resolutions: Vec::new(),
-                ..Default::default()
-            },
+            ..Default::default()
+        },
     )
     .await
 }
 
 pub async fn record_resolution(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: Option<SectionId>,
     resolution: AuthorizedTopicReportResolutionV1,
 ) -> Result<(), String> {
@@ -592,7 +609,7 @@ pub async fn record_resolution(
 }
 
 fn ownership_snapshot_for_board(
-    owner: VerifyingKey,
+    owner: KeySetId,
 ) -> (
     Vec<fora_core::board_state::ownership::AuthorizedOwnerTransfer>,
     Vec<fora_core::board_state::admin::AuthorizedAdmin>,
@@ -612,7 +629,7 @@ fn ownership_snapshot_for_board(
 
 /// Publish a board-wide image retirement into `moderation-contract` (`section: None`).
 pub async fn record_image_retirement(
-    owner: VerifyingKey,
+    owner: KeySetId,
     entry: fora_core::board_state::image_retirements::AuthorizedImageRetirement,
 ) -> Result<(), String> {
     let (ownership_transfers, transfer_admins) = ownership_snapshot_for_board(owner);
@@ -631,7 +648,7 @@ pub async fn record_image_retirement(
 
 /// Publish a member warning into `moderation-contract` (`section: None`).
 pub async fn record_warning(
-    owner: VerifyingKey,
+    owner: KeySetId,
     entry: fora_core::board_state::member_moderation::AuthorizedWarning,
 ) -> Result<(), String> {
     let (ownership_transfers, transfer_admins) = ownership_snapshot_for_board(owner);
@@ -650,7 +667,7 @@ pub async fn record_warning(
 
 /// Publish a member suspension (or lift) into `moderation-contract` (`section: None`).
 pub async fn record_suspension(
-    owner: VerifyingKey,
+    owner: KeySetId,
     entry: fora_core::board_state::member_moderation::AuthorizedSuspension,
 ) -> Result<(), String> {
     let (ownership_transfers, transfer_admins) = ownership_snapshot_for_board(owner);

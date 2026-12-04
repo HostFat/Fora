@@ -8,15 +8,17 @@ use crate::board_state::roles::{
 };
 use crate::board_state::ChatBoardParametersV1;
 use crate::board_state::ChatBoardStateV1;
-use crate::util::{sign_struct, verify_struct};
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
+use crate::crypto::{
+    ForaSigningKey, KeySetId, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+};
+use crate::util::{sign_struct, verify_struct_with_algs};
 use freenet_scaffold::ComposableState;
 use freenet_stdlib::prelude::ContractInstanceId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::time::SystemTime;
 
-pub const MAX_SECTIONS: usize = 500;
+pub const MAX_SECTIONS: usize = 150;
 pub const MAX_SECTION_NAME: usize = 200;
 pub const MAX_SECTION_DESCRIPTION: usize = 2_000;
 pub const MAX_SECTION_CHAIN: usize = 64;
@@ -27,7 +29,7 @@ pub type SectionId = MessageId;
 /// owner-only parameters.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct SectionParametersV1 {
-    pub owner: VerifyingKey,
+    pub owner: KeySetId,
     pub section: SectionId,
     /// Topic-entry page; 0 is the section manifest itself.
     #[serde(default)]
@@ -36,7 +38,7 @@ pub struct SectionParametersV1 {
 
 impl SectionParametersV1 {
     pub fn owner_id(&self) -> MemberId {
-        self.owner.into()
+        self.owner.to_member_id()
     }
 }
 
@@ -124,19 +126,19 @@ pub struct AuthorizedSectionV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<MemberId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedSectionV1 {
     pub fn new(
         section: SectionV1,
-        signing_key: &SigningKey,
+        signing_key: &ForaSigningKey,
         authority: Option<AuthorityProof>,
     ) -> Self {
-        let signer = MemberId::from(&signing_key.verifying_key());
+        let signer = signing_key.member_id();
         Self {
             signature: sign_struct(&section, signing_key),
             section,
@@ -259,10 +261,17 @@ impl SectionsV1 {
         entry: &AuthorizedSectionV1,
     ) -> Result<(), String> {
         entry.section.verify_basics()?;
+        let required = state.required_sig_algs()?;
         let signer = entry.signer_id(parameters);
         let key = resolve_signer_key(state, parameters, &signer, entry.signer_key.as_ref())?;
-        verify_struct(&entry.section, &entry.signature, &key)
-            .map_err(|error| format!("invalid section signature: {error}"))?;
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &entry.section,
+            &entry.signature,
+            &key,
+            &required,
+        )
+        .map_err(|error| format!("invalid section signature: {error}"))?;
         verify_admin_authority(
             state,
             parameters,
@@ -448,27 +457,28 @@ mod tests {
         AuthorizedConfigurationV1, Configuration,
     };
     use crate::board_state::member::{AuthorizedMember, Member};
-    use ed25519_dalek::SigningKey;
+    use crate::board_state::OwnerKeysV1;
 
-    fn owner() -> SigningKey {
-        SigningKey::from_bytes(&[1u8; 32])
+    fn owner() -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[1u8; 32])
     }
 
-    fn member() -> SigningKey {
-        SigningKey::from_bytes(&[2u8; 32])
+    fn member() -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[2u8; 32])
     }
 
     fn params() -> ChatBoardParametersV1 {
         ChatBoardParametersV1 {
-            owner: owner().verifying_key(),
+            owner: owner().key_set_id(),
         }
     }
 
     fn board() -> ChatBoardStateV1 {
         let owner = owner();
         let member = member();
-        let owner_id = MemberId::from(&owner.verifying_key());
+        let owner_id = owner.member_id();
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(
                 Configuration::default(),
                 &owner,

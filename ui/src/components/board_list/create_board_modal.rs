@@ -1,8 +1,13 @@
 use crate::components::app::{mark_needs_sync, BOARDS, CREATE_BOARD_MODAL};
 use crate::i18n::{t, tf};
 use dioxus::prelude::*;
-use ed25519_dalek::SigningKey;
+use fora_core::crypto::ForaSigningKey;
 use web_sys::window;
+
+fn generate_signing_key() -> ForaSigningKey {
+    let seed: [u8; 32] = rand::random();
+    ForaSigningKey::from_bytes(&seed)
+}
 
 #[component]
 pub fn CreateBoardModal() -> Element {
@@ -51,7 +56,7 @@ pub fn CreateBoardModal() -> Element {
 
         // The owner key stays unique per board; the profile key may be reused.
         info!("🔵 Generating owner key...");
-        let owner_sk = SigningKey::generate(&mut rand::thread_rng());
+        let owner_sk = generate_signing_key();
         let index = *selected_profile.read();
         let existing_profile = index > 0;
         let profile = {
@@ -64,7 +69,7 @@ pub fn CreateBoardModal() -> Element {
                 Some(profile) if existing_profile => profile,
                 _ => crate::board_data::IdentityProfile::new(
                     nick.clone(),
-                    SigningKey::generate(&mut rand::thread_rng()),
+                    generate_signing_key(),
                 ),
             }
         };

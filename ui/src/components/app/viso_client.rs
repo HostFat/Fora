@@ -22,6 +22,7 @@ use crate::util::viso::{
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::ReadableExt;
 use ed25519_dalek::VerifyingKey;
+use fora_core::board_state::member::MemberId;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::ContractInstanceId;
 use futures::channel::oneshot;
@@ -200,11 +201,11 @@ pub async fn start_viso_identity_connect() -> Result<(), String> {
     Ok(())
 }
 
-/// Start 1-click Viso delegation (`wd1.<member_vk_hex>.<nonce>`) to bind a Viso
+/// Start 1-click Viso delegation (`wd1.<member_id_hex>.<nonce>`) to bind a Viso
 /// persona (and its `ante` PoW) on-chain to an existing Fora profile.
 pub async fn start_viso_delegation_connect(
     profile_id: String,
-    member_vk: VerifyingKey,
+    member_id: MemberId,
 ) -> Result<(), String> {
     let (origin, return_url, return_base, canonical_base) = current_location_bases()?;
     let viso_id = VISO_SITE_CONTRACT_ID.peek().trim().to_string();
@@ -218,7 +219,7 @@ pub async fn start_viso_delegation_connect(
         &return_base,
         &canonical_base,
         profile_id,
-        &member_vk,
+        &member_id,
         now_ms_u64(),
     );
     let mut bytes = Vec::new();
@@ -335,7 +336,7 @@ pub async fn maybe_handle_viso_callback() {
                 }
             };
             let signing_key = signing_key_from_viso_app_secret(&app_secret);
-            let derived_id = bs58::encode(signing_key.verifying_key().as_bytes()).into_string();
+            let derived_id = signing_key.key_set_id().to_base58();
             let short_viso = bs58::encode(viso_pk.as_bytes())
                 .into_string()
                 .chars()
@@ -393,13 +394,11 @@ pub async fn maybe_handle_viso_callback() {
             profile_id,
             member_vk_bytes,
         } => {
-            let Ok(member_vk) = VerifyingKey::from_bytes(&member_vk_bytes) else {
-                return;
-            };
+            let member_id = MemberId::from_bytes(member_vk_bytes);
             let persona = fetch_viso_persona(&viso_pk).await.ok();
             let ante = persona.as_ref().and_then(|p| p.ante.clone());
             let proof = build_viso_identity_proof(viso_pk, delegation, ante);
-            match proof.verify(&member_vk) {
+            match proof.verify(&member_id) {
                 Ok(ante_bits) => {
                     let mut found = false;
                     BOARDS.with_mut(|boards| {

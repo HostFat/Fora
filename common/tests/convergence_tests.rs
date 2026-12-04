@@ -10,20 +10,27 @@
 //! - Tie-breaking without deterministic secondary sort keys
 //! - Using non-deterministic data structures for selection
 
-use ed25519_dalek::SigningKey;
-use freenet_scaffold::ComposableState;
 use fora_core::board_state::ban::{AuthorizedUserBan, BansV1, UserBan};
 use fora_core::board_state::member::{
     AuthorizedMember, Member, MemberId, MembersDelta, MembersV1,
 };
 use fora_core::board_state::message::MessageId;
-use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1, OwnerKeysV1};
+use fora_core::crypto::ForaSigningKey;
+use freenet_scaffold::ComposableState;
 use rand::rngs::OsRng;
+use rand::RngCore;
 use std::time::SystemTime;
 
+fn random_sk() -> ForaSigningKey {
+    let mut seed = [0u8; 32];
+    OsRng.fill_bytes(&mut seed);
+    ForaSigningKey::from_bytes(&seed)
+}
+
 /// Helper to create a test member that's invited by a given inviter
-fn create_test_member(owner_id: MemberId, invited_by: MemberId) -> (Member, SigningKey) {
-    let signing_key = SigningKey::generate(&mut OsRng);
+fn create_test_member(owner_id: MemberId, invited_by: MemberId) -> (Member, ForaSigningKey) {
+    let signing_key = random_sk();
     let verifying_key = signing_key.verifying_key();
     let member = Member {
         owner_member_id: owner_id,
@@ -36,8 +43,18 @@ fn create_test_member(owner_id: MemberId, invited_by: MemberId) -> (Member, Sign
 }
 
 /// Helper to create a properly signed authorized member
-fn create_authorized_member(member: Member, inviter_signing_key: &SigningKey) -> AuthorizedMember {
+fn create_authorized_member(
+    member: Member,
+    inviter_signing_key: &ForaSigningKey,
+) -> AuthorizedMember {
     AuthorizedMember::new(member, inviter_signing_key)
+}
+
+fn board_state_with_owner(owner_sk: &ForaSigningKey) -> ChatBoardStateV1 {
+    ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
+        ..Default::default()
+    }
 }
 
 // =============================================================================
@@ -69,9 +86,8 @@ fn create_authorized_member(member: Member, inviter_signing_key: &SigningKey) ->
 #[test]
 fn test_member_add_order_convergence() {
     // Create owner
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create two members to be added
     let (member_a, _) = create_test_member(owner_id, owner_id);
@@ -80,10 +96,10 @@ fn test_member_add_order_convergence() {
     let auth_member_a = create_authorized_member(member_a.clone(), &owner_signing_key);
     let auth_member_b = create_authorized_member(member_b.clone(), &owner_signing_key);
 
-    let parent_state = ChatBoardStateV1::default();
+    let parent_state = board_state_with_owner(&owner_signing_key);
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // State A: Apply delta with order [member_a, member_b]
@@ -140,9 +156,8 @@ fn test_member_add_order_convergence() {
 #[test]
 fn test_member_convergence() {
     // Create owner
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create three members, all invited directly by owner
     let (member_a, _) = create_test_member(owner_id, owner_id);
@@ -153,10 +168,10 @@ fn test_member_convergence() {
     let auth_member_b = create_authorized_member(member_b.clone(), &owner_signing_key);
     let auth_member_c = create_authorized_member(member_c.clone(), &owner_signing_key);
 
-    let parent_state = ChatBoardStateV1::default();
+    let parent_state = board_state_with_owner(&owner_signing_key);
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // State A: Members in order [A, B, C]
@@ -220,9 +235,8 @@ fn test_member_convergence() {
 #[test]
 fn test_ban_excess_order_convergence() {
     // Create owner
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create members to ban
     let (member_a, _) = create_test_member(owner_id, owner_id);
@@ -283,14 +297,14 @@ fn test_ban_excess_order_convergence() {
     );
 
     // Create parent state with max_user_bans = 2 (need to reject 1 of 3)
-    let mut parent_state = ChatBoardStateV1::default();
+    let mut parent_state = board_state_with_owner(&owner_signing_key);
     parent_state.configuration.configuration.max_user_bans = 2;
     parent_state.members = MembersV1 {
         members: vec![auth_member_a, auth_member_b, auth_member_c],
     };
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // State A: Bans in order [A, B, C]
@@ -333,17 +347,16 @@ fn test_ban_excess_order_convergence() {
 /// Test that applying the same delta multiple times is idempotent
 #[test]
 fn test_member_delta_idempotency() {
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     let (member_a, _) = create_test_member(owner_id, owner_id);
     let auth_member_a = create_authorized_member(member_a.clone(), &owner_signing_key);
 
-    let parent_state = ChatBoardStateV1::default();
+    let parent_state = board_state_with_owner(&owner_signing_key);
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     let mut state = MembersV1::default();
@@ -385,9 +398,8 @@ fn test_member_delta_idempotency() {
 /// Test convergence with interleaved delta applications
 #[test]
 fn test_member_interleaved_deltas_convergence() {
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create four members
     let (member_a, _) = create_test_member(owner_id, owner_id);
@@ -400,10 +412,10 @@ fn test_member_interleaved_deltas_convergence() {
     let auth_c = create_authorized_member(member_c.clone(), &owner_signing_key);
     let auth_d = create_authorized_member(member_d.clone(), &owner_signing_key);
 
-    let parent_state = ChatBoardStateV1::default();
+    let parent_state = board_state_with_owner(&owner_signing_key);
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // Peer 1: Apply [A, B] then [C, D]
@@ -451,9 +463,8 @@ fn test_member_interleaved_deltas_convergence() {
 /// Tests that convergence holds under realistic member counts
 #[test]
 fn test_member_convergence_stress_50_members() {
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create a hierarchy of members with varying invite chain depths
     // Level 0: members invited directly by owner
@@ -461,8 +472,8 @@ fn test_member_convergence_stress_50_members() {
     // Level 2: members invited by level 1
     // etc.
 
-    let mut all_members: Vec<(AuthorizedMember, SigningKey)> = Vec::new();
-    let mut level_0_members: Vec<(AuthorizedMember, SigningKey)> = Vec::new();
+    let mut all_members: Vec<(AuthorizedMember, ForaSigningKey)> = Vec::new();
+    let mut level_0_members: Vec<(AuthorizedMember, ForaSigningKey)> = Vec::new();
 
     // Create 15 level-0 members (invited by owner)
     for _ in 0..15 {
@@ -473,7 +484,7 @@ fn test_member_convergence_stress_50_members() {
     }
 
     // Create 20 level-1 members (invited by level-0 members)
-    let mut level_1_members: Vec<(AuthorizedMember, SigningKey)> = Vec::new();
+    let mut level_1_members: Vec<(AuthorizedMember, ForaSigningKey)> = Vec::new();
     for i in 0..20 {
         let inviter_idx = i % level_0_members.len();
         let inviter = &level_0_members[inviter_idx];
@@ -495,10 +506,10 @@ fn test_member_convergence_stress_50_members() {
     assert_eq!(all_members.len(), 50);
 
     // No pruning - all members kept
-    let parent_state = ChatBoardStateV1::default();
+    let parent_state = board_state_with_owner(&owner_signing_key);
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // Create multiple permutations of the member list
@@ -556,9 +567,8 @@ fn test_member_convergence_stress_50_members() {
 fn test_ban_convergence_stress_same_timestamps() {
     use std::collections::HashSet;
 
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create 20 members
     let mut members: Vec<AuthorizedMember> = Vec::new();
@@ -590,14 +600,14 @@ fn test_ban_convergence_stress_same_timestamps() {
     }
 
     // Set max_user_bans to 10 (need to reject 5)
-    let mut parent_state = ChatBoardStateV1::default();
+    let mut parent_state = board_state_with_owner(&owner_signing_key);
     parent_state.configuration.configuration.max_user_bans = 10;
     parent_state.members = MembersV1 {
         members: members.clone(),
     };
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // Helper to extract BanIds from error message
@@ -653,9 +663,8 @@ fn test_ban_convergence_stress_same_timestamps() {
 /// Property test: Any permutation of member additions should produce the same state
 #[test]
 fn test_member_permutation_convergence() {
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create 10 members
     let mut members: Vec<AuthorizedMember> = Vec::new();
@@ -665,10 +674,10 @@ fn test_member_permutation_convergence() {
         members.push(auth_member);
     }
 
-    let parent_state = ChatBoardStateV1::default();
+    let parent_state = board_state_with_owner(&owner_signing_key);
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // Generate multiple permutations
@@ -727,22 +736,21 @@ fn test_random_operation_sequence_convergence() {
     use rand::seq::SliceRandom;
     use rand::SeedableRng;
 
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create a pool of members
-    let mut member_pool: Vec<(AuthorizedMember, SigningKey)> = Vec::new();
+    let mut member_pool: Vec<(AuthorizedMember, ForaSigningKey)> = Vec::new();
     for _ in 0..20 {
         let (member, signing_key) = create_test_member(owner_id, owner_id);
         let auth_member = create_authorized_member(member, &owner_signing_key);
         member_pool.push((auth_member, signing_key));
     }
 
-    let parent_state = ChatBoardStateV1::default();
+    let parent_state = board_state_with_owner(&owner_signing_key);
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // Create operation sequences (add members in different orders)
@@ -792,9 +800,8 @@ fn test_random_operation_sequence_convergence() {
 /// Edge case: All members are kept
 #[test]
 fn test_member_exactly_at_capacity() {
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create exactly 5 members
     let mut members: Vec<AuthorizedMember> = Vec::new();
@@ -804,10 +811,10 @@ fn test_member_exactly_at_capacity() {
         members.push(auth_member);
     }
 
-    let parent_state = ChatBoardStateV1::default();
+    let parent_state = board_state_with_owner(&owner_signing_key);
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // State A: Original order
@@ -841,9 +848,8 @@ fn test_member_exactly_at_capacity() {
 /// Edge case: Members beyond old capacity limit (no pruning now)
 #[test]
 fn test_member_one_over_capacity() {
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create 6 members
     let mut members: Vec<AuthorizedMember> = Vec::new();
@@ -853,10 +859,10 @@ fn test_member_one_over_capacity() {
         members.push(auth_member);
     }
 
-    let parent_state = ChatBoardStateV1::default();
+    let parent_state = board_state_with_owner(&owner_signing_key);
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // State A: Original order
@@ -890,12 +896,11 @@ fn test_member_one_over_capacity() {
 /// Edge case: Deep invite chains (10+ levels) - all kept now
 #[test]
 fn test_deep_invite_chains() {
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create a chain of 12 members, each inviting the next
-    let mut chain: Vec<(AuthorizedMember, SigningKey)> = Vec::new();
+    let mut chain: Vec<(AuthorizedMember, ForaSigningKey)> = Vec::new();
 
     // First member invited by owner
     let (first_member, first_sk) = create_test_member(owner_id, owner_id);
@@ -922,10 +927,10 @@ fn test_deep_invite_chains() {
     let mut all_members: Vec<AuthorizedMember> = chain.iter().map(|(m, _)| m.clone()).collect();
     all_members.extend(depth_0_members);
 
-    let parent_state = ChatBoardStateV1::default();
+    let parent_state = board_state_with_owner(&owner_signing_key);
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // All members should be kept (no pruning)
@@ -958,9 +963,8 @@ fn test_deep_invite_chains() {
 /// Edge case: Concurrent adds and removals (via bans) - bans still remove members
 #[test]
 fn test_concurrent_adds_and_bans() {
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create 8 members
     let mut members: Vec<AuthorizedMember> = Vec::new();
@@ -1003,12 +1007,12 @@ fn test_concurrent_adds_and_bans() {
         ),
     ]);
 
-    let mut parent_state = ChatBoardStateV1::default();
+    let mut parent_state = board_state_with_owner(&owner_signing_key);
     parent_state.configuration.configuration.max_user_bans = 10;
     parent_state.bans = bans;
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // Apply members in different orders
@@ -1050,9 +1054,8 @@ fn test_concurrent_adds_and_bans() {
 /// All members are now kept (no pruning) - verify convergence
 #[test]
 fn test_regression_member_truncation_order_dependent() {
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create 5 members with same invite chain length
     let mut members: Vec<AuthorizedMember> = Vec::new();
@@ -1062,10 +1065,10 @@ fn test_regression_member_truncation_order_dependent() {
         members.push(auth_member);
     }
 
-    let parent_state = ChatBoardStateV1::default();
+    let parent_state = board_state_with_owner(&owner_signing_key);
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     let mut state_a = MembersV1::default();
@@ -1098,9 +1101,8 @@ fn test_regression_member_truncation_order_dependent() {
 /// All members are now kept (no pruning) - verify convergence
 #[test]
 fn test_regression_member_excess_removal_tiebreak() {
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create 10 members all at same depth (invited by owner)
     let mut members: Vec<AuthorizedMember> = Vec::new();
@@ -1110,10 +1112,10 @@ fn test_regression_member_excess_removal_tiebreak() {
         members.push(auth_member);
     }
 
-    let parent_state = ChatBoardStateV1::default();
+    let parent_state = board_state_with_owner(&owner_signing_key);
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // Test multiple orderings to ensure convergence
@@ -1149,9 +1151,8 @@ fn test_regression_member_excess_removal_tiebreak() {
 fn test_regression_ban_excess_identification() {
     use std::collections::HashSet;
 
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create members to ban
     let mut members: Vec<AuthorizedMember> = Vec::new();
@@ -1182,14 +1183,14 @@ fn test_regression_ban_excess_identification() {
         bans.push(ban);
     }
 
-    let mut parent_state = ChatBoardStateV1::default();
+    let mut parent_state = board_state_with_owner(&owner_signing_key);
     parent_state.configuration.configuration.max_user_bans = 5;
     parent_state.members = MembersV1 {
         members: members.clone(),
     };
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // OLD BEHAVIOR (before fix):
@@ -1247,12 +1248,11 @@ use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
 
 #[test]
 fn test_full_state_merge_commutativity() {
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // Create members
@@ -1279,7 +1279,7 @@ fn test_full_state_merge_commutativity() {
     );
 
     // ---- State A: has members [A, C], info [owner, A] ----
-    let mut state_a = ChatBoardStateV1::default();
+    let mut state_a = board_state_with_owner(&owner_signing_key);
     state_a.configuration.configuration.max_message_size = 1000;
     state_a.members.members.push(auth_member_a.clone());
     state_a.members.members.push(auth_member_c.clone());
@@ -1287,7 +1287,7 @@ fn test_full_state_merge_commutativity() {
     state_a.member_info.member_info.push(info_a.clone());
 
     // ---- State B: has members [B, C], info [owner, B] ----
-    let mut state_b = ChatBoardStateV1::default();
+    let mut state_b = board_state_with_owner(&owner_signing_key);
     state_b.configuration.configuration.max_message_size = 1000;
     state_b.members.members.push(auth_member_b.clone());
     state_b.members.members.push(auth_member_c.clone());
@@ -1356,17 +1356,16 @@ fn test_full_state_merge_commutativity() {
 /// This test exercises all the convergence fixes in a realistic scenario
 #[test]
 fn test_regression_combined_scenario() {
-    let owner_signing_key = SigningKey::generate(&mut OsRng);
-    let owner_verifying_key = owner_signing_key.verifying_key();
-    let owner_id: MemberId = owner_verifying_key.into();
+    let owner_signing_key = random_sk();
+    let owner_id: MemberId = owner_signing_key.member_id();
 
     // Create a realistic board state with:
     // - 30 members with varying invite depths
     // - 3 bans with same timestamps
 
     // Create member hierarchy
-    let mut members: Vec<(AuthorizedMember, SigningKey)> = Vec::new();
-    let mut level_0: Vec<(AuthorizedMember, SigningKey)> = Vec::new();
+    let mut members: Vec<(AuthorizedMember, ForaSigningKey)> = Vec::new();
+    let mut level_0: Vec<(AuthorizedMember, ForaSigningKey)> = Vec::new();
 
     // 10 level-0 members
     for _ in 0..10 {
@@ -1416,13 +1415,13 @@ fn test_regression_combined_scenario() {
     }
 
     // Set up parent state with limits
-    let mut parent_state = ChatBoardStateV1::default();
+    let mut parent_state = board_state_with_owner(&owner_signing_key);
     parent_state.configuration.configuration.max_message_size = 1000;
     parent_state.configuration.configuration.max_user_bans = 10;
     parent_state.bans = BansV1(bans);
 
     let parameters = ChatBoardParametersV1 {
-        owner: owner_verifying_key,
+        owner: owner_signing_key.key_set_id(),
     };
 
     // Test convergence with multiple orderings
@@ -1493,7 +1492,7 @@ fn test_regression_combined_scenario() {
 use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 
 /// Helper to create a signed configuration for tests
-fn create_test_config(owner_sk: &SigningKey) -> AuthorizedConfigurationV1 {
+fn create_test_config(owner_sk: &ForaSigningKey) -> AuthorizedConfigurationV1 {
     AuthorizedConfigurationV1::new(
         Configuration {
             max_user_bans: 10,
@@ -1516,11 +1515,13 @@ fn create_test_config(owner_sk: &SigningKey) -> AuthorizedConfigurationV1 {
 /// A's members list.
 #[test]
 fn test_merge_with_bans_from_member_not_in_other_state() {
-    let owner_sk = SigningKey::generate(&mut OsRng);
+    let owner_sk = random_sk();
     let owner_vk = owner_sk.verifying_key();
-    let owner_id: MemberId = owner_vk.into();
+    let owner_id: MemberId = owner_sk.member_id();
 
-    let parameters = ChatBoardParametersV1 { owner: owner_vk };
+    let parameters = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
     let config = create_test_config(&owner_sk);
 
     // Member X (invited by owner)
@@ -1555,6 +1556,7 @@ fn test_merge_with_bans_from_member_not_in_other_state() {
 
     // ---- State A (stale): has Z only, no bans, never saw X or Y ----
     let state_a = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk.clone()),
         configuration: config.clone(),
         members: MembersV1 {
             members: vec![auth_member_z.clone()],
@@ -1564,6 +1566,7 @@ fn test_merge_with_bans_from_member_not_in_other_state() {
 
     // ---- State B (current): has X and Z; Y already removed by ban ----
     let state_b = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk),
         configuration: config,
         members: MembersV1 {
             members: vec![auth_member_x.clone(), auth_member_z.clone()],
@@ -1619,11 +1622,13 @@ fn test_merge_with_bans_from_member_not_in_other_state() {
 /// that merge with bans from unknown members is commutative.
 #[test]
 fn test_merge_commutativity_with_owner_bans() {
-    let owner_sk = SigningKey::generate(&mut OsRng);
+    let owner_sk = random_sk();
     let owner_vk = owner_sk.verifying_key();
-    let owner_id: MemberId = owner_vk.into();
+    let owner_id: MemberId = owner_sk.member_id();
 
-    let parameters = ChatBoardParametersV1 { owner: owner_vk };
+    let parameters = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
     let config = create_test_config(&owner_sk);
 
     // All members invited by owner
@@ -1675,6 +1680,7 @@ fn test_merge_commutativity_with_owner_bans() {
 
     // ---- State 1: has A, B, C; owner banned D (D removed) ----
     let state_1 = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk.clone()),
         configuration: config.clone(),
         members: MembersV1 {
             members: vec![
@@ -1689,6 +1695,7 @@ fn test_merge_commutativity_with_owner_bans() {
 
     // ---- State 2: has B, C, D; owner banned A (A removed) ----
     let state_2 = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk),
         configuration: config,
         members: MembersV1 {
             members: vec![
@@ -1777,11 +1784,13 @@ fn test_merge_commutativity_with_owner_bans() {
 /// the orphaned bans hook.
 #[test]
 fn test_merge_cascade_ban_cleanup() {
-    let owner_sk = SigningKey::generate(&mut OsRng);
+    let owner_sk = random_sk();
     let owner_vk = owner_sk.verifying_key();
-    let owner_id: MemberId = owner_vk.into();
+    let owner_id: MemberId = owner_sk.member_id();
 
-    let parameters = ChatBoardParametersV1 { owner: owner_vk };
+    let parameters = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
     let config = create_test_config(&owner_sk);
 
     // A (invited by owner), B (invited by A)
@@ -1830,6 +1839,7 @@ fn test_merge_cascade_ban_cleanup() {
 
     // ---- State old: A, B, C present, A banned B ----
     let state_old = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk.clone()),
         configuration: config.clone(),
         members: MembersV1 {
             members: vec![
@@ -1844,6 +1854,7 @@ fn test_merge_cascade_ban_cleanup() {
 
     // ---- State new: same members but owner also bans A ----
     let state_new = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk),
         configuration: config,
         members: MembersV1 {
             members: vec![
@@ -1912,11 +1923,13 @@ fn test_merge_cascade_ban_cleanup() {
 /// in the same merge).
 #[test]
 fn test_merge_cascade_ban_commutativity() {
-    let owner_sk = SigningKey::generate(&mut OsRng);
+    let owner_sk = random_sk();
     let owner_vk = owner_sk.verifying_key();
-    let owner_id: MemberId = owner_vk.into();
+    let owner_id: MemberId = owner_sk.member_id();
 
-    let parameters = ChatBoardParametersV1 { owner: owner_vk };
+    let parameters = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
     let config = create_test_config(&owner_sk);
 
     // A (invited by owner), B (invited by A), C (invited by owner)
@@ -1965,6 +1978,7 @@ fn test_merge_cascade_ban_commutativity() {
 
     // ---- State S1: has A, B, C; A banned B ----
     let state_s1 = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk.clone()),
         configuration: config.clone(),
         members: MembersV1 {
             members: vec![
@@ -1979,6 +1993,7 @@ fn test_merge_cascade_ban_commutativity() {
 
     // ---- State S2: has C only; owner banned A (B cascade-removed, A's ban orphaned) ----
     let state_s2 = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk),
         configuration: config,
         members: MembersV1 {
             members: vec![auth_member_c.clone()],
@@ -2056,11 +2071,13 @@ fn test_merge_cascade_ban_commutativity() {
 /// has the banned member and the other doesn't.
 #[test]
 fn test_merge_owner_ban_across_diverged_states() {
-    let owner_sk = SigningKey::generate(&mut OsRng);
+    let owner_sk = random_sk();
     let owner_vk = owner_sk.verifying_key();
-    let owner_id: MemberId = owner_vk.into();
+    let owner_id: MemberId = owner_sk.member_id();
 
-    let parameters = ChatBoardParametersV1 { owner: owner_vk };
+    let parameters = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
     let config = create_test_config(&owner_sk);
 
     let (member_a, _member_a_sk) = create_test_member(owner_id, owner_id);
@@ -2088,6 +2105,7 @@ fn test_merge_owner_ban_across_diverged_states() {
 
     // State 1: has A and B (hasn't seen ban yet)
     let state_1 = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk.clone()),
         configuration: config.clone(),
         members: MembersV1 {
             members: vec![auth_member_a.clone(), auth_member_b.clone()],
@@ -2097,6 +2115,7 @@ fn test_merge_owner_ban_across_diverged_states() {
 
     // State 2: has B only, owner banned A (A already removed)
     let state_2 = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk),
         configuration: config,
         members: MembersV1 {
             members: vec![auth_member_b.clone()],
@@ -2153,12 +2172,13 @@ use fora_core::board_state::admin::{Admin, AdminsDelta, AdminsV1, AuthorizedAdmi
 /// is allowed to hold an admin record. Its owner powers never depend on it.
 #[test]
 fn test_owner_can_hold_an_admin_record() {
-    let owner_sk = SigningKey::generate(&mut OsRng);
-    let owner_vk = owner_sk.verifying_key();
-    let owner_id: MemberId = owner_vk.into();
+    let owner_sk = random_sk();
+    let owner_id: MemberId = owner_sk.member_id();
 
-    let parameters = ChatBoardParametersV1 { owner: owner_vk };
-    let parent_state = ChatBoardStateV1::default();
+    let parameters = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
+    let parent_state = board_state_with_owner(&owner_sk);
 
     let admin = Admin {
         member_id: owner_id,
@@ -2180,12 +2200,13 @@ fn test_owner_can_hold_an_admin_record() {
 /// Test that a regular member can be added as admin.
 #[test]
 fn test_member_can_be_added_as_admin() {
-    let owner_sk = SigningKey::generate(&mut OsRng);
-    let owner_vk = owner_sk.verifying_key();
-    let owner_id: MemberId = owner_vk.into();
+    let owner_sk = random_sk();
+    let owner_id: MemberId = owner_sk.member_id();
 
-    let parameters = ChatBoardParametersV1 { owner: owner_vk };
-    let parent_state = ChatBoardStateV1::default();
+    let parameters = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
+    let parent_state = board_state_with_owner(&owner_sk);
 
     // Create a regular member
     let (member, _member_sk) = create_test_member(owner_id, owner_id);
@@ -2237,10 +2258,12 @@ fn moderation_record_with_historical_authority_converges() {
     use fora_core::board_state::ChatBoardStateV1Delta;
     use fora_core::util::sign_struct;
 
-    let owner_sk = SigningKey::generate(&mut OsRng);
+    let owner_sk = random_sk();
     let owner_vk = owner_sk.verifying_key();
-    let owner_id: MemberId = owner_vk.into();
-    let parameters = ChatBoardParametersV1 { owner: owner_vk };
+    let owner_id: MemberId = owner_sk.member_id();
+    let parameters = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
 
     let (author, author_sk) = create_test_member(owner_id, owner_id);
     let author_id = MemberId::from(&author.member_vk);
@@ -2331,6 +2354,7 @@ fn moderation_record_with_historical_authority_converges() {
     };
 
     let base = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk),
         configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner_sk),
         members: MembersV1 {
             members: vec![author_record, moderator_record],

@@ -4,9 +4,9 @@
 use crate::components::app::topic_contract::{self, SectionUpdate};
 use crate::i18n::{t, tf};
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use fora_core::board_state::message::MessageId;
 use fora_core::board_state::sections::SectionV1;
+use fora_core::crypto::KeySetId;
 
 pub const COLOR_PRESETS: &[(&str, &str)] = &[
     ("#6366f1", "Indigo"),
@@ -39,7 +39,7 @@ fn color_preset_label(hex: &str) -> String {
 
 #[component]
 pub fn CategoryCard(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: SectionV1,
     display_name: String,
     #[props(default)] post_count: usize,

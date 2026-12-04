@@ -1,9 +1,13 @@
 use crate::board_state::member::MemberId;
 use crate::board_state::privacy::{BoardDisplayMetadata, PrivacyMode, SealedBytes};
 use crate::board_state::ChatBoardParametersV1;
-use crate::util::truncated_base64;
+use crate::crypto::{
+    governance_required_algs, parse_required_sig_algs, sig_tie_hash,
+    validate_required_alg_transition, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet,
+    REQUIRED_DEFAULT, REQUIRED_GOVERNANCE, SIGNING_DOMAIN_BOARD, SIGNING_DOMAIN_GOVERNANCE,
+};
+use crate::util::{sign_struct, sign_struct_with_algs, truncated_base64, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
-use ed25519_dalek::{Signature, SignatureError, Signer, SigningKey, Verifier, VerifyingKey};
 use freenet_scaffold::util::{fast_hash, FastHash};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
@@ -20,17 +24,17 @@ pub struct ConfigurationSummaryV1 {
     pub signature_hash: [u8; 8],
 }
 
-fn config_signature_hash(signature: &Signature) -> [u8; 8] {
-    let digest = blake3::hash(&signature.to_bytes());
+fn config_signature_hash(signature: &SignatureSet) -> [u8; 8] {
+    let digest = sig_tie_hash(signature);
     let mut out = [0u8; 8];
-    out.copy_from_slice(&digest.as_bytes()[..8]);
+    out.copy_from_slice(&digest[..8]);
     out
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct AuthorizedConfigurationV1 {
     pub configuration: Configuration,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl ComposableState for AuthorizedConfigurationV1 {
@@ -44,11 +48,13 @@ impl ComposableState for AuthorizedConfigurationV1 {
         parent_state: &Self::ParentState,
         parameters: &Self::Parameters,
     ) -> Result<(), String> {
-        let owner_key = parent_state
-            .ownership
-            .owner_key_at(parameters, self.configuration.updated_at);
-        self.verify_signature(&owner_key)
-            .map_err(|e| format!("Invalid signature: {}", e))?;
+        let owner_key = parent_state.ownership.owner_key_at(
+            parent_state,
+            parameters,
+            self.configuration.updated_at,
+        )?;
+        let required = self.configuration.required_sig_algs()?;
+        self.verify_signature_with_required(&owner_key, &required)?;
         let enforce_encrypted_name = self.configuration.configuration_version > 1
             || self.configuration.updated_at != SystemTime::UNIX_EPOCH;
         self.configuration.validate_with_mode(enforce_encrypted_name)
@@ -101,13 +107,27 @@ impl ComposableState for AuthorizedConfigurationV1 {
         delta: &Option<Self::Delta>,
     ) -> Result<(), String> {
         if let Some(delta) = delta {
-            // Verify the delta's signature against the owner at its signed time.
-            let owner_key = parent_state
-                .ownership
-                .owner_key_at(parameters, delta.configuration.updated_at);
-            delta
-                .verify_signature(&owner_key)
-                .map_err(|e| format!("Invalid signature: {}", e))?;
+            let owner_key = parent_state.ownership.owner_key_at(
+                parent_state,
+                parameters,
+                delta.configuration.updated_at,
+            )?;
+            let current_algs = self.configuration.required_sig_algs()?;
+            let next_algs = delta.configuration.required_sig_algs()?;
+
+            // Changing `required_sig_algs` is an irreversible governance action:
+            // it must satisfy monotonic PQ rules (never drop a PQ family) AND
+            // carry an SLH-DSA-backed governance signature under the current set.
+            let changing_algs =
+                delta.configuration.required_sig_algs != self.configuration.required_sig_algs
+                    && self.configuration.owner_member_id != MemberId::from_bytes([0u8; 32]);
+            if changing_algs {
+                validate_required_alg_transition(&current_algs, &next_algs)?;
+                let gov_algs = governance_required_algs(&current_algs);
+                delta.verify_governance_signature(&owner_key, &gov_algs)?;
+            } else {
+                delta.verify_signature_with_required(&owner_key, &current_algs)?;
+            }
 
             if delta == self {
                 return Ok(());
@@ -162,9 +182,9 @@ impl ComposableState for AuthorizedConfigurationV1 {
                     == self.configuration.configuration_version
                 {
                     // Deterministic commutative tie-break for concurrent equal-version updates.
-                    if delta.signature.to_bytes() < self.signature.to_bytes() {
+                    if sig_tie_hash(&delta.signature) < sig_tie_hash(&self.signature) {
                         self.configuration = delta.configuration.clone();
-                        self.signature = delta.signature;
+                        self.signature = delta.signature.clone();
                     }
                     return Ok(());
                 }
@@ -181,7 +201,7 @@ impl ComposableState for AuthorizedConfigurationV1 {
 
             // If all checks pass, apply the delta
             self.configuration = delta.configuration.clone();
-            self.signature = delta.signature;
+            self.signature = delta.signature.clone();
         }
 
         Ok(())
@@ -189,12 +209,40 @@ impl ComposableState for AuthorizedConfigurationV1 {
 }
 
 impl AuthorizedConfigurationV1 {
-    pub fn new(configuration: Configuration, owner_signing_key: &SigningKey) -> Self {
-        let mut serialized_config = Vec::new();
-        ciborium::ser::into_writer(&configuration, &mut serialized_config)
-            .expect("Serialization should not fail");
-        let signature = owner_signing_key.sign(&serialized_config);
+    pub fn new(configuration: Configuration, owner_signing_key: &ForaSigningKey) -> Self {
+        let signature = sign_struct(&configuration, owner_signing_key);
+        Self {
+            configuration,
+            signature,
+        }
+    }
 
+    /// Sign a configuration update with an explicit algorithm list.
+    pub fn new_with_algs(
+        configuration: Configuration,
+        owner_signing_key: &ForaSigningKey,
+        algs: &[AlgId],
+    ) -> Self {
+        let signature =
+            sign_struct_with_algs(SIGNING_DOMAIN_BOARD, &configuration, owner_signing_key, algs);
+        Self {
+            configuration,
+            signature,
+        }
+    }
+
+    /// Sign a governance-level configuration update (e.g. changing
+    /// `required_sig_algs`) with `Ed25519 + ML-DSA-65 + SLH-DSA-SHA2-128s`.
+    pub fn new_governance(
+        configuration: Configuration,
+        owner_signing_key: &ForaSigningKey,
+    ) -> Self {
+        let signature = sign_struct_with_algs(
+            SIGNING_DOMAIN_GOVERNANCE,
+            &configuration,
+            owner_signing_key,
+            REQUIRED_GOVERNANCE,
+        );
         Self {
             configuration,
             signature,
@@ -203,7 +251,7 @@ impl AuthorizedConfigurationV1 {
 
     /// Create an AuthorizedConfigurationV1 with a pre-computed signature.
     /// Use this when signing is done externally (e.g., via delegate).
-    pub fn with_signature(configuration: Configuration, signature: Signature) -> Self {
+    pub fn with_signature(configuration: Configuration, signature: SignatureSet) -> Self {
         Self {
             configuration,
             signature,
@@ -212,23 +260,55 @@ impl AuthorizedConfigurationV1 {
 
     pub fn verify_signature(
         &self,
-        owner_verifying_key: &VerifyingKey,
-    ) -> Result<(), SignatureError> {
-        let mut serialized_config = Vec::new();
-        ciborium::ser::into_writer(&self.configuration, &mut serialized_config)
-            .map_err(|_| SignatureError::new())?;
-        owner_verifying_key.verify(&serialized_config, &self.signature)
+        owner_verifying_key: &VerifyingKeySet,
+    ) -> Result<(), String> {
+        let required = self.configuration.required_sig_algs()?;
+        self.verify_signature_with_required(owner_verifying_key, &required)
+    }
+
+    pub fn verify_signature_with_required(
+        &self,
+        owner_verifying_key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        if self.signature.get(AlgId::SLH_DSA_SHA2_128S).is_some()
+            && !required.contains(&AlgId::SLH_DSA_SHA2_128S)
+        {
+            let gov_algs = governance_required_algs(required);
+            return self.verify_governance_signature(owner_verifying_key, &gov_algs);
+        }
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.configuration,
+            &self.signature,
+            owner_verifying_key,
+            required,
+        )
+    }
+
+    pub fn verify_governance_signature(
+        &self,
+        owner_verifying_key: &VerifyingKeySet,
+        gov_algs: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_GOVERNANCE,
+            &self.configuration,
+            &self.signature,
+            owner_verifying_key,
+            gov_algs,
+        )
     }
 
     pub fn id(&self) -> FastHash {
-        fast_hash(&self.signature.to_bytes())
+        fast_hash(&sig_tie_hash(&self.signature))
     }
 }
 
 impl Default for AuthorizedConfigurationV1 {
     fn default() -> Self {
         let default_config = Configuration::default();
-        let default_key = SigningKey::from_bytes(&[0; 32]);
+        let default_key = ForaSigningKey::from_bytes(&[0; 32]);
         Self::new(default_config, &default_key)
     }
 }
@@ -269,6 +349,7 @@ impl Default for Configuration {
             allow_invites_without_ghostkey: false,
             min_post_pow_bits: 0,
             ghostkey_bypasses_post_pow: false,
+            required_sig_algs: Vec::new(),
         }
     }
 }
@@ -404,12 +485,28 @@ pub struct Configuration {
     /// from posting PoW.
     #[serde(default, skip_serializing_if = "is_false")]
     pub ghostkey_bypasses_post_pow: bool,
+
+    /// Required signature algorithms (raw `freenet_crypto::AlgId` u16 values)
+    /// for ordinary board operations. Empty means [`REQUIRED_DEFAULT`]
+    /// (`Ed25519 + ML-DSA-65`). Changes require an SLH-DSA governance signature
+    /// and may never remove an already-required post-quantum family.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_sig_algs: Vec<u16>,
 }
 
 /// Limits used when a configuration predates the fields (they decode as 0).
 impl Configuration {
     pub const MAX_ALLOWED_USER_BANS: usize = 10_000;
     pub const MAX_CONTACT_MAIL_LEN: usize = 512;
+
+    /// Effective required signature algorithms for ordinary operations.
+    pub fn required_sig_algs(&self) -> Result<Vec<AlgId>, String> {
+        if self.required_sig_algs.is_empty() {
+            Ok(REQUIRED_DEFAULT.to_vec())
+        } else {
+            parse_required_sig_algs(&self.required_sig_algs)
+        }
+    }
 
     pub fn validate(&self) -> Result<(), String> {
         self.validate_with_mode(true)
@@ -500,6 +597,7 @@ impl Configuration {
                 "ghostkey_only_join requires ghostkey_bypass_min_usd >= 1".to_string(),
             );
         }
+        self.required_sig_algs()?;
 
         Ok(())
     }
@@ -588,7 +686,14 @@ fn is_false(value: &bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::rngs::OsRng;
+    use crate::board_state::OwnerKeysV1;
+    use rand::RngCore;
+
+    fn random_key() -> ForaSigningKey {
+        let mut seed = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        ForaSigningKey::from_bytes(&seed)
+    }
 
     #[test]
     fn new_feature_defaults_are_true_and_omitted_from_the_signed_bytes() {
@@ -602,8 +707,6 @@ mod tests {
         assert!(!text.contains("reactions_enabled"));
         assert!(!text.contains("auto_moderated_topics"));
 
-        // A configuration signed before the fields existed decodes with the
-        // feature on.
         let decoded: Configuration = ciborium::from_reader(&bytes[..]).unwrap();
         assert!(decoded.reactions_enabled);
         assert!(decoded.auto_moderated_topics);
@@ -623,8 +726,8 @@ mod tests {
 
     #[test]
     fn test_verify() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
+        let owner_signing_key = random_key();
+        let owner_verifying_key = owner_signing_key.verifying_key();
         let configuration = Configuration::default();
         let authorized_configuration =
             AuthorizedConfigurationV1::new(configuration.clone(), &owner_signing_key);
@@ -634,11 +737,12 @@ mod tests {
             .is_ok());
 
         let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_verifying_key),
             configuration: authorized_configuration.clone(),
             ..ChatBoardStateV1::default()
         };
         let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         };
 
         assert!(authorized_configuration
@@ -648,24 +752,25 @@ mod tests {
 
     #[test]
     fn test_verify_fail() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
+        let owner_signing_key = random_key();
         let configuration = Configuration::default();
         let authorized_configuration =
             AuthorizedConfigurationV1::new(configuration.clone(), &owner_signing_key);
 
-        let wrong_owner_signing_key = SigningKey::generate(&mut OsRng);
-        let wrong_owner_verifying_key = VerifyingKey::from(&wrong_owner_signing_key);
+        let wrong_owner_signing_key = random_key();
+        let wrong_owner_verifying_key = wrong_owner_signing_key.verifying_key();
 
         assert!(authorized_configuration
             .verify_signature(&wrong_owner_verifying_key)
             .is_err());
 
         let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(wrong_owner_verifying_key),
             configuration: authorized_configuration.clone(),
             ..ChatBoardStateV1::default()
         };
         let parameters = ChatBoardParametersV1 {
-            owner: wrong_owner_verifying_key,
+            owner: wrong_owner_signing_key.key_set_id(),
         };
 
         assert!(authorized_configuration
@@ -675,18 +780,18 @@ mod tests {
 
     #[test]
     fn test_summarize() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
+        let owner_signing_key = random_key();
         let configuration = Configuration::default();
         let authorized_configuration =
             AuthorizedConfigurationV1::new(configuration.clone(), &owner_signing_key);
 
         let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_signing_key.verifying_key()),
             configuration: authorized_configuration.clone(),
             ..Default::default()
         };
         let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         };
 
         assert_eq!(
@@ -701,18 +806,18 @@ mod tests {
 
     #[test]
     fn test_delta_new_version() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
+        let owner_signing_key = random_key();
         let configuration = Configuration::default();
         let authorized_configuration =
             AuthorizedConfigurationV1::new(configuration.clone(), &owner_signing_key);
 
         let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_signing_key.verifying_key()),
             configuration: authorized_configuration.clone(),
             ..Default::default()
         };
         let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         };
         let old_summary = authorized_configuration.summarize(&parent_state, &parameters);
 
@@ -732,10 +837,8 @@ mod tests {
 
     #[test]
     fn test_delta_older_version() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
+        let owner_signing_key = random_key();
 
-        // Create an older configuration (version 1)
         let old_configuration = Configuration {
             configuration_version: 1,
             updated_at: std::time::SystemTime::UNIX_EPOCH,
@@ -745,15 +848,14 @@ mod tests {
             AuthorizedConfigurationV1::new(old_configuration.clone(), &owner_signing_key);
 
         let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_signing_key.verifying_key()),
             configuration: old_authorized_configuration.clone(),
             ..Default::default()
         };
         let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         };
 
-        // Test against a newer version (2)
-        // The delta should return None since our configuration is older
         let newer_summary = ConfigurationSummaryV1 {
             configuration_version: 2,
             owner_epoch: 0,
@@ -767,18 +869,18 @@ mod tests {
 
     #[test]
     fn test_apply_delta_should_apply() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
+        let owner_signing_key = random_key();
         let configuration = Configuration::default();
         let mut authorized_configuration =
             AuthorizedConfigurationV1::new(configuration.clone(), &owner_signing_key);
 
         let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_signing_key.verifying_key()),
             configuration: authorized_configuration.clone(),
             ..Default::default()
         };
         let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         };
 
         let new_configuration = Configuration {
@@ -802,8 +904,7 @@ mod tests {
 
     #[test]
     fn test_apply_delta_old_version() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
+        let owner_signing_key = random_key();
         let configuration = Configuration::default();
         let mut authorized_configuration =
             AuthorizedConfigurationV1::new(configuration.clone(), &owner_signing_key);
@@ -811,11 +912,12 @@ mod tests {
         let orig_authorized_configuration = authorized_configuration.clone();
 
         let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_signing_key.verifying_key()),
             configuration: authorized_configuration.clone(),
             ..Default::default()
         };
         let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         };
 
         let new_configuration = Configuration {
@@ -826,7 +928,6 @@ mod tests {
         let new_authorized_configuration =
             AuthorizedConfigurationV1::new(new_configuration.clone(), &owner_signing_key);
 
-        // Strictly older valid config delta is an idempotent no-op (keeps current config).
         let result = authorized_configuration.apply_delta(
             &parent_state,
             &parameters,
@@ -839,8 +940,7 @@ mod tests {
 
     #[test]
     fn test_apply_delta_change_owner() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
+        let owner_signing_key = random_key();
         let configuration = Configuration {
             owner_member_id: MemberId::from_bytes([1u8; 32]),
             updated_at: std::time::SystemTime::UNIX_EPOCH,
@@ -850,11 +950,12 @@ mod tests {
             AuthorizedConfigurationV1::new(configuration.clone(), &owner_signing_key);
 
         let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_signing_key.verifying_key()),
             configuration: authorized_configuration.clone(),
             ..Default::default()
         };
         let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         };
 
         let mut new_configuration = configuration.clone();
@@ -875,18 +976,18 @@ mod tests {
 
     #[test]
     fn test_apply_delta_invalid_values() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
+        let owner_signing_key = random_key();
         let configuration = Configuration::default();
         let mut authorized_configuration =
             AuthorizedConfigurationV1::new(configuration.clone(), &owner_signing_key);
 
         let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_signing_key.verifying_key()),
             configuration: authorized_configuration.clone(),
             ..Default::default()
         };
         let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         };
 
         let mut new_configuration = configuration.clone();
@@ -906,18 +1007,71 @@ mod tests {
     }
 
     #[test]
+    fn required_sig_algs_change_requires_slh_dsa_and_is_monotonic() {
+        let owner_sk = ForaSigningKey::from_bytes(&[33u8; 32]);
+        let owner_id = owner_sk.member_id();
+        let params = ChatBoardParametersV1 {
+            owner: owner_sk.key_set_id(),
+        };
+        let base_cfg = Configuration {
+            owner_member_id: owner_id,
+            configuration_version: 1,
+            ..Default::default()
+        };
+        let mut current = AuthorizedConfigurationV1::new(base_cfg.clone(), &owner_sk);
+        let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
+            configuration: current.clone(),
+            ..Default::default()
+        };
+
+        // Attempting to change required_sig_algs with only Ed25519+ML-DSA fails.
+        let mut upgraded_cfg = base_cfg.clone();
+        upgraded_cfg.configuration_version = 2;
+        upgraded_cfg.required_sig_algs = vec![
+            AlgId::ED25519.0,
+            AlgId::ML_DSA_65.0,
+            AlgId::SLH_DSA_SHA2_128S.0,
+        ];
+        let weak_upgrade = AuthorizedConfigurationV1::new(upgraded_cfg.clone(), &owner_sk);
+        assert!(current
+            .apply_delta(&parent_state, &params, &Some(weak_upgrade))
+            .is_err());
+
+        // Signing with SLH-DSA governance succeeds.
+        let strong_upgrade =
+            AuthorizedConfigurationV1::new_governance(upgraded_cfg.clone(), &owner_sk);
+        current
+            .apply_delta(&parent_state, &params, &Some(strong_upgrade))
+            .expect("SLH-DSA governance upgrade applies");
+        assert_eq!(
+            current.configuration.required_sig_algs,
+            upgraded_cfg.required_sig_algs
+        );
+
+        // Attempting to drop SLH-DSA afterwards is rejected even with SLH-DSA signature.
+        let mut downgrade_cfg = upgraded_cfg;
+        downgrade_cfg.configuration_version = 3;
+        downgrade_cfg.required_sig_algs = vec![AlgId::ED25519.0, AlgId::ML_DSA_65.0];
+        let downgrade = AuthorizedConfigurationV1::new_governance(downgrade_cfg, &owner_sk);
+        assert!(current
+            .apply_delta(&parent_state, &params, &Some(downgrade))
+            .is_err());
+    }
+
+    #[test]
     fn concurrent_equal_version_and_post_transfer_configs_converge_over_delta() {
         use crate::board_state::ownership::{
             AuthorizedOwnerTransfer, OutgoingOwnerAction, OwnerTransferV1,
         };
         use std::time::Duration;
 
-        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
-        let next_owner_sk = SigningKey::from_bytes(&[2u8; 32]);
-        let owner_id = MemberId::from(&owner_sk.verifying_key());
-        let next_owner_id = MemberId::from(&next_owner_sk.verifying_key());
+        let owner_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let next_owner_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let owner_id = owner_sk.member_id();
+        let next_owner_id = next_owner_sk.member_id();
         let params = ChatBoardParametersV1 {
-            owner: owner_sk.verifying_key(),
+            owner: owner_sk.key_set_id(),
         };
 
         let mut cfg_a = Configuration {
@@ -936,10 +1090,12 @@ mod tests {
         let auth_b = AuthorizedConfigurationV1::new(cfg_b.clone(), &owner_sk);
 
         let state_a = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: auth_a.clone(),
             ..Default::default()
         };
         let state_b = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: auth_b.clone(),
             ..Default::default()
         };
@@ -982,6 +1138,7 @@ mod tests {
         let post_transfer = AuthorizedConfigurationV1::new(cfg_b, &next_owner_sk);
 
         let mut transferred_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: post_transfer.clone(),
             ..Default::default()
         };

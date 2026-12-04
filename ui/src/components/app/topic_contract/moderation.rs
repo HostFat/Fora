@@ -28,7 +28,7 @@ pub(super) fn section_snapshot_from_board(
 /// Move a topic to another section. The owner signs a Move action carrying the
 /// new section snapshot on `part == 0` and a board `Section` flag for the index.
 pub async fn move_topic(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     _part: u32,
     section_id: MessageId,
@@ -63,12 +63,7 @@ pub async fn move_topic(
         created_at: now,
         signer,
     };
-    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
-        signature: fora_core::util::sign_struct(&action, owner_key),
-        action,
-        signer_key: Some(owner_key.verifying_key()),
-        authority: None,
-    };
+    let authorized = fora_topic_core::AuthorizedTopicActionV1::new(action, owner_key, None);
     publish_topic_delta(
         *conversation.key.id(),
         TopicDeltaV1 {
@@ -126,7 +121,7 @@ pub async fn move_topic(
 /// contract; the Merge action is recorded on `part == 0` and the index marks
 /// the source as merged.
 pub async fn merge_topic(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     _part: u32,
     destination: MessageId,
@@ -185,12 +180,7 @@ pub async fn merge_topic(
         created_at: now,
         signer,
     };
-    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
-        signature: fora_core::util::sign_struct(&action, owner_key),
-        action,
-        signer_key: Some(owner_key.verifying_key()),
-        authority: None,
-    };
+    let authorized = fora_topic_core::AuthorizedTopicActionV1::new(action, owner_key, None);
     publish_topic_delta(
         *conversation.key.id(),
         TopicDeltaV1 {
@@ -246,7 +236,7 @@ pub async fn merge_topic(
 
 /// Split one text reply into a new topic and mark the original reply as moved.
 pub async fn split_reply(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     reply_id: MessageId,
@@ -287,12 +277,7 @@ pub async fn split_reply(
         created_at: now,
         signer,
     };
-    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
-        signature: fora_core::util::sign_struct(&action, owner_key),
-        action,
-        signer_key: Some(owner_key.verifying_key()),
-        authority: None,
-    };
+    let authorized = fora_topic_core::AuthorizedTopicActionV1::new(action, owner_key, None);
     publish_part_action(&conversation, authorized).await?;
     Ok(new_topic)
 }
@@ -302,7 +287,7 @@ pub async fn split_reply(
 /// moderation contract, so the moderation queue sees them without rewriting
 /// the section page.
 pub async fn report_post(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     post_id: Option<MessageId>,
     reason: ReportReason,
@@ -347,7 +332,7 @@ pub async fn report_post(
     let section = index.section_of(&topic_id).0;
     let signer_vk = board.self_sk.verifying_key();
     let proof =
-        crate::components::app::member_contract::build_member_proof(owner, signer_vk).map(Box::new);
+        crate::components::app::member_contract::build_member_proof(owner, &signer_vk).map(Box::new);
     let report = TopicReportV1 {
         topic_id,
         post_id,
@@ -368,7 +353,7 @@ pub async fn report_post(
 
 
 pub async fn resolve_report(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     post_id: Option<MessageId>,
     reporter: MemberId,
@@ -489,7 +474,7 @@ pub struct SectionUpdate {
 /// Resolve the signing key and optional admin proof for section operations.
 fn section_signer(
     board: &BoardData,
-) -> Result<(&ed25519_dalek::SigningKey, Option<AuthorityProof>), String> {
+) -> Result<(&fora_core::crypto::ForaSigningKey, Option<AuthorityProof>), String> {
     if board.is_current_owner() {
         return Ok((board.owner_key(), None));
     }
@@ -541,7 +526,7 @@ fn next_sibling_sort_order(
 }
 
 /// Ensure a group is expanded locally after a section is created inside or moved into it.
-fn expand_group_locally(owner: VerifyingKey, group_id: MessageId) {
+fn expand_group_locally(owner: KeySetId, group_id: MessageId) {
     BOARDS.with_mut(|boards| {
         if let Some(board) = boards.map.get_mut(&owner) {
             board.collapsed_groups.retain(|id| *id != group_id);
@@ -550,7 +535,7 @@ fn expand_group_locally(owner: VerifyingKey, group_id: MessageId) {
 }
 
 /// Create a section with the default color and no extra fields.
-pub async fn create_section(owner: VerifyingKey, name: String) -> Result<MessageId, String> {
+pub async fn create_section(owner: KeySetId, name: String) -> Result<MessageId, String> {
     create_section_with_options(
         owner,
         NewSection {
@@ -571,7 +556,7 @@ pub async fn create_section(owner: VerifyingKey, name: String) -> Result<Message
 
 /// Create a group or a section using the fields `SectionV1` already signs.
 pub async fn create_section_with_options(
-    owner: VerifyingKey,
+    owner: KeySetId,
     draft: NewSection,
 ) -> Result<MessageId, String> {
     let board = board_for(owner)?;
@@ -721,7 +706,7 @@ pub async fn create_section_with_options(
 
 /// Update an existing section or group (incrementing its generation).
 pub async fn update_section(
-    owner: VerifyingKey,
+    owner: KeySetId,
     update: SectionUpdate,
 ) -> Result<(), String> {
     let board = board_for(owner)?;
@@ -868,7 +853,7 @@ pub async fn update_section(
 
 /// Soft-delete a section or group (`deleted = true`, generation incremented).
 /// When deleting a group, child sections that pointed to it are detached to root.
-pub async fn delete_section(owner: VerifyingKey, section_id: MessageId) -> Result<(), String> {
+pub async fn delete_section(owner: KeySetId, section_id: MessageId) -> Result<(), String> {
     let board = board_for(owner)?;
     let (signer_sk, authority) = section_signer(&board)?;
     let existing = board
@@ -910,7 +895,7 @@ pub async fn delete_section(owner: VerifyingKey, section_id: MessageId) -> Resul
 
 /// Toggle `images_allowed` on an existing section.
 pub async fn set_section_images_allowed(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section_id: MessageId,
     images_allowed: bool,
 ) -> Result<(), String> {
@@ -947,7 +932,7 @@ pub async fn set_section_images_allowed(
 /// single signed `SectionsDelta`. Only items whose `parent` or `sort_order`
 /// actually changed have their generation incremented and signed.
 pub async fn reorder_sections(
-    owner: VerifyingKey,
+    owner: KeySetId,
     updates: Vec<(MessageId, Option<MessageId>, i32)>,
 ) -> Result<(), String> {
     if updates.is_empty() {
@@ -1275,12 +1260,12 @@ pub fn authority_hash(board: &BoardData) -> i64 {
     freenet_scaffold::util::fast_hash(&bytes).0
 }
 
-pub static PROPAGATED_AUTHORITY: GlobalSignal<HashMap<VerifyingKey, i64>> =
+pub static PROPAGATED_AUTHORITY: GlobalSignal<HashMap<KeySetId, i64>> =
     Global::new(HashMap::new);
 
 /// Returns true when this client has not propagated this authority snapshot
 /// yet. The marker is local, so each client does its own pass.
-pub fn mark_authority_seen(owner: VerifyingKey, hash: i64) -> bool {
+pub fn mark_authority_seen(owner: KeySetId, hash: i64) -> bool {
     let mut seen = PROPAGATED_AUTHORITY.write();
     match seen.get(&owner) {
         Some(previous) if *previous == hash => false,
@@ -1294,7 +1279,7 @@ pub fn mark_authority_seen(owner: VerifyingKey, hash: i64) -> bool {
 /// Send the current board authority to one topic when it differs from the
 /// topic's merged authority.
 pub async fn sync_topic_authority(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
 ) -> Result<bool, String> {
@@ -1384,7 +1369,7 @@ const MAX_PROACTIVE_AUTHORITY_SYNC_TOPICS: usize = 16;
 /// Topics not currently loaded in `TOPIC_CACHE` sync authority lazily when
 /// opened in `TopicView`, avoiding an O(topics) network storm on every ban or
 /// role change.
-pub async fn propagate_authority(owner: VerifyingKey) -> Result<(), String> {
+pub async fn propagate_authority(owner: KeySetId) -> Result<(), String> {
     let _board = board_for(owner)?;
     let mut cached_targets: Vec<(i64, MessageId, u32)> = TOPIC_CACHE
         .read()

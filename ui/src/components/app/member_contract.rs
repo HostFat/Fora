@@ -6,7 +6,6 @@
 //! member list (Members, Manage) load the remaining buckets lazily on demand.
 
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
@@ -20,6 +19,7 @@ use fora_core::board_state::member_shards::{
 };
 use fora_core::board_state::ownership::AuthorizedOwnerTransfer;
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::crypto::{KeySetId, VerifyingKeySet};
 use std::collections::{HashMap, HashSet};
 
 use crate::components::app::send_client_request;
@@ -71,14 +71,23 @@ pub struct MemberShardBoard {
 pub static MEMBER_SHARDS: GlobalSignal<HashMap<ContractInstanceId, MemberShardBoard>> =
     Global::new(HashMap::new);
 
-pub fn member_shard_key(owner: VerifyingKey, bucket: u16) -> ContractKey {
+/// Look up the founding board owner's full [`VerifyingKeySet`] from local board state.
+pub fn owner_verifying_keys_for(owner: KeySetId) -> Option<VerifyingKeySet> {
+    crate::components::app::BOARDS
+        .peek()
+        .map
+        .get(&owner)
+        .and_then(|board| board.owner_verifying_keys())
+}
+
+pub fn member_shard_key(owner: KeySetId, bucket: u16) -> ContractKey {
     let params = MemberShardParametersV1 { owner, bucket };
     let parameters = Parameters::from(to_cbor_vec(&params));
     contract_key_for(WasmAsset::MemberContract, parameters)
 }
 
 async fn member_shard_contract(
-    owner: VerifyingKey,
+    owner: KeySetId,
     bucket: u16,
 ) -> Result<ContractContainer, String> {
     let params = MemberShardParametersV1 { owner, bucket };
@@ -105,7 +114,7 @@ pub fn is_member_contract_response(response: &ContractResponse) -> bool {
     }
 }
 
-pub async fn load_member_shard(owner: VerifyingKey, bucket: u16) -> Result<(), String> {
+pub async fn load_member_shard(owner: KeySetId, bucket: u16) -> Result<(), String> {
     if bucket >= MEMBER_SHARD_COUNT {
         return Err(format!("member shard bucket {bucket} out of range"));
     }
@@ -146,7 +155,7 @@ pub async fn load_member_shard(owner: VerifyingKey, bucket: u16) -> Result<(), S
 
 /// Load only the buckets that contain the given member ids.
 pub async fn load_member_shards_for(
-    owner: VerifyingKey,
+    owner: KeySetId,
     ids: impl IntoIterator<Item = MemberId>,
 ) {
     let buckets: HashSet<u16> = ids
@@ -162,7 +171,7 @@ pub async fn load_member_shards_for(
 /// used by views that display or select from the full member directory. Already
 /// synced buckets and recently requested unsynced buckets are skipped by
 /// `load_member_shard`.
-pub async fn load_all_member_shards(owner: VerifyingKey) {
+pub async fn load_all_member_shards(owner: KeySetId) {
     for bucket in 0..MEMBER_SHARD_COUNT {
         let _ = load_member_shard(owner, bucket).await;
     }
@@ -190,6 +199,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     board.state = if board.dirty {
                         let mut merged = board.state.clone();
                         let delta = MemberShardDeltaV1 {
+                            owner_keys: network.owner_keys.clone(),
                             entries: network.entries.clone(),
                         };
                         if merged.apply_delta(&params, &delta).is_ok() {
@@ -227,6 +237,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             ciborium::de::from_reader::<MemberShardStateV1, _>(bytes.as_ref())
                                 .map_err(|error| format!("decode member shard update: {error}"))?;
                         let delta = MemberShardDeltaV1 {
+                            owner_keys: network.owner_keys,
                             entries: network.entries,
                         };
                         state
@@ -262,6 +273,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         )
                         .map_err(|error| format!("decode member shard update: {error}"))?;
                         let delta = MemberShardDeltaV1 {
+                            owner_keys: network.owner_keys,
                             entries: network.entries,
                         };
                         state
@@ -286,7 +298,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
 /// Overlay verified entries from all loaded member shards of `owner` onto
 /// `target`.
 pub fn apply_to_members(
-    owner: VerifyingKey,
+    owner: KeySetId,
     board: &ChatBoardStateV1,
     target: &mut MembersV1,
 ) {
@@ -308,7 +320,7 @@ pub fn apply_to_members(
 /// Find a specific member entry (with its invite chain and invite token) in
 /// the loaded shard for `member_id`.
 pub fn find_member_entry(
-    owner: VerifyingKey,
+    owner: KeySetId,
     member_id: MemberId,
 ) -> Option<MemberShardEntryV1> {
     let bucket = member_shard_bucket(&member_id);
@@ -326,11 +338,31 @@ pub fn find_member_entry(
         })
 }
 
+/// Non-reactive lookup of a cached member shard entry (safe inside async tasks).
+pub fn cached_member_entry(
+    owner: KeySetId,
+    member_id: MemberId,
+) -> Option<MemberShardEntryV1> {
+    let bucket = member_shard_bucket(&member_id);
+    let key = member_shard_key(owner, bucket);
+    MEMBER_SHARDS
+        .peek()
+        .get(key.id())
+        .and_then(|shard| {
+            shard
+                .state
+                .entries
+                .iter()
+                .find(|entry| entry.member_id() == member_id)
+                .cloned()
+        })
+}
+
 /// Build the list of `AuthorizedMember` records (target plus any missing
 /// invite-chain ancestors) needed to materialize a shard-only member on the
 /// parent board (e.g. before promoting them to admin or assigning a role).
 pub fn records_for_parent_board(
-    owner: VerifyingKey,
+    owner: KeySetId,
     board: &ChatBoardStateV1,
     member_id: MemberId,
 ) -> Vec<AuthorizedMember> {
@@ -405,7 +437,11 @@ pub fn build_member_shard_entry(
         board
             .board_state
             .members
-            .get_invite_chain(&member, &ChatBoardParametersV1 { owner: board.owner_vk })
+            .get_invite_chain(
+                &member,
+                &board.board_state,
+                &ChatBoardParametersV1 { owner: board.owner_vk },
+            )
             .unwrap_or_default()
     };
     let board_config = member
@@ -425,11 +461,11 @@ pub fn build_member_shard_entry(
 
 /// Build a standalone `MemberProofV1` for `signer_vk` on board `owner`.
 /// Returns `None` for the founding board owner (who needs no proof).
-pub fn build_member_proof(owner: VerifyingKey, signer_vk: VerifyingKey) -> Option<MemberProofV1> {
-    if signer_vk == owner {
+pub fn build_member_proof(owner: KeySetId, signer_vk: &VerifyingKeySet) -> Option<MemberProofV1> {
+    let signer_id = MemberId::from(signer_vk);
+    if signer_id == owner.to_member_id() {
         return None;
     }
-    let signer_id = MemberId::from(&signer_vk);
     let board = crate::components::app::BOARDS
         .read()
         .map
@@ -438,7 +474,7 @@ pub fn build_member_proof(owner: VerifyingKey, signer_vk: VerifyingKey) -> Optio
     let (ownership_transfers, transfer_admins) = ownership_proof_for(&board);
     if ownership_transfers
         .iter()
-        .any(|transfer| transfer.transfer.to_key == signer_vk)
+        .any(|transfer| &transfer.transfer.to_key == signer_vk)
     {
         return Some(MemberProofV1 {
             ownership_transfers,
@@ -458,7 +494,7 @@ pub fn build_member_proof(owner: VerifyingKey, signer_vk: VerifyingKey) -> Optio
             board
                 .self_authorized_member
                 .as_ref()
-                .filter(|member| member.member.member_vk == signer_vk)
+                .filter(|member| &member.member.member_vk == signer_vk)
                 .cloned()
                 .map(|member| build_member_shard_entry(&board, member))
         })
@@ -468,7 +504,7 @@ pub fn build_member_proof(owner: VerifyingKey, signer_vk: VerifyingKey) -> Optio
                 .members
                 .members
                 .iter()
-                .find(|member| member.member.member_vk == signer_vk)
+                .find(|member| &member.member.member_vk == signer_vk)
                 .cloned()
                 .map(|member| build_member_shard_entry(&board, member))
         })?;
@@ -481,7 +517,7 @@ pub fn build_member_proof(owner: VerifyingKey, signer_vk: VerifyingKey) -> Optio
 
 /// Whether `member_id` is already present in its local member shard and
 /// confirmed by the node.
-pub fn is_member_synced_in_shard(owner: VerifyingKey, member_id: MemberId) -> bool {
+pub fn is_member_synced_in_shard(owner: KeySetId, member_id: MemberId) -> bool {
     let bucket = member_shard_bucket(&member_id);
     let key = member_shard_key(owner, bucket);
     MEMBER_SHARDS.read().get(key.id()).is_some_and(|shard| {
@@ -496,18 +532,27 @@ pub fn is_member_synced_in_shard(owner: VerifyingKey, member_id: MemberId) -> bo
 }
 
 /// Publish one member entry into its deterministic shard contract.
-pub async fn record_member(owner: VerifyingKey, entry: MemberShardEntryV1) -> Result<(), String> {
+pub async fn record_member(owner: KeySetId, entry: MemberShardEntryV1) -> Result<(), String> {
     let bucket = member_shard_bucket(&entry.member_id());
     let params = MemberShardParametersV1 { owner, bucket };
-    entry.verify(&params)?;
     let key = member_shard_key(owner, bucket);
     let contract_id = *key.id();
+    let owner_keys = owner_verifying_keys_for(owner)
+        .or_else(|| {
+            MEMBER_SHARDS
+                .peek()
+                .get(&contract_id)
+                .and_then(|board| board.state.owner_keys.clone())
+        })
+        .ok_or_else(|| "missing board owner verifying keys for member shard".to_string())?;
+    entry.verify(&params, &owner_keys)?;
     let already_synced = MEMBER_SHARDS
         .read()
         .get(&contract_id)
         .map(|board| board.synced)
         .unwrap_or(false);
     let delta = MemberShardDeltaV1 {
+        owner_keys: Some(owner_keys),
         entries: vec![entry],
     };
     let now = now_ms();

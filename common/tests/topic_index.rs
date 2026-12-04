@@ -1,7 +1,6 @@
 //! Integration tests for the board index mode: sections and topic entries live
 //! in one board state while the discussions themselves are separate contracts.
 
-use ed25519_dalek::SigningKey;
 use freenet_scaffold::ComposableState;
 use fora_core::board_state::configuration::{
     AuthorizedConfigurationV1, Configuration,
@@ -20,23 +19,39 @@ use fora_core::board_state::topics::{
 };
 use fora_core::board_state::{
     BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1,
-    ChatBoardStateV1Delta,
+    ChatBoardStateV1Delta, OwnerKeysV1,
 };
+use fora_core::crypto::ForaSigningKey;
 use fora_core::util::sign_struct;
 use std::hint::black_box;
+use std::sync::OnceLock;
 use std::time::{Instant, SystemTime};
 
-fn owner() -> SigningKey {
-    SigningKey::from_bytes(&[1u8; 32])
+fn owner() -> ForaSigningKey {
+    static OWNER: OnceLock<ForaSigningKey> = OnceLock::new();
+    OWNER
+        .get_or_init(|| {
+            let sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+            let _ = sk.verifying_key();
+            sk
+        })
+        .clone()
 }
 
-fn member() -> SigningKey {
-    SigningKey::from_bytes(&[2u8; 32])
+fn member() -> ForaSigningKey {
+    static MEMBER: OnceLock<ForaSigningKey> = OnceLock::new();
+    MEMBER
+        .get_or_init(|| {
+            let sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+            let _ = sk.verifying_key();
+            sk
+        })
+        .clone()
 }
 
 fn params() -> ChatBoardParametersV1 {
     ChatBoardParametersV1 {
-        owner: owner().verifying_key(),
+        owner: owner().key_set_id(),
     }
 }
 
@@ -148,9 +163,10 @@ fn pin() -> AuthorizedTopicFlagV1 {
 fn indexed_board() -> ChatBoardStateV1 {
     let owner = owner();
     let member = member();
-    let owner_id = MemberId::from(&owner.verifying_key());
+    let owner_id = owner.member_id();
     let section_id = MessageId::from_bytes([5u8; 32]);
     let mut state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner.verifying_key()),
         configuration: AuthorizedConfigurationV1::new(
             Configuration {
                 owner_member_id: owner_id,
@@ -289,12 +305,12 @@ fn the_topic_creation_rate_is_enforced() {
     assert!(error.contains("too many topics"), "{error}");
 }
 
-fn member_key(index: usize) -> SigningKey {
+fn member_key(index: usize) -> ForaSigningKey {
     let mut seed = [0u8; 32];
     seed[..8].copy_from_slice(&(index as u64).to_le_bytes());
     seed[8] = 0x42;
     seed[9] = 0x7f;
-    SigningKey::from_bytes(&seed)
+    ForaSigningKey::from_bytes(&seed)
 }
 
 fn topic_seed(index: usize) -> [u8; 32] {
@@ -308,9 +324,10 @@ fn topic_seed(index: usize) -> [u8; 32] {
 /// reports. It is intentionally large; run the ignored benchmark in release.
 fn scale_board(topics: usize, members: usize, reports: usize) -> ChatBoardStateV1 {
     let owner = owner();
-    let owner_id = MemberId::from(&owner.verifying_key());
+    let owner_id = owner.member_id();
     let section_id = MessageId::from_bytes([5u8; 32]);
     let mut state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner.verifying_key()),
         configuration: AuthorizedConfigurationV1::new(
             Configuration {
                 owner_member_id: owner_id,
@@ -327,7 +344,7 @@ fn scale_board(topics: usize, members: usize, reports: usize) -> ChatBoardStateV
         None,
     ));
 
-    let keys: Vec<SigningKey> = (0..members).map(member_key).collect();
+    let keys: Vec<ForaSigningKey> = (0..members).map(member_key).collect();
     for sk in &keys {
         state.members.members.push(AuthorizedMember::new(
             Member {
@@ -546,9 +563,10 @@ fn a_sectioned_parent_keeps_no_topics() {
 #[test]
 fn a_section_child_survives_with_only_the_members_it_needs() {
     let owner = owner();
-    let owner_id = MemberId::from(&owner.verifying_key());
+    let owner_id = owner.member_id();
     let section_id = MessageId::from_bytes([5u8; 32]);
     let mut state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner.verifying_key()),
         configuration: AuthorizedConfigurationV1::new(
             Configuration {
                 owner_member_id: owner_id,

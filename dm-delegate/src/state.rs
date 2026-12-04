@@ -6,16 +6,15 @@
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use ed25519_dalek::{Signer, SigningKey};
-use ml_kem::kem::{Decapsulate, KeyExport};
-use ml_kem::{B32, DecapsulationKey, EncapsulationKey, MlKem768, Seed};
 use fora_dm_core::delegate::*;
 use fora_dm_core::{
-    sign_meta, vk_from_bytes, AuthorizedDmDevice, AuthorizedDmMember, AuthorizedDmMessage,
+    device_id_from_vks, identity_id_from_seed, kem_secret_from_seed, sign_meta,
+    signing_key_set_from_seed, AlgId, AuthorizedDmDevice, AuthorizedDmMember, AuthorizedDmMessage,
     AuthorizedSealedDmKey, DmContractId, DmDevice, DmDeviceId, DmIdentityId, DmInvite, DmMember,
-    DmMembersV1, DmMessage, DmMessageId, DmMetaV1, DmRole, DmStateV1, SealedDmKey,
-    CONTENT_TYPE_ATTACHMENT, CONTENT_TYPE_SYSTEM, CONTENT_TYPE_TEXT,
-    KEY_SUITE_X25519_MLKEM768_XCHACHA20, MAX_MESSAGE_BYTES, MAX_MESSAGE_CIPHERTEXT_BYTES,
+    DmMembersV1, DmMessage, DmMessageId, DmMetaV1, DmRole, DmStateV1, KemPublicKey, SealedDmKey,
+    SharedKey, VerifyingKeySet, CONTENT_TYPE_ATTACHMENT, CONTENT_TYPE_SYSTEM, CONTENT_TYPE_TEXT,
+    DM_KEM_CONTEXT, ENCAPS_COINS_LEN, KEY_SUITE_X25519_MLKEM768_XCHACHA20, MAX_MESSAGE_BYTES,
+    MAX_MESSAGE_CIPHERTEXT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{compiler_fence, Ordering};
@@ -25,6 +24,8 @@ const MAX_DELEGATE_DEVICES: usize = 64;
 const MAX_DELEGATE_CONVERSATIONS: usize = 2_048;
 const MAX_DELEGATE_KEYS: usize = 4_096;
 const MAX_BACKUP_BYTES: usize = 4 * 1024 * 1024;
+const DM_KEM_COINS_CONTEXT: &str = "fora-v2-dm-kem-coins";
+const MIGRATED_KEM_SEED_CONTEXT: &str = "fora-v2-dm-migrated-kem-seed";
 
 pub(crate) fn wipe_bytes(buf: &mut [u8]) {
     for byte in buf.iter_mut() {
@@ -40,8 +41,7 @@ pub struct LocalDevice {
     pub device: DmDevice,
     pub label: String,
     pub signing_seed: [u8; 32],
-    pub x25519_seed: [u8; 32],
-    pub kem_seed: Vec<u8>,
+    pub kem_seed: [u8; 32],
 }
 
 impl std::fmt::Debug for LocalDevice {
@@ -50,7 +50,6 @@ impl std::fmt::Debug for LocalDevice {
             .field("device", &self.device)
             .field("label", &self.label)
             .field("signing_seed", &"<redacted>")
-            .field("x25519_seed", &"<redacted>")
             .field("kem_seed", &"<redacted>")
             .finish()
     }
@@ -59,7 +58,6 @@ impl std::fmt::Debug for LocalDevice {
 impl Drop for LocalDevice {
     fn drop(&mut self) {
         wipe_bytes(&mut self.signing_seed);
-        wipe_bytes(&mut self.x25519_seed);
         wipe_bytes(&mut self.kem_seed);
     }
 }
@@ -92,6 +90,10 @@ impl Drop for LocalKey {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DmIdentityStateV1 {
     pub identity_seed: [u8; 32],
+    /// Cached 32-byte `DmIdentityId` derived from `identity_seed` so identity
+    /// lookup does not re-run ML-DSA-65 keygen on every delegate RPC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_id: Option<DmIdentityId>,
     pub devices: Vec<LocalDevice>,
     pub conversations: Vec<DmConversationInfo>,
     pub keys: Vec<LocalKey>,
@@ -116,8 +118,10 @@ impl Drop for DmIdentityStateV1 {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DmDelegateStateV1 {
+    #[serde(default)]
+    pub storage_version: u16,
     pub version: u32,
     /// Last identity initialized on this device. Used by join links that open
     /// without a selected board.
@@ -126,9 +130,180 @@ pub struct DmDelegateStateV1 {
     pub identities: Vec<DmIdentityStateV1>,
 }
 
+impl Default for DmDelegateStateV1 {
+    fn default() -> Self {
+        Self {
+            storage_version: DM_DELEGATE_STORAGE_VERSION,
+            version: 0,
+            active_identity: None,
+            identities: Vec::new(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Legacy v2 storage & backup migration (Ed25519 + split X25519/ML-KEM -> v3)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct LegacyDmDeviceV2 {
+    #[allow(dead_code)]
+    device_id: DmDeviceId,
+    #[allow(dead_code)]
+    signing_key: [u8; 32],
+    #[allow(dead_code)]
+    x25519_pk: [u8; 32],
+    #[allow(dead_code)]
+    kem_ek: Vec<u8>,
+    created_at: i64,
+    revoked_at: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct LegacyLocalDeviceV2 {
+    device: LegacyDmDeviceV2,
+    label: String,
+    signing_seed: [u8; 32],
+    x25519_seed: [u8; 32],
+    kem_seed: Vec<u8>,
+}
+
+impl Drop for LegacyLocalDeviceV2 {
+    fn drop(&mut self) {
+        wipe_bytes(&mut self.signing_seed);
+        wipe_bytes(&mut self.x25519_seed);
+        wipe_bytes(&mut self.kem_seed);
+    }
+}
+
+#[derive(Deserialize)]
+struct LegacyIdentityStateV2 {
+    identity_seed: [u8; 32],
+    devices: Vec<LegacyLocalDeviceV2>,
+    conversations: Vec<DmConversationInfo>,
+    keys: Vec<LocalKey>,
+    blocked: Vec<DmIdentityId>,
+}
+
+impl Drop for LegacyIdentityStateV2 {
+    fn drop(&mut self) {
+        wipe_bytes(&mut self.identity_seed);
+    }
+}
+
+#[derive(Deserialize)]
+struct LegacyDmDelegateStateV2 {
+    version: u32,
+    #[serde(default)]
+    active_identity: Option<DmIdentityId>,
+    identities: Vec<LegacyIdentityStateV2>,
+}
+
+#[derive(Deserialize)]
+struct LegacyDmIdentityBackupV2 {
+    identity_seed: [u8; 32],
+    devices: Vec<LegacyLocalDeviceV2>,
+    conversations: Vec<DmConversationInfo>,
+    keys: Vec<DmKeyBackup>,
+    blocked: Vec<DmIdentityId>,
+}
+
+impl Drop for LegacyDmIdentityBackupV2 {
+    fn drop(&mut self) {
+        wipe_bytes(&mut self.identity_seed);
+    }
+}
+
+#[derive(Deserialize)]
+struct LegacyDmBackupV2 {
+    version: u16,
+    identities: Vec<LegacyDmIdentityBackupV2>,
+    #[serde(default)]
+    active_identity: Option<DmIdentityId>,
+}
+
+fn derive_migrated_kem_seed(x25519_seed: &[u8; 32], kem_seed: &[u8]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key(MIGRATED_KEM_SEED_CONTEXT);
+    hasher.update(x25519_seed);
+    hasher.update(kem_seed);
+    *hasher.finalize().as_bytes()
+}
+
+fn migrate_legacy_device_v2(mut old: LegacyLocalDeviceV2) -> Option<LocalDevice> {
+    // Revoked v2 devices already had their seeds wiped to all zeros and cannot
+    // be re-derived into hybrid v3 keys.
+    if old.signing_seed == [0u8; 32] {
+        return None;
+    }
+    let kem_seed = derive_migrated_kem_seed(&old.x25519_seed, &old.kem_seed);
+    let sks = signing_key_set_from_seed(&old.signing_seed);
+    let verifying_keys = sks.verifying_keys();
+    let device_id = device_id_from_vks(&verifying_keys);
+    let kem_sk = kem_secret_from_seed(&kem_seed);
+    let device = DmDevice {
+        device_id,
+        verifying_keys,
+        kem_pk: kem_sk.public_key().clone(),
+        created_at: old.device.created_at,
+        revoked_at: old.device.revoked_at,
+    };
+    Some(LocalDevice {
+        device,
+        label: std::mem::take(&mut old.label),
+        signing_seed: old.signing_seed,
+        kem_seed,
+    })
+}
+
+fn migrate_legacy_backup_v2(mut legacy: LegacyDmBackupV2) -> DmBackupV1 {
+    let mut identities = Vec::with_capacity(legacy.identities.len());
+    for mut old_id in legacy.identities.drain(..) {
+        let mut devices = Vec::new();
+        for old_dev in old_id.devices.drain(..) {
+            if let Some(migrated) = migrate_legacy_device_v2(old_dev) {
+                devices.push(DmDeviceBackup {
+                    device: migrated.device.clone(),
+                    label: migrated.label.clone(),
+                    signing_seed: migrated.signing_seed,
+                    kem_seed: migrated.kem_seed,
+                });
+            }
+        }
+        identities.push(DmIdentityBackup {
+            identity_seed: old_id.identity_seed,
+            devices,
+            conversations: std::mem::take(&mut old_id.conversations),
+            keys: std::mem::take(&mut old_id.keys),
+            blocked: std::mem::take(&mut old_id.blocked),
+        });
+    }
+    let active_identity = legacy.active_identity.and_then(|old_active| {
+        if identities
+            .iter()
+            .any(|id| identity_id_from_seed(&id.identity_seed) == old_active)
+        {
+            Some(old_active)
+        } else {
+            identities
+                .last()
+                .map(|id| identity_id_from_seed(&id.identity_seed))
+        }
+    });
+    DmBackupV1 {
+        version: DM_DELEGATE_STORAGE_VERSION,
+        identities,
+        active_identity,
+    }
+}
+
 impl DmIdentityStateV1 {
     pub fn identity(&self) -> DmIdentityId {
-        identity_public(&self.identity_seed)
+        self.identity_id
+            .unwrap_or_else(|| identity_id_from_seed(&self.identity_seed))
+    }
+
+    pub fn verifying_keys(&self) -> VerifyingKeySet {
+        signing_key_set_from_seed(&self.identity_seed).verifying_keys()
     }
 
     fn device_infos(&self) -> Vec<DmDeviceInfo> {
@@ -145,8 +320,7 @@ impl DmIdentityStateV1 {
         &mut self,
         label: String,
         signing_seed: [u8; 32],
-        x25519_seed: [u8; 32],
-        kem_seed: Vec<u8>,
+        kem_seed: [u8; 32],
         created_at: i64,
     ) -> DmDelegateResponseMsg {
         if self.devices.len() >= MAX_DELEGATE_DEVICES {
@@ -155,17 +329,12 @@ impl DmIdentityStateV1 {
         if label.len() > 64 {
             return DmDelegateResponseMsg::error("device label is too long");
         }
-        if signing_seed == [0u8; 32] || x25519_seed == [0u8; 32] {
+        if signing_seed == [0u8; 32] || kem_seed == [0u8; 32] {
             return DmDelegateResponseMsg::error("device seeds must be non-zero");
         }
-        let Ok(kem_seed_array) = <[u8; 64]>::try_from(kem_seed.as_slice()) else {
-            return DmDelegateResponseMsg::error("ML-KEM seed must be 64 bytes");
-        };
-        if kem_seed_array == [0u8; 64] {
-            return DmDelegateResponseMsg::error("ML-KEM seed must be non-zero");
-        }
-        let signing = SigningKey::from_bytes(&signing_seed);
-        let device_id = signing.verifying_key().to_bytes();
+        let signing = signing_key_set_from_seed(&signing_seed);
+        let verifying_keys = signing.verifying_keys();
+        let device_id = device_id_from_vks(&verifying_keys);
         if self
             .devices
             .iter()
@@ -173,14 +342,11 @@ impl DmIdentityStateV1 {
         {
             return DmDelegateResponseMsg::error("device already exists");
         }
-        let x25519_secret = x25519_dalek::StaticSecret::from(x25519_seed);
-        let x25519_pk = x25519_dalek::PublicKey::from(&x25519_secret).to_bytes();
-        let kem_ek = ml_kem_encapsulation_key(&kem_seed_array);
+        let kem_sk = kem_secret_from_seed(&kem_seed);
         let device = DmDevice {
             device_id,
-            signing_key: device_id,
-            x25519_pk,
-            kem_ek,
+            verifying_keys,
+            kem_pk: kem_sk.public_key().clone(),
             created_at,
             revoked_at: None,
         };
@@ -188,7 +354,6 @@ impl DmIdentityStateV1 {
             device: device.clone(),
             label: label.clone(),
             signing_seed,
-            x25519_seed,
             kem_seed,
         });
         DmDelegateResponseMsg::DeviceCreated { device, label }
@@ -210,7 +375,6 @@ impl DmIdentityStateV1 {
             local.device.revoked_at = Some(revoked_at);
         }
         wipe_bytes(&mut local.signing_seed);
-        wipe_bytes(&mut local.x25519_seed);
         wipe_bytes(&mut local.kem_seed);
         DmDelegateResponseMsg::Ok
     }
@@ -229,18 +393,35 @@ impl DmIdentityStateV1 {
         Ok(local)
     }
 
-    fn sign_identity(&self, bytes: &[u8]) -> DmDelegateResponseMsg {
-        let signature = SigningKey::from_bytes(&self.identity_seed).sign(bytes);
-        DmDelegateResponseMsg::Signature { signature }
+    fn sign_identity(&self, domain: &[u8], bytes: &[u8]) -> DmDelegateResponseMsg {
+        if domain.is_empty() {
+            return DmDelegateResponseMsg::error("signing domain must not be empty");
+        }
+        let sks = signing_key_set_from_seed(&self.identity_seed);
+        match sks.sign(domain, bytes) {
+            Ok(signature) => DmDelegateResponseMsg::Signature { signature },
+            Err(error) => DmDelegateResponseMsg::error(format!("identity sign failed: {error}")),
+        }
     }
 
-    fn sign_device(&self, device_id: DmDeviceId, bytes: &[u8]) -> DmDelegateResponseMsg {
+    fn sign_device(
+        &self,
+        device_id: DmDeviceId,
+        domain: &[u8],
+        bytes: &[u8],
+    ) -> DmDelegateResponseMsg {
+        if domain.is_empty() {
+            return DmDelegateResponseMsg::error("signing domain must not be empty");
+        }
         let local = match self.active_device(&device_id) {
             Ok(local) => local,
             Err(error) => return error,
         };
-        let signature = SigningKey::from_bytes(&local.signing_seed).sign(bytes);
-        DmDelegateResponseMsg::Signature { signature }
+        let sks = signing_key_set_from_seed(&local.signing_seed);
+        match sks.sign(domain, bytes) {
+            Ok(signature) => DmDelegateResponseMsg::Signature { signature },
+            Err(error) => DmDelegateResponseMsg::error(format!("device sign failed: {error}")),
+        }
     }
 
     fn create_conversation_state(
@@ -253,11 +434,11 @@ impl DmIdentityStateV1 {
             Ok(local) => local,
             Err(error) => return error,
         };
-        let identity_sk = SigningKey::from_bytes(&self.identity_seed);
-        let authorized_device =
-            AuthorizedDmDevice::new(local.device.clone(), &identity_sk);
+        let identity_sk = signing_key_set_from_seed(&self.identity_seed);
+        let authorized_device = AuthorizedDmDevice::new(local.device.clone(), &identity_sk);
         let member = DmMember {
             identity: self.identity(),
+            verifying_keys: identity_sk.verifying_keys(),
             version: 0,
             role: DmRole::Creator,
             joined_at: created_at,
@@ -292,7 +473,7 @@ impl DmIdentityStateV1 {
         expires_at: i64,
         bound_identity: Option<DmIdentityId>,
     ) -> DmDelegateResponseMsg {
-        let identity_sk = SigningKey::from_bytes(&self.identity_seed);
+        let identity_sk = signing_key_set_from_seed(&self.identity_seed);
         let invite = DmInvite::new(
             invite_id,
             &identity_sk,
@@ -315,11 +496,11 @@ impl DmIdentityStateV1 {
             Ok(local) => local,
             Err(error) => return error,
         };
-        let identity_sk = SigningKey::from_bytes(&self.identity_seed);
-        let authorized_device =
-            AuthorizedDmDevice::new(local.device.clone(), &identity_sk);
+        let identity_sk = signing_key_set_from_seed(&self.identity_seed);
+        let authorized_device = AuthorizedDmDevice::new(local.device.clone(), &identity_sk);
         let member = DmMember {
             identity: self.identity(),
+            verifying_keys: identity_sk.verifying_keys(),
             version: 0,
             role: DmRole::Member,
             joined_at: created_at,
@@ -513,17 +694,15 @@ impl DmIdentityStateV1 {
         key_version: u32,
         target_member: DmIdentityId,
         target_device: DmDeviceId,
-        target_x25519_pk: [u8; 32],
-        target_kem_ek: Vec<u8>,
-        ephemeral_seed: [u8; 32],
-        kem_seed: [u8; 32],
+        target_kem_pk: KemPublicKey,
         nonce: [u8; 24],
         sealed_at: i64,
     ) -> DmDelegateResponseMsg {
-        if ephemeral_seed == [0u8; 32] || kem_seed == [0u8; 32] || nonce == [0u8; 24] {
-            return DmDelegateResponseMsg::error(
-                "ephemeral seed, KEM seed, and nonce must be non-zero",
-            );
+        if nonce == [0u8; 24] {
+            return DmDelegateResponseMsg::error("nonce must be non-zero");
+        }
+        if target_kem_pk.alg() != AlgId::X25519_ML_KEM_768 {
+            return DmDelegateResponseMsg::error("unsupported target KEM algorithm");
         }
         let Some(key) = self.key_for(contract_key, key_version) else {
             return DmDelegateResponseMsg::error("conversation key not found");
@@ -532,29 +711,26 @@ impl DmIdentityStateV1 {
             Ok(device) => device,
             Err(error) => return error,
         };
-        let ek = match ml_kem_encapsulation_key_from_bytes(&target_kem_ek) {
-            Ok(ek) => ek,
-            Err(error) => return DmDelegateResponseMsg::error(error),
+        let mut coins = derive_dm_kem_coins(
+            &sealer.signing_seed,
+            &target_kem_pk,
+            &contract_key,
+            key_version,
+            &target_member,
+            &target_device,
+            &nonce,
+        );
+        let encap = freenet_crypto::encapsulate(&target_kem_pk, &coins, DM_KEM_CONTEXT);
+        wipe_bytes(&mut coins);
+        let (kem_ciphertext, shared_key) = match encap {
+            Ok(pair) => pair,
+            Err(error) => {
+                return DmDelegateResponseMsg::error(format!("KEM encapsulate failed: {error}"));
+            }
         };
-        let ephemeral = x25519_dalek::StaticSecret::from(ephemeral_seed);
-        let ephemeral_public = x25519_dalek::PublicKey::from(&ephemeral);
-        let recipient = x25519_dalek::PublicKey::from(target_x25519_pk);
-        let x25519_shared = ephemeral.diffie_hellman(&recipient);
-        if !x25519_shared.was_contributory() {
-            return DmDelegateResponseMsg::error("non-contributory X25519 recipient key");
-        }
-        let (kem_ciphertext, kem_shared) =
-            ek.encapsulate_deterministic(&B32::from(kem_seed));
-        let ephemeral_pk_bytes = ephemeral_public.to_bytes();
-        let kem_ct_bytes = kem_ciphertext.as_slice();
         let sealed = match seal_key_bytes(
             &key,
-            x25519_shared.as_bytes(),
-            kem_shared.as_slice(),
-            &ephemeral_pk_bytes,
-            &target_x25519_pk,
-            kem_ct_bytes,
-            &contract_key,
+            &shared_key,
             &sealed_key_aad(contract_key, key_version, target_member, target_device),
             &nonce,
         ) {
@@ -566,16 +742,13 @@ impl DmIdentityStateV1 {
             member: target_member,
             device: target_device,
             suite: KEY_SUITE_X25519_MLKEM768_XCHACHA20,
-            ephemeral_x25519_pk: ephemeral_pk_bytes,
-            kem_ciphertext: kem_ct_bytes.to_vec(),
+            kem_ciphertext,
             ciphertext: sealed,
             nonce,
             sealed_at,
         };
-        let authorized = AuthorizedSealedDmKey::new(
-            record,
-            &SigningKey::from_bytes(&sealer.signing_seed),
-        );
+        let authorized =
+            AuthorizedSealedDmKey::new(record, &signing_key_set_from_seed(&sealer.signing_seed));
         DmDelegateResponseMsg::SealedKey { key: authorized }
     }
 
@@ -583,13 +756,10 @@ impl DmIdentityStateV1 {
         &mut self,
         device_id: DmDeviceId,
         contract_key: DmContractId,
+        signer_vks: &VerifyingKeySet,
         authorized: &AuthorizedSealedDmKey,
     ) -> (DmDelegateResponseMsg, bool) {
-        let sealer_vk = match vk_from_bytes(&authorized.signer) {
-            Ok(vk) => vk,
-            Err(error) => return (DmDelegateResponseMsg::error(error), false),
-        };
-        if let Err(error) = authorized.verify(&sealer_vk) {
+        if let Err(error) = authorized.verify(signer_vks) {
             return (
                 DmDelegateResponseMsg::error(format!("invalid sealed key signature: {error}")),
                 false,
@@ -612,35 +782,19 @@ impl DmIdentityStateV1 {
             Ok(device) => device,
             Err(error) => return (error, false),
         };
-        let Ok(kem_seed) = <[u8; 64]>::try_from(device.kem_seed.as_slice()) else {
-            return (
-                DmDelegateResponseMsg::error("stored ML-KEM seed is invalid"),
-                false,
-            );
-        };
-        let decapsulation = DecapsulationKey::<MlKem768>::from_seed(Seed::from(kem_seed));
-        let kem_shared = match decapsulation.decapsulate_slice(&record.kem_ciphertext) {
+        let kem_sk = kem_secret_from_seed(&device.kem_seed);
+        let shared_key = match kem_sk.decapsulate(&record.kem_ciphertext, DM_KEM_CONTEXT) {
             Ok(shared) => shared,
-            Err(_) => return (DmDelegateResponseMsg::error("invalid ML-KEM ciphertext"), false),
+            Err(error) => {
+                return (
+                    DmDelegateResponseMsg::error(format!("KEM decapsulate failed: {error}")),
+                    false,
+                );
+            }
         };
-        let own = x25519_dalek::StaticSecret::from(device.x25519_seed);
-        let ephemeral = x25519_dalek::PublicKey::from(record.ephemeral_x25519_pk);
-        let x25519_shared = own.diffie_hellman(&ephemeral);
-        if !x25519_shared.was_contributory() {
-            return (
-                DmDelegateResponseMsg::error("non-contributory X25519 ephemeral key"),
-                false,
-            );
-        }
-        let own_x25519_pk = device.device.x25519_pk;
         let key = match open_key_bytes(
             &record.ciphertext,
-            x25519_shared.as_bytes(),
-            kem_shared.as_slice(),
-            &record.ephemeral_x25519_pk,
-            &own_x25519_pk,
-            &record.kem_ciphertext,
-            &contract_key,
+            &shared_key,
             &sealed_key_aad(
                 contract_key,
                 record.key_version,
@@ -760,10 +914,8 @@ impl DmIdentityStateV1 {
             reply_to,
             declared_len: plaintext.len() as u32,
         };
-        let authorized = AuthorizedDmMessage::new(
-            message,
-            &SigningKey::from_bytes(&device.signing_seed),
-        );
+        let authorized =
+            AuthorizedDmMessage::new(message, &signing_key_set_from_seed(&device.signing_seed));
         DmDelegateResponseMsg::MessageCreated {
             message: authorized,
         }
@@ -772,13 +924,10 @@ impl DmIdentityStateV1 {
     fn decrypt_message(
         &self,
         contract_key: DmContractId,
+        device_vks: &VerifyingKeySet,
         message: &AuthorizedDmMessage,
     ) -> DmDelegateResponseMsg {
-        let device_vk = match vk_from_bytes(&message.message.device) {
-            Ok(vk) => vk,
-            Err(error) => return DmDelegateResponseMsg::error(error),
-        };
-        if let Err(error) = message.verify(&device_vk) {
+        if let Err(error) = message.verify(device_vks) {
             return DmDelegateResponseMsg::error(format!("invalid message signature: {error}"));
         }
         let Some(key) = self.key_for(contract_key, message.message.key_version) else {
@@ -820,8 +969,7 @@ impl DmIdentityStateV1 {
                     device: local.device.clone(),
                     label: local.label.clone(),
                     signing_seed: local.signing_seed,
-                    x25519_seed: local.x25519_seed,
-                    kem_seed: local.kem_seed.clone(),
+                    kem_seed: local.kem_seed,
                 })
                 .collect(),
             conversations: self.conversations.clone(),
@@ -853,27 +1001,27 @@ impl DmIdentityStateV1 {
             if device.label.len() > 64 {
                 return Err("backup device label is too long".to_string());
             }
-            if device.device.device_id != device.device.signing_key {
-                return Err("backup device id does not match signing key".to_string());
+            if device.device.device_id != device_id_from_vks(&device.device.verifying_keys) {
+                return Err("backup device id does not match verifying keys".to_string());
             }
+            if device.device.kem_pk.alg() != AlgId::X25519_ML_KEM_768 {
+                return Err("backup device has unsupported KEM algorithm".to_string());
+            }
+            device
+                .device
+                .kem_pk
+                .validate()
+                .map_err(|error| format!("backup device has invalid KEM public key: {error}"))?;
             if device.device.revoked_at.is_none() {
-                let derived_signing = SigningKey::from_bytes(&device.signing_seed)
-                    .verifying_key()
-                    .to_bytes();
-                if derived_signing != device.device.device_id {
-                    return Err("backup device signing seed does not match device_id".to_string());
-                }
-                let x25519_secret = x25519_dalek::StaticSecret::from(device.x25519_seed);
-                let derived_x25519 = x25519_dalek::PublicKey::from(&x25519_secret).to_bytes();
-                if derived_x25519 != device.device.x25519_pk {
-                    return Err("backup device X25519 seed does not match public key".to_string());
-                }
-                let kem_seed_arr = <[u8; 64]>::try_from(device.kem_seed.as_slice())
-                    .map_err(|_| "backup device ML-KEM seed must be 64 bytes".to_string())?;
-                if ml_kem_encapsulation_key(&kem_seed_arr) != device.device.kem_ek {
+                let derived_vks = signing_key_set_from_seed(&device.signing_seed).verifying_keys();
+                if derived_vks != device.device.verifying_keys {
                     return Err(
-                        "backup device ML-KEM seed does not match encapsulation key".to_string()
+                        "backup device signing seed does not match verifying keys".to_string()
                     );
+                }
+                let derived_kem = kem_secret_from_seed(&device.kem_seed);
+                if *derived_kem.public_key() != device.device.kem_pk {
+                    return Err("backup device KEM seed does not match public key".to_string());
                 }
             }
             if !self
@@ -888,8 +1036,7 @@ impl DmIdentityStateV1 {
                     device: device.device.clone(),
                     label: std::mem::take(&mut device.label),
                     signing_seed: device.signing_seed,
-                    x25519_seed: device.x25519_seed,
-                    kem_seed: std::mem::take(&mut device.kem_seed),
+                    kem_seed: device.kem_seed,
                 });
             }
         }
@@ -1000,8 +1147,73 @@ impl DmDelegateStateV1 {
         Ok(bytes)
     }
 
+    /// Decode persisted delegate state, migrating v2 (Ed25519 + split X25519/ML-KEM)
+    /// records to v3 (`freenet-crypto` hybrid keys re-derived from persisted seeds).
+    /// Returns `(state, migrated)`.
+    pub fn decode_with_migration(bytes: &[u8]) -> Result<(Self, bool), String> {
+        match ciborium::de::from_reader::<Self, _>(bytes) {
+            Ok(mut state) => {
+                if state.storage_version >= DM_DELEGATE_STORAGE_VERSION {
+                    return Ok((state, false));
+                }
+                // Decoded as v3 only because no v2 device entries were present;
+                // populate cached identity IDs, remap legacy Ed25519 `active_identity`
+                // if needed, and bump storage_version.
+                for id_state in &mut state.identities {
+                    id_state.identity_id = Some(identity_id_from_seed(&id_state.identity_seed));
+                }
+                if let Some(active) = state.active_identity {
+                    if state.identity(&active).is_none() {
+                        state.active_identity = state.identities.last().map(|s| s.identity());
+                    }
+                }
+                state.storage_version = DM_DELEGATE_STORAGE_VERSION;
+                Ok((state, true))
+            }
+            Err(v3_error) => match ciborium::de::from_reader::<LegacyDmDelegateStateV2, _>(bytes) {
+                Ok(mut legacy) => {
+                    let mut identities = Vec::with_capacity(legacy.identities.len());
+                    for mut old_id in legacy.identities.drain(..) {
+                        let mut devices = Vec::new();
+                        for old_dev in old_id.devices.drain(..) {
+                            if let Some(migrated) = migrate_legacy_device_v2(old_dev) {
+                                devices.push(migrated);
+                            }
+                        }
+                        identities.push(DmIdentityStateV1 {
+                            identity_seed: old_id.identity_seed,
+                            identity_id: Some(identity_id_from_seed(&old_id.identity_seed)),
+                            devices,
+                            conversations: std::mem::take(&mut old_id.conversations),
+                            keys: std::mem::take(&mut old_id.keys),
+                            blocked: std::mem::take(&mut old_id.blocked),
+                        });
+                    }
+                    let active_identity = legacy.active_identity.and_then(|old_active| {
+                        if identities.iter().any(|s| s.identity() == old_active) {
+                            Some(old_active)
+                        } else {
+                            identities.last().map(|s| s.identity())
+                        }
+                    });
+                    Ok((
+                        Self {
+                            storage_version: DM_DELEGATE_STORAGE_VERSION,
+                            version: legacy.version,
+                            active_identity,
+                            identities,
+                        },
+                        true,
+                    ))
+                }
+                Err(_) => Err(format!("decode delegate state: {v3_error}")),
+            },
+        }
+    }
+
+    #[cfg(test)]
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        ciborium::de::from_reader(bytes).map_err(|error| format!("decode delegate state: {error}"))
+        Self::decode_with_migration(bytes).map(|(state, _)| state)
     }
 
     pub fn apply(&mut self, request: DmDelegateRequestMsg) -> DmDelegateResponseMsg {
@@ -1015,6 +1227,7 @@ impl DmDelegateStateV1 {
                 };
                 DmDelegateResponseMsg::Status {
                     identity,
+                    verifying_keys: state.verifying_keys(),
                     devices: state.device_infos(),
                     conversations: state.conversations.len(),
                     blocked: state.blocked.len(),
@@ -1037,7 +1250,7 @@ impl DmDelegateStateV1 {
                 if identity_seed == [0u8; 32] {
                     return DmDelegateResponseMsg::error("DM identity seed must be non-zero");
                 }
-                let identity = identity_public(&identity_seed);
+                let identity = identity_id_from_seed(&identity_seed);
                 if let Some(existing) = self.identity(&identity) {
                     if existing.identity_seed != identity_seed {
                         return DmDelegateResponseMsg::error(
@@ -1050,6 +1263,7 @@ impl DmDelegateStateV1 {
                     }
                     self.identities.push(DmIdentityStateV1 {
                         identity_seed,
+                        identity_id: Some(identity),
                         devices: Vec::new(),
                         conversations: Vec::new(),
                         keys: Vec::new(),
@@ -1064,7 +1278,6 @@ impl DmDelegateStateV1 {
                 identity,
                 label,
                 signing_seed,
-                x25519_seed,
                 kem_seed,
                 created_at,
             } => {
@@ -1072,8 +1285,7 @@ impl DmDelegateStateV1 {
                     Ok(state) => state,
                     Err(error) => return error,
                 };
-                let response =
-                    state.create_device(label, signing_seed, x25519_seed, kem_seed, created_at);
+                let response = state.create_device(label, signing_seed, kem_seed, created_at);
                 if matches!(response, DmDelegateResponseMsg::DeviceCreated { .. }) {
                     self.version = self.version.saturating_add(1);
                 }
@@ -1102,21 +1314,26 @@ impl DmDelegateStateV1 {
                 }
                 response
             }
-            DmDelegateRequestMsg::SignIdentity { identity, bytes } => {
-                let Some(state) = self.identity(&identity) else {
-                    return DmDelegateResponseMsg::error("DM identity is not initialized");
-                };
-                state.sign_identity(&bytes)
-            }
-            DmDelegateRequestMsg::SignDevice {
+            DmDelegateRequestMsg::SignIdentity {
                 identity,
-                device_id,
+                domain,
                 bytes,
             } => {
                 let Some(state) = self.identity(&identity) else {
                     return DmDelegateResponseMsg::error("DM identity is not initialized");
                 };
-                state.sign_device(device_id, &bytes)
+                state.sign_identity(&domain, &bytes)
+            }
+            DmDelegateRequestMsg::SignDevice {
+                identity,
+                device_id,
+                domain,
+                bytes,
+            } => {
+                let Some(state) = self.identity(&identity) else {
+                    return DmDelegateResponseMsg::error("DM identity is not initialized");
+                };
+                state.sign_device(device_id, &domain, &bytes)
             }
             DmDelegateRequestMsg::CreateConversation {
                 identity,
@@ -1279,10 +1496,7 @@ impl DmDelegateStateV1 {
                 key_version,
                 target_member,
                 target_device,
-                target_x25519_pk,
-                target_kem_ek,
-                ephemeral_seed,
-                kem_seed,
+                target_kem_pk,
                 nonce,
                 sealed_at,
             } => {
@@ -1295,10 +1509,7 @@ impl DmDelegateStateV1 {
                     key_version,
                     target_member,
                     target_device,
-                    target_x25519_pk,
-                    target_kem_ek,
-                    ephemeral_seed,
-                    kem_seed,
+                    target_kem_pk,
                     nonce,
                     sealed_at,
                 )
@@ -1307,6 +1518,7 @@ impl DmDelegateStateV1 {
                 identity,
                 device_id,
                 contract_key,
+                signer_vks,
                 record,
             } => {
                 let state = match self.require_identity(&identity) {
@@ -1314,7 +1526,7 @@ impl DmDelegateStateV1 {
                     Err(error) => return error,
                 };
                 let (response, mutated) =
-                    state.open_conversation_key(device_id, contract_key, &record);
+                    state.open_conversation_key(device_id, contract_key, &signer_vks, &record);
                 if mutated {
                     self.version = self.version.saturating_add(1);
                 }
@@ -1348,12 +1560,13 @@ impl DmDelegateStateV1 {
             DmDelegateRequestMsg::DecryptMessage {
                 identity,
                 contract_key,
+                device_vks,
                 message,
             } => {
                 let Some(state) = self.identity(&identity) else {
                     return DmDelegateResponseMsg::error("DM identity is not initialized");
                 };
-                state.decrypt_message(contract_key, &message)
+                state.decrypt_message(contract_key, &device_vks, &message)
             }
             DmDelegateRequestMsg::ExportBackup | DmDelegateRequestMsg::ExportAll => {
                 let backup = DmBackupV1 {
@@ -1371,15 +1584,47 @@ impl DmDelegateStateV1 {
                 if bytes.len() > MAX_BACKUP_BYTES {
                     return DmDelegateResponseMsg::error("backup payload is too large");
                 }
-                let backup: DmBackupV1 = match ciborium::de::from_reader(bytes.as_slice()) {
-                    Ok(backup) => backup,
-                    Err(error) => {
-                        return DmDelegateResponseMsg::error(format!("decode backup: {error}"));
+                let backup: DmBackupV1 = match ciborium::de::from_reader::<DmBackupV1, _>(
+                    bytes.as_slice(),
+                ) {
+                    Ok(mut backup) => {
+                        if backup.version > DM_DELEGATE_STORAGE_VERSION {
+                            return DmDelegateResponseMsg::error(
+                                "backup comes from a newer version",
+                            );
+                        }
+                        if backup.version < DM_DELEGATE_STORAGE_VERSION {
+                            if let Some(old_active) = backup.active_identity {
+                                if !backup.identities.iter().any(|id| {
+                                    identity_id_from_seed(&id.identity_seed) == old_active
+                                }) {
+                                    backup.active_identity = backup
+                                        .identities
+                                        .last()
+                                        .map(|id| identity_id_from_seed(&id.identity_seed));
+                                }
+                            }
+                        }
+                        backup
                     }
+                    Err(v3_error) => match ciborium::de::from_reader::<LegacyDmBackupV2, _>(
+                        bytes.as_slice(),
+                    ) {
+                        Ok(legacy) => {
+                            if legacy.version >= DM_DELEGATE_STORAGE_VERSION {
+                                return DmDelegateResponseMsg::error(format!(
+                                    "decode backup: {v3_error}"
+                                ));
+                            }
+                            migrate_legacy_backup_v2(legacy)
+                        }
+                        Err(_) => {
+                            return DmDelegateResponseMsg::error(format!(
+                                "decode backup: {v3_error}"
+                            ));
+                        }
+                    },
                 };
-                if backup.version > DM_DELEGATE_STORAGE_VERSION {
-                    return DmDelegateResponseMsg::error("backup comes from a newer version");
-                }
                 if backup.identities.len() > MAX_DELEGATE_IDENTITIES {
                     return DmDelegateResponseMsg::error("backup contains too many identities");
                 }
@@ -1390,7 +1635,7 @@ impl DmDelegateStateV1 {
                             "backup contains an empty identity seed",
                         );
                     }
-                    let id = identity_public(&identity.identity_seed);
+                    let id = identity_id_from_seed(&identity.identity_seed);
                     if let Some(existing) = next.identity_mut(&id) {
                         if let Err(error) = existing.merge_backup(identity) {
                             return DmDelegateResponseMsg::error(error);
@@ -1403,6 +1648,7 @@ impl DmDelegateStateV1 {
                         }
                         let mut state = DmIdentityStateV1 {
                             identity_seed: identity.identity_seed,
+                            identity_id: Some(id),
                             devices: Vec::new(),
                             conversations: Vec::new(),
                             keys: Vec::new(),
@@ -1423,6 +1669,7 @@ impl DmDelegateStateV1 {
                         }
                     }
                 }
+                next.storage_version = DM_DELEGATE_STORAGE_VERSION;
                 next.version = next.version.saturating_add(1);
                 *self = next;
                 DmDelegateResponseMsg::Ok
@@ -1431,46 +1678,27 @@ impl DmDelegateStateV1 {
     }
 }
 
-fn identity_public(seed: &[u8; 32]) -> DmIdentityId {
-    // The client derives the DM identity seed from the profile root before
-    // sending it. The delegate uses the seed directly.
-    SigningKey::from_bytes(seed).verifying_key().to_bytes()
-}
-
-fn ml_kem_encapsulation_key(seed: &[u8; 64]) -> Vec<u8> {
-    let decapsulation = DecapsulationKey::<MlKem768>::from_seed(Seed::from(*seed));
-    decapsulation.encapsulation_key().to_bytes().to_vec()
-}
-
-fn ml_kem_encapsulation_key_from_bytes(
-    bytes: &[u8],
-) -> Result<EncapsulationKey<MlKem768>, String> {
-    let array = ml_kem::array::Array::try_from(bytes)
-        .map_err(|_| "invalid ML-KEM encapsulation key".to_string())?;
-    EncapsulationKey::<MlKem768>::new(&array)
-        .map_err(|_| "invalid ML-KEM encapsulation key".to_string())
-}
-
-fn derive_hybrid_key(
-    x25519_shared: &[u8],
-    kem_shared: &[u8],
-    ephemeral_x25519_pk: &[u8; 32],
-    recipient_x25519_pk: &[u8; 32],
-    kem_ciphertext: &[u8],
+#[allow(clippy::too_many_arguments)]
+fn derive_dm_kem_coins(
+    sealer_seed: &[u8; 32],
+    target_kem_pk: &KemPublicKey,
     contract_key: &DmContractId,
-) -> [u8; 32] {
-    let mut combined = Vec::with_capacity(
-        x25519_shared.len() + kem_shared.len() + 32 + 32 + kem_ciphertext.len() + 32,
-    );
-    combined.extend_from_slice(x25519_shared);
-    combined.extend_from_slice(kem_shared);
-    combined.extend_from_slice(ephemeral_x25519_pk);
-    combined.extend_from_slice(recipient_x25519_pk);
-    combined.extend_from_slice(kem_ciphertext);
-    combined.extend_from_slice(contract_key);
-    let derived = blake3::derive_key("fora-dm-sealed-key-v2", &combined);
-    wipe_bytes(&mut combined);
-    derived
+    key_version: u32,
+    target_member: &DmIdentityId,
+    target_device: &DmDeviceId,
+    nonce: &[u8; 24],
+) -> [u8; ENCAPS_COINS_LEN] {
+    let mut hasher = blake3::Hasher::new_derive_key(DM_KEM_COINS_CONTEXT);
+    hasher.update(sealer_seed);
+    hasher.update(&target_kem_pk.to_bytes());
+    hasher.update(contract_key);
+    hasher.update(&key_version.to_le_bytes());
+    hasher.update(target_member);
+    hasher.update(target_device);
+    hasher.update(nonce);
+    let mut coins = [0u8; ENCAPS_COINS_LEN];
+    hasher.finalize_xof().fill(&mut coins);
+    coins
 }
 
 fn sealed_key_aad(
@@ -1479,7 +1707,7 @@ fn sealed_key_aad(
     member: DmIdentityId,
     device: DmDeviceId,
 ) -> Vec<u8> {
-    let mut aad = b"fora-dm-sealed-key-v1".to_vec();
+    let mut aad = b"fora-v2-dm-sealed-key-aad".to_vec();
     aad.extend_from_slice(&contract_key);
     aad.extend_from_slice(&key_version.to_le_bytes());
     aad.extend_from_slice(&member);
@@ -1513,27 +1741,13 @@ fn message_aad(
     aad
 }
 
-#[allow(clippy::too_many_arguments)]
 fn seal_key_bytes(
     key: &[u8; 32],
-    x25519_shared: &[u8],
-    kem_shared: &[u8],
-    ephemeral_x25519_pk: &[u8; 32],
-    recipient_x25519_pk: &[u8; 32],
-    kem_ciphertext: &[u8],
-    contract_key: &DmContractId,
+    shared_key: &SharedKey,
     aad: &[u8],
     nonce: &[u8; 24],
 ) -> Result<Vec<u8>, String> {
-    let mut derived = derive_hybrid_key(
-        x25519_shared,
-        kem_shared,
-        ephemeral_x25519_pk,
-        recipient_x25519_pk,
-        kem_ciphertext,
-        contract_key,
-    );
-    let result = XChaCha20Poly1305::new((&derived).into())
+    XChaCha20Poly1305::new((&**shared_key).into())
         .encrypt(
             XNonce::from_slice(nonce),
             Payload {
@@ -1541,32 +1755,16 @@ fn seal_key_bytes(
                 aad,
             },
         )
-        .map_err(|_| "could not seal the conversation key".to_string());
-    wipe_bytes(&mut derived);
-    result
+        .map_err(|_| "could not seal the conversation key".to_string())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn open_key_bytes(
     ciphertext: &[u8],
-    x25519_shared: &[u8],
-    kem_shared: &[u8],
-    ephemeral_x25519_pk: &[u8; 32],
-    recipient_x25519_pk: &[u8; 32],
-    kem_ciphertext: &[u8],
-    contract_key: &DmContractId,
+    shared_key: &SharedKey,
     aad: &[u8],
     nonce: &[u8; 24],
 ) -> Result<[u8; 32], String> {
-    let mut derived = derive_hybrid_key(
-        x25519_shared,
-        kem_shared,
-        ephemeral_x25519_pk,
-        recipient_x25519_pk,
-        kem_ciphertext,
-        contract_key,
-    );
-    let decrypted = XChaCha20Poly1305::new((&derived).into())
+    let mut plaintext = XChaCha20Poly1305::new((&**shared_key).into())
         .decrypt(
             XNonce::from_slice(nonce),
             Payload {
@@ -1574,9 +1772,7 @@ fn open_key_bytes(
                 aad,
             },
         )
-        .map_err(|_| "could not open the conversation key".to_string());
-    wipe_bytes(&mut derived);
-    let mut plaintext = decrypted?;
+        .map_err(|_| "could not open the conversation key".to_string())?;
     let key: [u8; 32] = plaintext
         .as_slice()
         .try_into()
@@ -1622,20 +1818,13 @@ fn decrypt_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::{Verifier, VerifyingKey};
-    use fora_dm_core::{DmParamsV1, DmStateDeltaV1};
+    use fora_dm_core::{DmParamsV1, DmStateDeltaV1, DM_SIGN_DOMAIN, HYBRID_DEFAULT};
 
     #[test]
     fn two_delegates_join_seal_and_exchange_a_message() {
         let mut alice = DmDelegateStateV1::default();
         let alice_id = init(&mut alice, [11u8; 32]);
-        let alice_device = create_device_with(
-            &mut alice,
-            alice_id,
-            [21u8; 32],
-            [31u8; 32],
-            vec![41u8; 64],
-        );
+        let alice_device = create_device_with(&mut alice, alice_id, [21u8; 32], [31u8; 32]);
         let mut contract = match alice.apply(DmDelegateRequestMsg::CreateConversation {
             identity: alice_id,
             device_id: alice_device.device_id,
@@ -1683,13 +1872,7 @@ mod tests {
 
         let mut bob = DmDelegateStateV1::default();
         let bob_id = init(&mut bob, [44u8; 32]);
-        let bob_device = create_device_with(
-            &mut bob,
-            bob_id,
-            [22u8; 32],
-            [32u8; 32],
-            vec![42u8; 64],
-        );
+        let bob_device = create_device_with(&mut bob, bob_id, [22u8; 32], [32u8; 32]);
         let member = match bob.apply(DmDelegateRequestMsg::CreateJoinMember {
             identity: bob_id,
             device_id: bob_device.device_id,
@@ -1718,10 +1901,7 @@ mod tests {
             key_version: 0,
             target_member: bob_id,
             target_device: bob_device.device_id,
-            target_x25519_pk: bob_device.x25519_pk,
-            target_kem_ek: bob_device.kem_ek,
-            ephemeral_seed: [5u8; 32],
-            kem_seed: [6u8; 32],
+            target_kem_pk: bob_device.kem_pk.clone(),
             nonce: [7u8; 24],
             sealed_at: 1_200,
         }) {
@@ -1732,6 +1912,7 @@ mod tests {
             identity: bob_id,
             device_id: bob_device.device_id,
             contract_key: [1u8; 32],
+            signer_vks: alice_device.verifying_keys.clone(),
             record: sealed,
         });
         let DmDelegateResponseMsg::ConversationKey { key, .. } = opened else {
@@ -1766,6 +1947,7 @@ mod tests {
         let decrypted = bob.apply(DmDelegateRequestMsg::DecryptMessage {
             identity: bob_id,
             contract_key: [1u8; 32],
+            device_vks: alice_device.verifying_keys,
             message: encrypted,
         });
         let DmDelegateResponseMsg::Plaintext { bytes } = decrypted else {
@@ -1779,7 +1961,7 @@ mod tests {
             identity_seed: seed,
         });
         assert!(matches!(response, DmDelegateResponseMsg::Ok));
-        identity_public(&seed)
+        identity_id_from_seed(&seed)
     }
 
     #[test]
@@ -1787,20 +1969,8 @@ mod tests {
         let mut state = DmDelegateStateV1::default();
         let first = init(&mut state, [11u8; 32]);
         let second = init(&mut state, [44u8; 32]);
-        let first_device = create_device_with(
-            &mut state,
-            first,
-            [21u8; 32],
-            [31u8; 32],
-            vec![41u8; 64],
-        );
-        let second_device = create_device_with(
-            &mut state,
-            second,
-            [22u8; 32],
-            [32u8; 32],
-            vec![42u8; 64],
-        );
+        let first_device = create_device_with(&mut state, first, [21u8; 32], [31u8; 32]);
+        let second_device = create_device_with(&mut state, second, [22u8; 32], [32u8; 32]);
         store_key(&mut state, first, [1u8; 32], [9u8; 32]);
 
         let response = state.apply(DmDelegateRequestMsg::SealConversationKey {
@@ -1810,23 +1980,21 @@ mod tests {
             key_version: 0,
             target_member: second,
             target_device: second_device.device_id,
-            target_x25519_pk: second_device.x25519_pk,
-            target_kem_ek: second_device.kem_ek,
-            ephemeral_seed: [7u8; 32],
-            kem_seed: [8u8; 32],
+            target_kem_pk: second_device.kem_pk.clone(),
             nonce: [9u8; 24],
             sealed_at: 1_100,
         });
         let DmDelegateResponseMsg::SealedKey { key } = response else {
             panic!("sealed key missing: {response:?}");
         };
-        let sealer_vk = VerifyingKey::from_bytes(&first_device.signing_key).unwrap();
-        key.verify(&sealer_vk).expect("sealed key signature");
+        key.verify(&first_device.verifying_keys)
+            .expect("sealed key signature");
 
         let response = state.apply(DmDelegateRequestMsg::OpenConversationKey {
             identity: second,
             device_id: second_device.device_id,
             contract_key: [1u8; 32],
+            signer_vks: first_device.verifying_keys.clone(),
             record: key,
         });
         let DmDelegateResponseMsg::ConversationKey { key, key_version } = response else {
@@ -1854,6 +2022,7 @@ mod tests {
         let response = state.apply(DmDelegateRequestMsg::DecryptMessage {
             identity: second,
             contract_key: [1u8; 32],
+            device_vks: first_device.verifying_keys,
             message,
         });
         let DmDelegateResponseMsg::Plaintext { bytes } = response else {
@@ -1867,20 +2036,8 @@ mod tests {
         let mut state = DmDelegateStateV1::default();
         let first = init(&mut state, [11u8; 32]);
         let second = init(&mut state, [44u8; 32]);
-        let first_device = create_device_with(
-            &mut state,
-            first,
-            [21u8; 32],
-            [31u8; 32],
-            vec![41u8; 64],
-        );
-        let second_device = create_device_with(
-            &mut state,
-            second,
-            [22u8; 32],
-            [32u8; 32],
-            vec![42u8; 64],
-        );
+        let first_device = create_device_with(&mut state, first, [21u8; 32], [31u8; 32]);
+        let second_device = create_device_with(&mut state, second, [22u8; 32], [32u8; 32]);
         store_key(&mut state, first, [1u8; 32], [9u8; 32]);
         let DmDelegateResponseMsg::SealedKey { key } =
             state.apply(DmDelegateRequestMsg::SealConversationKey {
@@ -1890,10 +2047,7 @@ mod tests {
                 key_version: 0,
                 target_member: second,
                 target_device: second_device.device_id,
-                target_x25519_pk: second_device.x25519_pk,
-                target_kem_ek: second_device.kem_ek,
-                ephemeral_seed: [7u8; 32],
-                kem_seed: [8u8; 32],
+                target_kem_pk: second_device.kem_pk.clone(),
                 nonce: [9u8; 24],
                 sealed_at: 1_100,
             })
@@ -1907,6 +2061,7 @@ mod tests {
             identity: second,
             device_id: second_device.device_id,
             contract_key: [1u8; 32],
+            signer_vks: first_device.verifying_keys.clone(),
             record: tampered,
         });
         assert!(matches!(response, DmDelegateResponseMsg::Error { .. }));
@@ -1915,6 +2070,7 @@ mod tests {
             identity: first,
             device_id: first_device.device_id,
             contract_key: [1u8; 32],
+            signer_vks: first_device.verifying_keys,
             record: key,
         });
         assert!(matches!(response, DmDelegateResponseMsg::Error { .. }));
@@ -1924,14 +2080,12 @@ mod tests {
         state: &mut DmDelegateStateV1,
         identity: DmIdentityId,
         signing_seed: [u8; 32],
-        x25519_seed: [u8; 32],
-        kem_seed: Vec<u8>,
+        kem_seed: [u8; 32],
     ) -> DmDevice {
         let response = state.apply(DmDelegateRequestMsg::CreateDevice {
             identity,
             label: "Test".to_string(),
             signing_seed,
-            x25519_seed,
             kem_seed,
             created_at: 1_000,
         });
@@ -1946,8 +2100,7 @@ mod tests {
             identity,
             label: "Laptop".to_string(),
             signing_seed: identity,
-            x25519_seed: [55u8; 32],
-            kem_seed: vec![33u8; 64],
+            kem_seed: [55u8; 32],
             created_at: 1_000,
         });
         let DmDelegateResponseMsg::DeviceCreated { device, .. } = response else {
@@ -2085,23 +2238,26 @@ mod tests {
     #[test]
     fn signing_uses_the_selected_identity() {
         let mut state = DmDelegateStateV1::default();
-        let first = init(&mut state, [11u8; 32]);
-        let second = init(&mut state, [44u8; 32]);
+        let first_seed = [11u8; 32];
+        let second_seed = [44u8; 32];
+        let _first = init(&mut state, first_seed);
+        let second = init(&mut state, second_seed);
         let payload = b"hello";
         let response = state.apply(DmDelegateRequestMsg::SignIdentity {
             identity: second,
+            domain: DM_SIGN_DOMAIN.to_vec(),
             bytes: payload.to_vec(),
         });
         let DmDelegateResponseMsg::Signature { signature } = response else {
             panic!("signature missing");
         };
-        VerifyingKey::from_bytes(&second)
-            .unwrap()
-            .verify(payload, &signature)
+        let first_vks = signing_key_set_from_seed(&first_seed).verifying_keys();
+        let second_vks = signing_key_set_from_seed(&second_seed).verifying_keys();
+        second_vks
+            .verify_exact(HYBRID_DEFAULT, DM_SIGN_DOMAIN, payload, &signature)
             .unwrap();
-        assert!(VerifyingKey::from_bytes(&first)
-            .unwrap()
-            .verify(payload, &signature)
+        assert!(first_vks
+            .verify_exact(HYBRID_DEFAULT, DM_SIGN_DOMAIN, payload, &signature)
             .is_err());
     }
 
@@ -2114,20 +2270,8 @@ mod tests {
         assert_eq!(original.active_identity, Some(second));
 
         // Create two devices for `first` (one active, one revoked) and one for `second`.
-        let dev_a1 = create_device_with(
-            &mut original,
-            first,
-            [21u8; 32],
-            [31u8; 32],
-            vec![41u8; 64],
-        );
-        let dev_a2 = create_device_with(
-            &mut original,
-            first,
-            [23u8; 32],
-            [33u8; 32],
-            vec![43u8; 64],
-        );
+        let dev_a1 = create_device_with(&mut original, first, [21u8; 32], [31u8; 32]);
+        let dev_a2 = create_device_with(&mut original, first, [23u8; 32], [33u8; 32]);
         assert!(matches!(
             original.apply(DmDelegateRequestMsg::RevokeDevice {
                 identity: first,
@@ -2136,13 +2280,7 @@ mod tests {
             }),
             DmDelegateResponseMsg::Ok
         ));
-        let dev_b1 = create_device_with(
-            &mut original,
-            second,
-            [22u8; 32],
-            [32u8; 32],
-            vec![42u8; 64],
-        );
+        let dev_b1 = create_device_with(&mut original, second, [22u8; 32], [32u8; 32]);
 
         // Store multiple conversation keys/versions, read watermark, draft, and blocked peers.
         let contract_a = [1u8; 32];
@@ -2241,7 +2379,6 @@ mod tests {
                 assert_eq!(rest_dev.device, orig_dev.device);
                 assert_eq!(rest_dev.label, orig_dev.label);
                 assert_eq!(rest_dev.signing_seed, orig_dev.signing_seed);
-                assert_eq!(rest_dev.x25519_seed, orig_dev.x25519_seed);
                 assert_eq!(rest_dev.kem_seed, orig_dev.kem_seed);
             }
             assert_eq!(rest_id.keys.len(), orig_id.keys.len());
@@ -2271,6 +2408,7 @@ mod tests {
         let decrypted = restored.apply(DmDelegateRequestMsg::DecryptMessage {
             identity: first,
             contract_key: contract_a,
+            device_vks: dev_a1.verifying_keys,
             message: encrypted,
         });
         assert!(matches!(
@@ -2370,16 +2508,153 @@ mod tests {
     }
 
     #[test]
+    fn migrates_stored_v2_state_and_v2_backup_by_rederiving_hybrid_keys() {
+        #[derive(Serialize)]
+        struct V2DmDevice {
+            device_id: DmDeviceId,
+            signing_key: [u8; 32],
+            x25519_pk: [u8; 32],
+            kem_ek: Vec<u8>,
+            created_at: i64,
+            revoked_at: Option<i64>,
+        }
+        #[derive(Serialize)]
+        struct V2LocalDevice {
+            device: V2DmDevice,
+            label: String,
+            signing_seed: [u8; 32],
+            x25519_seed: [u8; 32],
+            kem_seed: Vec<u8>,
+        }
+        #[derive(Serialize)]
+        struct V2Identity {
+            identity_seed: [u8; 32],
+            devices: Vec<V2LocalDevice>,
+            conversations: Vec<DmConversationInfo>,
+            keys: Vec<LocalKey>,
+            blocked: Vec<DmIdentityId>,
+        }
+        #[derive(Serialize)]
+        struct V2State {
+            version: u32,
+            active_identity: Option<DmIdentityId>,
+            identities: Vec<V2Identity>,
+        }
+        #[derive(Serialize)]
+        struct V2Backup {
+            version: u16,
+            identities: Vec<V2Identity>,
+            active_identity: Option<DmIdentityId>,
+        }
+
+        let id_seed = [0x11u8; 32];
+        let dev_signing_seed = [0x22u8; 32];
+        let dev_x25519_seed = [0x33u8; 32];
+        let dev_kem_seed = vec![0x44u8; 64];
+
+        let make_v2_id = || V2Identity {
+            identity_seed: id_seed,
+            devices: vec![
+                V2LocalDevice {
+                    device: V2DmDevice {
+                        device_id: [0xAA; 32],
+                        signing_key: [0xAA; 32],
+                        x25519_pk: [0xBB; 32],
+                        kem_ek: vec![0xCC; 1184],
+                        created_at: 1_000,
+                        revoked_at: None,
+                    },
+                    label: "Legacy Laptop".to_string(),
+                    signing_seed: dev_signing_seed,
+                    x25519_seed: dev_x25519_seed,
+                    kem_seed: dev_kem_seed.clone(),
+                },
+                // Revoked v2 device with zeroed seeds should be dropped cleanly.
+                V2LocalDevice {
+                    device: V2DmDevice {
+                        device_id: [0xDD; 32],
+                        signing_key: [0xDD; 32],
+                        x25519_pk: [0xEE; 32],
+                        kem_ek: vec![0xFF; 1184],
+                        created_at: 900,
+                        revoked_at: Some(950),
+                    },
+                    label: "Old Phone".to_string(),
+                    signing_seed: [0u8; 32],
+                    x25519_seed: [0u8; 32],
+                    kem_seed: vec![0u8; 64],
+                },
+            ],
+            conversations: Vec::new(),
+            keys: vec![LocalKey {
+                contract_key: [1u8; 32],
+                key_version: 0,
+                key: [9u8; 32],
+                created_at: 1_000,
+            }],
+            blocked: vec![[7u8; 32]],
+        };
+
+        // 1. Stored v2 state migration.
+        let v2_state = V2State {
+            version: 5,
+            active_identity: Some([0x99; 32]),
+            identities: vec![make_v2_id()],
+        };
+        let mut state_bytes = Vec::new();
+        ciborium::ser::into_writer(&v2_state, &mut state_bytes).unwrap();
+
+        let (migrated, was_migrated) =
+            DmDelegateStateV1::decode_with_migration(&state_bytes).expect("v2 state decodes");
+        assert!(was_migrated);
+        assert_eq!(migrated.storage_version, DM_DELEGATE_STORAGE_VERSION);
+        assert_eq!(migrated.version, 5);
+        let expected_id = identity_id_from_seed(&id_seed);
+        assert_eq!(migrated.active_identity, Some(expected_id));
+        let id_state = migrated.identity(&expected_id).expect("migrated identity");
+        assert_eq!(id_state.devices.len(), 1);
+        let dev = &id_state.devices[0];
+        assert_eq!(dev.label, "Legacy Laptop");
+        assert_eq!(
+            dev.device.verifying_keys,
+            signing_key_set_from_seed(&dev_signing_seed).verifying_keys()
+        );
+        assert_eq!(
+            dev.device.device_id,
+            device_id_from_vks(&dev.device.verifying_keys)
+        );
+        assert!(dev.device.kem_pk.validate().is_ok());
+
+        // Re-encoding and decoding the migrated state reports was_migrated == false.
+        let v3_bytes = migrated.encode().unwrap();
+        let (_, migrated_again) = DmDelegateStateV1::decode_with_migration(&v3_bytes).unwrap();
+        assert!(!migrated_again);
+
+        // 2. v2 backup import migration.
+        let v2_backup = V2Backup {
+            version: 2,
+            identities: vec![make_v2_id()],
+            active_identity: Some([0x99; 32]),
+        };
+        let mut backup_bytes = Vec::new();
+        ciborium::ser::into_writer(&v2_backup, &mut backup_bytes).unwrap();
+        let mut fresh = DmDelegateStateV1::default();
+        assert!(matches!(
+            fresh.apply(DmDelegateRequestMsg::ImportBackup {
+                bytes: backup_bytes
+            }),
+            DmDelegateResponseMsg::Ok
+        ));
+        assert_eq!(fresh.active_identity, Some(expected_id));
+        assert_eq!(fresh.identity(&expected_id).unwrap().devices.len(), 1);
+    }
+
+    #[test]
     fn create_conversation_signs_meta_consistently_with_dm_state_new() {
         let mut delegate = DmDelegateStateV1::default();
-        let alice_id = init(&mut delegate, [11u8; 32]);
-        let alice_device = create_device_with(
-            &mut delegate,
-            alice_id,
-            [21u8; 32],
-            [31u8; 32],
-            vec![41u8; 64],
-        );
+        let alice_seed = [11u8; 32];
+        let alice_id = init(&mut delegate, alice_seed);
+        let alice_device = create_device_with(&mut delegate, alice_id, [21u8; 32], [31u8; 32]);
         let state = match delegate.apply(DmDelegateRequestMsg::CreateConversation {
             identity: alice_id,
             device_id: alice_device.device_id,
@@ -2391,9 +2666,10 @@ mod tests {
         };
         let sig = state
             .meta_signature
+            .as_ref()
             .expect("create_conversation_state must sign meta");
-        let creator_vk = VerifyingKey::from_bytes(&alice_id).unwrap();
-        fora_dm_core::verify_meta_signature(&state.meta, &sig, &creator_vk)
+        let creator_vks = signing_key_set_from_seed(&alice_seed).verifying_keys();
+        fora_dm_core::verify_meta_signature(&state.meta, sig, &creator_vks)
             .expect("meta signature must verify with creator identity key");
         state
             .verify(&DmParamsV1::default())
@@ -2404,13 +2680,7 @@ mod tests {
     fn max_8192_byte_plaintext_encrypts_and_passes_contract_verification() {
         let mut delegate = DmDelegateStateV1::default();
         let alice_id = init(&mut delegate, [11u8; 32]);
-        let alice_device = create_device_with(
-            &mut delegate,
-            alice_id,
-            [21u8; 32],
-            [31u8; 32],
-            vec![41u8; 64],
-        );
+        let alice_device = create_device_with(&mut delegate, alice_id, [21u8; 32], [31u8; 32]);
         let contract_key = [1u8; 32];
         let mut contract = match delegate.apply(DmDelegateRequestMsg::CreateConversation {
             identity: alice_id,
@@ -2442,7 +2712,10 @@ mod tests {
             other => panic!("expected MessageCreated for 8192-byte plaintext, got {other:?}"),
         };
         assert_eq!(encrypted.message.declared_len as usize, MAX_MESSAGE_BYTES);
-        assert_eq!(encrypted.message.ciphertext.len(), MAX_MESSAGE_CIPHERTEXT_BYTES);
+        assert_eq!(
+            encrypted.message.ciphertext.len(),
+            MAX_MESSAGE_CIPHERTEXT_BYTES
+        );
 
         let params = DmParamsV1::default();
         contract
@@ -2459,6 +2732,7 @@ mod tests {
         let decrypted = delegate.apply(DmDelegateRequestMsg::DecryptMessage {
             identity: alice_id,
             contract_key,
+            device_vks: alice_device.verifying_keys,
             message: encrypted,
         });
         assert!(matches!(
@@ -2501,7 +2775,10 @@ mod tests {
                 generation: 0,
                 created_at: 1_000 + i as i64,
             });
-            assert!(matches!(resp, DmDelegateResponseMsg::Ok), "failed at {i}: {resp:?}");
+            assert!(
+                matches!(resp, DmDelegateResponseMsg::Ok),
+                "failed at {i}: {resp:?}"
+            );
         }
 
         // Next brand-new conversation must be rejected WITHOUT mutating `keys`.
@@ -2543,9 +2820,15 @@ mod tests {
                 generation: 0,
                 created_at: 5_000 + i as i64,
             });
-            assert!(matches!(resp, DmDelegateResponseMsg::Ok), "failed key {i}: {resp:?}");
+            assert!(
+                matches!(resp, DmDelegateResponseMsg::Ok),
+                "failed key {i}: {resp:?}"
+            );
         }
-        assert_eq!(delegate.identity(&id).unwrap().keys.len(), MAX_DELEGATE_KEYS);
+        assert_eq!(
+            delegate.identity(&id).unwrap().keys.len(),
+            MAX_DELEGATE_KEYS
+        );
 
         // Next new key version on an existing conversation must be rejected by MAX_DELEGATE_KEYS.
         let existing_ck = [0u8; 32];
@@ -2566,7 +2849,10 @@ mod tests {
             "expected key cap error, got {resp:?}"
         );
         assert_eq!(delegate.version, version_before_key_cap);
-        assert_eq!(delegate.identity(&id).unwrap().keys.len(), MAX_DELEGATE_KEYS);
+        assert_eq!(
+            delegate.identity(&id).unwrap().keys.len(),
+            MAX_DELEGATE_KEYS
+        );
 
         // Re-storing an identical existing key for an existing conversation still succeeds.
         let resp = delegate.apply(DmDelegateRequestMsg::StoreConversationKey {
@@ -2588,8 +2874,8 @@ mod tests {
         let mut state = DmDelegateStateV1::default();
         let alice = init(&mut state, [11u8; 32]);
         let bob = init(&mut state, [44u8; 32]);
-        let alice_dev = create_device_with(&mut state, alice, [21u8; 32], [31u8; 32], vec![41u8; 64]);
-        let bob_dev = create_device_with(&mut state, bob, [22u8; 32], [32u8; 32], vec![42u8; 64]);
+        let alice_dev = create_device_with(&mut state, alice, [21u8; 32], [31u8; 32]);
+        let bob_dev = create_device_with(&mut state, bob, [22u8; 32], [32u8; 32]);
         let contract_key = [1u8; 32];
         store_key(&mut state, alice, contract_key, [9u8; 32]);
 
@@ -2601,10 +2887,7 @@ mod tests {
                 key_version: 0,
                 target_member: bob,
                 target_device: bob_dev.device_id,
-                target_x25519_pk: bob_dev.x25519_pk,
-                target_kem_ek: bob_dev.kem_ek,
-                ephemeral_seed: [7u8; 32],
-                kem_seed: [8u8; 32],
+                target_kem_pk: bob_dev.kem_pk.clone(),
                 nonce: [9u8; 24],
                 sealed_at: 1_100,
             })
@@ -2618,6 +2901,7 @@ mod tests {
             identity: bob,
             device_id: bob_dev.device_id,
             contract_key,
+            signer_vks: alice_dev.verifying_keys.clone(),
             record: sealed.clone(),
         });
         assert!(matches!(
@@ -2635,6 +2919,7 @@ mod tests {
             identity: bob,
             device_id: bob_dev.device_id,
             contract_key,
+            signer_vks: alice_dev.verifying_keys,
             record: sealed,
         });
         assert!(matches!(

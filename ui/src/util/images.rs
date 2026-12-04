@@ -10,7 +10,11 @@ use crate::util::ecies::{decrypt_with_symmetric_key, encrypt_with_symmetric_key}
 use crate::util::to_cbor_vec;
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use fora_blob_core::{
+    manifest_sha256, BlobParametersV1, BlobStateV1, ChunkRef, RetirementRole, SigningKeySet,
+    CHUNK_BYTES, HYBRID_DEFAULT, MAX_CHUNKS,
+};
+use fora_core::crypto::{ForaSigningKey, KeySetId};
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
 use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
@@ -18,10 +22,6 @@ use freenet_stdlib::prelude::{
 };
 use futures::channel::oneshot;
 use futures::future::{select, Either};
-use fora_blob_core::{
-    manifest_sha256, BlobParametersV1, BlobStateV1, ChunkRef, RetirementRole, CHUNK_BYTES,
-    MAX_CHUNKS,
-};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -129,15 +129,15 @@ pub fn complete_blob_put(instance: &[u8; 32]) -> bool {
 
 pub fn blob_parameters(
     sha256: [u8; 32],
-    uploader: &SigningKey,
-    owner_founding: VerifyingKey,
-    owner_current: VerifyingKey,
+    uploader: &ForaSigningKey,
+    owner_founding: KeySetId,
+    owner_current: KeySetId,
 ) -> BlobParametersV1 {
     BlobParametersV1::new(
         sha256,
-        uploader.verifying_key(),
-        owner_founding,
-        owner_current,
+        uploader.key_set_id().to_bytes(),
+        owner_founding.to_bytes(),
+        owner_current.to_bytes(),
     )
 }
 
@@ -166,19 +166,22 @@ pub async fn upload_image(
     mime: String,
     width: u32,
     height: u32,
-    uploader: &SigningKey,
-    owner_founding: VerifyingKey,
-    owner_current: VerifyingKey,
+    uploader: &ForaSigningKey,
+    owner_founding: KeySetId,
+    owner_current: KeySetId,
     secret: Option<([u8; 32], u32)>,
     progress: Option<&dyn Fn(usize, usize)>,
 ) -> Result<([u8; 32], [u8; 32], u32, Option<BlobCopy>), String> {
     let plaintext_sha = image_sha256(&bytes);
     let cache_key: UploadCacheKey = (
         plaintext_sha,
-        uploader.verifying_key().to_bytes(),
+        uploader.key_set_id().to_bytes(),
         owner_founding.to_bytes(),
         owner_current.to_bytes(),
     );
+    let uploader_keys = uploader.verifying_key();
+    let uploader_hybrid_sk = SigningKeySet::from_seed(uploader.as_bytes(), HYBRID_DEFAULT)
+        .map_err(|e| format!("Failed to derive blob uploader signing key: {e}"))?;
     let size = bytes.len() as u32;
     // The same file attached twice on the same board reuses the contract from this session.
     if secret.is_none() {
@@ -209,7 +212,7 @@ pub async fn upload_image(
         if let (Some(nonce), Some(version)) = (nonce, secret_version) {
             state = state.sealed(nonce, version);
         }
-        let state = state.sign_live(&parameters, uploader);
+        let state = state.sign_live_with_keys(&parameters, uploader_keys, &uploader_hybrid_sk);
         state.validate(&parameters)?;
         // Unsealed content is content-addressed: if the node already has it,
         // skip the PUT. Sealed ciphertext differs on every upload.
@@ -323,7 +326,7 @@ pub async fn upload_image(
                 height,
                 piece.to_vec(),
             )
-            .sign_live(&parameters, uploader);
+            .sign_live_with_keys(&parameters, uploader_keys.clone(), &uploader_hybrid_sk);
             state.validate(&parameters)?;
             let (instance, receiver) = send_blob_with_retry(&parameters, &state).await?;
             in_flight.push((
@@ -365,7 +368,7 @@ pub async fn upload_image(
     if let (Some(nonce), Some(version)) = (nonce, secret_version) {
         state = state.sealed(nonce, version);
     }
-    let state = state.sign_live(&parameters, uploader);
+    let state = state.sign_live_with_keys(&parameters, uploader_keys, &uploader_hybrid_sk);
     state.validate(&parameters)?;
     let copy = BlobCopy {
         parameters: to_cbor_vec(&parameters),
@@ -913,15 +916,15 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
     let Some(board) = BOARDS.read().map.get(&board_key).cloned() else {
         return Err("Forum data is not loaded".to_string());
     };
-    let self_vk = board.self_sk.verifying_key();
-    let owner_vk = board.owner_key().verifying_key();
+    let self_id = board.self_sk.key_set_id();
+    let owner_id = board.owner_key().key_set_id();
     // Blob parameters name three keys: the uploader profile, the founding owner
     // and the current owner. Sign each role with the matching key.
-    let (signing_key, role) = if state.uploader == self_vk {
+    let (signing_key, role) = if state.uploader == self_id.to_bytes() {
         (board.self_sk.clone(), RetirementRole::Uploader)
-    } else if owner_vk == board.owner_vk {
+    } else if owner_id == board.owner_vk {
         (board.owner_key().clone(), RetirementRole::OwnerFounding)
-    } else if owner_vk == board.current_owner_key() {
+    } else if owner_id == board.current_owner_key() {
         (board.owner_key().clone(), RetirementRole::OwnerCurrent)
     } else {
         return Err(
@@ -929,7 +932,16 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
         );
     };
 
-    let retired = BlobStateV1::retired_by(&state, content, &signing_key, role);
+    let signer_keys = signing_key.verifying_key();
+    let signer_hybrid_sk = SigningKeySet::from_seed(signing_key.as_bytes(), HYBRID_DEFAULT)
+        .map_err(|e| format!("Failed to derive blob retirement signing key: {e}"))?;
+    let retired = BlobStateV1::retired_by(
+        &state,
+        content,
+        signer_keys.clone(),
+        &signer_hybrid_sk,
+        role,
+    );
     send_retirement(instance, &retired).await?;
 
     // A manifest leaves its chunks reachable by key; the same owner keys are
@@ -950,7 +962,8 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
             let retired = BlobStateV1::retired_by(
                 &chunk_state,
                 chunk_content,
-                &signing_key,
+                signer_keys.clone(),
+                &signer_hybrid_sk,
                 role,
             );
             if let Err(error) = send_retirement(chunk.instance, &retired).await {
@@ -984,14 +997,14 @@ mod tests {
 
     #[test]
     fn the_blob_key_follows_the_parameters() {
-        let uploader = SigningKey::from_bytes(&[1u8; 32]);
-        let founding = SigningKey::from_bytes(&[2u8; 32]);
-        let current = SigningKey::from_bytes(&[3u8; 32]);
+        let uploader = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let founding = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let current = ForaSigningKey::from_bytes(&[3u8; 32]);
         let parameters = blob_parameters(
             [7u8; 32],
             &uploader,
-            founding.verifying_key(),
-            current.verifying_key(),
+            founding.key_set_id(),
+            current.key_set_id(),
         );
         let first = blob_contract_key(&parameters);
         assert_eq!(first, blob_contract_key(&parameters));
@@ -999,8 +1012,8 @@ mod tests {
         let other = blob_parameters(
             [8u8; 32],
             &uploader,
-            founding.verifying_key(),
-            current.verifying_key(),
+            founding.key_set_id(),
+            current.key_set_id(),
         );
         assert_ne!(first, blob_contract_key(&other));
     }

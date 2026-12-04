@@ -13,12 +13,12 @@ use dioxus_free_icons::icons::ld_icons::{
     LdFilter, LdGlobe, LdInfo, LdKeyRound, LdMail, LdMessageSquare, LdStar, LdTag, LdUserCheck,
     LdUserPlus, LdUsers, LdX,
 };
-use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
 use fora_core::board_state::identity::IdentityExport;
 use fora_core::board_state::member::MembersV1;
 use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
-use fora_core::board_state::ChatBoardParametersV1;
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::crypto::{ForaSigningKey, KeySetId};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -28,9 +28,12 @@ use self::invite_member_modal::InviteMemberModal;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Invitation {
-    pub board: VerifyingKey,
-    pub invitee_signing_key: SigningKey,
-    pub invitee: AuthorizedMember,
+    pub board: KeySetId,
+    pub invitee_signing_key: ForaSigningKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitee: Option<AuthorizedMember>,
 }
 
 impl Invitation {
@@ -66,11 +69,12 @@ fn is_member_sponsor(
     member_id: MemberId,
     members: &MembersV1,
     self_id: MemberId,
+    parent_state: &ChatBoardStateV1,
     params: &ChatBoardParametersV1,
 ) -> bool {
     // Check if member is in invite chain but not direct inviter
     if let Some(self_member) = members.members.iter().find(|m| m.member.id() == self_id) {
-        if let Ok(chain) = members.get_invite_chain(self_member, params) {
+        if let Ok(chain) = members.get_invite_chain(self_member, parent_state, params) {
             return chain.iter().any(|m| m.member.id() == member_id);
         }
     }
@@ -448,7 +452,7 @@ pub fn MembersView() -> Element {
                 sponsored_you: if effective_is_owner {
                     false
                 } else {
-                    is_member_sponsor(member_id, members, self_member_id, &params)
+                    is_member_sponsor(member_id, members, self_member_id, &board_state, &params)
                 },
                 invited_by_you: if effective_is_owner {
                     false
@@ -470,7 +474,7 @@ pub fn MembersView() -> Element {
                     .members
                     .iter()
                     .find(|m| m.member.id() == member_id)
-                    .and_then(|m| members.get_invite_chain(m, &params).ok())
+                    .and_then(|m| members.get_invite_chain(m, &board_state, &params).ok())
                     .is_some_and(|chain| chain.iter().any(|e| e.member.id() == self_member_id));
             let already_banned = board_state
                 .bans
@@ -1898,14 +1902,13 @@ fn ExportIdentityModal(is_active: Signal<bool>) -> Element {
                         am.clone()
                     } else {
                         // Check if we're the owner - owners can create their own AuthorizedMember
-                        let self_vk = board_data.self_sk.verifying_key();
-                        if self_vk == owner_key {
+                        if board_data.self_sk.key_set_id() == owner_key {
                             // Owner is self-invited
                             let owner_id = MemberId::from(&owner_key);
                             let member = Member {
                                 owner_member_id: owner_id,
                                 invited_by: owner_id,
-                                member_vk: owner_key,
+                                member_vk: board_data.self_sk.verifying_key(),
                                 join_proof: None,
                                 open_join: None,
                             };
@@ -2084,7 +2087,7 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                 // Capture signing key for delegate migration before moving into BoardData
                 let signing_key_for_migration = export.signing_key.clone();
                 let imported_owner_sk = export.owner_signing_key.clone().or_else(|| {
-                    (export.signing_key.verifying_key() == owner_key)
+                    (export.signing_key.key_set_id() == owner_key)
                         .then(|| export.signing_key.clone())
                 });
                 let is_imported_owner = imported_owner_sk.is_some();
@@ -2240,28 +2243,18 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                 match bs58::decode(trimmed).into_vec() {
                     Ok(bytes) if bytes.len() == 32 => {
                         let array: [u8; 32] = bytes.try_into().expect("32 bytes");
-                        match ed25519_dalek::VerifyingKey::from_bytes(&array) {
-                            Ok(owner) => {
-                                match crate::util::spectator::open_spectator_board(owner) {
-                                    Ok(()) => {
-                                        success_msg.set(Some(
-                                            t("Forum opened read-only. Import its identity token to write."),
-                                        ));
-                                        error_msg.set(None);
-                                    }
-                                    Err(error) => {
-                                        error_msg.set(Some(tf(
-                                            "Could not open the forum: {error}",
-                                            &[("error", &error)],
-                                        )));
-                                        success_msg.set(None);
-                                    }
-                                }
+                        let owner = KeySetId::from_bytes(array);
+                        match crate::util::spectator::open_spectator_board(owner) {
+                            Ok(()) => {
+                                success_msg.set(Some(
+                                    t("Forum opened read-only. Import its identity token to write."),
+                                ));
+                                error_msg.set(None);
                             }
-                            Err(_) => {
+                            Err(error) => {
                                 error_msg.set(Some(tf(
-                                    "Invalid identity token or forum ID: {error}",
-                                    &[("error", &e.to_string())],
+                                    "Could not open the forum: {error}",
+                                    &[("error", &error)],
                                 )));
                                 success_msg.set(None);
                             }

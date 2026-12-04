@@ -12,6 +12,7 @@ use fora_core::chat_delegate::{
     ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg, RequestId,
     SIGNING_KEY_EXPORT_PREFIX,
 };
+use fora_core::crypto::{ForaSigningKey, KeySetId};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -338,12 +339,8 @@ fn fail_pending_legacy_waiters(matched_keys: &[[u8; 32]], reason: &str) {
 /// already-mirrored `(board_key, verifying_key)` pairs are skipped so repeated
 /// saves do not issue redundant delegate round-trips.
 pub(crate) fn spawn_mirror_signing_keys(boards: &crate::board_data::Boards) {
-    let mut board_entries: Vec<(
-        ed25519_dalek::VerifyingKey,
-        [u8; 32],
-        ed25519_dalek::SigningKey,
-        bool,
-    )> = Vec::with_capacity(boards.map.len());
+    let mut board_entries: Vec<(KeySetId, [u8; 32], ForaSigningKey, bool)> =
+        Vec::with_capacity(boards.map.len());
     let mut claimed_keys: HashSet<[u8; 32]> = HashSet::with_capacity(boards.map.len());
 
     for (owner_vk, board_data) in &boards.map {
@@ -360,12 +357,12 @@ pub(crate) fn spawn_mirror_signing_keys(boards: &crate::board_data::Boards) {
         ));
     }
 
-    let mut profile_entries: Vec<([u8; 32], ed25519_dalek::SigningKey)> = Vec::new();
+    let mut profile_entries: Vec<([u8; 32], ForaSigningKey)> = Vec::new();
     for profile in &boards.profiles {
         if crate::board_data::Boards::is_scrubbed_key(&profile.signing_key) {
             continue;
         }
-        let profile_key = profile.signing_key.verifying_key().to_bytes();
+        let profile_key = profile.signing_key.key_set_id().to_bytes();
         if !claimed_keys.contains(&profile_key) {
             claimed_keys.insert(profile_key);
             profile_entries.push((profile_key, profile.signing_key.clone()));
@@ -378,7 +375,7 @@ pub(crate) fn spawn_mirror_signing_keys(boards: &crate::board_data::Boards) {
         .unwrap_or_default();
 
     for (board_owner_vk, delegate_board_key, signing_key, key_migrated_flag) in board_entries {
-        let vk_bytes = signing_key.verifying_key().to_bytes();
+        let vk_bytes = signing_key.key_set_id().to_bytes();
         if already_mirrored.get(&delegate_board_key) == Some(&vk_bytes) && key_migrated_flag {
             continue;
         }
@@ -1002,7 +999,7 @@ pub async fn load_boards_direct() -> Result<usize, String> {
     let board_keys: Vec<_> = boards.map.keys().copied().collect();
     // Mirror every loaded board and profile signing key into `fora-delegate`.
     spawn_mirror_signing_keys(&boards);
-    let states_for_put: Vec<(ed25519_dalek::VerifyingKey, fora_core::ChatBoardStateV1)> = boards
+    let states_for_put: Vec<(KeySetId, fora_core::ChatBoardStateV1)> = boards
         .map
         .iter()
         .map(|(key, board_data)| (*key, board_data.board_state.clone()))
@@ -1018,7 +1015,7 @@ pub async fn load_boards_direct() -> Result<usize, String> {
                     == fora_core::board_state::privacy::PrivacyMode::Private
                 {
                     let owner_vk = board_data.owner_vk;
-                    let extra_keys: Vec<ed25519_dalek::SigningKey> = profiles
+                    let extra_keys: Vec<ForaSigningKey> = profiles
                         .iter()
                         .flat_map(|profile| {
                             [
@@ -1104,9 +1101,7 @@ pub async fn load_boards_direct() -> Result<usize, String> {
 }
 
 /// Check the delegate copy really contains these boards after an import.
-pub async fn stored_boards_contain(
-    keys: &[ed25519_dalek::VerifyingKey],
-) -> Result<bool, String> {
+pub async fn stored_boards_contain(keys: &[KeySetId]) -> Result<bool, String> {
     let response = send_delegate_request(ChatDelegateRequestMsg::GetRequest {
         key: ChatDelegateKey::new(BOARDS_STORAGE_KEY.to_vec()),
     })
@@ -1415,6 +1410,11 @@ fn get_request_key(request: &ChatDelegateRequestMsg) -> Vec<u8> {
             board_key,
             request_id,
             ..
+        }
+        | ChatDelegateRequestMsg::SignRequest {
+            board_key,
+            request_id,
+            ..
         } => {
             let mut key = SIGN_PREFIX.to_vec();
             key.extend_from_slice(board_key);
@@ -1475,6 +1475,14 @@ fn describe_request(request: &ChatDelegateRequestMsg) -> String {
         ChatDelegateRequestMsg::SignAdmin { admin_bytes, .. } => {
             format!("SignAdmin bytes={}", admin_bytes.len())
         }
+        ChatDelegateRequestMsg::SignRequest {
+            payload,
+            governance,
+            ..
+        } => format!(
+            "SignRequest bytes={} governance={governance}",
+            payload.len()
+        ),
     }
 }
 
@@ -1935,12 +1943,11 @@ async fn migrate_legacy_boards_bytes(boards_bytes: Vec<u8>) -> Result<bool, Stri
         .values()
         .any(|board| !board.pending_uploads.is_empty());
     let board_keys: Vec<_> = loaded_boards.map.keys().copied().collect();
-    let states_for_put: Vec<(ed25519_dalek::VerifyingKey, fora_core::ChatBoardStateV1)> =
-        loaded_boards
-            .map
-            .iter()
-            .map(|(key, board_data)| (*key, board_data.board_state.clone()))
-            .collect();
+    let states_for_put: Vec<(KeySetId, fora_core::ChatBoardStateV1)> = loaded_boards
+        .map
+        .iter()
+        .map(|(key, board_data)| (*key, board_data.board_state.clone()))
+        .collect();
 
     // Mirror every board and profile signing key into the current delegate.
     spawn_mirror_signing_keys(&loaded_boards);
@@ -1955,7 +1962,7 @@ async fn migrate_legacy_boards_bytes(boards_bytes: Vec<u8>) -> Result<bool, Stri
                     == fora_core::board_state::privacy::PrivacyMode::Private
                 {
                     let owner_vk = board_data.owner_vk;
-                    let extra_keys: Vec<ed25519_dalek::SigningKey> = profiles
+                    let extra_keys: Vec<ForaSigningKey> = profiles
                         .iter()
                         .flat_map(|profile| {
                             [

@@ -12,9 +12,6 @@ ciborium = "0.2.2"
 freenet-stdlib = { version = "0.12.1", features = ["contract"] }
 fora-core = { path = "../common", features = ["contract-wasm"] }
 
-[dev-dependencies]
-ed25519-dalek = { version = "2.1.1", default-features = false, features = ["alloc", "serde"] }
-
 [lib]
 crate-type = ["cdylib", "rlib"]
 
@@ -23,6 +20,12 @@ default = ["freenet-main-contract"]
 contract = ["freenet-stdlib/contract"]
 freenet-main-contract = []
 trace = ["freenet-stdlib/trace"]
+
+[profile.test.package.slh-dsa]
+opt-level = 2
+
+[profile.test.package.ml-dsa]
+opt-level = 2
 
 [profile.release]
 opt-level = 'z'

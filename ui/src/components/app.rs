@@ -41,10 +41,10 @@ use crate::invites::PendingInvites;
 use dioxus::document::{Link, Stylesheet};
 use dioxus::logger::tracing::{debug, error, info};
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::client_api::{ClientRequest, WebApi};
 use fora_core::board_state::member::MemberId;
 use fora_core::board_state::message::MessageId;
+use fora_core::crypto::KeySetId;
 use std::rc::Rc;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::window;
@@ -499,8 +499,8 @@ fn save_board_aliases_to_local_storage(aliases: &std::collections::BTreeMap<Stri
 }
 
 /// Return the user's device-local custom alias for `board_owner`, if set.
-pub fn board_alias_for(board_owner: &VerifyingKey) -> Option<String> {
-    let key = bs58::encode(board_owner.as_bytes()).into_string();
+pub fn board_alias_for(board_owner: &KeySetId) -> Option<String> {
+    let key = board_owner.to_base58();
     BOARD_ALIASES
         .read()
         .get(&key)
@@ -509,8 +509,8 @@ pub fn board_alias_for(board_owner: &VerifyingKey) -> Option<String> {
 }
 
 /// Set or clear (when empty) a device-local custom alias for `board_owner`.
-pub fn set_board_alias(board_owner: VerifyingKey, alias: String) {
-    let key = bs58::encode(board_owner.as_bytes()).into_string();
+pub fn set_board_alias(board_owner: KeySetId, alias: String) {
+    let key = board_owner.to_base58();
     let trimmed: String = alias.trim().chars().take(60).collect();
     let mut map = BOARD_ALIASES.write();
     if trimmed.is_empty() {
@@ -600,13 +600,13 @@ pub fn set_share_directory_activity(enabled: bool) {
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_ACTIVITY);
 }
 
-pub fn share_directory_activity_override(owner: &VerifyingKey) -> Option<bool> {
-    let key = bs58::encode(owner.as_bytes()).into_string();
+pub fn share_directory_activity_override(owner: &KeySetId) -> Option<bool> {
+    let key = owner.to_base58();
     DIRECTORY_ACTIVITY_BOARD_OVERRIDES.read().get(&key).copied()
 }
 
-pub fn share_directory_activity_for_board(owner: &VerifyingKey) -> bool {
-    let key = bs58::encode(owner.as_bytes()).into_string();
+pub fn share_directory_activity_for_board(owner: &KeySetId) -> bool {
+    let key = owner.to_base58();
     if let Some(&override_val) = DIRECTORY_ACTIVITY_BOARD_OVERRIDES.read().get(&key) {
         override_val
     } else {
@@ -614,8 +614,8 @@ pub fn share_directory_activity_for_board(owner: &VerifyingKey) -> bool {
     }
 }
 
-pub fn share_directory_activity_for_board_peek(owner: &VerifyingKey) -> bool {
-    let key = bs58::encode(owner.as_bytes()).into_string();
+pub fn share_directory_activity_for_board_peek(owner: &KeySetId) -> bool {
+    let key = owner.to_base58();
     if let Some(&override_val) = DIRECTORY_ACTIVITY_BOARD_OVERRIDES.peek().get(&key) {
         override_val
     } else {
@@ -623,8 +623,8 @@ pub fn share_directory_activity_for_board_peek(owner: &VerifyingKey) -> bool {
     }
 }
 
-pub fn set_share_directory_activity_for_board(owner: VerifyingKey, enabled: bool) {
-    let key = bs58::encode(owner.as_bytes()).into_string();
+pub fn set_share_directory_activity_for_board(owner: KeySetId, enabled: bool) {
+    let key = owner.to_base58();
     let updated = {
         let mut map = DIRECTORY_ACTIVITY_BOARD_OVERRIDES.write();
         map.insert(key, enabled);
@@ -634,8 +634,8 @@ pub fn set_share_directory_activity_for_board(owner: VerifyingKey, enabled: bool
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_BOARD_OVERRIDES);
 }
 
-pub fn clear_share_directory_activity_override(owner: VerifyingKey) {
-    let key = bs58::encode(owner.as_bytes()).into_string();
+pub fn clear_share_directory_activity_override(owner: KeySetId) {
+    let key = owner.to_base58();
     let updated = {
         let mut map = DIRECTORY_ACTIVITY_BOARD_OVERRIDES.write();
         map.remove(&key);
@@ -730,9 +730,7 @@ pub fn parse_board_id_for_blacklist(raw: &str) -> Result<String, String> {
     let raw_key: [u8; 32] = bytes
         .try_into()
         .map_err(|_| "Invalid forum ID (expected 32-byte forum key).".to_string())?;
-    let vk = VerifyingKey::from_bytes(&raw_key)
-        .map_err(|_| "Invalid forum ID (not a valid Ed25519 public key).".to_string())?;
-    Ok(bs58::encode(vk.as_bytes()).into_string())
+    Ok(KeySetId::from_bytes(raw_key).to_base58())
 }
 
 static UI_PREFS_LOADED: std::sync::atomic::AtomicBool =
@@ -1063,8 +1061,7 @@ pub static IMPORT_IDENTITY_MODAL: GlobalSignal<bool> = Global::new(|| false);
 pub static READING_WIDTH: GlobalSignal<ReadingWidth> = Global::new(load_reading_width);
 pub static WIP_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
 /// Shared confirmation modal for removing a board from this device (type board name).
-pub static REMOVE_BOARD_MODAL: GlobalSignal<Option<(ed25519_dalek::VerifyingKey, String)>> =
-    Global::new(|| None);
+pub static REMOVE_BOARD_MODAL: GlobalSignal<Option<(KeySetId, String)>> = Global::new(|| None);
 /// Shared modal for exporting the current board's single-board portable identity token.
 pub static EXPORT_ID_MODAL: GlobalSignal<bool> = Global::new(|| false);
 
@@ -1118,7 +1115,7 @@ pub static AUTH_TOKEN: GlobalSignal<Option<String>> = Global::new(|| None);
 
 // Tracks which boards need to be synced due to USER actions (not network updates)
 // This prevents infinite loops where network responses trigger more syncs
-pub static NEEDS_SYNC: GlobalSignal<std::collections::HashSet<VerifyingKey>> =
+pub static NEEDS_SYNC: GlobalSignal<std::collections::HashSet<KeySetId>> =
     Global::new(std::collections::HashSet::new);
 
 /// Bumped by the periodic housekeeping tick so the sync chip can re-evaluate
@@ -1169,7 +1166,7 @@ pub fn view_as_member() -> bool {
     *TEST_VIEW_MEMBER.read()
 }
 
-pub fn mark_needs_sync(board_key: ed25519_dalek::VerifyingKey) {
+pub fn mark_needs_sync(board_key: KeySetId) {
     crate::util::defer(move || {
         // Count the change so the sync chip can wait for the node's answer.
         sync_info::SYNC_INFO.with_mut(|info| info.mark_local_change(&board_key));
@@ -1184,18 +1181,13 @@ pub fn mark_needs_sync(board_key: ed25519_dalek::VerifyingKey) {
     });
 }
 
-static ACTIVITY_SYNC: std::sync::Mutex<Vec<ed25519_dalek::VerifyingKey>> =
-    std::sync::Mutex::new(Vec::new());
-static ACTIVITY_SAVE: std::sync::Mutex<Vec<ed25519_dalek::VerifyingKey>> =
-    std::sync::Mutex::new(Vec::new());
+static ACTIVITY_SYNC: std::sync::Mutex<Vec<KeySetId>> = std::sync::Mutex::new(Vec::new());
+static ACTIVITY_SAVE: std::sync::Mutex<Vec<KeySetId>> = std::sync::Mutex::new(Vec::new());
 
 /// Persist an activity-only board change now, but coalesce its network update.
 /// A busy topic can receive many replies in a few seconds; sending one board
 /// delta per reply would make the board contract the bottleneck.
-pub fn mark_needs_sync_later(
-    board_key: ed25519_dalek::VerifyingKey,
-    delay: std::time::Duration,
-) {
+pub fn mark_needs_sync_later(board_key: KeySetId, delay: std::time::Duration) {
     crate::util::defer(move || {
         {
             let mut scheduled = ACTIVITY_SAVE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1349,10 +1341,9 @@ pub fn App() -> Element {
         let owner = CURRENT_BOARD.read().owner_key?;
         let boards = BOARDS.read();
         let board = boards.map.get(&owner)?;
-        let self_vk = board.self_sk.verifying_key();
-        let self_profile_id = fora_core::board_state::member::MemberId::from(&self_vk);
+        let self_profile_id = board.self_sk.member_id();
         // Only non-owner members live in member shard buckets.
-        let self_member_id = (self_vk != board.current_owner_key()).then_some(self_profile_id);
+        let self_member_id = (self_profile_id != board.current_owner_id()).then_some(self_profile_id);
         let sectioned =
             board.board_state.mode == fora_core::board_state::BoardModeV1::SectionedTopicIndex;
         let section_ids = if sectioned {
@@ -1441,9 +1432,9 @@ pub fn App() -> Element {
                 .iter()
                 .find(|(map_key, board)| {
                     **map_key == current
-                        || board.owner_key().verifying_key() == current
-                        || board.current_owner_key() == current
-                        || board.self_sk.verifying_key() == current
+                        || board.owner_sk.as_ref().is_some_and(|sk| sk.key_set_id() == current)
+                        || KeySetId::from(board.current_owner_id()) == current
+                        || board.self_sk.key_set_id() == current
                         || board.owner_vk == current
                 })
                 .map(|(map_key, _)| *map_key)
@@ -2146,10 +2137,7 @@ fn ViewOnly(board_id: ReadSignal<String>) -> Element {
             problem.set(Some(t("This forum link is not valid.")));
             return;
         };
-        let Ok(owner_key) = ed25519_dalek::VerifyingKey::from_bytes(&raw) else {
-            problem.set(Some(t("This forum link is not valid.")));
-            return;
-        };
+        let owner_key = KeySetId::from_bytes(raw);
         match crate::util::spectator::open_spectator_board(owner_key) {
             // Stay on the /view route. Changing the hash made the app effect
             // race the route and fall back to Home before the board rendered.
@@ -2198,10 +2186,7 @@ fn ViewOnlyTopic(board_id: ReadSignal<String>, topic_id: String) -> Element {
             problem.set(Some(t("This forum link is not valid.")));
             return;
         };
-        let Ok(owner_key) = ed25519_dalek::VerifyingKey::from_bytes(&raw) else {
-            problem.set(Some(t("This forum link is not valid.")));
-            return;
-        };
+        let owner_key = KeySetId::from_bytes(raw);
         match crate::util::spectator::open_spectator_board(owner_key) {
             Ok(()) => opened.set(true),
             Err(error) => problem.set(Some(error)),
@@ -2288,7 +2273,7 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
         boards.map.iter().any(|(map_key, board)| {
             *map_key == route_key
                 || board.owner_vk == route_key
-                || board.current_owner_key() == route_key
+                || KeySetId::from(board.current_owner_id()) == route_key
         })
     });
     let boards_loaded = *crate::components::app::BOARDS_LOADED.read();
@@ -2392,12 +2377,8 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
     }
 }
 
-fn parse_board_key(board_id: &str) -> Option<VerifyingKey> {
-    let bytes = bs58::decode(board_id).into_vec().ok()?;
-    if bytes.len() != 32 {
-        return None;
-    }
-    VerifyingKey::from_bytes(&bytes.try_into().ok()?).ok()
+fn parse_board_key(board_id: &str) -> Option<KeySetId> {
+    KeySetId::from_base58(board_id).ok()
 }
 /// Route component for the board home
 #[component]
@@ -2610,7 +2591,7 @@ fn NotFound(route: Vec<String>) -> Element {
 /// The URL, notifications, joins and the owner chain may name the founding
 /// board key, the current owner key or the visible profile key; the map is
 /// keyed by `BoardData.owner_vk` (the founding board key).
-pub fn select_board(board_id: Option<VerifyingKey>) {
+pub fn select_board(board_id: Option<KeySetId>) {
     let Some(vk) = board_id else {
         *CURRENT_BOARD.write() = CurrentBoard { owner_key: None };
         return;
@@ -2624,8 +2605,8 @@ pub fn select_board(board_id: Option<VerifyingKey>) {
         .iter()
         .filter(|(map_key, board)| {
             **map_key == vk
-                || board.owner_key().verifying_key() == vk
-                || board.current_owner_key() == vk
+                || board.owner_sk.as_ref().is_some_and(|sk| sk.key_set_id() == vk)
+                || KeySetId::from(board.current_owner_id()) == vk
                 || board.owner_vk == vk
         })
         .map(|(map_key, _)| *map_key)
@@ -2700,7 +2681,7 @@ fn initial_boards() -> Boards {
 }
 
 pub struct EditBoardModalSignal {
-    pub board: Option<VerifyingKey>,
+    pub board: Option<KeySetId>,
 }
 
 pub struct CreateBoardModalSignal {
@@ -2874,8 +2855,8 @@ mod ui_prefs_tests {
 
     #[test]
     fn parse_board_id_for_blacklist_accepts_raw_and_urls() {
-        let sk = ed25519_dalek::SigningKey::from_bytes(&[42u8; 32]);
-        let b58 = bs58::encode(sk.verifying_key().as_bytes()).into_string();
+        let sk = fora_core::crypto::ForaSigningKey::from_bytes(&[42u8; 32]);
+        let b58 = sk.key_set_id().to_base58();
 
         assert_eq!(parse_board_id_for_blacklist(&b58).unwrap(), b58);
         assert_eq!(

@@ -95,6 +95,7 @@ impl ContractInterface for ProfileContract {
                         .apply_delta(
                             &params,
                             &ProfileDeltaV1 {
+                                owner_keys: next.owner_keys,
                                 entries: next.entries,
                                 mail_addresses: next.mail_addresses,
                             },
@@ -132,6 +133,7 @@ impl ContractInterface for ProfileContract {
                             .apply_delta(
                                 &params,
                                 &ProfileDeltaV1 {
+                                    owner_keys: next.owner_keys,
                                     entries: next.entries,
                                     mail_addresses: next.mail_addresses,
                                 },
@@ -219,12 +221,12 @@ pub extern "C" fn fora_profile_contract_revision() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
-    use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+    use fora_core::board_state::member::{AuthorizedMember, Member};
     use fora_core::board_state::member_info::MemberInfo;
     use fora_core::board_state::member_shards::{MemberProofV1, MemberShardEntryV1};
     use fora_core::board_state::privacy::SealedBytes;
     use fora_core::board_state::profiles::{profile_shard_bucket, ProfileEntryV1};
+    use fora_core::crypto::ForaSigningKey;
 
     macro_rules! cbor {
         ($value:expr) => {{
@@ -234,20 +236,20 @@ mod tests {
         }};
     }
 
-    fn key_for_bucket(target: u16, mut seed: u64) -> (SigningKey, u64) {
+    fn key_for_bucket(target: u16, mut seed: u64) -> (ForaSigningKey, u64) {
         loop {
             let mut bytes = [0u8; 32];
             bytes[..8].copy_from_slice(&seed.to_le_bytes());
-            let key = SigningKey::from_bytes(&bytes);
-            if profile_shard_bucket(&MemberId::from(&key.verifying_key())) == target {
+            let key = ForaSigningKey::from_bytes(&bytes);
+            if profile_shard_bucket(&key.member_id()) == target {
                 return (key, seed + 1);
             }
             seed += 1;
         }
     }
 
-    fn proof_for(owner: &SigningKey, member_sk: &SigningKey) -> MemberProofV1 {
-        let owner_id = MemberId::from(&owner.verifying_key());
+    fn proof_for(owner: &ForaSigningKey, member_sk: &ForaSigningKey) -> MemberProofV1 {
+        let owner_id = owner.member_id();
         MemberProofV1 {
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
@@ -258,7 +260,6 @@ mod tests {
                         invited_by: owner_id,
                         member_vk: member_sk.verifying_key(),
                         join_proof: None,
-
                         open_join: None,
                     },
                     owner,
@@ -267,7 +268,6 @@ mod tests {
                 invite_token: None,
                 ownership_transfers: Vec::new(),
                 transfer_admins: Vec::new(),
-
                 board_config: None,
             })),
         }
@@ -275,26 +275,28 @@ mod tests {
 
     #[test]
     fn summarize_and_get_state_delta_round_trip() {
-        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
-        let owner = owner_sk.verifying_key();
-        let params_val = ProfileShardParametersV1 { owner, bucket: 0 };
+        let owner_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let params_val = ProfileShardParametersV1 {
+            owner: owner_sk.key_set_id(),
+            bucket: 0,
+        };
         let params = Parameters::from(cbor!(&params_val));
 
         let (k1, next) = key_for_bucket(0, 1);
         let (k2, _) = key_for_bucket(0, next);
         let e1 = ProfileEntryV1::new(
-            MemberInfo::new_public(MemberId::from(&k1.verifying_key()), 1, "Alice".into()),
+            MemberInfo::new_public(k1.member_id(), 1, "Alice".into()),
             &k1,
         )
         .with_proof(proof_for(&owner_sk, &k1));
         let e2 = ProfileEntryV1::new(
-            MemberInfo::new_public(MemberId::from(&k2.verifying_key()), 1, "Bob".into()),
+            MemberInfo::new_public(k2.member_id(), 1, "Bob".into()),
             &k2,
         )
         .with_proof(proof_for(&owner_sk, &k2));
         let e1_v2 = ProfileEntryV1::new(
             MemberInfo {
-                member_id: MemberId::from(&k1.verifying_key()),
+                member_id: k1.member_id(),
                 version: 2,
                 preferred_nickname: SealedBytes::public(b"Alice2".to_vec()),
             },
@@ -305,7 +307,14 @@ mod tests {
         let peer_a = ProfileContract::update_state(
             params.clone(),
             State::from(Vec::new()),
-            vec![UpdateData::Delta(cbor!(&ProfileDeltaV1 { entries: vec![e1], ..Default::default() }).into())],
+            vec![UpdateData::Delta(
+                cbor!(&ProfileDeltaV1 {
+                    owner_keys: Some(owner_sk.verifying_key()),
+                    entries: vec![e1],
+                    ..Default::default()
+                })
+                .into(),
+            )],
         )
         .unwrap()
         .new_state
@@ -322,8 +331,8 @@ mod tests {
             vec![UpdateData::Delta(
                 cbor!(&ProfileDeltaV1 {
                     entries: vec![e1_v2, e2],
-                ..Default::default()
-            })
+                    ..Default::default()
+                })
                 .into(),
             )],
         )
@@ -363,9 +372,9 @@ mod tests {
         )
         .is_err());
 
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let params = Parameters::from(cbor!(&ProfileShardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             bucket: 0,
         }));
         let oversized_state = State::from(vec![0u8; MAX_STATE_BYTES + 1]);

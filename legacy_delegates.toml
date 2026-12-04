@@ -21,3 +21,10 @@ description = "Initial Fora board delegate baseline before hardening"
 date = "2026-12-03"
 delegate_key = "f14e8d5707c4a194b318284aa354818214f49fe8a09800fe20361ba8116d996b"
 code_hash = "8f14a4e6ff835ab7a1edb7d3c7e02d2a0ba3415c23b0d5e4c36a8a42fc8a4410"
+
+[[entry]]
+version = "V2"
+description = "Pre-PQ Ed25519 board delegate before freenet-crypto 0.1.1 migration"
+date = "2026-12-04"
+delegate_key = "662cf9a1ea21fff793362a9ad2db985a5d4667fb97b08ad61d84d1cb85247e3a"
+code_hash = "f2055391ac17cc3ae79441fb58cec2f1542a1499d6f0870a62edf1eea8a539d5"

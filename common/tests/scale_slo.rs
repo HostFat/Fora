@@ -8,7 +8,6 @@
 //! Run with:
 //! `cargo test -p fora-core --test scale_slo --release -- --nocapture`
 
-use ed25519_dalek::SigningKey;
 use fora_core::board_state::activity::{
     ActivityDeltaV1, ActivityEntryV1, ActivityParametersV1, ActivityStateV1, MAX_ACTIVITY_ENTRIES,
 };
@@ -16,13 +15,14 @@ use fora_core::board_state::authority::{
     AuthorityRootStateV1, AuthorityTreeV1, AuthorizedAuthorityRootV1,
 };
 use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+use fora_core::board_state::member::{AuthorizedMember, Member};
 use fora_core::board_state::member_info::MemberInfo;
 use fora_core::board_state::member_shards::{
     member_shard_bucket, MemberProofV1, MemberShardDeltaV1, MemberShardEntryV1,
     MemberShardParametersV1, MemberShardStateV1, MEMBER_SHARD_COUNT,
 };
 use fora_core::board_state::message::MessageId;
+use fora_core::board_state::pages::MAX_TOPIC_PAGE_SIZE;
 use fora_core::board_state::privacy::SealedBytes;
 use fora_core::board_state::profiles::{
     profile_shard_bucket, ProfileDeltaV1, ProfileEntryV1, ProfileShardParametersV1, ProfileStateV1,
@@ -42,7 +42,8 @@ use fora_core::board_state::topics::{
     AuthorizedTopicActivityV1, AuthorizedTopicEntryV1, AuthorizedTopicReportResolutionV1,
     AuthorizedTopicReportV1, TopicActivityV1, TopicEntryV1, TopicReportResolutionV1, TopicReportV1,
 };
-use fora_core::board_state::{BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::board_state::{BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1, OwnerKeysV1};
+use fora_core::crypto::ForaSigningKey;
 use fora_core::util::sign_struct;
 use std::time::Instant;
 
@@ -52,15 +53,18 @@ fn cbor_len<T: serde::Serialize>(value: &T) -> usize {
     bytes.len()
 }
 
-fn key_for(seed: u64) -> SigningKey {
+fn key_for(seed: u64) -> ForaSigningKey {
     let mut bytes = [0u8; 32];
     bytes[..8].copy_from_slice(&seed.to_le_bytes());
     bytes[31] = 0x5A;
-    SigningKey::from_bytes(&bytes)
+    ForaSigningKey::from_bytes(&bytes)
 }
 
-fn member_proof(owner: &SigningKey, member_sk: &SigningKey) -> (AuthorizedMember, MemberProofV1) {
-    let owner_id = MemberId::from(&owner.verifying_key());
+fn member_proof(
+    owner: &ForaSigningKey,
+    member_sk: &ForaSigningKey,
+) -> (AuthorizedMember, MemberProofV1) {
+    let owner_id = owner.member_id();
     let authorized = AuthorizedMember::new(
         Member {
             owner_member_id: owner_id,
@@ -90,30 +94,32 @@ fn member_proof(owner: &SigningKey, member_sk: &SigningKey) -> (AuthorizedMember
 fn slo_compact_sealed_section_page_size_and_verify() {
     let owner = key_for(1);
     let section = MessageId::from_bytes([7u8; 32]);
+    let page_size = MAX_TOPIC_PAGE_SIZE as usize;
     let params = SectionParametersV1 {
-        owner: owner.verifying_key(),
+        owner: owner.key_set_id(),
         section,
         page: 1,
     };
     let header = AuthorizedSectionPageHeaderV1::new(
         SectionPageHeaderV1 {
-            board: owner.verifying_key().to_bytes(),
+            board: owner.key_set_id(),
             section,
             section_chain: vec![section],
             page: 1,
-            page_size: 200,
+            page_size: MAX_TOPIC_PAGE_SIZE,
             allowed_roles: Vec::new(),
             created_at: 1_000,
         },
         &owner,
     );
     let mut page = SectionPageStateV1 {
+        owner_keys: Some(owner.verifying_key()),
         header: Some(header),
         ..Default::default()
     };
-    let mut authors = Vec::with_capacity(200);
-    let mut entries = Vec::with_capacity(200);
-    for i in 0..200u64 {
+    let mut authors = Vec::with_capacity(page_size);
+    let mut entries = Vec::with_capacity(page_size);
+    for i in 0..page_size as u64 {
         let sk = key_for(100 + i);
         let (auth_member, _) = member_proof(&owner, &sk);
         authors.push(auth_member);
@@ -125,7 +131,7 @@ fn slo_compact_sealed_section_page_size_and_verify() {
                 topic_id: MessageId::from_bytes(topic_bytes),
                 part: 0,
                 protocol_version: 1,
-                author: MemberId::from(&sk.verifying_key()),
+                author: sk.member_id(),
                 section: Some(section),
                 section_chain: vec![section],
                 title: SealedBytes::public(b"SLO Topic Title".to_vec()),
@@ -141,13 +147,13 @@ fn slo_compact_sealed_section_page_size_and_verify() {
         &params,
         &SectionPageDeltaV1 {
             authors,
-            entries: entries[..199].to_vec(),
+            entries: entries[..page_size - 1].to_vec(),
             ..Default::default()
         },
     )
     .unwrap();
     let one_topic_delta = SectionPageDeltaV1 {
-        entries: vec![entries[199].clone()],
+        entries: vec![entries[page_size - 1].clone()],
         ..Default::default()
     };
     let delta_bytes = cbor_len(&one_topic_delta);
@@ -169,15 +175,26 @@ fn slo_compact_sealed_section_page_size_and_verify() {
     let sealed_verify_ms = t0.elapsed().as_secs_f64() * 1_000.0;
 
     println!(
-        "[SLO section_page] open={:.1} KiB, sealed={:.1} KiB, 1-topic delta={:.2} KiB, sealed_verify={:.2} ms",
+        "[SLO section_page @ {page_size} topics] open={:.1} KiB, sealed={:.1} KiB, 1-topic delta={:.2} KiB, sealed_verify={:.2} ms",
         open_bytes as f64 / 1024.0,
         sealed_bytes as f64 / 1024.0,
         delta_bytes as f64 / 1024.0,
         sealed_verify_ms,
     );
-    assert!(open_bytes <= 260 * 1024, "open section page exceeded 260 KiB: {open_bytes}");
-    assert!(sealed_bytes <= 165 * 1024, "sealed section page exceeded 165 KiB: {sealed_bytes}");
-    assert!(delta_bytes <= 2 * 1024, "1-topic delta exceeded 2 KiB: {delta_bytes}");
+    // Updated for hybrid PQ (Ed25519 + ML-DSA-65 ~3.4 KiB sig, ~2.0 KiB verifying key set;
+    // MAX_TOPIC_PAGE_SIZE = 150). Measured: open ~1704 KiB, sealed ~888 KiB, delta ~5.84 KiB.
+    assert!(
+        open_bytes <= 1_900 * 1024,
+        "open section page exceeded 1900 KiB: {open_bytes}"
+    );
+    assert!(
+        sealed_bytes <= 1_000 * 1024,
+        "sealed section page exceeded 1000 KiB: {sealed_bytes}"
+    );
+    assert!(
+        delta_bytes <= 8 * 1024,
+        "1-topic delta exceeded 8 KiB: {delta_bytes}"
+    );
     if !cfg!(debug_assertions) {
         assert!(
             sealed_verify_ms <= 80.0,
@@ -189,21 +206,40 @@ fn slo_compact_sealed_section_page_size_and_verify() {
 #[test]
 fn slo_sharded_members_and_profiles_budgets() {
     let owner = key_for(2);
-    let mut member_buckets = vec![MemberShardStateV1::default(); MEMBER_SHARD_COUNT as usize];
-    let mut profile_buckets = vec![ProfileStateV1::default(); PROFILE_SHARD_COUNT as usize];
+    let owner_vk = owner.verifying_key();
+    let owner_id = owner.key_set_id();
+    let mut member_buckets = vec![
+        MemberShardStateV1 {
+            owner_keys: Some(owner_vk.clone()),
+            ..Default::default()
+        };
+        MEMBER_SHARD_COUNT as usize
+    ];
+    let mut profile_buckets = vec![
+        ProfileStateV1 {
+            owner_keys: Some(owner_vk),
+            ..Default::default()
+        };
+        PROFILE_SHARD_COUNT as usize
+    ];
 
-    let total_members = 1_600u64; // ~50 per bucket -> fast in CI, verifies exact sharding ratio
+    // Reduced from 1,600 Ed25519 keys to 128 hybrid PQ keys so CI stays under ~15s
+    // (each ForaSigningKey derives Ed25519 + ML-DSA-65 + SLH-DSA-128s). Still exercises
+    // deterministic bucket parity across MEMBER_SHARD_COUNT = 64 buckets and enforces
+    // exact per-bucket and single-delta PQ byte budgets.
+    let total_members: u64 = 128;
     let mut last_join_delta = 0usize;
     let mut last_rename_delta = 0usize;
     for i in 0..total_members {
         let sk = key_for(1_000 + i);
-        let id = MemberId::from(&sk.verifying_key());
+        let id = sk.member_id();
         let (auth_member, proof) = member_proof(&owner, &sk);
         let m_bucket = member_shard_bucket(&id);
         let p_bucket = profile_shard_bucket(&id);
         assert_eq!(m_bucket, p_bucket);
 
         let m_delta = MemberShardDeltaV1 {
+            owner_keys: None,
             entries: vec![MemberShardEntryV1 {
                 member: auth_member,
                 invite_chain: Vec::new(),
@@ -219,7 +255,7 @@ fn slo_sharded_members_and_profiles_budgets() {
         member_buckets[m_bucket as usize]
             .apply_delta(
                 &MemberShardParametersV1 {
-                    owner: owner.verifying_key(),
+                    owner: owner_id,
                     bucket: m_bucket,
                 },
                 &m_delta,
@@ -245,7 +281,7 @@ fn slo_sharded_members_and_profiles_budgets() {
         profile_buckets[p_bucket as usize]
             .apply_delta(
                 &ProfileShardParametersV1 {
-                    owner: owner.verifying_key(),
+                    owner: owner_id,
                     bucket: p_bucket,
                 },
                 &p_delta,
@@ -262,42 +298,55 @@ fn slo_sharded_members_and_profiles_budgets() {
         max_profile_bucket as f64 / 1024.0,
         last_rename_delta as f64 / 1024.0,
     );
+    // Updated for hybrid PQ keys/signatures (~5.5 KiB per member entry, ~11 KiB per profile
+    // entry with MemberProofV1) across MEMBER_SHARD_COUNT = 64 buckets at 128 members.
     assert!(
-        max_member_bucket <= 40 * 1024,
-        "member shard bucket exceeded 40 KiB at 1600 members: {max_member_bucket}"
+        max_member_bucket <= 64 * 1024,
+        "member shard bucket exceeded 64 KiB at {total_members} members: {max_member_bucket}"
     );
     assert!(
-        max_profile_bucket <= 80 * 1024,
-        "profile shard bucket exceeded 80 KiB at 1600 members: {max_profile_bucket}"
+        max_profile_bucket <= 128 * 1024,
+        "profile shard bucket exceeded 128 KiB at {total_members} members: {max_profile_bucket}"
     );
-    assert!(last_join_delta <= 1024, "member join delta exceeded 1 KiB: {last_join_delta}");
     assert!(
-        last_rename_delta <= 1536,
-        "profile rename delta with MemberProofV1 exceeded 1.5 KiB: {last_rename_delta}"
+        last_join_delta <= 7 * 1024,
+        "member join delta exceeded 7 KiB: {last_join_delta}"
+    );
+    assert!(
+        last_rename_delta <= 14 * 1024,
+        "profile rename delta with MemberProofV1 exceeded 14 KiB: {last_rename_delta}"
     );
 }
 
 #[test]
 fn slo_sharded_activity_and_moderation_feeds() {
     let owner = key_for(3);
+    let owner_vk = owner.verifying_key();
+    let owner_key_id = owner.key_set_id();
     let section = MessageId::from_bytes([9u8; 32]);
     let act_params = ActivityParametersV1 {
-        owner: owner.verifying_key(),
+        owner: owner_key_id,
         section: Some(section),
     };
     let mod_params = ModerationParametersV1 {
-        owner: owner.verifying_key(),
+        owner: owner_key_id,
         section: Some(section),
     };
 
-    let mut act_state = ActivityStateV1::default();
-    let mut mod_state = ReportFeedStateV1::default();
+    let mut act_state = ActivityStateV1 {
+        owner_keys: Some(owner_vk.clone()),
+        ..Default::default()
+    };
+    let mut mod_state = ReportFeedStateV1 {
+        owner_keys: Some(owner_vk.clone()),
+        ..Default::default()
+    };
     let mut one_act_delta = 0usize;
     let mut one_rep_delta = 0usize;
 
     for i in 0..MAX_ACTIVITY_ENTRIES as u64 {
         let sk = key_for(5_000 + i);
-        let id = MemberId::from(&sk.verifying_key());
+        let id = sk.member_id();
         let (_, proof) = member_proof(&owner, &sk);
         let mut topic_bytes = [0u8; 32];
         topic_bytes[..8].copy_from_slice(&i.to_le_bytes());
@@ -325,6 +374,7 @@ fn slo_sharded_activity_and_moderation_feeds() {
             proof: Some(Box::new(proof.clone())),
         };
         let a_delta = ActivityDeltaV1 {
+            owner_keys: None,
             entries: vec![act_entry],
         };
         if i + 1 == MAX_ACTIVITY_ENTRIES as u64 {
@@ -351,14 +401,14 @@ fn slo_sharded_activity_and_moderation_feeds() {
             topic_id,
             post_id: None,
             reporter: id,
-            resolved_by: MemberId::from(&owner.verifying_key()),
+            resolved_by: owner.member_id(),
             created_at: 200_500 + i as i64,
             generation: 1,
         };
         let res = AuthorizedTopicReportResolutionV1 {
             signature: sign_struct(&res_val, &owner),
             resolution: res_val,
-            signer_key: Some(owner.verifying_key()),
+            signer_key: Some(owner_vk.clone()),
             authority: None,
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
@@ -377,18 +427,29 @@ fn slo_sharded_activity_and_moderation_feeds() {
     let act_bytes = cbor_len(&act_state);
     let mod_bytes = cbor_len(&mod_state);
     println!(
-        "[SLO feeds @ 200 entries] activity={:.1} KiB (delta={:.2} KiB), moderation={:.1} KiB (delta={:.2} KiB)",
+        "[SLO feeds @ {MAX_ACTIVITY_ENTRIES} entries] activity={:.1} KiB (delta={:.2} KiB), moderation={:.1} KiB (delta={:.2} KiB)",
         act_bytes as f64 / 1024.0,
         one_act_delta as f64 / 1024.0,
         mod_bytes as f64 / 1024.0,
         one_rep_delta as f64 / 1024.0,
     );
-    assert!(act_bytes <= 220 * 1024, "activity feed exceeded 220 KiB: {act_bytes}");
-    assert!(one_act_delta <= 1536, "1-entry activity delta exceeded 1.5 KiB: {one_act_delta}");
-    assert!(mod_bytes <= 300 * 1024, "moderation feed (200+200) exceeded 300 KiB: {mod_bytes}");
+    // Updated for hybrid PQ keys/signatures (~11.1 KiB per activity entry with proof,
+    // ~16.6 KiB per report+resolution; MAX_ACTIVITY_ENTRIES = 100).
     assert!(
-        one_rep_delta <= 2048,
-        "1-report+resolution delta exceeded 2 KiB: {one_rep_delta}"
+        act_bytes <= 1_250 * 1024,
+        "activity feed exceeded 1250 KiB: {act_bytes}"
+    );
+    assert!(
+        one_act_delta <= 14 * 1024,
+        "1-entry activity delta exceeded 14 KiB: {one_act_delta}"
+    );
+    assert!(
+        mod_bytes <= 1_850 * 1024,
+        "moderation feed ({MAX_ACTIVITY_ENTRIES}+{MAX_ACTIVITY_ENTRIES}) exceeded 1850 KiB: {mod_bytes}"
+    );
+    assert!(
+        one_rep_delta <= 20 * 1024,
+        "1-report+resolution delta exceeded 20 KiB: {one_rep_delta}"
     );
 }
 
@@ -396,9 +457,12 @@ fn slo_sharded_activity_and_moderation_feeds() {
 fn slo_authority_root_fast_path() {
     let owner = key_for(4);
     let params = ChatBoardParametersV1 {
-        owner: owner.verifying_key(),
+        owner: owner.key_set_id(),
     };
-    let mut state = ChatBoardStateV1::default();
+    let mut state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner.verifying_key()),
+        ..Default::default()
+    };
     state.mode = BoardModeV1::SectionedTopicIndex;
     state.configuration = AuthorizedConfigurationV1::new(Configuration::default(), &owner);
     let section_id = MessageId::from_bytes([12u8; 32]);
@@ -425,7 +489,10 @@ fn slo_authority_root_fast_path() {
         &owner,
         None,
     ));
-    for i in 0..1_000u64 {
+    // Reduced from 1,000 Ed25519 keys to 150 hybrid PQ keys so CI stays under ~15s
+    // while still validating the O(1) authority-root fast-verify path.
+    let member_count: u64 = 150;
+    for i in 0..member_count {
         let sk = key_for(20_000 + i);
         let (auth_member, _) = member_proof(&owner, &sk);
         state.members.members.push(auth_member);
@@ -433,12 +500,13 @@ fn slo_authority_root_fast_path() {
     let tree = AuthorityTreeV1::from_board(&state);
     let mut root = tree.root(2_000);
     root.content_hash = tree.content_hash();
-    state.authority_root = AuthorityRootStateV1(Some(AuthorizedAuthorityRootV1::new(root, &owner)));
+    state.authority_root =
+        AuthorityRootStateV1(Some(AuthorizedAuthorityRootV1::new(root, &owner)));
 
     let t0 = Instant::now();
     state.verify_with_section(&params, None).unwrap();
     let fast_ms = t0.elapsed().as_secs_f64() * 1_000.0;
-    println!("[SLO authority_root @ 1000 members] fast_verify={fast_ms:.2} ms");
+    println!("[SLO authority_root @ {member_count} members] fast_verify={fast_ms:.2} ms");
     if !cfg!(debug_assertions) {
         assert!(
             fast_ms <= 500.0,

@@ -4,10 +4,18 @@
 //!
 //! The keys are fixed seeds: this is a development helper, not a client.
 
-use ed25519_dalek::SigningKey;
-use fora_blob_core::{sha256, BlobParametersV1, BlobStateV1};
+use fora_blob_core::{
+    board_owner_key_set_id, sha256, uploader_key_set_id, AlgId, BlobParametersV1, BlobStateV1,
+    SigningKeySet, HYBRID_DEFAULT,
+};
 use std::fs;
 use std::path::Path;
+
+const OWNER_ALGS: &[AlgId] = &[
+    AlgId::ED25519,
+    AlgId::ML_DSA_65,
+    AlgId::SLH_DSA_SHA2_128S,
+];
 
 /// A 1x1 transparent PNG.
 const IMAGE: [u8; 67] = [
@@ -29,15 +37,20 @@ fn main() {
     let out = Path::new(&out);
     fs::create_dir_all(out).expect("create dir");
 
-    let uploader = SigningKey::from_bytes(&[11u8; 32]);
-    let founding = SigningKey::from_bytes(&[12u8; 32]);
-    let current = SigningKey::from_bytes(&[13u8; 32]);
+    let uploader = SigningKeySet::from_seed(&[11u8; 32], HYBRID_DEFAULT).expect("uploader sk");
+    let uploader_vks = uploader.verifying_keys();
+    let founding_vks = SigningKeySet::from_seed(&[12u8; 32], OWNER_ALGS)
+        .expect("founding sk")
+        .verifying_keys();
+    let current_vks = SigningKeySet::from_seed(&[13u8; 32], OWNER_ALGS)
+        .expect("current sk")
+        .verifying_keys();
 
     let parameters = BlobParametersV1::new(
         sha256(&IMAGE),
-        uploader.verifying_key(),
-        founding.verifying_key(),
-        current.verifying_key(),
+        uploader_key_set_id(&uploader_vks),
+        board_owner_key_set_id(&founding_vks),
+        board_owner_key_set_id(&current_vks),
     );
     let state = BlobStateV1::live(
         &parameters,
@@ -48,7 +61,7 @@ fn main() {
     )
     .sign_live(&parameters, &uploader);
     let retired = state
-        .retire(&parameters, &uploader)
+        .retire(&parameters, uploader_vks, &uploader)
         .expect("uploader can retire");
 
     write_cbor(&out.join("params.cbor"), &parameters);

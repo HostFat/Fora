@@ -15,7 +15,7 @@ use fora_core::board_state::secret_shards::{
 };
 
 const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
-const MAX_STATE_BYTES: usize = 1 * 1024 * 1024;
+const MAX_STATE_BYTES: usize = 4 * 1024 * 1024;
 
 fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError> {
     if bytes.len() > max {
@@ -29,6 +29,7 @@ fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError
 
 fn state_into_delta(next: SecretShardStateV1) -> SecretShardDeltaV1 {
     SecretShardDeltaV1 {
+        owner_keys: next.owner_keys,
         ownership_transfers: next.ownership_transfers,
         transfer_admins: next.transfer_admins,
         board_versions: next.board_versions,
@@ -223,14 +224,13 @@ impl ContractInterface for SecretContract {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
-    use fora_core::board_state::member::MemberId;
     use fora_core::board_state::privacy::BoardCipherSpec;
     use fora_core::board_state::secret::{
         AuthorizedEncryptedSecretForMember, AuthorizedSecretVersionRecord,
         EncryptedSecretForMemberV1, SecretVersionRecordV1,
     };
     use fora_core::board_state::secret_shards::secret_shard_bucket;
+    use fora_core::crypto::ForaSigningKey;
     use std::time::SystemTime;
 
     fn encode<T: serde::Serialize>(v: &T) -> Vec<u8> {
@@ -241,12 +241,11 @@ mod tests {
 
     #[test]
     fn secret_contract_validates_updates_and_serves_incremental_delta() {
-        let owner = SigningKey::from_bytes(&[55u8; 32]);
-        let owner_vk = owner.verifying_key();
-        let owner_id = MemberId::from(&owner_vk);
+        let owner = ForaSigningKey::from_bytes(&[55u8; 32]);
+        let owner_id = owner.member_id();
         let bucket = secret_shard_bucket(&owner_id);
         let params = SecretShardParametersV1 {
-            owner: owner_vk,
+            owner: owner.key_set_id(),
             bucket,
         };
         let params_bytes = encode(&params);
@@ -273,6 +272,7 @@ mod tests {
             &owner,
         );
         let delta1 = SecretShardDeltaV1 {
+            owner_keys: Some(owner.verifying_key()),
             board_versions: vec![v1],
             board_secrets: vec![b1],
             ..Default::default()

@@ -4,7 +4,7 @@
 //! their board identity (signing key, membership proof, invite chain) as a portable
 //! token that can be imported into another client.
 
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use crate::crypto::{ForaSigningKey, KeySetId, VerifyingKeySet};
 use serde::{Deserialize, Serialize};
 
 use super::member::{AuthorizedMember, MemberId};
@@ -19,14 +19,14 @@ const LINE_WIDTH: usize = 64;
 /// a user's board identity on a different client.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct IdentityExport {
-    /// The board owner's verifying key (identifies which board)
-    pub board_owner: VerifyingKey,
-    /// The user's private signing key
-    pub signing_key: SigningKey,
+    /// The board owner's 32-byte key set ID (identifies which board)
+    pub board_owner: KeySetId,
+    /// The user's private 32-byte hybrid master seed
+    pub signing_key: ForaSigningKey,
     /// Board owner key, when it differs from the profile key. Older exports
     /// omit it and the signing key was also the owner key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_signing_key: Option<SigningKey>,
+    pub owner_signing_key: Option<ForaSigningKey>,
     /// The user's signed membership proof
     pub authorized_member: AuthorizedMember,
     /// Chain of AuthorizedMembers from this member up to the owner,
@@ -58,7 +58,7 @@ pub struct IdentityExport {
     /// Root profile key. It is the key `signing_key` was derived from on a
     /// private board, or the same key on a public board.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile_signing_key: Option<SigningKey>,
+    pub profile_signing_key: Option<ForaSigningKey>,
 }
 
 impl IdentityExport {
@@ -112,20 +112,39 @@ impl IdentityExport {
     }
 
     /// Validate that invite chain signatures are internally consistent.
-    /// We verify each member's signature against its inviter's verifying key,
-    /// where the inviter is either the board owner or another chain member.
+    /// We verify each member's signature against its inviter's verifying key set
+    /// whenever the inviter's full verifying key set is present in the bundle
+    /// (chain members, self-signed records, or an exported owner signing key).
     fn validate_invite_chain(&self) -> Result<(), String> {
         let owner_id = MemberId::from(&self.board_owner);
-
-        // Build a lookup of chain members by MemberId -> VerifyingKey
-        let mut vk_by_id: std::collections::HashMap<MemberId, VerifyingKey> =
-            std::collections::HashMap::new();
-        vk_by_id.insert(owner_id, self.board_owner);
-        for chain_member in &self.invite_chain {
-            vk_by_id.insert(chain_member.member.id(), chain_member.member.member_vk);
+        if self.authorized_member.member.owner_member_id != owner_id {
+            return Err("Authorized member belongs to a different board".to_string());
         }
 
-        // Verify the main member's signature
+        // Build a lookup of known members by MemberId -> VerifyingKeySet
+        let mut vk_by_id: std::collections::HashMap<MemberId, VerifyingKeySet> =
+            std::collections::HashMap::new();
+        if let Some(owner_sk) = &self.owner_signing_key {
+            let owner_vk = owner_sk.verifying_key();
+            if MemberId::from(&owner_vk) == owner_id {
+                vk_by_id.insert(owner_id, owner_vk);
+            }
+        }
+        vk_by_id.insert(
+            self.authorized_member.member.id(),
+            self.authorized_member.member.member_vk.clone(),
+        );
+        for chain_member in &self.invite_chain {
+            if chain_member.member.owner_member_id != owner_id {
+                return Err("Invite chain member belongs to a different board".to_string());
+            }
+            vk_by_id.insert(
+                chain_member.member.id(),
+                chain_member.member.member_vk.clone(),
+            );
+        }
+
+        // Verify the main member's signature when the inviter's key set is available
         let inviter_id = self.authorized_member.member.invited_by;
         if let Some(inviter_vk) = vk_by_id.get(&inviter_id) {
             self.authorized_member
@@ -133,7 +152,7 @@ impl IdentityExport {
                 .map_err(|e| format!("Invalid authorized_member signature: {}", e))?;
         }
 
-        // Verify each chain member's signature
+        // Verify each chain member's signature when its inviter's key set is available
         for chain_member in &self.invite_chain {
             let inviter_id = chain_member.member.invited_by;
             if let Some(inviter_vk) = vk_by_id.get(&inviter_id) {
@@ -150,19 +169,25 @@ impl IdentityExport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board_state::member::{Member, MemberId};
+    use crate::board_state::member::Member;
     use crate::board_state::member_info::MemberInfo;
     use crate::board_state::privacy::SealedBytes;
-    use ed25519_dalek::{Signer, SigningKey};
-    use rand::rngs::OsRng;
+    use crate::crypto::{REQUIRED_DEFAULT, SIGNING_DOMAIN_BOARD};
+    use rand::RngCore;
+
+    fn random_sk() -> ForaSigningKey {
+        let mut seed = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        ForaSigningKey::from_bytes(&seed)
+    }
 
     #[test]
     fn test_roundtrip_armored() {
-        let owner_sk = SigningKey::generate(&mut OsRng);
-        let owner_vk = owner_sk.verifying_key();
-        let owner_id = MemberId::from(&owner_vk);
+        let owner_sk = random_sk();
+        let owner_ksid = owner_sk.key_set_id();
+        let owner_id = owner_sk.member_id();
 
-        let member_sk = SigningKey::generate(&mut OsRng);
+        let member_sk = random_sk();
         let member_vk = member_sk.verifying_key();
 
         let member = Member {
@@ -175,7 +200,7 @@ mod tests {
         let authorized_member = AuthorizedMember::new(member, &owner_sk);
 
         let export = IdentityExport {
-            board_owner: owner_vk,
+            board_owner: owner_ksid,
             signing_key: member_sk,
             owner_signing_key: None,
             authorized_member,
@@ -221,12 +246,12 @@ mod tests {
 
     #[test]
     fn test_rejects_mismatched_key() {
-        let owner_sk = SigningKey::generate(&mut OsRng);
-        let owner_vk = owner_sk.verifying_key();
-        let owner_id = MemberId::from(&owner_vk);
+        let owner_sk = random_sk();
+        let owner_ksid = owner_sk.key_set_id();
+        let owner_id = owner_sk.member_id();
 
-        let member_sk = SigningKey::generate(&mut OsRng);
-        let wrong_sk = SigningKey::generate(&mut OsRng);
+        let member_sk = random_sk();
+        let wrong_sk = random_sk();
         let member_vk = member_sk.verifying_key();
 
         let member = Member {
@@ -240,7 +265,7 @@ mod tests {
 
         // Use the wrong signing key
         let export = IdentityExport {
-            board_owner: owner_vk,
+            board_owner: owner_ksid,
             signing_key: wrong_sk,
             owner_signing_key: None,
             authorized_member,
@@ -263,12 +288,12 @@ mod tests {
 
     #[test]
     fn test_roundtrip_with_invite_chain_and_member_info() {
-        let owner_sk = SigningKey::generate(&mut OsRng);
-        let owner_vk = owner_sk.verifying_key();
-        let owner_id = MemberId::from(&owner_vk);
+        let owner_sk = random_sk();
+        let owner_ksid = owner_sk.key_set_id();
+        let owner_id = owner_sk.member_id();
 
         // Create a chain: owner -> member_a -> member_b
-        let member_a_sk = SigningKey::generate(&mut OsRng);
+        let member_a_sk = random_sk();
         let member_a = Member {
             owner_member_id: owner_id,
             invited_by: owner_id,
@@ -278,10 +303,10 @@ mod tests {
         };
         let auth_member_a = AuthorizedMember::new(member_a, &owner_sk);
 
-        let member_b_sk = SigningKey::generate(&mut OsRng);
+        let member_b_sk = random_sk();
         let member_b = Member {
             owner_member_id: owner_id,
-            invited_by: MemberId::from(&member_a_sk.verifying_key()),
+            invited_by: member_a_sk.member_id(),
             member_vk: member_b_sk.verifying_key(),
             join_proof: None,
             open_join: None,
@@ -290,14 +315,14 @@ mod tests {
 
         // Create member info with a nickname
         let member_info = MemberInfo {
-            member_id: MemberId::from(&member_b_sk.verifying_key()),
+            member_id: member_b_sk.member_id(),
             version: 1,
             preferred_nickname: SealedBytes::public("TestUser".as_bytes().to_vec()),
         };
         let auth_member_info = AuthorizedMemberInfo::new_with_member_key(member_info, &member_b_sk);
 
         let export = IdentityExport {
-            board_owner: owner_vk,
+            board_owner: owner_ksid,
             signing_key: member_b_sk.clone(),
             owner_signing_key: None,
             authorized_member: auth_member_b.clone(),
@@ -334,11 +359,11 @@ mod tests {
 
     #[test]
     fn test_imported_key_can_sign() {
-        let owner_sk = SigningKey::generate(&mut OsRng);
-        let owner_vk = owner_sk.verifying_key();
-        let owner_id = MemberId::from(&owner_vk);
+        let owner_sk = random_sk();
+        let owner_ksid = owner_sk.key_set_id();
+        let owner_id = owner_sk.member_id();
 
-        let member_sk = SigningKey::generate(&mut OsRng);
+        let member_sk = random_sk();
         let member = Member {
             owner_member_id: owner_id,
             invited_by: owner_id,
@@ -349,7 +374,7 @@ mod tests {
         let authorized_member = AuthorizedMember::new(member, &owner_sk);
 
         let export = IdentityExport {
-            board_owner: owner_vk,
+            board_owner: owner_ksid,
             signing_key: member_sk,
             owner_signing_key: None,
             authorized_member,
@@ -367,14 +392,17 @@ mod tests {
         let armored = export.to_armored_string();
         let decoded = IdentityExport::from_armored_string(&armored).unwrap();
 
-        // Verify the imported key can produce valid signatures
+        // Verify the imported key can produce valid hybrid PQ signatures
         let message = b"test message";
-        let signature = decoded.signing_key.sign(message);
+        let signature =
+            decoded
+                .signing_key
+                .sign_raw(SIGNING_DOMAIN_BOARD, message, REQUIRED_DEFAULT);
         assert!(decoded
             .authorized_member
             .member
             .member_vk
-            .verify_strict(message, &signature)
+            .verify_exact(REQUIRED_DEFAULT, SIGNING_DOMAIN_BOARD, message, &signature)
             .is_ok());
     }
 
@@ -393,11 +421,11 @@ mod tests {
 
     #[test]
     fn test_handles_whitespace_and_formatting() {
-        let owner_sk = SigningKey::generate(&mut OsRng);
-        let owner_vk = owner_sk.verifying_key();
-        let owner_id = MemberId::from(&owner_vk);
+        let owner_sk = random_sk();
+        let owner_ksid = owner_sk.key_set_id();
+        let owner_id = owner_sk.member_id();
 
-        let member_sk = SigningKey::generate(&mut OsRng);
+        let member_sk = random_sk();
         let member = Member {
             owner_member_id: owner_id,
             invited_by: owner_id,
@@ -408,7 +436,7 @@ mod tests {
         let authorized_member = AuthorizedMember::new(member, &owner_sk);
 
         let export = IdentityExport {
-            board_owner: owner_vk,
+            board_owner: owner_ksid,
             signing_key: member_sk,
             owner_signing_key: None,
             authorized_member,
@@ -438,11 +466,11 @@ mod tests {
     fn test_backward_compat_no_board_name() {
         // Simulate a token exported from an older version that doesn't include board_name.
         // CBOR map without the board_name field should decode with board_name = None.
-        let owner_sk = SigningKey::generate(&mut OsRng);
-        let owner_vk = owner_sk.verifying_key();
-        let owner_id = MemberId::from(&owner_vk);
+        let owner_sk = random_sk();
+        let owner_ksid = owner_sk.key_set_id();
+        let owner_id = owner_sk.member_id();
 
-        let member_sk = SigningKey::generate(&mut OsRng);
+        let member_sk = random_sk();
         let member = Member {
             owner_member_id: owner_id,
             invited_by: owner_id,
@@ -455,14 +483,14 @@ mod tests {
         // Manually build a CBOR-serializable struct without board_name
         #[derive(Serialize)]
         struct OldExport {
-            board_owner: VerifyingKey,
-            signing_key: SigningKey,
+            board_owner: KeySetId,
+            signing_key: ForaSigningKey,
             authorized_member: AuthorizedMember,
             invite_chain: Vec<AuthorizedMember>,
             member_info: Option<AuthorizedMemberInfo>,
         }
         let old = OldExport {
-            board_owner: owner_vk,
+            board_owner: owner_ksid,
             signing_key: member_sk,
             authorized_member,
             invite_chain: vec![],
@@ -484,17 +512,18 @@ mod tests {
     /// board key and the profile key travels separately.
     #[test]
     fn test_roundtrip_with_root_profile() {
-        let owner_sk = SigningKey::generate(&mut OsRng);
-        let owner_vk = owner_sk.verifying_key();
-        let profile_sk = SigningKey::generate(&mut OsRng);
-        let board_sk = SigningKey::from_bytes(&blake3::derive_key(
+        let owner_sk = random_sk();
+        let owner_ksid = owner_sk.key_set_id();
+        let owner_id = owner_sk.member_id();
+        let profile_sk = random_sk();
+        let board_sk = ForaSigningKey::from_bytes(&blake3::derive_key(
             "test-only",
-            &[profile_sk.to_bytes().as_slice(), owner_vk.as_bytes()].concat(),
+            &[profile_sk.to_bytes().as_slice(), owner_ksid.as_bytes()].concat(),
         ));
 
         let member = Member {
-            owner_member_id: MemberId::from(&owner_vk),
-            invited_by: MemberId::from(&owner_vk),
+            owner_member_id: owner_id,
+            invited_by: owner_id,
             member_vk: board_sk.verifying_key(),
             join_proof: None,
             open_join: None,
@@ -502,7 +531,7 @@ mod tests {
         let authorized_member = AuthorizedMember::new(member, &owner_sk);
 
         let export = IdentityExport {
-            board_owner: owner_vk,
+            board_owner: owner_ksid,
             signing_key: board_sk.clone(),
             owner_signing_key: Some(owner_sk.clone()),
             authorized_member,

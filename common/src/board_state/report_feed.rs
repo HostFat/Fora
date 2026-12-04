@@ -14,8 +14,9 @@ use crate::board_state::member_moderation::{
     AuthorizedSuspension, AuthorizedWarning, MAX_WARNINGS_PER_MEMBER,
 };
 use crate::board_state::member_shards::{
-    verify_image_retire_proof_standalone_at, verify_member_moderation_proof_standalone_at,
-    verify_member_proof, verify_moderation_proof_standalone_at, verify_ownership_epochs,
+    merge_owner_keys, verify_image_retire_proof_standalone_at,
+    verify_member_moderation_proof_standalone_at, verify_member_proof,
+    verify_moderation_proof_standalone_at, verify_owner_keys_binding, verify_ownership_epochs,
 };
 use crate::board_state::message::MessageId;
 use crate::board_state::ownership::{AuthorizedOwnerTransfer, MAX_OWNER_TRANSFERS};
@@ -25,16 +26,16 @@ use crate::board_state::topics::{
     AuthorizedTopicReportResolutionV1, AuthorizedTopicReportV1, TopicReportKey,
     MAX_TOPIC_REPORT_BYTES,
 };
+use crate::crypto::{sig_tie_hash, sig_tie_u64, KeySetId, SignatureSet, VerifyingKeySet};
 use crate::util::verify_struct;
 use crate::ChatBoardStateV1;
-use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// A busy board still needs a bounded queue. Older reports are dropped when
 /// the cap is reached; the resolutions that point at them go with them.
-pub const MAX_REPORT_FEED: usize = 500;
-pub const MAX_REPORT_FEED_RESOLUTIONS: usize = 500;
+pub const MAX_REPORT_FEED: usize = 150;
+pub const MAX_REPORT_FEED_RESOLUTIONS: usize = 150;
 /// Anti-spam per-reporter quota: no single non-owner member can fill the
 /// entire moderation queue.
 pub const MAX_REPORTS_PER_REPORTER: usize = 25;
@@ -42,9 +43,9 @@ pub const MAX_REPORTS_PER_REPORTER: usize = 25;
 pub const MAX_FEED_REPORTS_PER_HOUR: usize = 10;
 /// Board-wide (`section: None`) caps for image retirements, warnings, and suspensions
 /// moved out of the root board contract.
-pub const MAX_IMAGE_RETIREMENTS: usize = 1_000;
-pub const MAX_BOARD_WARNINGS: usize = 1_000;
-pub const MAX_BOARD_SUSPENSIONS: usize = 500;
+pub const MAX_IMAGE_RETIREMENTS: usize = 200;
+pub const MAX_BOARD_WARNINGS: usize = 200;
+pub const MAX_BOARD_SUSPENSIONS: usize = 150;
 const MAX_TRANSFER_ADMINS: usize = 128;
 
 /// Contract parameters for a board or per-section moderation feed.
@@ -53,13 +54,15 @@ const MAX_TRANSFER_ADMINS: usize = 128;
 /// report/resolution queue.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct ModerationParametersV1 {
-    pub owner: VerifyingKey,
+    pub owner: KeySetId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<SectionId>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct ReportFeedStateV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_keys: Option<VerifyingKeySet>,
     #[serde(default)]
     pub reports: Vec<AuthorizedTopicReportV1>,
     #[serde(default)]
@@ -83,6 +86,8 @@ pub struct ReportFeedStateV1 {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct ReportFeedDeltaV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_keys: Option<VerifyingKeySet>,
     #[serde(default)]
     pub reports: Vec<AuthorizedTopicReportV1>,
     #[serde(default)]
@@ -105,6 +110,8 @@ pub struct ReportFeedDeltaV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct ReportFeedSummaryV1 {
     #[serde(default)]
+    pub has_owner_keys: bool,
+    #[serde(default)]
     pub reports: BTreeMap<TopicReportKey, (u64, u64)>,
     #[serde(default)]
     pub resolutions: BTreeMap<TopicReportKey, (u64, u64)>,
@@ -120,11 +127,8 @@ pub struct ReportFeedSummaryV1 {
     pub suspensions: BTreeMap<MemberId, (u64, u64)>,
 }
 
-fn sig_tie(signature: &ed25519_dalek::Signature) -> u64 {
-    let bytes = signature.to_bytes();
-    u64::from_be_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ])
+fn sig_tie(signature: &SignatureSet) -> u64 {
+    sig_tie_u64(signature)
 }
 
 fn report_sort_key(
@@ -165,7 +169,7 @@ fn resolution_key(entry: &AuthorizedTopicReportResolutionV1) -> TopicReportKey {
 
 fn verify_report(
     entry: &AuthorizedTopicReportV1,
-    params: &ModerationParametersV1,
+    owner_keys: &VerifyingKeySet,
 ) -> Result<(), String> {
     if entry.report.generation == 0 {
         return Err("report generation must be positive".to_string());
@@ -178,23 +182,24 @@ fn verify_report(
     }
     let key = entry
         .signer_key
+        .as_ref()
         .ok_or("report has no signer key")?;
-    if MemberId::from(&key) != entry.report.reporter {
+    if MemberId::from(key) != entry.report.reporter {
         return Err("report signer key does not match reporter id".to_string());
     }
-    verify_struct(&entry.report, &entry.signature, &key)
+    verify_struct(&entry.report, &entry.signature, key)
         .map_err(|error| format!("invalid report signature: {error}"))?;
     verify_member_proof(
-        &params.owner,
+        owner_keys,
         &entry.report.reporter,
-        &key,
+        key,
         entry.proof.as_deref(),
     )
 }
 
 fn verify_resolution(
     entry: &AuthorizedTopicReportResolutionV1,
-    params: &ModerationParametersV1,
+    owner_keys: &VerifyingKeySet,
 ) -> Result<(), String> {
     let value = &entry.resolution;
     if value.generation == 0 {
@@ -205,16 +210,17 @@ fn verify_resolution(
     }
     let key = entry
         .signer_key
+        .as_ref()
         .ok_or("resolution has no signer key")?;
-    if MemberId::from(&key) != value.resolved_by {
+    if MemberId::from(key) != value.resolved_by {
         return Err("resolution signer key does not match its id".to_string());
     }
-    verify_struct(value, &entry.signature, &key)
+    verify_struct(value, &entry.signature, key)
         .map_err(|error| format!("invalid resolution signature: {error}"))?;
     verify_moderation_proof_standalone_at(
-        &params.owner,
+        owner_keys,
         &value.resolved_by,
-        &key,
+        key,
         entry.authority.as_deref(),
         &entry.ownership_transfers,
         &entry.transfer_admins,
@@ -227,7 +233,7 @@ fn upsert_report(list: &mut Vec<AuthorizedTopicReportV1>, entry: &AuthorizedTopi
     if let Some(existing) = list.iter_mut().find(|existing| report_key(existing) == key) {
         if entry.report.generation > existing.report.generation
             || (entry.report.generation == existing.report.generation
-                && entry.signature.to_bytes() < existing.signature.to_bytes())
+                && sig_tie_hash(&entry.signature) < sig_tie_hash(&existing.signature))
         {
             *existing = entry.clone();
         }
@@ -247,7 +253,7 @@ fn upsert_resolution(
     {
         if entry.resolution.generation > existing.resolution.generation
             || (entry.resolution.generation == existing.resolution.generation
-                && entry.signature.to_bytes() < existing.signature.to_bytes())
+                && sig_tie_hash(&entry.signature) < sig_tie_hash(&existing.signature))
         {
             *existing = entry.clone();
         }
@@ -290,7 +296,7 @@ fn merge_ownership_transfers(
             .find(|t| t.transfer.generation == transfer.transfer.generation)
         {
             Some(existing) => {
-                if transfer.signature.to_bytes() < existing.signature.to_bytes() {
+                if sig_tie_hash(&transfer.signature) < sig_tie_hash(&existing.signature) {
                     *existing = transfer.clone();
                 }
             }
@@ -305,7 +311,7 @@ fn merge_transfer_admins(target: &mut Vec<AuthorizedAdmin>, incoming: &[Authoriz
     for admin in incoming {
         match target.iter_mut().find(|a| a.admin.id() == admin.admin.id()) {
             Some(existing) => {
-                if admin.signature.to_bytes() < existing.signature.to_bytes() {
+                if sig_tie_hash(&admin.signature) < sig_tie_hash(&existing.signature) {
                     *existing = admin.clone();
                 }
             }
@@ -319,6 +325,7 @@ fn merge_transfer_admins(target: &mut Vec<AuthorizedAdmin>, incoming: &[Authoriz
 fn verify_image_retirement_standalone(
     entry: &AuthorizedImageRetirement,
     params: &ModerationParametersV1,
+    owner_keys: &VerifyingKeySet,
     ownership_transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
 ) -> Result<(), String> {
@@ -334,17 +341,18 @@ fn verify_image_retirement_standalone(
     };
     let signer = entry.signer_id(&board_params);
     let signer_key = if signer == board_params.owner_id() {
-        params.owner
+        owner_keys
     } else {
         entry
             .signer_key
+            .as_ref()
             .ok_or_else(|| "image retirement is missing signer_key".to_string())?
     };
-    entry.verify_signature_with(&signer_key)?;
+    entry.verify_signature_with(signer_key)?;
     verify_image_retire_proof_standalone_at(
-        &params.owner,
+        owner_keys,
         &signer,
-        &signer_key,
+        signer_key,
         entry.authority.as_deref(),
         ownership_transfers,
         transfer_admins,
@@ -355,6 +363,7 @@ fn verify_image_retirement_standalone(
 fn verify_warning_standalone(
     entry: &AuthorizedWarning,
     params: &ModerationParametersV1,
+    owner_keys: &VerifyingKeySet,
     ownership_transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
 ) -> Result<(), String> {
@@ -363,17 +372,18 @@ fn verify_warning_standalone(
     };
     let signer = entry.signer_id(&board_params);
     let signer_key = if signer == board_params.owner_id() {
-        params.owner
+        owner_keys
     } else {
         entry
             .signer_key
+            .as_ref()
             .ok_or_else(|| "warning is missing signer_key".to_string())?
     };
-    entry.verify_signature_with(&signer_key)?;
+    entry.verify_signature_with(signer_key)?;
     verify_member_moderation_proof_standalone_at(
-        &params.owner,
+        owner_keys,
         &signer,
-        &signer_key,
+        signer_key,
         entry.authority.as_deref(),
         ownership_transfers,
         transfer_admins,
@@ -384,6 +394,7 @@ fn verify_warning_standalone(
 fn verify_suspension_standalone(
     entry: &AuthorizedSuspension,
     params: &ModerationParametersV1,
+    owner_keys: &VerifyingKeySet,
     ownership_transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
 ) -> Result<(), String> {
@@ -392,17 +403,18 @@ fn verify_suspension_standalone(
     };
     let signer = entry.signer_id(&board_params);
     let signer_key = if signer == board_params.owner_id() {
-        params.owner
+        owner_keys
     } else {
         entry
             .signer_key
+            .as_ref()
             .ok_or_else(|| "suspension is missing signer_key".to_string())?
     };
-    entry.verify_signature_with(&signer_key)?;
+    entry.verify_signature_with(signer_key)?;
     verify_member_moderation_proof_standalone_at(
-        &params.owner,
+        owner_keys,
         &signer,
-        &signer_key,
+        signer_key,
         entry.authority.as_deref(),
         ownership_transfers,
         transfer_admins,
@@ -444,16 +456,33 @@ impl ReportFeedStateV1 {
         if self.suspensions.len() > MAX_BOARD_SUSPENSIONS {
             return Err("too many suspensions".to_string());
         }
+        if let Some(keys) = &self.owner_keys {
+            verify_owner_keys_binding(keys, &params.owner)?;
+        }
+        let has_records = !self.reports.is_empty()
+            || !self.resolutions.is_empty()
+            || !self.ownership_transfers.is_empty()
+            || !self.transfer_admins.is_empty()
+            || !self.image_retirements.is_empty()
+            || !self.warnings.is_empty()
+            || !self.suspensions.is_empty();
+        if !has_records {
+            return Ok(());
+        }
+        let owner_keys = self
+            .owner_keys
+            .as_ref()
+            .ok_or_else(|| "report feed is missing owner_keys".to_string())?;
         if !self.ownership_transfers.is_empty() || !self.transfer_admins.is_empty() {
             verify_ownership_epochs(
-                &params.owner,
+                owner_keys,
                 &self.ownership_transfers,
                 &self.transfer_admins,
             )?;
         }
         let mut reports = HashSet::new();
         for entry in &self.reports {
-            verify_report(entry, params)?;
+            verify_report(entry, owner_keys)?;
             if !reports.insert(report_key(entry)) {
                 return Err("duplicate report".to_string());
             }
@@ -461,7 +490,7 @@ impl ReportFeedStateV1 {
         check_reporter_quotas(&self.reports, params)?;
         let mut resolutions = HashSet::new();
         for entry in &self.resolutions {
-            verify_resolution(entry, params)?;
+            verify_resolution(entry, owner_keys)?;
             if !resolutions.insert(resolution_key(entry)) {
                 return Err("duplicate report resolution".to_string());
             }
@@ -474,6 +503,7 @@ impl ReportFeedStateV1 {
             verify_image_retirement_standalone(
                 entry,
                 params,
+                owner_keys,
                 &self.ownership_transfers,
                 &self.transfer_admins,
             )?;
@@ -487,6 +517,7 @@ impl ReportFeedStateV1 {
             verify_warning_standalone(
                 entry,
                 params,
+                owner_keys,
                 &self.ownership_transfers,
                 &self.transfer_admins,
             )?;
@@ -504,6 +535,7 @@ impl ReportFeedStateV1 {
             verify_suspension_standalone(
                 entry,
                 params,
+                owner_keys,
                 &self.ownership_transfers,
                 &self.transfer_admins,
             )?;
@@ -550,21 +582,37 @@ impl ReportFeedStateV1 {
             );
         }
         let mut next = self.clone();
+        merge_owner_keys(&mut next.owner_keys, &delta.owner_keys, &params.owner)?;
+        let delta_has_records = !delta.reports.is_empty()
+            || !delta.resolutions.is_empty()
+            || !delta.ownership_transfers.is_empty()
+            || !delta.transfer_admins.is_empty()
+            || !delta.image_retirements.is_empty()
+            || !delta.warnings.is_empty()
+            || !delta.suspensions.is_empty();
+        if !delta_has_records {
+            *self = next;
+            return Ok(());
+        }
+        let owner_keys = next
+            .owner_keys
+            .clone()
+            .ok_or_else(|| "report feed delta is missing owner_keys".to_string())?;
         merge_ownership_transfers(&mut next.ownership_transfers, &delta.ownership_transfers);
         merge_transfer_admins(&mut next.transfer_admins, &delta.transfer_admins);
         if !next.ownership_transfers.is_empty() || !next.transfer_admins.is_empty() {
             verify_ownership_epochs(
-                &params.owner,
+                &owner_keys,
                 &next.ownership_transfers,
                 &next.transfer_admins,
             )?;
         }
         for entry in &delta.reports {
-            verify_report(entry, params)?;
+            verify_report(entry, &owner_keys)?;
             upsert_report(&mut next.reports, entry);
         }
         for entry in &delta.resolutions {
-            verify_resolution(entry, params)?;
+            verify_resolution(entry, &owner_keys)?;
             if !next
                 .reports
                 .iter()
@@ -578,6 +626,7 @@ impl ReportFeedStateV1 {
             verify_image_retirement_standalone(
                 entry,
                 params,
+                &owner_keys,
                 &next.ownership_transfers,
                 &next.transfer_admins,
             )?;
@@ -590,6 +639,7 @@ impl ReportFeedStateV1 {
             verify_warning_standalone(
                 entry,
                 params,
+                &owner_keys,
                 &next.ownership_transfers,
                 &next.transfer_admins,
             )?;
@@ -602,6 +652,7 @@ impl ReportFeedStateV1 {
             verify_suspension_standalone(
                 entry,
                 params,
+                &owner_keys,
                 &next.ownership_transfers,
                 &next.transfer_admins,
             )?;
@@ -613,7 +664,8 @@ impl ReportFeedStateV1 {
                 Some(existing) => {
                     let take = entry.suspension.generation > existing.suspension.generation
                         || (entry.suspension.generation == existing.suspension.generation
-                            && entry.signature.to_bytes() < existing.signature.to_bytes());
+                            && sig_tie_hash(&entry.signature)
+                                < sig_tie_hash(&existing.signature));
                     if take {
                         *existing = entry.clone();
                     }
@@ -757,6 +809,7 @@ impl ReportFeedStateV1 {
             None
         };
         ReportFeedSummaryV1 {
+            has_owner_keys: self.owner_keys.is_some(),
             reports: self
                 .reports
                 .iter()
@@ -794,6 +847,11 @@ impl ReportFeedStateV1 {
     }
 
     pub fn delta(&self, summary: &ReportFeedSummaryV1) -> Option<ReportFeedDeltaV1> {
+        let owner_keys = if !summary.has_owner_keys {
+            self.owner_keys.clone()
+        } else {
+            None
+        };
         let resolved_set: HashSet<TopicReportKey> =
             self.resolutions.iter().map(resolution_key).collect();
         let reports: Vec<AuthorizedTopicReportV1> = self
@@ -879,7 +937,8 @@ impl ReportFeedStateV1 {
             })
             .cloned()
             .collect();
-        if reports.is_empty()
+        if owner_keys.is_none()
+            && reports.is_empty()
             && resolutions.is_empty()
             && ownership_transfers.is_empty()
             && image_retirements.is_empty()
@@ -889,6 +948,7 @@ impl ReportFeedStateV1 {
             None
         } else {
             Some(ReportFeedDeltaV1 {
+                owner_keys,
                 reports,
                 resolutions,
                 ownership_transfers,
@@ -974,14 +1034,17 @@ mod tests {
     use crate::board_state::privacy::SealedBytes;
     use crate::board_state::reports::ReportReason;
     use crate::board_state::topics::{TopicReportResolutionV1, TopicReportV1};
+    use crate::crypto::ForaSigningKey;
     use crate::util::sign_struct;
-    use ed25519_dalek::SigningKey;
 
-    fn member_proof(owner: &SigningKey, member_sk: &SigningKey) -> Option<Box<MemberProofV1>> {
-        if member_sk.verifying_key() == owner.verifying_key() {
+    fn member_proof(
+        owner: &ForaSigningKey,
+        member_sk: &ForaSigningKey,
+    ) -> Option<Box<MemberProofV1>> {
+        if member_sk.key_set_id() == owner.key_set_id() {
             return None;
         }
-        let owner_id = MemberId::from(&owner.verifying_key());
+        let owner_id = owner.member_id();
         Some(Box::new(MemberProofV1 {
             ownership_transfers: Vec::new(),
             transfer_admins: Vec::new(),
@@ -1006,15 +1069,15 @@ mod tests {
     }
 
     fn report(
-        owner: &SigningKey,
+        owner: &ForaSigningKey,
         topic: [u8; 32],
-        reporter: &SigningKey,
+        reporter: &ForaSigningKey,
         generation: u64,
     ) -> AuthorizedTopicReportV1 {
         let value = TopicReportV1 {
             topic_id: crate::board_state::message::MessageId::from_bytes(topic),
             post_id: None,
-            reporter: MemberId::from(&reporter.verifying_key()),
+            reporter: reporter.member_id(),
             reason: ReportReason::Spam,
             body: SealedBytes::public(b"Spam".to_vec()),
             created_at: 1_000 + generation as i64,
@@ -1030,15 +1093,15 @@ mod tests {
 
     fn resolution(
         topic: [u8; 32],
-        reporter: &SigningKey,
-        resolver: &SigningKey,
+        reporter: &ForaSigningKey,
+        resolver: &ForaSigningKey,
         generation: u64,
     ) -> AuthorizedTopicReportResolutionV1 {
         let value = TopicReportResolutionV1 {
             topic_id: crate::board_state::message::MessageId::from_bytes(topic),
             post_id: None,
-            reporter: MemberId::from(&reporter.verifying_key()),
-            resolved_by: MemberId::from(&resolver.verifying_key()),
+            reporter: reporter.member_id(),
+            resolved_by: resolver.member_id(),
             created_at: 2_000 + generation as i64,
             generation,
         };
@@ -1054,10 +1117,10 @@ mod tests {
 
     #[test]
     fn a_report_and_its_resolution_upsert_by_generation() {
-        let reporter = SigningKey::from_bytes(&[1u8; 32]);
-        let resolver = SigningKey::from_bytes(&[2u8; 32]);
+        let reporter = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let resolver = ForaSigningKey::from_bytes(&[2u8; 32]);
         let params = ModerationParametersV1 {
-            owner: resolver.verifying_key(),
+            owner: resolver.key_set_id(),
             section: None,
         };
         let mut state = ReportFeedStateV1::default();
@@ -1065,10 +1128,11 @@ mod tests {
             .apply_delta(
                 &params,
                 &ReportFeedDeltaV1 {
+                    owner_keys: Some(resolver.verifying_key()),
                     reports: vec![report(&resolver, [7u8; 32], &reporter, 1)],
                     resolutions: Vec::new(),
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         state
@@ -1077,8 +1141,8 @@ mod tests {
                 &ReportFeedDeltaV1 {
                     reports: vec![report(&resolver, [7u8; 32], &reporter, 2)],
                     resolutions: vec![resolution([7u8; 32], &reporter, &resolver, 1)],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         assert_eq!(state.reports.len(), 1);
@@ -1094,8 +1158,8 @@ mod tests {
                 &ReportFeedDeltaV1 {
                     reports: Vec::new(),
                     resolutions: vec![resolution([7u8; 32], &reporter, &resolver, 1)],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         assert_eq!(state.resolutions[0].resolution.generation, 1);
@@ -1103,10 +1167,10 @@ mod tests {
 
     #[test]
     fn a_resolution_needs_its_report() {
-        let reporter = SigningKey::from_bytes(&[1u8; 32]);
-        let resolver = SigningKey::from_bytes(&[2u8; 32]);
+        let reporter = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let resolver = ForaSigningKey::from_bytes(&[2u8; 32]);
         let params = ModerationParametersV1 {
-            owner: resolver.verifying_key(),
+            owner: resolver.key_set_id(),
             section: None,
         };
         let mut state = ReportFeedStateV1::default();
@@ -1114,27 +1178,28 @@ mod tests {
             .apply_delta(
                 &params,
                 &ReportFeedDeltaV1 {
+                    owner_keys: Some(resolver.verifying_key()),
                     reports: Vec::new(),
                     resolutions: vec![resolution([7u8; 32], &reporter, &resolver, 1)],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .is_err());
     }
 
     #[test]
     fn unauthenticated_report_and_resolution_are_rejected() {
-        let owner = SigningKey::from_bytes(&[2u8; 32]);
-        let stranger = SigningKey::from_bytes(&[99u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let stranger = ForaSigningKey::from_bytes(&[99u8; 32]);
         let params = ModerationParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             section: None,
         };
         let mut state = ReportFeedStateV1::default();
         let value = TopicReportV1 {
             topic_id: crate::board_state::message::MessageId::from_bytes([9u8; 32]),
             post_id: None,
-            reporter: MemberId::from(&stranger.verifying_key()),
+            reporter: stranger.member_id(),
             reason: ReportReason::Spam,
             body: SealedBytes::public(b"Flood".to_vec()),
             created_at: 1_000,
@@ -1150,10 +1215,11 @@ mod tests {
             .apply_delta(
                 &params,
                 &ReportFeedDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
                     reports: vec![bogus_report],
                     resolutions: Vec::new(),
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .is_err());
 
@@ -1162,10 +1228,11 @@ mod tests {
             .apply_delta(
                 &params,
                 &ReportFeedDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
                     reports: vec![report(&owner, [9u8; 32], &owner, 1)],
                     resolutions: Vec::new(),
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         assert!(state
@@ -1174,34 +1241,38 @@ mod tests {
                 &ReportFeedDeltaV1 {
                     reports: Vec::new(),
                     resolutions: vec![resolution([9u8; 32], &owner, &stranger, 1)],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .is_err());
     }
 
     #[test]
     fn the_caps_are_enforced() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let params = ModerationParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             section: None,
         };
         let mut state = ReportFeedStateV1::default();
-        for index in 0..MAX_REPORT_FEED {
-            let mut topic = [0u8; 32];
-            topic[..8].copy_from_slice(&(index as u64).to_le_bytes());
-            state
-                .apply_delta(
-                    &params,
-                    &ReportFeedDeltaV1 {
-                        reports: vec![report(&owner, topic, &owner, 1)],
-                        resolutions: Vec::new(),
-                ..Default::default()
-            },
-                )
-                .unwrap();
-        }
+        let batch: Vec<AuthorizedTopicReportV1> = (0..MAX_REPORT_FEED)
+            .map(|index| {
+                let mut topic = [0u8; 32];
+                topic[..8].copy_from_slice(&(index as u64).to_le_bytes());
+                report(&owner, topic, &owner, 1)
+            })
+            .collect();
+        state
+            .apply_delta(
+                &params,
+                &ReportFeedDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
+                    reports: batch,
+                    resolutions: Vec::new(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let mut overflow = [0u8; 32];
         overflow[..8].copy_from_slice(&(MAX_REPORT_FEED as u64).to_le_bytes());
         // Total merge: union exceeding MAX_REPORT_FEED deterministically keeps
@@ -1212,8 +1283,8 @@ mod tests {
                 &ReportFeedDeltaV1 {
                     reports: vec![report(&owner, overflow, &owner, 1)],
                     resolutions: Vec::new(),
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         assert_eq!(state.reports.len(), MAX_REPORT_FEED);
@@ -1226,10 +1297,10 @@ mod tests {
 
     #[test]
     fn summarize_and_delta_sync_incrementally() {
-        let reporter = SigningKey::from_bytes(&[1u8; 32]);
-        let resolver = SigningKey::from_bytes(&[2u8; 32]);
+        let reporter = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let resolver = ForaSigningKey::from_bytes(&[2u8; 32]);
         let params = ModerationParametersV1 {
-            owner: resolver.verifying_key(),
+            owner: resolver.key_set_id(),
             section: None,
         };
         let mut peer_a = ReportFeedStateV1::default();
@@ -1237,10 +1308,11 @@ mod tests {
             .apply_delta(
                 &params,
                 &ReportFeedDeltaV1 {
+                    owner_keys: Some(resolver.verifying_key()),
                     reports: vec![report(&resolver, [1u8; 32], &reporter, 1)],
                     resolutions: Vec::new(),
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
 
@@ -1251,8 +1323,8 @@ mod tests {
                 &ReportFeedDeltaV1 {
                     reports: vec![report(&resolver, [2u8; 32], &reporter, 1)],
                     resolutions: vec![resolution([1u8; 32], &reporter, &resolver, 1)],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
 
@@ -1269,10 +1341,10 @@ mod tests {
 
     #[test]
     fn single_member_cannot_flood_moderation_feed_or_exceed_rate_limit() {
-        let owner = SigningKey::from_bytes(&[10u8; 32]);
-        let member = SigningKey::from_bytes(&[11u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[10u8; 32]);
+        let member = ForaSigningKey::from_bytes(&[11u8; 32]);
         let params = ModerationParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             section: None,
         };
         let mut state = ReportFeedStateV1::default();
@@ -1287,10 +1359,15 @@ mod tests {
                 .apply_delta(
                     &params,
                     &ReportFeedDeltaV1 {
+                        owner_keys: if i == 0 {
+                            Some(owner.verifying_key())
+                        } else {
+                            None
+                        },
                         reports: vec![rep],
                         resolutions: Vec::new(),
-                ..Default::default()
-            },
+                        ..Default::default()
+                    },
                 )
                 .unwrap();
         }
@@ -1305,8 +1382,8 @@ mod tests {
                 &ReportFeedDeltaV1 {
                     reports: vec![burst.clone()],
                     resolutions: Vec::new(),
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         assert_eq!(state.reports.len(), MAX_FEED_REPORTS_PER_HOUR);
@@ -1330,8 +1407,8 @@ mod tests {
                     &ReportFeedDeltaV1 {
                         reports: vec![rep],
                         resolutions: Vec::new(),
-                ..Default::default()
-            },
+                        ..Default::default()
+                    },
                 )
                 .unwrap();
         }
@@ -1345,8 +1422,8 @@ mod tests {
                 &ReportFeedDeltaV1 {
                     reports: vec![overflow.clone()],
                     resolutions: Vec::new(),
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         assert_eq!(state.reports.len(), MAX_REPORTS_PER_REPORTER);
@@ -1360,10 +1437,10 @@ mod tests {
 
     #[test]
     fn report_feed_total_merge_is_commutative_and_unsorted_state_fails_verify() {
-        let owner = SigningKey::from_bytes(&[2u8; 32]);
-        let member = SigningKey::from_bytes(&[12u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let member = ForaSigningKey::from_bytes(&[12u8; 32]);
         let params = ModerationParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             section: None,
         };
 
@@ -1380,10 +1457,15 @@ mod tests {
             a.apply_delta(
                 &params,
                 &ReportFeedDeltaV1 {
+                    owner_keys: if i == 0 {
+                        Some(owner.verifying_key())
+                    } else {
+                        None
+                    },
                     reports: vec![ra],
                     resolutions: Vec::new(),
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
 
@@ -1395,10 +1477,15 @@ mod tests {
             b.apply_delta(
                 &params,
                 &ReportFeedDeltaV1 {
+                    owner_keys: if i == 0 {
+                        Some(owner.verifying_key())
+                    } else {
+                        None
+                    },
                     reports: vec![rb],
                     resolutions: Vec::new(),
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         }
@@ -1406,6 +1493,7 @@ mod tests {
         ab.apply_delta(
             &params,
             &ReportFeedDeltaV1 {
+                owner_keys: b.owner_keys.clone(),
                 reports: b.reports.clone(),
                 resolutions: b.resolutions.clone(),
                 ..Default::default()
@@ -1416,6 +1504,7 @@ mod tests {
         ba.apply_delta(
             &params,
             &ReportFeedDeltaV1 {
+                owner_keys: a.owner_keys.clone(),
                 reports: a.reports.clone(),
                 resolutions: a.resolutions.clone(),
                 ..Default::default()

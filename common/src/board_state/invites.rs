@@ -12,9 +12,12 @@
 use crate::board_state::member::MemberId;
 use crate::board_state::roles::{AuthorityProof, RoleId};
 use crate::board_state::ChatBoardParametersV1;
-use crate::util::{sign_struct, verify_struct};
+use crate::crypto::{
+    sig_tie_hash, sig_tie_u64, AlgId, ForaSigningKey, KeySetId, SignatureSet, VerifyingKeySet,
+    REQUIRED_DEFAULT, SIGNING_DOMAIN_BOARD,
+};
+use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -30,18 +33,18 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// Domain separation for the proof a joiner signs with the link key.
-pub fn join_message(board: &VerifyingKey, member_vk: &VerifyingKey) -> Vec<u8> {
-    let mut message = b"fora-join-v1".to_vec();
-    message.extend_from_slice(board.as_bytes());
-    message.extend_from_slice(member_vk.as_bytes());
+pub fn join_message(board_owner: &KeySetId, member_id: &MemberId) -> Vec<u8> {
+    let mut message = b"fora-join-v2".to_vec();
+    message.extend_from_slice(board_owner.as_bytes());
+    message.extend_from_slice(member_id.as_bytes());
     message
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct InviteToken {
     pub id: TokenId,
-    /// Public half of the key embedded in the link.
-    pub verifying_key: VerifyingKey,
+    /// Public half of the hybrid key embedded in the link.
+    pub verifying_key: VerifyingKeySet,
     /// Role granted to whoever joins through this link.
     pub role_id: RoleId,
     /// `None` means unlimited until the token is revoked.
@@ -65,22 +68,22 @@ pub struct InviteToken {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedInviteToken {
     pub token: InviteToken,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     /// Who signed it. `None` means the owner. Outside the signed payload so
     /// records written before delegation existed keep verifying.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<MemberId>,
-    /// Signer's public key, kept so the record still verifies after the member
+    /// Signer's public key set, kept so the record still verifies after the member
     /// is pruned from the board. It must hash to `signer`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     /// Authority the signer held when the link was created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
 }
 
 impl AuthorizedInviteToken {
-    pub fn new(token: InviteToken, owner_sk: &SigningKey) -> Self {
+    pub fn new(token: InviteToken, owner_sk: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&token, owner_sk),
             token,
@@ -91,7 +94,7 @@ impl AuthorizedInviteToken {
     }
 
     /// A link created by a member who manages access.
-    pub fn signed_by(token: InviteToken, signer: MemberId, signing_key: &SigningKey) -> Self {
+    pub fn signed_by(token: InviteToken, signer: MemberId, signing_key: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&token, signing_key),
             token,
@@ -117,42 +120,56 @@ impl AuthorizedInviteToken {
         self.signer.unwrap_or_else(|| parameters.owner_id())
     }
 
-    pub fn verify_signature(&self, owner_vk: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature(&self, owner_vk: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.token, &self.signature, owner_vk)
             .map_err(|e| format!("Invalid invite token signature: {}", e))
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        signing_key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.token,
+            &self.signature,
+            signing_key,
+            required,
+        )
+        .map_err(|e| format!("Invalid invite token signature: {}", e))
     }
 }
 
 /// Proof that the joiner holds the link key, stored with the member record.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct JoinProof {
     pub token_id: TokenId,
-    pub token_signature: Signature,
-}
-
-impl std::hash::Hash for JoinProof {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.token_id.hash(state);
-        self.token_signature.to_bytes().hash(state);
-    }
+    pub signature: SignatureSet,
 }
 
 impl JoinProof {
-    pub fn new(token_id: TokenId, token_key: &SigningKey, message: &[u8]) -> Self {
+    pub fn new(token_id: TokenId, token_sk: &ForaSigningKey, message: &[u8]) -> Self {
         Self {
             token_id,
-            token_signature: sign_struct(&message.to_vec(), token_key),
+            signature: token_sk.sign_raw(SIGNING_DOMAIN_BOARD, message, REQUIRED_DEFAULT),
         }
     }
 
-    pub fn verify(&self, token_vk: &VerifyingKey, message: &[u8]) -> Result<(), String> {
-        verify_struct(&message.to_vec(), &self.token_signature, token_vk)
+    pub fn verify(&self, token_vk: &VerifyingKeySet, message: &[u8]) -> Result<(), String> {
+        token_vk
+            .verify_exact(
+                REQUIRED_DEFAULT,
+                SIGNING_DOMAIN_BOARD,
+                message,
+                &self.signature,
+            )
             .map_err(|e| format!("Invalid invite proof: {}", e))
     }
 }
 
 /// Hard cap on invite tokens retained in the root board contract.
-pub const MAX_INVITE_TOKENS: usize = 200;
+pub const MAX_INVITE_TOKENS: usize = 64;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct InviteTokensV1 {
@@ -170,6 +187,9 @@ impl ComposableState for InviteTokensV1 {
         parent_state: &Self::ParentState,
         parameters: &Self::Parameters,
     ) -> Result<(), String> {
+        if self.tokens.is_empty() {
+            return Ok(());
+        }
         if self.tokens.len() > MAX_INVITE_TOKENS {
             return Err(format!(
                 "Invite token count {} exceeds limit {}",
@@ -177,8 +197,16 @@ impl ComposableState for InviteTokensV1 {
                 MAX_INVITE_TOKENS
             ));
         }
+        let required_algs = parent_state.required_sig_algs()?;
         let mut ids = std::collections::HashSet::new();
         for token in &self.tokens {
+            if token.token.verifying_key.get(AlgId::ED25519).is_none()
+                || token.token.verifying_key.get(AlgId::ML_DSA_65).is_none()
+            {
+                return Err(
+                    "Invite token verifying key must include Ed25519 and ML-DSA-65".to_string(),
+                );
+            }
             let signer = token.signer_id(parameters);
             let signing_key = crate::board_state::roles::resolve_signer_key(
                 parent_state,
@@ -186,8 +214,7 @@ impl ComposableState for InviteTokensV1 {
                 &signer,
                 token.signer_key.as_ref(),
             )?;
-            verify_struct(&token.token, &token.signature, &signing_key)
-                .map_err(|e| format!("Invalid invite token signature: {}", e))?;
+            token.verify_signature_with_algs(&signing_key, &required_algs)?;
             crate::board_state::roles::verify_manager_authority(
                 parent_state,
                 parameters,
@@ -222,7 +249,7 @@ impl ComposableState for InviteTokensV1 {
                 TokenState {
                     generation: token.token.generation,
                     deleted: token.token.deleted,
-                    sig_tie: token_sig_tie(&token.signature),
+                    sig_tie: sig_tie_u64(&token.signature),
                 },
             );
         }
@@ -256,7 +283,7 @@ impl ComposableState for InviteTokensV1 {
                         || (s.generation == t.token.generation
                             && ((!s.deleted && t.token.deleted)
                                 || (s.deleted == t.token.deleted
-                                    && token_sig_tie(&t.signature) < s.sig_tie)))
+                                    && sig_tie_u64(&t.signature) < s.sig_tie)))
                 }
                 None => {
                     if let Some(cutoff) = old_state_summary.prune_cutoff_ms {
@@ -298,7 +325,15 @@ impl ComposableState for InviteTokensV1 {
         delta: &Option<Self::Delta>,
     ) -> Result<(), String> {
         if let Some(delta) = delta {
+            let required_algs = parent_state.required_sig_algs()?;
             for token in &delta.tokens {
+                if token.token.verifying_key.get(AlgId::ED25519).is_none()
+                    || token.token.verifying_key.get(AlgId::ML_DSA_65).is_none()
+                {
+                    return Err(
+                        "Invite token verifying key must include Ed25519 and ML-DSA-65".to_string(),
+                    );
+                }
                 let signer = token.signer_id(parameters);
                 let signing_key = crate::board_state::roles::resolve_signer_key(
                     parent_state,
@@ -306,8 +341,7 @@ impl ComposableState for InviteTokensV1 {
                     &signer,
                     token.signer_key.as_ref(),
                 )?;
-                verify_struct(&token.token, &token.signature, &signing_key)
-                    .map_err(|e| format!("Invalid invite token signature: {}", e))?;
+                token.verify_signature_with_algs(&signing_key, &required_algs)?;
                 crate::board_state::roles::verify_manager_authority(
                     parent_state,
                     parameters,
@@ -336,8 +370,8 @@ impl ComposableState for InviteTokensV1 {
                             || (existing.token.generation == token.token.generation
                                 && ((existing.token.deleted && !token.token.deleted)
                                     || (existing.token.deleted == token.token.deleted
-                                        && existing.signature.to_bytes()
-                                            <= token.signature.to_bytes()))) => {}
+                                        && sig_tie_hash(&existing.signature)
+                                            <= sig_tie_hash(&token.signature)))) => {}
                     _ => {
                         combined.tokens.retain(|t| t.token.id != token.token.id);
                         combined.tokens.push(token.clone());
@@ -425,13 +459,6 @@ pub fn members_joined_via(
         .collect()
 }
 
-fn token_sig_tie(signature: &Signature) -> u64 {
-    let bytes = signature.to_bytes();
-    u64::from_be_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ])
-}
-
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct InviteTokensSummary {
     pub states: BTreeMap<TokenId, TokenState>,
@@ -463,24 +490,30 @@ mod tests {
     use crate::board_state::roles::{
         manager_authority_proof, AuthorizedRole, AuthorizedRoleAssignment, Role,
     };
+    use crate::board_state::OwnerKeysV1;
     use freenet_scaffold::ComposableState;
 
-    fn owner() -> SigningKey {
-        SigningKey::from_bytes(&[1u8; 32])
+    fn owner() -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[1u8; 32])
     }
 
-    fn token_key() -> SigningKey {
-        SigningKey::from_bytes(&[9u8; 32])
+    fn token_key() -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[9u8; 32])
     }
 
-    fn params(owner: &SigningKey) -> ChatBoardParametersV1 {
+    fn params(owner: &ForaSigningKey) -> ChatBoardParametersV1 {
         ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
         }
     }
 
-    fn base_state(owner: &SigningKey, role_id: RoleId, max_uses: Option<u32>) -> ChatBoardStateV1 {
+    fn base_state(
+        owner: &ForaSigningKey,
+        role_id: RoleId,
+        max_uses: Option<u32>,
+    ) -> ChatBoardStateV1 {
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), owner),
             ..Default::default()
         };
@@ -508,7 +541,7 @@ mod tests {
         state.invites.tokens.push(AuthorizedInviteToken::new(
             InviteToken {
                 id: [3u8; 16],
-                verifying_key: token_key().verifying_key(),
+                verifying_key: token_key().token_verifying_key(),
                 role_id,
                 max_uses,
                 not_after: None,
@@ -524,15 +557,15 @@ mod tests {
     }
 
     fn joining_member(seed: u8, owner_id: MemberId) -> AuthorizedMember {
-        let member_sk = SigningKey::from_bytes(&[seed; 32]);
+        let member_sk = ForaSigningKey::from_bytes(&[seed; 32]);
         let proof = JoinProof::new(
             [3u8; 16],
             &token_key(),
-            &join_message(&owner().verifying_key(), &member_sk.verifying_key()),
+            &join_message(&owner().key_set_id(), &member_sk.member_id()),
         );
         let member = Member {
             owner_member_id: owner_id,
-            invited_by: MemberId::from(&member_sk.verifying_key()),
+            invited_by: member_sk.member_id(),
             member_vk: member_sk.verifying_key(),
             join_proof: Some(proof),
             open_join: None,
@@ -542,15 +575,16 @@ mod tests {
 
     #[test]
     fn manager_link_verifies_after_the_manager_loses_access() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let manager = SigningKey::from_bytes(&[7u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let manager = ForaSigningKey::from_bytes(&[7u8; 32]);
         let params = ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
         };
         let owner_id = params.owner_id();
-        let manager_id = MemberId::from(&manager.verifying_key());
+        let manager_id = manager.member_id();
 
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner),
             ..Default::default()
         };
@@ -598,13 +632,13 @@ mod tests {
 
         let t_link = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
         let t_revoke = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(200);
-        let link_key = SigningKey::from_bytes(&[4u8; 32]);
+        let link_key = ForaSigningKey::from_bytes(&[4u8; 32]);
         let proof = manager_authority_proof(&state, &manager_id).expect("manager proof");
         state.invites.tokens.push(
             AuthorizedInviteToken::signed_by(
                 InviteToken {
                     id: [4u8; 16],
-                    verifying_key: link_key.verifying_key(),
+                    verifying_key: link_key.token_verifying_key(),
                     role_id: [5u8; 16],
                     max_uses: None,
                     not_after: None,
@@ -649,15 +683,16 @@ mod tests {
 
     #[test]
     fn a_manager_can_create_links_and_outsiders_cannot() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let manager = SigningKey::from_bytes(&[7u8; 32]);
-        let outsider = SigningKey::from_bytes(&[8u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let manager = ForaSigningKey::from_bytes(&[7u8; 32]);
+        let outsider = ForaSigningKey::from_bytes(&[8u8; 32]);
         let params = ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
         };
         let owner_id = params.owner_id();
 
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner),
             ..Default::default()
         };
@@ -697,7 +732,7 @@ mod tests {
         state.roles.assignments.push(AuthorizedRoleAssignment::new(
             crate::board_state::roles::RoleAssignment {
                 role_id: [5u8; 16],
-                member_id: MemberId::from(&manager.verifying_key()),
+                member_id: manager.member_id(),
                 generation: 1,
                 revoked: false,
                 signed_at: std::time::SystemTime::UNIX_EPOCH,
@@ -705,12 +740,12 @@ mod tests {
             &owner,
         ));
 
-        let token = |signer: &SigningKey, signer_id: MemberId| {
+        let token = |signer: &ForaSigningKey, signer_id: MemberId| {
             let token_key = token_key();
             AuthorizedInviteToken::signed_by(
                 InviteToken {
                     id: [4u8; 16],
-                    verifying_key: token_key.verifying_key(),
+                    verifying_key: token_key.token_verifying_key(),
                     role_id: [5u8; 16],
                     max_uses: Some(1),
                     not_after: None,
@@ -728,7 +763,7 @@ mod tests {
         // A manager may create a link.
         let mut ok_state = state.clone();
         let delta = InviteTokensDelta {
-            tokens: vec![token(&manager, MemberId::from(&manager.verifying_key()))],
+            tokens: vec![token(&manager, manager.member_id())],
         };
         ok_state
             .invites
@@ -738,7 +773,7 @@ mod tests {
         // A plain member cannot.
         let mut bad_state = state.clone();
         let delta = InviteTokensDelta {
-            tokens: vec![token(&outsider, MemberId::from(&outsider.verifying_key()))],
+            tokens: vec![token(&outsider, outsider.member_id())],
         };
         assert!(bad_state
             .invites
@@ -794,16 +829,16 @@ mod tests {
         let params = params(&owner);
         let mut state = base_state(&owner, role_id, Some(2));
 
-        let member_sk = SigningKey::from_bytes(&[7u8; 32]);
-        let wrong_key = SigningKey::from_bytes(&[8u8; 32]);
+        let member_sk = ForaSigningKey::from_bytes(&[7u8; 32]);
+        let wrong_key = ForaSigningKey::from_bytes(&[8u8; 32]);
         let proof = JoinProof::new(
             [3u8; 16],
             &wrong_key,
-            &join_message(&owner.verifying_key(), &member_sk.verifying_key()),
+            &join_message(&owner.key_set_id(), &member_sk.member_id()),
         );
         let member = Member {
             owner_member_id: params.owner_id(),
-            invited_by: MemberId::from(&member_sk.verifying_key()),
+            invited_by: member_sk.member_id(),
             member_vk: member_sk.verifying_key(),
             join_proof: Some(proof),
             open_join: None,
@@ -822,7 +857,7 @@ mod tests {
         let role_id = [5u8; 16];
         let params = params(&owner);
 
-        // Deleted token.
+        // Deleted token (mutated without re-signing).
         let mut state = base_state(&owner, role_id, Some(2));
         state.invites.tokens[0].token.deleted = true;
         state
@@ -867,7 +902,7 @@ mod tests {
         let owner = owner();
         let token = InviteToken {
             id: [9u8; 16],
-            verifying_key: token_key().verifying_key(),
+            verifying_key: token_key().token_verifying_key(),
             role_id: [5u8; 16],
             max_uses: Some(2),
             not_after: None,
@@ -911,17 +946,18 @@ mod tests {
 
     #[test]
     fn revoked_manager_cannot_bypass_revocation_with_missing_created_at() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let manager = SigningKey::from_bytes(&[7u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let manager = ForaSigningKey::from_bytes(&[7u8; 32]);
         let params = ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
         };
         let owner_id = params.owner_id();
-        let manager_id = MemberId::from(&manager.verifying_key());
+        let manager_id = manager.member_id();
         let t_assign = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
         let t_revoke = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(200);
 
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner),
             ..Default::default()
         };
@@ -981,11 +1017,11 @@ mod tests {
         );
 
         // Attempt to forge an invite token with `created_at: None` (UNIX_EPOCH).
-        let link_key = SigningKey::from_bytes(&[4u8; 32]);
+        let link_key = ForaSigningKey::from_bytes(&[4u8; 32]);
         let forged_epoch_link = AuthorizedInviteToken::signed_by(
             InviteToken {
                 id: [4u8; 16],
-                verifying_key: link_key.verifying_key(),
+                verifying_key: link_key.token_verifying_key(),
                 role_id: [5u8; 16],
                 max_uses: None,
                 not_after: None,
@@ -1016,7 +1052,7 @@ mod tests {
         let backdated_link = AuthorizedInviteToken::signed_by(
             InviteToken {
                 id: [6u8; 16],
-                verifying_key: link_key.verifying_key(),
+                verifying_key: link_key.token_verifying_key(),
                 role_id: [5u8; 16],
                 max_uses: None,
                 not_after: None,

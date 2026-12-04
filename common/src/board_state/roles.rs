@@ -7,9 +7,9 @@ use crate::board_state::admin::AuthorizedAdmin;
 use crate::board_state::member::MemberId;
 use crate::board_state::message::MessageId;
 use crate::board_state::ChatBoardParametersV1;
-use crate::util::{sign_struct, verify_struct};
+use crate::crypto::{AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD};
+use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -32,9 +32,9 @@ pub(crate) fn signer_key(
     state: &ChatBoardStateV1,
     parameters: &ChatBoardParametersV1,
     signer: &MemberId,
-) -> Result<VerifyingKey, String> {
+) -> Result<VerifyingKeySet, String> {
     if *signer == parameters.owner_id() {
-        return Ok(parameters.owner);
+        return state.founding_owner_keys(parameters);
     }
     if let Some(owner_key) = state.ownership.owner_key_of(signer) {
         return Ok(owner_key);
@@ -44,7 +44,7 @@ pub(crate) fn signer_key(
         .members
         .iter()
         .find(|m| m.member.id() == *signer)
-        .map(|m| m.member.member_vk)
+        .map(|m| m.member.member_vk.clone())
         .ok_or_else(|| "Signer is not a member of this board".to_string())
 }
 
@@ -133,14 +133,14 @@ pub fn resolve_signer_key(
     state: &ChatBoardStateV1,
     parameters: &ChatBoardParametersV1,
     signer: &MemberId,
-    embedded: Option<&VerifyingKey>,
-) -> Result<VerifyingKey, String> {
+    embedded: Option<&VerifyingKeySet>,
+) -> Result<VerifyingKeySet, String> {
     if *signer == parameters.owner_id() {
-        return Ok(parameters.owner);
+        return state.founding_owner_keys(parameters);
     }
     if let Some(key) = embedded {
         return if MemberId::from(key) == *signer {
-            Ok(*key)
+            Ok(key.clone())
         } else {
             Err("Embedded signer key does not match the signer".to_string())
         };
@@ -213,8 +213,9 @@ pub(crate) fn verify_admin_authority(
     if let Some(admin) = &proof.admin {
         let owner_key = state
             .ownership
-            .owner_key_at(parameters, admin.admin.signed_at);
-        admin.verify_signature(&owner_key)?;
+            .owner_key_at(state, parameters, admin.admin.signed_at)?;
+        let required = state.required_sig_algs()?;
+        admin.verify_signature_with_algs(&owner_key, &required)?;
         if admin.admin.id() == *signer {
             if at != SystemTime::UNIX_EPOCH
                 && admin.admin.signed_at != SystemTime::UNIX_EPOCH
@@ -320,6 +321,7 @@ fn verify_role_grant(
         return Err("Role assignment was revoked before this action".to_string());
     }
 
+    let required = state.required_sig_algs()?;
     let role_signer = grant.role.signer_id(parameters);
     let role_key = resolve_signer_key(
         state,
@@ -327,7 +329,7 @@ fn verify_role_grant(
         &role_signer,
         grant.role.signer_key.as_ref(),
     )?;
-    grant.role.verify_signature_with(&role_key)?;
+    grant.role.verify_signature_with_algs(&role_key, &required)?;
     verify_admin_authority(
         state,
         parameters,
@@ -347,12 +349,9 @@ fn verify_role_grant(
         &assign_signer,
         grant.assignment.signer_key.as_ref(),
     )?;
-    verify_struct(
-        &grant.assignment.assignment,
-        &grant.assignment.signature,
-        &assign_key,
-    )
-    .map_err(|e| format!("Invalid role assignment signature: {}", e))?;
+    grant
+        .assignment
+        .verify_signature_with_algs(&assign_key, &required)?;
     verify_manager_authority(
         state,
         parameters,
@@ -657,21 +656,21 @@ pub fn trash_authority_proof(
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedRole {
     pub role: Role,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     /// Who signed it. `None` means the owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<MemberId>,
-    /// Signer's public key, kept so the record still verifies after the member
+    /// Signer's public key set, kept so the record still verifies after the member
     /// is pruned from the board. It must hash to `signer`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     /// Authority the signer held when the record was signed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
 }
 
 impl AuthorizedRole {
-    pub fn new(role: Role, owner_sk: &SigningKey) -> Self {
+    pub fn new(role: Role, owner_sk: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&role, owner_sk),
             role,
@@ -682,7 +681,7 @@ impl AuthorizedRole {
     }
 
     /// A role definition signed by a board admin.
-    pub fn signed_by(role: Role, signer: MemberId, signing_key: &SigningKey) -> Self {
+    pub fn signed_by(role: Role, signer: MemberId, signing_key: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&role, signing_key),
             role,
@@ -708,14 +707,29 @@ impl AuthorizedRole {
         self.signer.unwrap_or_else(|| parameters.owner_id())
     }
 
-    pub fn verify_signature(&self, owner_vk: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature(&self, owner_vk: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.role, &self.signature, owner_vk)
             .map_err(|e| format!("Invalid role signature: {}", e))
     }
 
-    pub fn verify_signature_with(&self, signing_key: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature_with(&self, signing_key: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.role, &self.signature, signing_key)
             .map_err(|e| format!("Invalid role signature: {}", e))
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        signing_key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.role,
+            &self.signature,
+            signing_key,
+            required,
+        )
+        .map_err(|e| format!("Invalid role signature: {}", e))
     }
 }
 
@@ -745,22 +759,22 @@ pub struct RoleAssignment {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedRoleAssignment {
     pub assignment: RoleAssignment,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     /// Who signed it. `None` means the owner. Kept outside the signed payload so
     /// adding it does not invalidate records written before delegation existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<MemberId>,
-    /// Signer's public key, kept so the record still verifies after the member
+    /// Signer's public key set, kept so the record still verifies after the member
     /// is pruned from the board. It must hash to `signer`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     /// Authority the signer held when the record was signed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
 }
 
 impl AuthorizedRoleAssignment {
-    pub fn new(assignment: RoleAssignment, owner_sk: &SigningKey) -> Self {
+    pub fn new(assignment: RoleAssignment, owner_sk: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&assignment, owner_sk),
             assignment,
@@ -774,7 +788,7 @@ impl AuthorizedRoleAssignment {
     pub fn signed_by(
         assignment: RoleAssignment,
         signer: MemberId,
-        signing_key: &SigningKey,
+        signing_key: &ForaSigningKey,
     ) -> Self {
         Self {
             signature: sign_struct(&assignment, signing_key),
@@ -801,9 +815,24 @@ impl AuthorizedRoleAssignment {
         self.signer.unwrap_or_else(|| parameters.owner_id())
     }
 
-    pub fn verify_signature(&self, owner_vk: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature(&self, owner_vk: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.assignment, &self.signature, owner_vk)
             .map_err(|e| format!("Invalid role assignment signature: {}", e))
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        signing_key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.assignment,
+            &self.signature,
+            signing_key,
+            required,
+        )
+        .map_err(|e| format!("Invalid role assignment signature: {}", e))
     }
 }
 
@@ -839,10 +868,11 @@ fn verify_role_record(
     parameters: &ChatBoardParametersV1,
     role: &AuthorizedRole,
 ) -> Result<(), String> {
+    let required = state.required_sig_algs()?;
     let signer = role.signer_id(parameters);
     let signing_key =
         resolve_signer_key(state, parameters, &signer, role.signer_key.as_ref())?;
-    role.verify_signature_with(&signing_key)?;
+    role.verify_signature_with_algs(&signing_key, &required)?;
     verify_admin_authority(
         state,
         parameters,
@@ -858,6 +888,7 @@ fn verify_assignment_record(
     parameters: &ChatBoardParametersV1,
     assignment: &AuthorizedRoleAssignment,
 ) -> Result<(), String> {
+    let required = state.required_sig_algs()?;
     let signer = assignment.signer_id(parameters);
     let owner = state
         .ownership
@@ -870,8 +901,7 @@ fn verify_assignment_record(
     }
     let signing_key =
         resolve_signer_key(state, parameters, &signer, assignment.signer_key.as_ref())?;
-    verify_struct(&assignment.assignment, &assignment.signature, &signing_key)
-        .map_err(|e| format!("Invalid role assignment signature: {}", e))?;
+    assignment.verify_signature_with_algs(&signing_key, &required)?;
     verify_manager_authority(
         state,
         parameters,
@@ -1266,21 +1296,23 @@ mod delegation_tests {
     use crate::board_state::admin::{Admin, AuthorizedAdmin, AuthorizedAdminRevocation};
     use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
     use crate::board_state::member::{AuthorizedMember, Member};
+    use crate::board_state::OwnerKeysV1;
     use freenet_scaffold::ComposableState;
     use std::time::SystemTime;
 
-    fn params(owner: &SigningKey) -> ChatBoardParametersV1 {
+    fn params(owner: &ForaSigningKey) -> ChatBoardParametersV1 {
         ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
         }
     }
 
     /// Owner plus one member holding a role that may manage access.
-    fn state_with_manager(owner: &SigningKey, manager_sk: &SigningKey) -> ChatBoardStateV1 {
-        let owner_id = MemberId::from(&owner.verifying_key());
-        let manager_id = MemberId::from(&manager_sk.verifying_key());
+    fn state_with_manager(owner: &ForaSigningKey, manager_sk: &ForaSigningKey) -> ChatBoardStateV1 {
+        let owner_id = owner.member_id();
+        let manager_id = manager_sk.member_id();
 
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), owner),
             ..Default::default()
         };
@@ -1330,15 +1362,15 @@ mod delegation_tests {
 
     #[test]
     fn a_manager_can_assign_a_role() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let manager = SigningKey::from_bytes(&[7u8; 32]);
-        let other = SigningKey::from_bytes(&[8u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let manager = ForaSigningKey::from_bytes(&[7u8; 32]);
+        let other = ForaSigningKey::from_bytes(&[8u8; 32]);
         let params = params(&owner);
         let mut state = state_with_manager(&owner, &manager);
 
         let assignment = RoleAssignment {
             role_id: [5u8; 16],
-            member_id: MemberId::from(&other.verifying_key()),
+            member_id: other.member_id(),
             generation: 1,
             revoked: false,
             signed_at: std::time::SystemTime::UNIX_EPOCH,
@@ -1347,7 +1379,7 @@ mod delegation_tests {
             roles: vec![],
             assignments: vec![AuthorizedRoleAssignment::signed_by(
                 assignment,
-                MemberId::from(&manager.verifying_key()),
+                manager.member_id(),
                 &manager,
             )],
         };
@@ -1361,18 +1393,18 @@ mod delegation_tests {
 
     #[test]
     fn a_member_without_the_permission_cannot_assign() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let manager = SigningKey::from_bytes(&[7u8; 32]);
-        let outsider = SigningKey::from_bytes(&[9u8; 32]);
-        let target = SigningKey::from_bytes(&[8u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let manager = ForaSigningKey::from_bytes(&[7u8; 32]);
+        let outsider = ForaSigningKey::from_bytes(&[9u8; 32]);
+        let target = ForaSigningKey::from_bytes(&[8u8; 32]);
         let params = params(&owner);
         let mut state = state_with_manager(&owner, &manager);
 
         // Add the outsider as a plain member first.
         state.members.members.push(AuthorizedMember::new(
             Member {
-                owner_member_id: MemberId::from(&owner.verifying_key()),
-                invited_by: MemberId::from(&owner.verifying_key()),
+                owner_member_id: owner.member_id(),
+                invited_by: owner.member_id(),
                 member_vk: outsider.verifying_key(),
                 join_proof: None,
                 open_join: None,
@@ -1382,7 +1414,7 @@ mod delegation_tests {
 
         let assignment = RoleAssignment {
             role_id: [5u8; 16],
-            member_id: MemberId::from(&target.verifying_key()),
+            member_id: target.member_id(),
             generation: 1,
             revoked: false,
             signed_at: std::time::SystemTime::UNIX_EPOCH,
@@ -1391,7 +1423,7 @@ mod delegation_tests {
             roles: vec![],
             assignments: vec![AuthorizedRoleAssignment::signed_by(
                 assignment,
-                MemberId::from(&outsider.verifying_key()),
+                outsider.member_id(),
                 &outsider,
             )],
         };
@@ -1404,8 +1436,8 @@ mod delegation_tests {
 
     #[test]
     fn a_manager_cannot_assign_a_role_to_themselves() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let manager = SigningKey::from_bytes(&[7u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let manager = ForaSigningKey::from_bytes(&[7u8; 32]);
         let params = params(&owner);
         let mut state = state_with_manager(&owner, &manager);
 
@@ -1439,7 +1471,7 @@ mod delegation_tests {
             )
             .expect("the owner defines the moderator role");
 
-        let manager_id = MemberId::from(&manager.verifying_key());
+        let manager_id = manager.member_id();
         let assignment = RoleAssignment {
             role_id: [6u8; 16],
             member_id: manager_id,
@@ -1464,8 +1496,8 @@ mod delegation_tests {
 
     #[test]
     fn only_the_owner_can_define_roles() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let manager = SigningKey::from_bytes(&[7u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let manager = ForaSigningKey::from_bytes(&[7u8; 32]);
         let params = params(&owner);
         let mut state = state_with_manager(&owner, &manager);
 
@@ -1497,7 +1529,11 @@ mod delegation_tests {
             .is_err());
     }
 
-    fn member_record(sk: &SigningKey, owner_id: MemberId, owner: &SigningKey) -> AuthorizedMember {
+    fn member_record(
+        sk: &ForaSigningKey,
+        owner_id: MemberId,
+        owner: &ForaSigningKey,
+    ) -> AuthorizedMember {
         AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id,
@@ -1533,13 +1569,14 @@ mod delegation_tests {
 
     #[test]
     fn admin_signed_role_is_dropped_after_the_admin_is_revoked() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let admin_sk = SigningKey::from_bytes(&[6u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let admin_sk = ForaSigningKey::from_bytes(&[6u8; 32]);
         let params = params(&owner);
         let owner_id = params.owner_id();
-        let admin_id = MemberId::from(&admin_sk.verifying_key());
+        let admin_id = admin_sk.member_id();
 
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner),
             ..Default::default()
         };
@@ -1584,13 +1621,14 @@ mod delegation_tests {
 
     #[test]
     fn admin_signed_role_without_proof_fails_after_demotion() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let admin_sk = SigningKey::from_bytes(&[6u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let admin_sk = ForaSigningKey::from_bytes(&[6u8; 32]);
         let params = params(&owner);
         let owner_id = params.owner_id();
-        let admin_id = MemberId::from(&admin_sk.verifying_key());
+        let admin_id = admin_sk.member_id();
 
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner),
             ..Default::default()
         };
@@ -1619,13 +1657,13 @@ mod delegation_tests {
 
     #[test]
     fn manager_assignment_verifies_after_the_manager_loses_the_role() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let manager = SigningKey::from_bytes(&[7u8; 32]);
-        let other = SigningKey::from_bytes(&[8u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let manager = ForaSigningKey::from_bytes(&[7u8; 32]);
+        let other = ForaSigningKey::from_bytes(&[8u8; 32]);
         let params = params(&owner);
         let owner_id = params.owner_id();
-        let manager_id = MemberId::from(&manager.verifying_key());
-        let other_id = MemberId::from(&other.verifying_key());
+        let manager_id = manager.member_id();
+        let other_id = other.member_id();
 
         let mut state = state_with_manager(&owner, &manager);
         state
@@ -1681,7 +1719,7 @@ mod delegation_tests {
     /// so roles signed before it existed keep verifying.
     #[test]
     fn role_without_key_permission_roundtrips_unchanged() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let role = Role {
             id: [8u8; 16],
             name: "reader".to_string(),
@@ -1718,15 +1756,16 @@ mod delegation_tests {
     /// set as `apply_delta`.
     #[test]
     fn an_admin_can_assign_a_role() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let admin_sk = SigningKey::from_bytes(&[6u8; 32]);
-        let member_sk = SigningKey::from_bytes(&[7u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let admin_sk = ForaSigningKey::from_bytes(&[6u8; 32]);
+        let member_sk = ForaSigningKey::from_bytes(&[7u8; 32]);
         let params = params(&owner);
         let owner_id = params.owner_id();
-        let admin_id = MemberId::from(&admin_sk.verifying_key());
-        let member_id = MemberId::from(&member_sk.verifying_key());
+        let admin_id = admin_sk.member_id();
+        let member_id = member_sk.member_id();
 
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner),
             ..Default::default()
         };
@@ -1777,11 +1816,14 @@ mod delegation_tests {
     /// revokes it, the signer cannot vouch for new records with the proof.
     #[test]
     fn a_revoked_admin_cannot_vouch_for_new_records() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let admin_sk = SigningKey::from_bytes(&[2u8; 32]);
-        let admin_id = MemberId::from(&admin_sk.verifying_key());
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let admin_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let admin_id = admin_sk.member_id();
         let params = params(&owner);
-        let mut state = ChatBoardStateV1::default();
+        let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
+            ..Default::default()
+        };
         let record = AuthorizedAdmin::new(
             Admin {
                 member_id: admin_id,

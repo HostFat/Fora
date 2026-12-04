@@ -7,17 +7,17 @@ use super::*;
 /// board admin.
 pub(super) fn resolve_section_page_signer(
     parent_state: &ChatBoardStateV1,
-    owner_sk: Option<SigningKey>,
-    current_owner: VerifyingKey,
-    self_sk: SigningKey,
-) -> Result<(SigningKey, Option<fora_core::board_state::roles::AuthorityProof>), String> {
-    if let Some(key) = owner_sk.filter(|key| key.verifying_key() == current_owner) {
+    owner_sk: Option<ForaSigningKey>,
+    current_owner_id: MemberId,
+    self_sk: ForaSigningKey,
+) -> Result<(ForaSigningKey, Option<fora_core::board_state::roles::AuthorityProof>), String> {
+    if let Some(key) = owner_sk.filter(|key| key.member_id() == current_owner_id) {
         return Ok((key, None));
     }
-    if self_sk.verifying_key() == current_owner {
+    if self_sk.member_id() == current_owner_id {
         return Ok((self_sk, None));
     }
-    let self_id = MemberId::from(&self_sk.verifying_key());
+    let self_id = self_sk.member_id();
     let active_admin = parent_state
         .admin
         .admins
@@ -45,10 +45,10 @@ pub(super) fn resolve_section_page_signer(
 /// compacting away all duplicated author/invite/role records. On page 0,
 /// `topic_pages` and `flags` remain updatable after sealing.
 pub(super) async fn seal_section_page(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: SectionId,
     page: u32,
-    signer_sk: &SigningKey,
+    signer_sk: &ForaSigningKey,
     authority: Option<fora_core::board_state::roles::AuthorityProof>,
     parent_admins: &AdminsV1,
 ) -> Result<(), String> {
@@ -77,7 +77,13 @@ pub(super) async fn seal_section_page(
         authority.clone(),
         now_ms(),
     )?;
+    let owner_keys = if page_state.owner_keys.is_none() {
+        crate::components::app::member_contract::owner_verifying_keys_for(owner)
+    } else {
+        None
+    };
     let delta = SectionPageDeltaV1 {
+        owner_keys,
         admin: authority.is_some().then(|| parent_admins.clone()),
         seal: Some(seal),
         ..Default::default()
@@ -104,7 +110,7 @@ pub(super) async fn seal_section_page(
 /// any full unsealed previous pages (including page 0), and add the new page to
 /// page 0's signed `topic_pages` list. Both the current owner and active board
 /// admins can add and seal pages.
-pub async fn create_section_page(owner: VerifyingKey, section: SectionId) -> Result<u32, String> {
+pub async fn create_section_page(owner: KeySetId, section: SectionId) -> Result<u32, String> {
     let parent = {
         let boards = crate::components::app::BOARDS.read();
         boards
@@ -114,7 +120,7 @@ pub async fn create_section_page(owner: VerifyingKey, section: SectionId) -> Res
                 (
                     board.board_state.clone(),
                     board.owner_sk.clone(),
-                    board.current_owner_key(),
+                    board.current_owner_id(),
                     board.self_sk.clone(),
                 )
             })
@@ -254,7 +260,7 @@ pub async fn create_section_page(owner: VerifyingKey, section: SectionId) -> Res
 }
 
 pub async fn ensure_section_page_loaded(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: SectionId,
     page: u32,
 ) -> Result<(), String> {
@@ -291,7 +297,7 @@ pub async fn ensure_section_page_loaded(
 /// Choose the active page with room for another topic without fetching older
 /// sealed pages. Checks the newest page first, creating a new page when the
 /// current active page is full or sealed.
-pub async fn active_page(owner: VerifyingKey, section: SectionId) -> Result<u32, String> {
+pub async fn active_page(owner: KeySetId, section: SectionId) -> Result<u32, String> {
     ensure_section_loaded(owner, section).await?;
     let limit = page_size_for(owner, section).unwrap_or_else(current_topic_page_size) as usize;
     let pages = pages_for(owner, section);
@@ -315,7 +321,7 @@ pub async fn active_page(owner: VerifyingKey, section: SectionId) -> Result<u32,
 /// Fetch and subscribe to the section manifest (page 0). Safe to call on every
 /// render.
 pub async fn load_section_board(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: SectionId,
 ) -> Result<ContractInstanceId, String> {
     load_section_page(owner, section, 0).await
@@ -323,7 +329,7 @@ pub async fn load_section_board(
 
 /// Fetch and subscribe to one topic-entry page of a section.
 pub async fn load_section_page(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: SectionId,
     page: u32,
 ) -> Result<ContractInstanceId, String> {
@@ -381,7 +387,7 @@ pub async fn load_section_page(
 
 /// Load every page listed by the section manifest. Missing pages are fetched
 /// with a GET; page 0 is the manifest itself.
-pub async fn load_section_pages(owner: VerifyingKey, section: SectionId) -> Result<(), String> {
+pub async fn load_section_pages(owner: KeySetId, section: SectionId) -> Result<(), String> {
     load_section_board(owner, section).await?;
     let pages = pages_for(owner, section);
     for page in pages.into_iter().filter(|page| *page > 0) {
@@ -404,7 +410,7 @@ pub async fn clear_extra_pages() {
 /// the whole index (search, notifications, moderation) call this explicitly;
 /// the board list loads pages on demand.
 pub async fn load_all_section_pages(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: SectionId,
 ) -> Result<(), String> {
     load_section_pages(owner, section).await?;
@@ -418,7 +424,7 @@ pub async fn load_all_section_pages(
 }
 
 /// Section ids of a loaded board that point to a child contract.
-pub(super) fn board_sections(owner: VerifyingKey) -> Vec<SectionId> {
+pub(super) fn board_sections(owner: KeySetId) -> Vec<SectionId> {
     let boards = crate::components::app::BOARDS.read();
     boards
         .map
@@ -437,7 +443,7 @@ pub(super) fn board_sections(owner: VerifyingKey) -> Vec<SectionId> {
 }
 
 /// Load and wait for every page of every section of a board.
-pub async fn load_all_section_pages_for_board(owner: VerifyingKey) -> Result<(), String> {
+pub async fn load_all_section_pages_for_board(owner: KeySetId) -> Result<(), String> {
     for section in board_sections(owner) {
         let _ = load_all_section_pages(owner, section).await;
     }
@@ -445,7 +451,7 @@ pub async fn load_all_section_pages_for_board(owner: VerifyingKey) -> Result<(),
 }
 
 /// True when the manifest lists a page that is not loaded yet.
-pub fn has_more_pages(owner: VerifyingKey) -> bool {
+pub fn has_more_pages(owner: KeySetId) -> bool {
     for section in board_sections(owner) {
         for page in pages_for(owner, section)
             .into_iter()
@@ -466,7 +472,7 @@ pub fn has_more_pages(owner: VerifyingKey) -> bool {
 
 /// Send a GET for up to `limit` pages that are not loaded yet. The states
 /// arrive asynchronously and the list re-renders when they do.
-pub async fn load_next_pages(owner: VerifyingKey, limit: usize) -> Result<usize, String> {
+pub async fn load_next_pages(owner: KeySetId, limit: usize) -> Result<usize, String> {
     let mut started = 0;
     for section in board_sections(owner) {
         for page in pages_for(owner, section)
@@ -510,7 +516,7 @@ pub(super) fn check_section_contract_compatibility(
     }
 }
 
-pub async fn ensure_section_loaded(owner: VerifyingKey, section: SectionId) -> Result<(), String> {
+pub async fn ensure_section_loaded(owner: KeySetId, section: SectionId) -> Result<(), String> {
     let key = section_key(owner, section);
     let contract_id = *key.id();
 
@@ -563,7 +569,7 @@ pub async fn ensure_section_loaded(owner: VerifyingKey, section: SectionId) -> R
                     let (signer_sk, authority) = resolve_section_page_signer(
                         &board.board_state,
                         board.owner_sk.clone(),
-                        board.current_owner_key(),
+                        board.current_owner_id(),
                         board.self_sk.clone(),
                     )
                     .ok()?;

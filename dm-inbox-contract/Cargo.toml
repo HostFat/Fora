@@ -22,8 +22,13 @@ freenet-main-contract = []
 trace = ["freenet-stdlib/trace"]
 
 [dev-dependencies]
-ed25519-dalek = { version = "2.1.1", default-features = false, features = ["alloc", "serde"] }
 serde = { version = "1.0.130", features = ["derive"] }
+
+[profile.test.package.slh-dsa]
+opt-level = 2
+
+[profile.test.package.ml-dsa]
+opt-level = 2
 
 [profile.release]
 opt-level = 'z'

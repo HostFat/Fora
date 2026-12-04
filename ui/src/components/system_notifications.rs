@@ -8,15 +8,14 @@ use crate::board_data::NotificationMode;
 use crate::components::app::{BOARDS, BOARDS_LOADED, CURRENT_BOARD};
 use crate::util::notifications;
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
-use fora_core::board_state::member::MemberId;
 use fora_core::board_state::message::MessageId;
+use fora_core::crypto::KeySetId;
 use std::collections::{HashMap, HashSet};
 
 #[component]
 pub fn SystemNotificationsBridge() -> Element {
     let mut seen = use_signal(HashMap::<MessageId, i64>::new);
-    let mut initialized_boards = use_signal(HashSet::<VerifyingKey>::new);
+    let mut initialized_boards = use_signal(HashSet::<KeySetId>::new);
 
     use_effect(move || {
         if !*BOARDS_LOADED.read() {
@@ -34,7 +33,7 @@ pub fn SystemNotificationsBridge() -> Element {
         let Some(board) = board else {
             return;
         };
-        let self_id = MemberId::from(&board.self_sk.verifying_key());
+        let self_id = board.self_sk.member_id();
 
         let first_run = !initialized_boards.peek().contains(&key);
         if first_run {

@@ -7,7 +7,7 @@
 
 use crate::components::app::WEB_API;
 use dioxus::prelude::ReadableExt;
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::Signature;
 use freenet_stdlib::client_api::{ClientRequest, DelegateRequest};
 #[cfg(target_arch = "wasm32")]
 use freenet_stdlib::prelude::CodeHash;
@@ -16,6 +16,7 @@ use futures::channel::oneshot;
 use fora_core::board_state::identity_proof::{
     ghostkey_bind_message, GhostKeyProofV1, VerifiedGhostKey,
 };
+use fora_core::board_state::member::MemberId;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -316,7 +317,7 @@ pub async fn has_ghostkey_identity() -> Result<(usize, usize), String> {
 
 fn verify_sign_response(
     resp: GhostkeyResponse,
-    member_vk: &VerifyingKey,
+    member_id: &MemberId,
 ) -> Result<(GhostKeyProofV1, VerifiedGhostKey), String> {
     match resp {
         GhostkeyResponse::SignResult {
@@ -332,7 +333,7 @@ fn verify_sign_response(
                 signature: Signature::from_bytes(&sig_arr),
                 certificate_pem,
             };
-            let verified = proof.verify(member_vk)?;
+            let verified = proof.verify(member_id)?;
             Ok((proof, verified))
         }
         GhostkeyResponse::NoIdentityAvailable => Err(
@@ -354,11 +355,11 @@ fn verify_sign_response(
 /// Prompt the user via the GhostKeys vault picker (`RequestAnyAccess`) so they
 /// can choose *which* GhostKey to use (even when they hold multiple keys or
 /// have already granted access to another key), then sign the Fora binding for
-/// `member_vk` with that exact key (`SignMessage`).
+/// `member_id` with that exact key (`SignMessage`).
 ///
 /// Returns `(proof, verified, optional_vault_label)`.
 pub async fn bind_ghostkey_with_picker(
-    member_vk: &VerifyingKey,
+    member_id: &MemberId,
 ) -> Result<(GhostKeyProofV1, VerifiedGhostKey, Option<String>), String> {
     let chosen = match send_ghostkey_request(GhostkeyRequest::RequestAnyAccess, 120_000).await? {
         GhostkeyResponse::GhostKeyList { keys } => keys
@@ -385,7 +386,7 @@ pub async fn bind_ghostkey_with_picker(
         }
     };
 
-    let message = ghostkey_bind_message(member_vk);
+    let message = ghostkey_bind_message(member_id);
     let sign_resp = send_ghostkey_request(
         GhostkeyRequest::SignMessage {
             fingerprint: chosen.fingerprint.clone(),
@@ -394,7 +395,7 @@ pub async fn bind_ghostkey_with_picker(
         120_000,
     )
     .await?;
-    let (proof, verified) = verify_sign_response(sign_resp, member_vk)?;
+    let (proof, verified) = verify_sign_response(sign_resp, member_id)?;
     let label = chosen
         .label
         .map(|s| s.trim().to_string())
@@ -403,13 +404,13 @@ pub async fn bind_ghostkey_with_picker(
 }
 
 /// Ask the user's GhostKeys delegate to sign a Fora binding for
-/// `member_vk` using `SignWithDefault`, then verify the returned proof locally.
+/// `member_id` using `SignWithDefault`, then verify the returned proof locally.
 #[allow(dead_code)]
 pub async fn bind_ghostkey_for_member(
-    member_vk: &VerifyingKey,
+    member_id: &MemberId,
 ) -> Result<(GhostKeyProofV1, VerifiedGhostKey), String> {
-    let message = ghostkey_bind_message(member_vk);
+    let message = ghostkey_bind_message(member_id);
     // Longer timeout because the user may be interacting with the Freenet permission prompt.
     let resp = send_ghostkey_request(GhostkeyRequest::SignWithDefault { message }, 120_000).await?;
-    verify_sign_response(resp, member_vk)
+    verify_sign_response(resp, member_id)
 }

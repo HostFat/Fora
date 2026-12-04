@@ -1,8 +1,6 @@
-use ed25519_dalek::SigningKey;
-use freenet_scaffold::ComposableState;
 use fora_core::board_state::ban::{AuthorizedUserBan, UserBan};
 use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+use fora_core::board_state::member::{AuthorizedMember, Member};
 use fora_core::board_state::privacy::{
     BoardCipherSpec, BoardDisplayMetadata, PrivacyMode, SealedBytes,
 };
@@ -10,28 +8,42 @@ use fora_core::board_state::secret::{
     AuthorizedEncryptedSecretForMember, AuthorizedSecretVersionRecord, BoardSecretsV1,
     EncryptedSecretForMemberV1, SecretVersionRecordV1, SecretsDelta,
 };
-use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1, OwnerKeysV1};
+use fora_core::crypto::{AlgId, ForaSigningKey, VerifyingKeySet};
+use freenet_scaffold::ComposableState;
 use rand::rngs::OsRng;
+use rand::RngCore;
 use std::time::SystemTime;
+
+fn random_sk() -> ForaSigningKey {
+    let mut seed = [0u8; 32];
+    OsRng.fill_bytes(&mut seed);
+    ForaSigningKey::from_bytes(&seed)
+}
 
 /// Helper function to generate a random 32-byte secret
 fn generate_board_secret() -> [u8; 32] {
-    use rand::RngCore;
     let mut secret = [0u8; 32];
     OsRng.fill_bytes(&mut secret);
     secret
 }
 
-/// Helper to encrypt a secret for a member using ECIES
+/// Helper to encrypt a secret for a member using ECIES (via the Ed25519 half of their VerifyingKeySet)
 /// Returns (ciphertext, nonce, ephemeral_public_key)
 fn encrypt_secret_for_member(
     secret: &[u8; 32],
-    member_vk: &ed25519_dalek::VerifyingKey,
+    member_vks: &VerifyingKeySet,
 ) -> (Vec<u8>, [u8; 12], [u8; 32]) {
     use aes_gcm::aead::{Aead, KeyInit};
     use aes_gcm::{Aes256Gcm, Nonce};
-    use rand::RngCore;
     use x25519_dalek::{EphemeralSecret, PublicKey as X25519PublicKey};
+
+    let ed_tagged = member_vks
+        .get(AlgId::ED25519)
+        .expect("Ed25519 key in VerifyingKeySet")
+        .to_bytes();
+    let ed_bytes: [u8; 32] = ed_tagged[6..].try_into().unwrap();
+    let member_vk = ed25519_dalek::VerifyingKey::from_bytes(&ed_bytes).unwrap();
 
     // Convert Ed25519 public key to X25519
     let member_x25519_bytes = member_vk.to_montgomery().to_bytes();
@@ -61,9 +73,9 @@ fn encrypt_secret_for_member(
 #[test]
 fn test_private_board_creation_and_encryption() {
     // Create owner signing key
-    let owner_sk = SigningKey::generate(&mut OsRng);
+    let owner_sk = random_sk();
     let owner_vk = owner_sk.verifying_key();
-    let owner_id = MemberId::from(&owner_vk);
+    let owner_id = owner_sk.member_id();
 
     // Generate board secret
     let board_secret = generate_board_secret();
@@ -114,12 +126,15 @@ fn test_private_board_creation_and_encryption() {
     };
 
     let board_state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk),
         configuration: AuthorizedConfigurationV1::new(config, &owner_sk),
         secrets,
         ..Default::default()
     };
 
-    let parameters = ChatBoardParametersV1 { owner: owner_vk };
+    let parameters = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
 
     // Verify the board state
     board_state
@@ -141,12 +156,13 @@ fn test_private_board_creation_and_encryption() {
 #[test]
 fn test_private_board_member_addition_with_secrets() {
     // Create owner
-    let owner_sk = SigningKey::generate(&mut OsRng);
+    let owner_sk = random_sk();
     let owner_vk = owner_sk.verifying_key();
-    let owner_id = MemberId::from(&owner_vk);
+    let owner_id = owner_sk.member_id();
 
     // Create initial private board
     let mut board_state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk.clone()),
         configuration: AuthorizedConfigurationV1::new(
             Configuration {
                 privacy_mode: PrivacyMode::Private,
@@ -195,14 +211,14 @@ fn test_private_board_member_addition_with_secrets() {
     };
 
     // Add a new member
-    let member_sk = SigningKey::generate(&mut OsRng);
+    let member_sk = random_sk();
     let member_vk = member_sk.verifying_key();
-    let member_id = MemberId::from(&member_vk);
+    let member_id = member_sk.member_id();
 
     let member = Member {
         owner_member_id: owner_id,
         invited_by: owner_id,
-        member_vk,
+        member_vk: member_vk.clone(),
         join_proof: None,
         open_join: None,
     };
@@ -231,7 +247,9 @@ fn test_private_board_member_addition_with_secrets() {
             &owner_sk,
         ));
 
-    let parameters = ChatBoardParametersV1 { owner: owner_vk };
+    let parameters = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
 
     // Verify the board state
     board_state
@@ -255,17 +273,18 @@ fn test_private_board_member_addition_with_secrets() {
 #[test]
 fn test_secret_rotation() {
     // Create owner
-    let owner_sk = SigningKey::generate(&mut OsRng);
+    let owner_sk = random_sk();
     let owner_vk = owner_sk.verifying_key();
-    let owner_id = MemberId::from(&owner_vk);
+    let owner_id = owner_sk.member_id();
 
     // Create member
-    let member_sk = SigningKey::generate(&mut OsRng);
+    let member_sk = random_sk();
     let member_vk = member_sk.verifying_key();
-    let member_id = MemberId::from(&member_vk);
+    let member_id = member_sk.member_id();
 
     // Create initial private board with both members
     let mut board_state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk.clone()),
         configuration: AuthorizedConfigurationV1::new(
             Configuration {
                 privacy_mode: PrivacyMode::Private,
@@ -287,7 +306,7 @@ fn test_secret_rotation() {
         Member {
             owner_member_id: owner_id,
             invited_by: owner_id,
-            member_vk,
+            member_vk: member_vk.clone(),
             join_proof: None,
             open_join: None,
         },
@@ -382,7 +401,9 @@ fn test_secret_rotation() {
         ],
     };
 
-    let parameters = ChatBoardParametersV1 { owner: owner_vk };
+    let parameters = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
     let current_state = board_state.clone();
 
     // Apply rotation delta
@@ -422,21 +443,22 @@ fn test_secret_rotation() {
 #[test]
 fn test_ban_member_excludes_from_new_secrets() {
     // Create owner
-    let owner_sk = SigningKey::generate(&mut OsRng);
+    let owner_sk = random_sk();
     let owner_vk = owner_sk.verifying_key();
-    let owner_id = MemberId::from(&owner_vk);
+    let owner_id = owner_sk.member_id();
 
     // Create two members
-    let member1_sk = SigningKey::generate(&mut OsRng);
+    let member1_sk = random_sk();
     let member1_vk = member1_sk.verifying_key();
-    let member1_id = MemberId::from(&member1_vk);
+    let member1_id = member1_sk.member_id();
 
-    let member2_sk = SigningKey::generate(&mut OsRng);
+    let member2_sk = random_sk();
     let member2_vk = member2_sk.verifying_key();
-    let member2_id = MemberId::from(&member2_vk);
+    let member2_id = member2_sk.member_id();
 
     // Create initial private board
     let mut board_state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_vk.clone()),
         configuration: AuthorizedConfigurationV1::new(
             Configuration {
                 privacy_mode: PrivacyMode::Private,
@@ -458,7 +480,7 @@ fn test_ban_member_excludes_from_new_secrets() {
         Member {
             owner_member_id: owner_id,
             invited_by: owner_id,
-            member_vk: member1_vk,
+            member_vk: member1_vk.clone(),
             join_proof: None,
             open_join: None,
         },
@@ -468,7 +490,7 @@ fn test_ban_member_excludes_from_new_secrets() {
         Member {
             owner_member_id: owner_id,
             invited_by: owner_id,
-            member_vk: member2_vk,
+            member_vk: member2_vk.clone(),
             join_proof: None,
             open_join: None,
         },
@@ -594,7 +616,9 @@ fn test_ban_member_excludes_from_new_secrets() {
         ],
     };
 
-    let parameters = ChatBoardParametersV1 { owner: owner_vk };
+    let parameters = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
     let current_state = board_state.clone();
 
     // Apply rotation delta

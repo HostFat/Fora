@@ -3,14 +3,20 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use curve25519_dalek::edwards::CompressedEdwardsY;
-use ed25519_dalek::{SigningKey, VerifyingKey};
 use fora_core::board_state::privacy::SealedBytes;
+use fora_core::crypto::{AlgId, ForaSigningKey, VerifyingKeySet};
+use rand::rngs::OsRng;
+use sha2::{Digest, Sha256, Sha512};
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519EphemeralSecret};
+use zeroize::Zeroize;
 
 /// Domain separation plus the recipient/key identity and secret version.
 /// Ciphertexts are bound to the key that produced them, so a blob cannot be
 /// moved to another board, category, member or version.
 const ECIES_DOMAIN: &[u8] = b"fora-ecies-v3";
 const SYMMETRIC_DOMAIN: &[u8] = b"fora-symmetric-v3";
+/// Matches `freenet-crypto 0.1.1` `SigningKeySet::from_seed` Ed25519 derivation.
+const FREENET_CRYPTO_SIGNING_SEED_CONTEXT: &str = "freenet-crypto v1 2026-12 signing-key seed";
 
 fn symmetric_aad(key: &[u8; 32], version: u32) -> Vec<u8> {
     let mut aad = SYMMETRIC_DOMAIN.to_vec();
@@ -19,21 +25,57 @@ fn symmetric_aad(key: &[u8; 32], version: u32) -> Vec<u8> {
     aad
 }
 
-fn ecies_aad(recipient: &VerifyingKey) -> Vec<u8> {
+fn ecies_aad(recipient_ed25519: &ed25519_dalek::VerifyingKey) -> Vec<u8> {
     let mut aad = ECIES_DOMAIN.to_vec();
-    aad.extend_from_slice(blake3::hash(recipient.as_bytes()).as_bytes());
+    aad.extend_from_slice(blake3::hash(recipient_ed25519.as_bytes()).as_bytes());
     aad
 }
 
-use rand::rngs::OsRng;
-use sha2::{Digest, Sha256, Sha512};
-use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519EphemeralSecret};
-use zeroize::Zeroize;
+/// Extract the raw 32-byte Ed25519 verifying key from a hybrid [`VerifyingKeySet`].
+/// `TaggedVerifyingKey::to_bytes()` has a 6-byte header (`[alg_be: u16, len_be: u32]`).
+pub(crate) fn ed25519_verifying_key_from_set(
+    vks: &VerifyingKeySet,
+) -> Result<ed25519_dalek::VerifyingKey, String> {
+    let tagged = vks
+        .get(AlgId::ED25519)
+        .ok_or_else(|| "VerifyingKeySet is missing Ed25519 key".to_string())?;
+    let raw = tagged.to_bytes();
+    let body = raw
+        .get(6..)
+        .ok_or_else(|| "Invalid tagged Ed25519 verifying key header".to_string())?;
+    let arr: [u8; 32] = body
+        .try_into()
+        .map_err(|_| "Invalid Ed25519 verifying key length".to_string())?;
+    ed25519_dalek::VerifyingKey::from_bytes(&arr)
+        .map_err(|e| format!("Invalid Ed25519 verifying key: {e}"))
+}
 
-/// Encrypts a plaintext message using ECIES, rejecting invalid or low-order
-/// recipient public keys that would yield a non-contributory shared secret.
+/// Derive the Ed25519 signing key corresponding to `ForaSigningKey`'s `AlgId::ED25519`
+/// entry in `VerifyingKeySet` (matching `freenet-crypto::SigningKeySet::from_seed`).
+pub(crate) fn ed25519_signing_key_from_fora(sk: &ForaSigningKey) -> ed25519_dalek::SigningKey {
+    let mut h = blake3::Hasher::new_derive_key(FREENET_CRYPTO_SIGNING_SEED_CONTEXT);
+    h.update(&AlgId::ED25519.0.to_be_bytes());
+    h.update(sk.as_bytes());
+    let mut ed_seed = [0u8; 32];
+    h.finalize_xof().fill(&mut ed_seed);
+    let key = ed25519_dalek::SigningKey::from_bytes(&ed_seed);
+    ed_seed.zeroize();
+    key
+}
+
+/// Encrypts a plaintext message using ECIES against the Ed25519 component of a
+/// [`VerifyingKeySet`], rejecting invalid or low-order public keys that would
+/// yield a non-contributory shared secret.
 pub fn try_encrypt(
-    recipient_public_key: &VerifyingKey,
+    recipient_public_key: &VerifyingKeySet,
+    plaintext: &[u8],
+) -> Result<(Vec<u8>, [u8; 12], X25519PublicKey), String> {
+    let ed_vk = ed25519_verifying_key_from_set(recipient_public_key)?;
+    try_encrypt_ed25519(&ed_vk, plaintext)
+}
+
+fn try_encrypt_ed25519(
+    recipient_ed25519_vk: &ed25519_dalek::VerifyingKey,
     plaintext: &[u8],
 ) -> Result<(Vec<u8>, [u8; 12], X25519PublicKey), String> {
     // Generate an ephemeral keypair
@@ -41,7 +83,7 @@ pub fn try_encrypt(
     let sender_public_key = X25519PublicKey::from(&sender_private_key);
 
     // Convert Ed25519 verifying key to X25519 public key
-    let recipient_x25519_public_key = try_ed25519_to_x25519_public_key(recipient_public_key)?;
+    let recipient_x25519_public_key = try_ed25519_to_x25519_public_key(recipient_ed25519_vk)?;
 
     // Derive shared secret using sender's private key and recipient's public key
     let shared_secret = sender_private_key.diffie_hellman(&recipient_x25519_public_key);
@@ -65,7 +107,7 @@ pub fn try_encrypt(
             &Nonce::from(nonce),
             Payload {
                 msg: plaintext,
-                aad: &ecies_aad(recipient_public_key),
+                aad: &ecies_aad(recipient_ed25519_vk),
             },
         )
         .map_err(|_| "encryption failure!".to_string())?;
@@ -73,30 +115,17 @@ pub fn try_encrypt(
     Ok((ciphertext, nonce, sender_public_key))
 }
 
-/// Encrypts a plaintext message using ECIES (Elliptic Curve Integrated Encryption Scheme).
-/// Uses ed25519_dalek SigningKey and VerifyingKey because they're used elsewhere in the codebase.
-///
-/// # Arguments
-///
-/// * `recipient_public_key` - The public key of the message recipient.
-/// * `plaintext` - The message to be encrypted.
-///
-/// # Returns
-///
-/// A tuple containing:
-/// * The encrypted ciphertext.
-/// * A 12-byte nonce used for encryption.
-/// * The ephemeral public key of the sender.
+/// Encrypts a plaintext message using ECIES.
 #[allow(dead_code)]
 pub fn encrypt(
-    recipient_public_key: &VerifyingKey,
+    recipient_public_key: &VerifyingKeySet,
     plaintext: &[u8],
 ) -> (Vec<u8>, [u8; 12], X25519PublicKey) {
     try_encrypt(recipient_public_key, plaintext).expect("ECIES encryption failure")
 }
 
 pub(crate) fn try_ed25519_to_x25519_public_key(
-    ed25519_pk: &VerifyingKey,
+    ed25519_pk: &ed25519_dalek::VerifyingKey,
 ) -> Result<X25519PublicKey, String> {
     let ed_y = CompressedEdwardsY(ed25519_pk.to_bytes())
         .decompress()
@@ -109,31 +138,22 @@ pub(crate) fn try_ed25519_to_x25519_public_key(
 }
 
 #[allow(dead_code)]
-pub(crate) fn ed25519_to_x25519_public_key(ed25519_pk: &VerifyingKey) -> X25519PublicKey {
+pub(crate) fn ed25519_to_x25519_public_key(
+    ed25519_pk: &ed25519_dalek::VerifyingKey,
+) -> X25519PublicKey {
     try_ed25519_to_x25519_public_key(ed25519_pk).expect("Invalid Edwards point")
 }
 
-/// Decrypts a ciphertext message using ECIES (Elliptic Curve Integrated Encryption Scheme).
-///
-/// # Arguments
-///
-/// * `recipient_private_key` - The private key of the message recipient.
-/// * `sender_public_key` - The ephemeral public key of the sender.
-/// * `ciphertext` - The encrypted message to be decrypted.
-/// * `nonce` - The 12-byte nonce used for encryption.
-///
-/// # Returns
-///
-/// The decrypted plaintext message as a vector of bytes.
+/// Decrypts a ciphertext message using ECIES for a [`ForaSigningKey`].
 #[allow(dead_code)]
 pub fn decrypt(
-    recipient_private_key: &SigningKey,
+    recipient_private_key: &ForaSigningKey,
     sender_public_key: &X25519PublicKey,
     ciphertext: &[u8],
     nonce: &[u8; 12],
 ) -> Result<Vec<u8>, String> {
-    // Convert Ed25519 signing key to X25519 private key
-    let recipient_x25519_private_key = ed25519_to_x25519_private_key(recipient_private_key);
+    let ed_sk = ed25519_signing_key_from_fora(recipient_private_key);
+    let recipient_x25519_private_key = ed25519_to_x25519_private_key(&ed_sk);
 
     // Derive shared secret using recipient's private key and sender's public key
     let shared_secret = recipient_x25519_private_key.diffie_hellman(sender_public_key);
@@ -154,14 +174,16 @@ pub fn decrypt(
             &Nonce::from(*nonce),
             Payload {
                 msg: ciphertext,
-                aad: &ecies_aad(&recipient_private_key.verifying_key()),
+                aad: &ecies_aad(&ed_sk.verifying_key()),
             },
         )
         .map_err(|_| "decryption failure".to_string())
 }
 
 #[allow(dead_code)]
-pub(crate) fn ed25519_to_x25519_private_key(ed25519_sk: &SigningKey) -> X25519EphemeralSecret {
+pub(crate) fn ed25519_to_x25519_private_key(
+    ed25519_sk: &ed25519_dalek::SigningKey,
+) -> X25519EphemeralSecret {
     let mut h = Sha512::digest(ed25519_sk.to_bytes());
     let mut key = [0u8; 32];
     key.copy_from_slice(&h[..32]);
@@ -179,15 +201,6 @@ pub(crate) fn ed25519_to_x25519_private_key(ed25519_sk: &SigningKey) -> X25519Ep
 // ============================================================================
 
 /// Encrypts data using a symmetric key (for board secrets).
-///
-/// # Arguments
-///
-/// * `key` - A 32-byte symmetric key (the board secret).
-/// * `plaintext` - The data to encrypt.
-///
-/// # Returns
-///
-/// A tuple containing the ciphertext and a 12-byte nonce.
 #[allow(dead_code)]
 pub fn encrypt_with_symmetric_key(
     key: &[u8; 32],
@@ -216,16 +229,6 @@ fn encrypt_with_aad(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> (Vec<u8>, [
 }
 
 /// Decrypts data using a symmetric key.
-///
-/// # Arguments
-///
-/// * `key` - A 32-byte symmetric key (the board secret).
-/// * `ciphertext` - The encrypted data.
-/// * `nonce` - The 12-byte nonce used for encryption.
-///
-/// # Returns
-///
-/// The decrypted plaintext, or an error if decryption fails.
 #[allow(dead_code)]
 pub fn decrypt_with_symmetric_key(
     key: &[u8; 32],
@@ -263,26 +266,11 @@ pub fn generate_board_secret() -> [u8; 32] {
     rand::random::<[u8; 32]>()
 }
 
-/// Encrypts a board secret for a specific member using ECIES.
-///
-/// This creates the ciphertext that goes into an EncryptedSecretForMember blob.
-///
-/// # Arguments
-///
-/// * `secret` - The 32-byte board secret to encrypt.
-/// * `member_public_key` - The member's Ed25519 public key.
-///
-/// # Returns
-///
-/// A tuple containing:
-/// * The encrypted secret (ciphertext).
-/// * A 12-byte nonce.
-/// * The ephemeral X25519 public key.
 /// Encrypts a board secret for a specific member using ECIES, returning an
 /// error if the recipient public key is invalid or low-order.
 pub fn try_encrypt_secret_for_member(
     secret: &[u8; 32],
-    member_public_key: &VerifyingKey,
+    member_public_key: &VerifyingKeySet,
 ) -> Result<(Vec<u8>, [u8; 12], X25519PublicKey), String> {
     try_encrypt(member_public_key, secret)
 }
@@ -290,29 +278,18 @@ pub fn try_encrypt_secret_for_member(
 #[allow(dead_code)]
 pub fn encrypt_secret_for_member(
     secret: &[u8; 32],
-    member_public_key: &VerifyingKey,
+    member_public_key: &VerifyingKeySet,
 ) -> (Vec<u8>, [u8; 12], X25519PublicKey) {
     encrypt(member_public_key, secret)
 }
 
 /// Decrypts a board secret from an EncryptedSecretForMember blob.
-///
-/// # Arguments
-///
-/// * `ciphertext` - The encrypted secret.
-/// * `nonce` - The 12-byte nonce.
-/// * `ephemeral_sender_key` - The ephemeral X25519 public key from the blob.
-/// * `member_private_key` - The member's Ed25519 private key.
-///
-/// # Returns
-///
-/// The decrypted 32-byte board secret, or an error if decryption fails.
 #[allow(dead_code)]
 pub fn decrypt_secret_from_member_blob(
     ciphertext: &[u8],
     nonce: &[u8; 12],
     ephemeral_sender_key: &X25519PublicKey,
-    member_private_key: &SigningKey,
+    member_private_key: &ForaSigningKey,
 ) -> Result<[u8; 32], String> {
     let mut decrypted = decrypt(member_private_key, ephemeral_sender_key, ciphertext, nonce)?;
 
@@ -336,16 +313,6 @@ pub fn decrypt_secret_from_member_blob(
 // ============================================================================
 
 /// Creates a SealedBytes::Private variant by encrypting plaintext with a board secret.
-///
-/// # Arguments
-///
-/// * `plaintext` - The data to encrypt.
-/// * `secret_key` - The 32-byte board secret.
-/// * `secret_version` - The version number of the board secret.
-///
-/// # Returns
-///
-/// A SealedBytes::Private variant containing the encrypted data.
 #[allow(dead_code)]
 pub fn seal_bytes(plaintext: &[u8], secret_key: &[u8; 32], secret_version: u32) -> SealedBytes {
     let (ciphertext, nonce) = encrypt_with_symmetric_key(secret_key, plaintext, secret_version);
@@ -360,18 +327,6 @@ pub fn seal_bytes(plaintext: &[u8], secret_key: &[u8; 32], secret_version: u32) 
 }
 
 /// Unseals a SealedBytes value, returning the plaintext.
-///
-/// For Public variants, returns the value directly.
-/// For Private variants, decrypts using the provided secret key.
-///
-/// # Arguments
-///
-/// * `sealed` - The SealedBytes to unseal.
-/// * `secret_key` - The board secret (required for Private variants, ignored for Public).
-///
-/// # Returns
-///
-/// The plaintext data, or an error if decryption fails.
 #[allow(dead_code)]
 pub fn unseal_bytes(
     sealed: &SealedBytes,
@@ -392,19 +347,6 @@ pub fn unseal_bytes(
 }
 
 /// Unseal private data using a map of secrets by version.
-///
-/// This function looks up the correct secret based on the `secret_version` field
-/// in the SealedBytes::Private variant, allowing decryption of content encrypted
-/// with older secret versions.
-///
-/// # Arguments
-///
-/// * `sealed` - The sealed bytes to unseal
-/// * `secrets` - A map of secret_version -> decrypted 32-byte secret
-///
-/// # Returns
-///
-/// The plaintext data, or an error if decryption fails or the required version is not available.
 pub fn unseal_bytes_with_secrets(
     sealed: &SealedBytes,
     secrets: &std::collections::HashMap<u32, [u8; 32]>,
@@ -432,21 +374,23 @@ pub fn unseal_bytes_with_secrets(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::{SigningKey, VerifyingKey};
+    use fora_core::crypto::TaggedVerifyingKey;
+    use rand::RngCore;
+
+    fn random_fora_sk() -> ForaSigningKey {
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        ForaSigningKey::from_bytes(&seed)
+    }
 
     #[test]
     fn test_ecies_encryption_decryption() {
-        let mut rng = OsRng;
+        let recipient_private_key = random_fora_sk();
+        let recipient_public_key = recipient_private_key.verifying_key();
 
-        // Generate recipient's Ed25519 keypair
-        let recipient_private_key = SigningKey::generate(&mut rng);
-        let recipient_public_key: VerifyingKey = VerifyingKey::from(&recipient_private_key);
-
-        // Encrypt the message
         let plaintext = b"Secret message";
         let (ciphertext, nonce, sender_public_key) = encrypt(&recipient_public_key, plaintext);
 
-        // Decrypt the message
         let decrypted_message = decrypt(
             &recipient_private_key,
             &sender_public_key,
@@ -455,7 +399,6 @@ mod tests {
         )
         .expect("decrypt");
 
-        // Ensure the decrypted message matches the original
         assert_eq!(decrypted_message, plaintext);
     }
 
@@ -485,17 +428,14 @@ mod tests {
 
     #[test]
     fn test_encrypt_decrypt_secret_for_member() {
-        let mut rng = OsRng;
-        let member_private_key = SigningKey::generate(&mut rng);
-        let member_public_key = VerifyingKey::from(&member_private_key);
+        let member_private_key = random_fora_sk();
+        let member_public_key = member_private_key.verifying_key();
 
         let original_secret = generate_board_secret();
 
-        // Encrypt secret for member
         let (ciphertext, nonce, ephemeral_key) =
             encrypt_secret_for_member(&original_secret, &member_public_key);
 
-        // Decrypt secret
         let decrypted_secret = decrypt_secret_from_member_blob(
             &ciphertext,
             &nonce,
@@ -513,10 +453,8 @@ mod tests {
         let plaintext = b"Private nickname";
         let secret_version = 5;
 
-        // Seal the bytes
         let sealed = seal_bytes(plaintext, &secret_key, secret_version);
 
-        // Verify it's the Private variant
         match &sealed {
             SealedBytes::Private {
                 secret_version: v,
@@ -529,7 +467,6 @@ mod tests {
             _ => panic!("Expected Private variant"),
         }
 
-        // Unseal the bytes
         let unsealed = unseal_bytes(&sealed, Some(&secret_key)).expect("Unseal should succeed");
         assert_eq!(unsealed, plaintext);
     }
@@ -571,8 +508,7 @@ mod tests {
 
     #[test]
     fn test_ecies_rejects_low_order_keys() {
-        let mut rng = OsRng;
-        let recipient_sk = SigningKey::generate(&mut rng);
+        let recipient_sk = random_fora_sk();
         let low_order_ephemeral = X25519PublicKey::from([0u8; 32]);
         let err = decrypt(&recipient_sk, &low_order_ephemeral, &[0u8; 16], &[0u8; 12])
             .expect_err("zero X25519 ephemeral key must fail");
@@ -581,8 +517,10 @@ mod tests {
         // The Ed25519 identity point (y = 1) has small order 1.
         let mut identity_bytes = [0u8; 32];
         identity_bytes[0] = 1;
-        let identity_vk = VerifyingKey::from_bytes(&identity_bytes).expect("identity point");
-        let err = try_encrypt(&identity_vk, b"secret")
+        let tagged = TaggedVerifyingKey::new(AlgId::ED25519, identity_bytes.to_vec())
+            .expect("canonical identity point");
+        let identity_vks = VerifyingKeySet::new(vec![tagged]).expect("key set");
+        let err = try_encrypt(&identity_vks, b"secret")
             .expect_err("small-order Ed25519 recipient key must fail");
         assert!(err.contains("Small-order"));
     }

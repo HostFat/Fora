@@ -143,14 +143,14 @@ impl BoardData {
                 continue;
             }
             let member_vk = if *member_id == owner_id {
-                Some(self.owner_vk)
+                self.owner_verifying_keys()
             } else {
                 self.board_state
                     .members
                     .members
                     .iter()
-                    .find(|m| MemberId::from(&m.member.member_vk) == *member_id)
-                    .map(|m| m.member.member_vk)
+                    .find(|m| m.member.id() == *member_id)
+                    .map(|m| m.member.member_vk.clone())
             };
             let Some(member_vk) = member_vk else { continue };
             let Ok((ciphertext, nonce, ephemeral_key)) =
@@ -399,14 +399,15 @@ impl BoardData {
     }
 
     pub(super) fn self_is_member_or_owner(&self) -> bool {
-        let self_vk = self.self_sk.verifying_key();
-        self_vk == self.current_owner_key()
+        let self_key_id = self.self_sk.key_set_id();
+        let self_id = self_key_id.to_member_id();
+        self_key_id == self.current_owner_key()
             || self
                 .board_state
                 .members
                 .members
                 .iter()
-                .any(|member| member.member.member_vk == self_vk)
+                .any(|member| member.member.id() == self_id)
     }
 
     pub(super) fn apply_pq_delta(
@@ -427,10 +428,10 @@ impl BoardData {
             .map_err(|error| format!("PQ secret delta rejected: {error}"))
     }
 
-    /// Publish this member's ML-KEM key on a private board. Idempotent.
+    /// Publish this member's hybrid KEM key on a private board. Idempotent.
     pub fn ensure_pq_key(&mut self) -> bool {
         let has_restricted = !self.restricted_categories().is_empty();
-        let self_id = MemberId::from(&self.self_sk.verifying_key());
+        let self_id = self.self_sk.member_id();
         // Trash managers need a KEM key even on a public board, so the trash
         // secret can be sealed to them.
         let is_trash_manager = self.board_state.roles.can_manage_trash(&self_id);
@@ -454,15 +455,19 @@ impl BoardData {
         if is_owner {
             let owner_key = self.owner_key().clone();
             let owner_id = self.current_owner_id();
-            if owner_key.verifying_key() != self.self_sk.verifying_key() {
+            if owner_key.key_set_id() != self.self_sk.key_set_id() {
                 changed |= self.publish_pq_key(&owner_key, owner_id);
             }
         }
         changed
     }
 
-    pub(super) fn publish_pq_key(&mut self, signing_key: &SigningKey, member_id: MemberId) -> bool {
-        let ek = crate::util::pq::encapsulation_key(signing_key);
+    pub(super) fn publish_pq_key(
+        &mut self,
+        signing_key: &ForaSigningKey,
+        member_id: MemberId,
+    ) -> bool {
+        let ek = crate::util::pq::kem_public_key(signing_key);
         let existing = self.board_state.pq_secrets.key_for(member_id);
         if existing.map(|key| key.ek == ek).unwrap_or(false) {
             return false;
@@ -533,18 +538,18 @@ impl BoardData {
     /// blob, for example after joining as a new identity, while the owner key
     /// or another stored profile can still open the board. Try all of them
     /// before reporting the board as "key missing".
-    pub fn decrypt_board_secrets_with_extra_keys(&mut self, extra_keys: &[SigningKey]) {
+    pub fn decrypt_board_secrets_with_extra_keys(&mut self, extra_keys: &[ForaSigningKey]) {
         if !self.is_private() {
             return;
         }
         use crate::util::ecies::decrypt_secret_from_member_blob;
         use x25519_dalek::PublicKey as X25519PublicKey;
 
-        let mut candidates: Vec<SigningKey> = Vec::new();
-        let mut add = |key: &SigningKey| {
+        let mut candidates: Vec<ForaSigningKey> = Vec::new();
+        let mut add = |key: &ForaSigningKey| {
             if !candidates
                 .iter()
-                .any(|known| known.verifying_key() == key.verifying_key())
+                .any(|known| known.key_set_id() == key.key_set_id())
             {
                 candidates.push(key.clone());
             }
@@ -559,7 +564,7 @@ impl BoardData {
 
         let current_version = self.board_state.secrets.current_version;
         for key in &candidates {
-            let member_id = MemberId::from(&key.verifying_key());
+            let member_id = key.member_id();
             let member_secrets: Vec<(u32, Vec<u8>, [u8; 12], [u8; 32])> = self
                 .board_state
                 .secrets
@@ -599,19 +604,15 @@ impl BoardData {
         self.decrypt_pq_board_secrets_for_key(&self_sk);
     }
 
-    pub(super) fn decrypt_pq_board_secrets_for_key(&mut self, signing_key: &SigningKey) {
-        let member_id = MemberId::from(&signing_key.verifying_key());
+    pub(super) fn decrypt_pq_board_secrets_for_key(&mut self, signing_key: &ForaSigningKey) {
+        use fora_core::board_state::pq_secrets::PqScope;
+        let member_id = signing_key.member_id();
         let sets: Vec<(u32, fora_core::board_state::pq_secrets::PqSealedSecret)> = self
             .board_state
             .pq_secrets
             .sets
             .iter()
-            .filter(|entry| {
-                matches!(
-                    entry.set.scope,
-                    fora_core::board_state::pq_secrets::PqScope::Board
-                )
-            })
+            .filter(|entry| matches!(entry.set.scope, PqScope::Board))
             .flat_map(|entry| {
                 entry
                     .set
@@ -622,7 +623,7 @@ impl BoardData {
             })
             .collect();
         for (version, sealed) in sets {
-            match crate::util::pq::open_secret(signing_key, &sealed) {
+            match crate::util::pq::open_secret(signing_key, &sealed, &PqScope::Board) {
                 Ok(secret) => self.set_secret(secret, version),
                 Err(error) => {
                     dioxus::logger::tracing::warn!(
@@ -638,7 +639,7 @@ impl BoardData {
     /// Open the PQ sets for restricted categories.
     pub fn decrypt_pq_category_secrets(&mut self) {
         use fora_core::board_state::pq_secrets::PqScope;
-        let self_id = MemberId::from(&self.self_sk.verifying_key());
+        let self_id = self.self_sk.member_id();
         let mut items = Vec::new();
         for entry in &self.board_state.pq_secrets.sets {
             if let PqScope::Category(category_id) = &entry.set.scope {
@@ -653,7 +654,11 @@ impl BoardData {
             }
         }
         for (category_id, version, sealed) in items {
-            match crate::util::pq::open_secret(&self.self_sk, &sealed) {
+            match crate::util::pq::open_secret(
+                &self.self_sk,
+                &sealed,
+                &PqScope::Category(category_id),
+            ) {
                 Ok(secret) => match self.category_secrets.get(&category_id).copied() {
                     Some((current_version, _current_key)) if current_version > version => {
                         self.old_category_secrets
@@ -700,9 +705,6 @@ impl BoardData {
             return false;
         }
         self.ensure_pq_key();
-        let founding_owner_id = MemberId::from(&self.owner_vk);
-        let current_owner_vk = self.current_owner_key();
-        let current_owner_id = MemberId::from(&current_owner_vk);
         let mut sets = Vec::new();
 
         for (category_id, category) in categories {
@@ -712,37 +714,22 @@ impl BoardData {
             let readers = self.category_readers(&category);
             let mut recipients = Vec::new();
             for member_id in readers {
-                let verifying_key = if member_id == current_owner_id {
-                    Some(current_owner_vk)
-                } else if member_id == founding_owner_id {
-                    Some(self.owner_vk)
-                } else {
-                    self.board_state
-                        .members
-                        .members
-                        .iter()
-                        .find(|member| MemberId::from(&member.member.member_vk) == member_id)
-                        .map(|member| member.member.member_vk)
-                };
-                if let (Some(verifying_key), Some(key)) = (
-                    verifying_key,
-                    self.board_state.pq_secrets.key_for(member_id),
-                ) {
-                    recipients.push((member_id, verifying_key, key.ek.clone()));
+                if let Some(key) = self.board_state.pq_secrets.key_for(member_id) {
+                    recipients.push((member_id, key.ek.clone()));
                 }
             }
             if recipients.is_empty() {
                 continue;
             }
 
+            let scope = PqScope::Category(category_id);
             let existing = self
                 .board_state
                 .pq_secrets
                 .sets
                 .iter()
                 .filter(|entry| {
-                    entry.set.scope == PqScope::Category(category_id)
-                        && entry.set.secret_version == secret_version
+                    entry.set.scope == scope && entry.set.secret_version == secret_version
                 })
                 .max_by_key(|entry| entry.set.version);
             let covered: HashSet<MemberId> = existing
@@ -767,7 +754,7 @@ impl BoardData {
             if all_hybrid
                 && recipients
                     .iter()
-                    .all(|(member_id, _, _)| covered.contains(member_id))
+                    .all(|(member_id, _)| covered.contains(member_id))
             {
                 continue;
             }
@@ -777,15 +764,15 @@ impl BoardData {
                 .pq_secrets
                 .sets
                 .iter()
-                .filter(|entry| entry.set.scope == PqScope::Category(category_id))
+                .filter(|entry| entry.set.scope == scope)
                 .map(|entry| entry.set.version)
                 .max()
                 .unwrap_or(0)
                 + 1;
 
             let mut sealed = Vec::new();
-            for (member_id, verifying_key, ek) in recipients {
-                match crate::util::pq::seal_secret(&secret, &ek, member_id, &verifying_key) {
+            for (member_id, ek) in recipients {
+                match crate::util::pq::seal_secret(&secret, &ek, member_id, &scope) {
                     Ok(record) => sealed.push(record),
                     Err(error) => {
                         dioxus::logger::tracing::warn!(
@@ -804,10 +791,10 @@ impl BoardData {
             } else {
                 &self.self_sk
             };
-            let signer_id = MemberId::from(&signing_key.verifying_key());
+            let signer_id = signing_key.member_id();
             let mut set = AuthorizedPqSecretSet::new(
                 PqSecretSet {
-                    scope: PqScope::Category(category_id),
+                    scope,
                     version: next_set_version,
                     secret_version,
                     secrets: sealed,
@@ -847,9 +834,7 @@ impl BoardData {
         let Some((secret, secret_version)) = self.get_secret().map(|(s, v)| (*s, v)) else {
             return false;
         };
-        let founding_owner_id = MemberId::from(&self.owner_vk);
-        let current_owner_vk = self.current_owner_key();
-        let current_owner_id = MemberId::from(&current_owner_vk);
+        let current_owner_id = self.current_owner_id();
         if self
             .board_state
             .pq_secrets
@@ -864,7 +849,7 @@ impl BoardData {
             .members
             .members
             .iter()
-            .map(|member| MemberId::from(&member.member.member_vk))
+            .map(|member| member.member.id())
             .collect();
         live.push(current_owner_id);
         live.sort_by_key(|member| member.0 .0);
@@ -872,23 +857,8 @@ impl BoardData {
 
         let mut recipients = Vec::new();
         for member_id in live {
-            let verifying_key = if member_id == current_owner_id {
-                Some(current_owner_vk)
-            } else if member_id == founding_owner_id {
-                Some(self.owner_vk)
-            } else {
-                self.board_state
-                    .members
-                    .members
-                    .iter()
-                    .find(|member| MemberId::from(&member.member.member_vk) == member_id)
-                    .map(|member| member.member.member_vk)
-            };
-            if let (Some(verifying_key), Some(key)) = (
-                verifying_key,
-                self.board_state.pq_secrets.key_for(member_id),
-            ) {
-                recipients.push((member_id, verifying_key, key.ek.clone()));
+            if let Some(key) = self.board_state.pq_secrets.key_for(member_id) {
+                recipients.push((member_id, key.ek.clone()));
             }
         }
         if recipients.is_empty() {
@@ -927,7 +897,7 @@ impl BoardData {
         if all_hybrid
             && recipients
                 .iter()
-                .all(|(member_id, _, _)| covered.contains(member_id))
+                .all(|(member_id, _)| covered.contains(member_id))
         {
             return false;
         }
@@ -944,8 +914,8 @@ impl BoardData {
             + 1;
 
         let mut sealed = Vec::new();
-        for (member_id, verifying_key, ek) in recipients {
-            match crate::util::pq::seal_secret(&secret, &ek, member_id, &verifying_key) {
+        for (member_id, ek) in recipients {
+            match crate::util::pq::seal_secret(&secret, &ek, member_id, &PqScope::Board) {
                 Ok(record) => sealed.push(record),
                 Err(error) => {
                     dioxus::logger::tracing::warn!(

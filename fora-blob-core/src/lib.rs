@@ -1,12 +1,28 @@
 //! Shared types and rules for the image blob contract.
 //!
 //! One blob = one immutable payload addressed by its SHA-256. The parameters
-//! name the content hash and the keys allowed to retire it; the state carries
-//! the bytes, or the retirement proof once they are gone.
+//! name the content hash and the 32-byte hybrid key-set IDs allowed to retire
+//! it; the state carries the bytes (with uploader verifying keys + hybrid
+//! metadata signature), or the signed retirement proof once they are gone.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+pub use freenet_crypto::{
+    key_set_id, AlgId, Error as CryptoError, SignatureSet, SigningKeySet, VerifyingKeySet,
+    HYBRID_DEFAULT,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+/// Domain for deriving an uploader's 32-byte KeySetId (matches `common::crypto::IDENTITY_KEY_DOMAIN`).
+pub const UPLOADER_KEY_DOMAIN: &[u8] = b"fora-v2-identity";
+
+/// Domain for deriving a board owner's 32-byte KeySetId (matches `common::crypto::IDENTITY_KEY_DOMAIN`).
+pub const BOARD_OWNER_KEY_DOMAIN: &[u8] = b"fora-v2-identity";
+
+/// Signing domain for live blob metadata (`LiveMetadataV1`).
+pub const BLOB_LIVE_SIG_DOMAIN: &[u8] = b"fora-v2-blob-live-sig";
+
+/// Signing domain for blob retirement proofs (`RetirementV1`).
+pub const BLOB_RETIREMENT_SIG_DOMAIN: &[u8] = b"fora-v2-blob-retire-sig";
 
 /// Payload pieces: a larger image is split into chunks of this size, each in
 /// its own contract, and a manifest lists them.
@@ -19,6 +35,10 @@ pub const CHUNK_BYTES: usize = 1024 * 1024;
 /// manifest referencing 1 MiB chunk contracts.
 pub const MAX_BLOB_BYTES: usize = CHUNK_BYTES;
 
+/// Raw CBOR envelope bound for a single blob contract state or delta: payload
+/// cap plus hybrid PQ verifying keys, signatures, and CBOR metadata overhead.
+pub const MAX_BLOB_STATE_BYTES: usize = MAX_BLOB_BYTES + 64 * 1024;
+
 /// Upper bound on the chunks of one image. Twenty chunks cover the 20 MiB
 /// animated ceiling.
 pub const MAX_CHUNKS: usize = 20;
@@ -29,23 +49,53 @@ pub const MAX_DIMENSION: u32 = 20_000;
 pub const ALLOWED_MIME_TYPES: [&str; 4] =
     ["image/jpeg", "image/png", "image/webp", "image/gif"];
 
-/// Contract parameters: the content hash and the keys allowed to retire it.
+/// Derive the 32-byte KeySetId for an uploader (`UPLOADER_KEY_DOMAIN`).
+pub fn uploader_key_set_id(keys: &VerifyingKeySet) -> [u8; 32] {
+    key_set_id(UPLOADER_KEY_DOMAIN, keys).expect("non-empty static domain")
+}
+
+/// Derive the 32-byte KeySetId for a board owner (`BOARD_OWNER_KEY_DOMAIN`).
+pub fn board_owner_key_set_id(keys: &VerifyingKeySet) -> [u8; 32] {
+    key_set_id(BOARD_OWNER_KEY_DOMAIN, keys).expect("non-empty static domain")
+}
+
+/// Key-set ID domain corresponding to a [`RetirementRole`].
+pub const fn key_domain_for_role(role: RetirementRole) -> &'static [u8] {
+    match role {
+        RetirementRole::Uploader => UPLOADER_KEY_DOMAIN,
+        RetirementRole::OwnerFounding | RetirementRole::OwnerCurrent => BOARD_OWNER_KEY_DOMAIN,
+    }
+}
+
+/// Derive the 32-byte KeySetId for `keys` under the domain for `role`.
+pub fn key_set_id_for_role(role: RetirementRole, keys: &VerifyingKeySet) -> [u8; 32] {
+    key_set_id(key_domain_for_role(role), keys).expect("non-empty static domain")
+}
+
+/// Contract parameters: the content hash and the 32-byte KeySetIds allowed to retire it.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct BlobParametersV1 {
     pub sha256: [u8; 32],
-    pub uploader: VerifyingKey,
-    /// Founding owner of the board the image was uploaded to. A permanent
-    /// emergency key, even after an ownership transfer.
-    pub owner_founding: VerifyingKey,
-    /// Owner of the board at the time of the upload.
-    pub owner_current: VerifyingKey,
+    /// Uploader's 32-byte KeySetId (`key_set_id(b"fora-v2-member", &uploader_keys)`).
+    pub uploader: [u8; 32],
+    /// Founding owner of the board the image was uploaded to (`b"fora-v2-board-owner"`).
+    /// A permanent emergency key, even after an ownership transfer.
+    pub owner_founding: [u8; 32],
+    /// Owner of the board at the time of the upload (`b"fora-v2-board-owner"`).
+    pub owner_current: [u8; 32],
 }
 
 /// Contract state: the bytes, the chunk manifest, or the proof that they were
 /// retired.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct BlobStateV1 {
-    pub uploader: VerifyingKey,
+    /// 32-byte KeySetId of the uploader (must match `BlobParametersV1::uploader`).
+    pub uploader: [u8; 32],
+    /// Full verifying key set of the uploader. Required on live blobs so peers
+    /// can check `key_set_id(UPLOADER_KEY_DOMAIN, &keys) == parameters.uploader`
+    /// and verify `live_signature`; must be `None` on retired blobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploader_keys: Option<VerifyingKeySet>,
     pub mime: String,
     pub width: u32,
     pub height: u32,
@@ -66,11 +116,12 @@ pub struct BlobStateV1 {
     pub retired: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retirement: Option<RetirementProof>,
-    /// Uploader signature over `LiveMetadataV1` (sha256, mime, width, height,
-    /// nonce, secret_version), preventing peers from tampering with live blob
-    /// metadata or grinding lower canonical hashes to corrupt images.
+    /// Uploader hybrid signature (`HYBRID_DEFAULT`) over `LiveMetadataV1`
+    /// (sha256, mime, width, height, nonce, secret_version), preventing peers
+    /// from tampering with live blob metadata or grinding lower canonical hashes
+    /// to corrupt images.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub live_signature: Option<Signature>,
+    pub live_signature: Option<SignatureSet>,
 }
 
 /// Live blob metadata covered by `BlobStateV1::live_signature`.
@@ -114,11 +165,11 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// Signed statement that the uploader or a board owner retired the blob.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct RetirementProof {
-    pub signer: VerifyingKey,
-    pub signature: Signature,
-    /// Who the signer was: `uploader`, `owner-founding` or `owner-current`.
+    pub signer_keys: VerifyingKeySet,
+    pub signature: SignatureSet,
+    /// Who the signer was: `Uploader`, `OwnerFounding` or `OwnerCurrent`.
     pub role: RetirementRole,
 }
 
@@ -140,28 +191,88 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-fn sign_struct<T: Serialize>(value: &T, signer: &SigningKey) -> Signature {
-    let mut bytes = Vec::new();
-    ciborium::ser::into_writer(value, &mut bytes).expect("serializes");
-    signer.sign(&bytes)
-}
-
-fn verify_struct<T: Serialize>(
-    value: &T,
-    signature: &Signature,
-    key: &VerifyingKey,
-) -> Result<(), String> {
+fn encode_cbor<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     ciborium::ser::into_writer(value, &mut bytes).map_err(|e| e.to_string())?;
-    key.verify(&bytes, signature).map_err(|e| e.to_string())
+    Ok(bytes)
+}
+
+/// Sign `LiveMetadataV1` under [`BLOB_LIVE_SIG_DOMAIN`] using `uploader_sk`.
+///
+/// `uploader_sk` must contain [`HYBRID_DEFAULT`] algorithms so the resulting
+/// [`SignatureSet`] satisfies `verify_exact(HYBRID_DEFAULT, ...)`.
+pub fn blob_live_sign(
+    meta: &LiveMetadataV1,
+    uploader_sk: &SigningKeySet,
+) -> Result<SignatureSet, String> {
+    let payload = encode_cbor(meta)?;
+    uploader_sk
+        .sign(BLOB_LIVE_SIG_DOMAIN, &payload)
+        .map_err(|e| format!("failed to sign live blob metadata: {e}"))
+}
+
+/// Verify a live blob metadata signature against `expected_uploader_id`
+/// (`UPLOADER_KEY_DOMAIN`) and `uploader_keys` using `verify_exact(HYBRID_DEFAULT, ...)`.
+pub fn blob_verify_live(
+    meta: &LiveMetadataV1,
+    expected_uploader_id: &[u8; 32],
+    uploader_keys: &VerifyingKeySet,
+    signature: &SignatureSet,
+) -> Result<(), String> {
+    if uploader_key_set_id(uploader_keys) != *expected_uploader_id {
+        return Err("Uploader verifying keys do not match parameter key set id".to_string());
+    }
+    let payload = encode_cbor(meta)?;
+    uploader_keys
+        .verify_exact(HYBRID_DEFAULT, BLOB_LIVE_SIG_DOMAIN, &payload, signature)
+        .map_err(|e| format!("Invalid live blob metadata signature: {e}"))
+}
+
+/// Sign a [`RetirementV1`] payload under [`BLOB_RETIREMENT_SIG_DOMAIN`] using `signer_sk`.
+///
+/// `signer_sk` must contain [`HYBRID_DEFAULT`] algorithms (even when the signer's
+/// full identity [`VerifyingKeySet`] also carries `SLH_DSA_SHA2_128S`).
+pub fn blob_retirement_sign(
+    payload: &RetirementV1,
+    signer_sk: &SigningKeySet,
+) -> Result<SignatureSet, String> {
+    let bytes = encode_cbor(payload)?;
+    signer_sk
+        .sign(BLOB_RETIREMENT_SIG_DOMAIN, &bytes)
+        .map_err(|e| format!("failed to sign blob retirement: {e}"))
+}
+
+/// Verify a [`RetirementProof`] against `parameters` using `key_set_id` for the
+/// claimed role's domain and `verify_exact(HYBRID_DEFAULT, ...)`.
+pub fn blob_verify_retirement(
+    parameters: &BlobParametersV1,
+    proof: &RetirementProof,
+) -> Result<(), String> {
+    let expected_id = parameters.key_for_role(proof.role);
+    if &key_set_id_for_role(proof.role, &proof.signer_keys) != expected_id {
+        return Err("Retirement signer keys do not match the claimed role".to_string());
+    }
+    let payload = RetirementV1 {
+        sha256: parameters.sha256,
+    };
+    let bytes = encode_cbor(&payload)?;
+    proof
+        .signer_keys
+        .verify_exact(
+            HYBRID_DEFAULT,
+            BLOB_RETIREMENT_SIG_DOMAIN,
+            &bytes,
+            &proof.signature,
+        )
+        .map_err(|e| format!("Invalid retirement signature: {e}"))
 }
 
 impl BlobParametersV1 {
     pub fn new(
         sha256: [u8; 32],
-        uploader: VerifyingKey,
-        owner_founding: VerifyingKey,
-        owner_current: VerifyingKey,
+        uploader: [u8; 32],
+        owner_founding: [u8; 32],
+        owner_current: [u8; 32],
     ) -> Self {
         Self {
             sha256,
@@ -171,8 +282,8 @@ impl BlobParametersV1 {
         }
     }
 
-    /// Key authorized for a specific retirement role.
-    pub fn key_for_role(&self, role: RetirementRole) -> &VerifyingKey {
+    /// 32-byte KeySetId authorized for a specific retirement role.
+    pub fn key_for_role(&self, role: RetirementRole) -> &[u8; 32] {
         match role {
             RetirementRole::Uploader => &self.uploader,
             RetirementRole::OwnerFounding => &self.owner_founding,
@@ -180,13 +291,15 @@ impl BlobParametersV1 {
         }
     }
 
-    /// Which role, if any, this key holds for the blob.
-    pub fn role_of(&self, key: &VerifyingKey) -> Option<RetirementRole> {
-        if *key == self.uploader {
-            Some(RetirementRole::Uploader)
-        } else if *key == self.owner_founding {
+    /// Which role, if any, this [`VerifyingKeySet`] holds for the blob.
+    pub fn role_of(&self, keys: &VerifyingKeySet) -> Option<RetirementRole> {
+        if uploader_key_set_id(keys) == self.uploader {
+            return Some(RetirementRole::Uploader);
+        }
+        let owner_id = board_owner_key_set_id(keys);
+        if owner_id == self.owner_founding {
             Some(RetirementRole::OwnerFounding)
-        } else if *key == self.owner_current {
+        } else if owner_id == self.owner_current {
             Some(RetirementRole::OwnerCurrent)
         } else {
             None
@@ -204,6 +317,7 @@ impl BlobStateV1 {
     ) -> Self {
         Self {
             uploader: parameters.uploader,
+            uploader_keys: None,
             mime,
             width,
             height,
@@ -227,6 +341,7 @@ impl BlobStateV1 {
     ) -> Self {
         Self {
             uploader: parameters.uploader,
+            uploader_keys: None,
             mime,
             width,
             height,
@@ -247,15 +362,33 @@ impl BlobStateV1 {
         self
     }
 
-    /// Sign the live blob metadata and parameter hash with the uploader key.
+    /// Sign the live blob metadata and parameter hash with a `HYBRID_DEFAULT`
+    /// uploader [`SigningKeySet`], deriving `uploader_keys` directly from it.
     /// Must be called after any `.sealed(...)` call.
-    pub fn sign_live(mut self, parameters: &BlobParametersV1, uploader: &SigningKey) -> Self {
+    pub fn sign_live(self, parameters: &BlobParametersV1, uploader_sk: &SigningKeySet) -> Self {
+        let uploader_keys = uploader_sk.verifying_keys();
+        self.sign_live_with_keys(parameters, uploader_keys, uploader_sk)
+    }
+
+    /// Sign the live blob metadata with an explicit `uploader_keys` identity
+    /// (for identities carrying extra algorithms beyond `HYBRID_DEFAULT`) and a
+    /// `HYBRID_DEFAULT` [`SigningKeySet`].
+    pub fn sign_live_with_keys(
+        mut self,
+        parameters: &BlobParametersV1,
+        uploader_keys: VerifyingKeySet,
+        uploader_sk: &SigningKeySet,
+    ) -> Self {
         let meta = self.live_metadata(parameters);
-        self.live_signature = Some(sign_struct(&meta, uploader));
+        self.uploader_keys = Some(uploader_keys);
+        self.live_signature = Some(
+            blob_live_sign(&meta, uploader_sk)
+                .expect("signing live blob metadata should not fail"),
+        );
         self
     }
 
-    fn live_metadata(&self, parameters: &BlobParametersV1) -> LiveMetadataV1 {
+    pub fn live_metadata(&self, parameters: &BlobParametersV1) -> LiveMetadataV1 {
         LiveMetadataV1 {
             sha256: parameters.sha256,
             mime: self.mime.clone(),
@@ -287,6 +420,9 @@ impl BlobStateV1 {
             let Some(proof) = self.retirement.as_ref() else {
                 return Err("Retired blob has no retirement proof".to_string());
             };
+            if self.uploader_keys.is_some() {
+                return Err("Retired blob cannot carry uploader verifying keys".to_string());
+            }
             if self.live_signature.is_some() {
                 return Err("Retired blob cannot carry a live metadata signature".to_string());
             }
@@ -302,25 +438,21 @@ impl BlobStateV1 {
             if self.nonce.is_some() || self.secret_version.is_some() {
                 return Err("Retired blob still carries a seal".to_string());
             }
-            if &proof.signer != parameters.key_for_role(proof.role) {
-                return Err("Retirement signer does not match the claimed role".to_string());
-            }
-            let payload = RetirementV1 {
-                sha256: parameters.sha256,
-            };
-            verify_struct(&payload, &proof.signature, &proof.signer)?;
+            blob_verify_retirement(parameters, proof)?;
             return Ok(());
         }
 
         if self.retirement.is_some() {
             return Err("A live blob cannot carry a retirement proof".to_string());
         }
+        let Some(uploader_keys) = self.uploader_keys.as_ref() else {
+            return Err("Live blob is missing uploader verifying keys".to_string());
+        };
         let Some(live_sig) = self.live_signature.as_ref() else {
             return Err("Live blob is missing uploader metadata signature".to_string());
         };
         let meta = self.live_metadata(parameters);
-        verify_struct(&meta, live_sig, &parameters.uploader)
-            .map_err(|e| format!("Invalid live blob metadata signature: {e}"))?;
+        blob_verify_live(&meta, &parameters.uploader, uploader_keys, live_sig)?;
         if self.nonce.is_some() != self.secret_version.is_some() {
             return Err("A sealed blob needs both a nonce and a secret version".to_string());
         }
@@ -397,17 +529,25 @@ impl BlobStateV1 {
     /// the caller knows. The contract verifies the role against its
     /// parameters; this is what lets a client retire a blob it did not upload
     /// without knowing the full parameter set.
+    ///
+    /// `signer_keys` is the signer's full [`VerifyingKeySet`] (e.g. 3-alg for
+    /// board owners), while `signer_sk` must be the matching [`HYBRID_DEFAULT`]
+    /// [`SigningKeySet`].
     pub fn retired_by(
         template: &BlobStateV1,
         content_sha256: [u8; 32],
-        signer: &SigningKey,
+        signer_keys: VerifyingKeySet,
+        signer_sk: &SigningKeySet,
         role: RetirementRole,
     ) -> BlobStateV1 {
         let payload = RetirementV1 {
             sha256: content_sha256,
         };
+        let signature = blob_retirement_sign(&payload, signer_sk)
+            .expect("signing blob retirement should not fail");
         BlobStateV1 {
             uploader: template.uploader,
+            uploader_keys: None,
             mime: String::new(),
             width: 0,
             height: 0,
@@ -417,30 +557,32 @@ impl BlobStateV1 {
             secret_version: None,
             retired: true,
             retirement: Some(RetirementProof {
-                signer: signer.verifying_key(),
-                signature: sign_struct(&payload, signer),
+                signer_keys,
+                signature,
                 role,
             }),
             live_signature: None,
         }
     }
 
-    /// Build the retired state, signed by `signer`. Fails when the key is not
-    /// allowed to retire this blob.
+    /// Build the retired state, signed by `signer_sk` for identity `signer_keys`.
+    /// Fails when `signer_keys` is not allowed to retire this blob.
     pub fn retire(
         &self,
         parameters: &BlobParametersV1,
-        signer: &SigningKey,
+        signer_keys: VerifyingKeySet,
+        signer_sk: &SigningKeySet,
     ) -> Result<Self, String> {
-        let key = signer.verifying_key();
         let role = parameters
-            .role_of(&key)
+            .role_of(&signer_keys)
             .ok_or("This key is not allowed to retire the blob")?;
         let payload = RetirementV1 {
             sha256: parameters.sha256,
         };
+        let signature = blob_retirement_sign(&payload, signer_sk)?;
         Ok(Self {
             uploader: self.uploader,
+            uploader_keys: None,
             mime: String::new(),
             width: 0,
             height: 0,
@@ -450,8 +592,8 @@ impl BlobStateV1 {
             secret_version: None,
             retired: true,
             retirement: Some(RetirementProof {
-                signer: key,
-                signature: sign_struct(&payload, signer),
+                signer_keys,
+                signature,
                 role,
             }),
             live_signature: None,
@@ -498,23 +640,54 @@ pub fn canonical_blob_hash(state: &BlobStateV1) -> [u8; 32] {
 mod tests {
     use super::*;
 
-    fn keys() -> (SigningKey, SigningKey, SigningKey, SigningKey) {
-        (
-            SigningKey::from_bytes(&[1u8; 32]),
-            SigningKey::from_bytes(&[2u8; 32]),
-            SigningKey::from_bytes(&[3u8; 32]),
-            SigningKey::from_bytes(&[4u8; 32]),
-        )
+    const OWNER_ALGS: &[AlgId] = &[
+        AlgId::ED25519,
+        AlgId::ML_DSA_65,
+        AlgId::SLH_DSA_SHA2_128S,
+    ];
+
+    struct TestIdentity {
+        vks: VerifyingKeySet,
+        hybrid_sk: SigningKeySet,
+        seed: [u8; 32],
     }
 
-    fn setup() -> (BlobParametersV1, BlobStateV1, [SigningKey; 3]) {
+    fn member_id(byte: u8) -> TestIdentity {
+        let seed = [byte; 32];
+        let hybrid_sk = SigningKeySet::from_seed(&seed, HYBRID_DEFAULT).expect("member sk");
+        let vks = hybrid_sk.verifying_keys();
+        TestIdentity {
+            vks,
+            hybrid_sk,
+            seed,
+        }
+    }
+
+    fn owner_id(byte: u8) -> TestIdentity {
+        let seed = [byte; 32];
+        let vks = SigningKeySet::from_seed(&seed, OWNER_ALGS)
+            .expect("owner full sk")
+            .verifying_keys();
+        let hybrid_sk = SigningKeySet::from_seed(&seed, HYBRID_DEFAULT).expect("owner hybrid sk");
+        TestIdentity {
+            vks,
+            hybrid_sk,
+            seed,
+        }
+    }
+
+    fn keys() -> (TestIdentity, TestIdentity, TestIdentity, TestIdentity) {
+        (member_id(1), owner_id(2), owner_id(3), member_id(4))
+    }
+
+    fn setup() -> (BlobParametersV1, BlobStateV1, [TestIdentity; 3]) {
         let (uploader, founding, current, _stranger) = keys();
         let data = b"fake image bytes".to_vec();
         let parameters = BlobParametersV1::new(
             sha256(&data),
-            uploader.verifying_key(),
-            founding.verifying_key(),
-            current.verifying_key(),
+            uploader_key_set_id(&uploader.vks),
+            board_owner_key_set_id(&founding.vks),
+            board_owner_key_set_id(&current.vks),
         );
         let state = BlobStateV1::live(
             &parameters,
@@ -523,7 +696,7 @@ mod tests {
             600,
             data,
         )
-        .sign_live(&parameters, &uploader);
+        .sign_live(&parameters, &uploader.hybrid_sk);
         (parameters, state, [uploader, founding, current])
     }
 
@@ -542,59 +715,95 @@ mod tests {
     }
 
     #[test]
-    fn live_metadata_tampering_is_rejected() {
+    fn live_metadata_tampering_and_alg_downgrade_are_rejected() {
         let (parameters, state, signers) = setup();
         let mut forged_nonce = state.clone().sealed([9u8; 12], 42);
         assert!(forged_nonce.validate(&parameters).is_err());
         assert!(merge_states(&state, &forged_nonce, &parameters).is_err());
 
-        // Unsigned live state is also rejected.
+        // Unsigned live state is rejected.
         forged_nonce.live_signature = None;
         assert!(forged_nonce.validate(&parameters).is_err());
 
+        // Missing uploader_keys is rejected.
+        let mut no_keys = state.clone();
+        no_keys.uploader_keys = None;
+        assert!(no_keys.validate(&parameters).is_err());
+
         // Metadata signed by a non-uploader key is rejected.
-        let wrong_signer = state.clone().sign_live(&parameters, &signers[1]);
+        let wrong_signer = state.clone().sign_live(&parameters, &signers[1].hybrid_sk);
         assert!(wrong_signer.validate(&parameters).is_err());
+
+        // Ed25519-only signature is rejected by verify_exact(HYBRID_DEFAULT).
+        let ed_only_sk =
+            SigningKeySet::from_seed(&signers[0].seed, &[AlgId::ED25519]).expect("ed sk");
+        let ed_only_sig = blob_live_sign(&state.live_metadata(&parameters), &ed_only_sk).unwrap();
+        let mut ed_only_state = state.clone();
+        ed_only_state.live_signature = Some(ed_only_sig);
+        assert!(ed_only_state.validate(&parameters).is_err());
     }
 
     #[test]
-    fn the_uploader_and_both_owners_can_retire_the_blob() {
+    fn the_uploader_and_both_three_alg_owners_can_retire_the_blob() {
         let (parameters, state, signers) = setup();
-        for signer in signers {
-            let retired = state.retire(&parameters, &signer).expect("retire");
+        for signer in &signers {
+            let retired = state
+                .retire(&parameters, signer.vks.clone(), &signer.hybrid_sk)
+                .expect("retire");
             retired.validate(&parameters).expect("retired state verifies");
             assert!(retired.retired);
             assert!(retired.data.is_empty());
+            assert!(retired.uploader_keys.is_none());
         }
 
         let (_, _, _, stranger) = keys();
-        assert!(state.retire(&parameters, &stranger).is_err());
+        assert!(state
+            .retire(&parameters, stranger.vks.clone(), &stranger.hybrid_sk)
+            .is_err());
     }
 
     #[test]
-    fn a_retirement_cannot_be_forged() {
+    fn a_retirement_cannot_be_forged_or_carry_extra_signature_algs() {
         let (parameters, state, signers) = setup();
-        let mut retired = state.retire(&parameters, &signers[0]).expect("retire");
+        let mut retired = state
+            .retire(&parameters, signers[0].vks.clone(), &signers[0].hybrid_sk)
+            .expect("retire");
         let proof = retired.retirement.as_mut().expect("proof");
         // Claim another role with the uploader's signature.
         proof.role = RetirementRole::OwnerFounding;
         assert!(retired.validate(&parameters).is_err());
 
-        let mut restored = state.retire(&parameters, &signers[0]).expect("retire");
+        let mut restored = state
+            .retire(&parameters, signers[0].vks.clone(), &signers[0].hybrid_sk)
+            .expect("retire");
         restored.retirement = None;
         assert!(restored.validate(&parameters).is_err());
         restored.retirement = Some(RetirementProof {
-            signer: signers[0].verifying_key(),
-            signature: sign_struct(&RetirementV1 { sha256: [9u8; 32] }, &signers[0]),
+            signer_keys: signers[0].vks.clone(),
+            signature: blob_retirement_sign(
+                &RetirementV1 { sha256: [9u8; 32] },
+                &signers[0].hybrid_sk,
+            )
+            .unwrap(),
             role: RetirementRole::Uploader,
         });
         assert!(restored.validate(&parameters).is_err());
+
+        // Extra SLH-DSA signature beyond HYBRID_DEFAULT is rejected by verify_exact.
+        let full_owner_sk =
+            SigningKeySet::from_seed(&signers[1].seed, OWNER_ALGS).expect("full owner sk");
+        let extra_sig_retired = state
+            .retire(&parameters, signers[1].vks.clone(), &full_owner_sk)
+            .expect("signed with 3 algs");
+        assert!(extra_sig_retired.validate(&parameters).is_err());
     }
 
     #[test]
     fn retirement_wins_and_cannot_be_undone() {
         let (parameters, state, signers) = setup();
-        let retired = state.retire(&parameters, &signers[0]).expect("retire");
+        let retired = state
+            .retire(&parameters, signers[0].vks.clone(), &signers[0].hybrid_sk)
+            .expect("retire");
 
         let merged = merge_states(&retired, &state, &parameters).expect("merge");
         assert!(merged.retired);
@@ -609,13 +818,14 @@ mod tests {
         revived.data = state.data.clone();
         assert!(revived.validate(&parameters).is_err());
     }
+
     fn manifest_params(chunks: &[ChunkRef]) -> BlobParametersV1 {
         let (uploader, founding, current, _) = keys();
         BlobParametersV1::new(
             manifest_sha256(chunks),
-            uploader.verifying_key(),
-            founding.verifying_key(),
-            current.verifying_key(),
+            uploader_key_set_id(&uploader.vks),
+            board_owner_key_set_id(&founding.vks),
+            board_owner_key_set_id(&current.vks),
         )
     }
 
@@ -642,7 +852,7 @@ mod tests {
             600,
             chunks.clone(),
         )
-        .sign_live(&parameters, &uploader);
+        .sign_live(&parameters, &uploader.hybrid_sk);
         state.validate(&parameters).expect("a manifest passes");
         assert!(state.is_manifest());
         assert_eq!(state.stored_len(), CHUNK_BYTES + 500);
@@ -666,7 +876,7 @@ mod tests {
             600,
             duplicated,
         )
-        .sign_live(&duplicated_parameters, &uploader);
+        .sign_live(&duplicated_parameters, &uploader.hybrid_sk);
         assert!(duplicated_state.validate(&duplicated_parameters).is_err());
 
         let mut oversized = chunks.clone();
@@ -679,7 +889,7 @@ mod tests {
             600,
             oversized,
         )
-        .sign_live(&oversized_parameters, &uploader);
+        .sign_live(&oversized_parameters, &uploader.hybrid_sk);
         assert!(oversized_state.validate(&oversized_parameters).is_err());
 
         let mut empty_chunk = chunks.clone();
@@ -692,7 +902,7 @@ mod tests {
             600,
             empty_chunk,
         )
-        .sign_live(&empty_parameters, &uploader);
+        .sign_live(&empty_parameters, &uploader.hybrid_sk);
         assert!(empty_state.validate(&empty_parameters).is_err());
     }
 
@@ -702,12 +912,12 @@ mod tests {
         let sealed = state
             .clone()
             .sealed([7u8; 12], 3)
-            .sign_live(&parameters, &signers[0]);
+            .sign_live(&parameters, &signers[0].hybrid_sk);
         sealed.validate(&parameters).expect("a sealed blob passes");
 
         let mut half = sealed.clone();
         half.secret_version = None;
-        let half = half.sign_live(&parameters, &signers[0]);
+        let half = half.sign_live(&parameters, &signers[0].hybrid_sk);
         assert!(half.validate(&parameters).is_err());
     }
 
@@ -727,19 +937,23 @@ mod tests {
             600,
             chunks,
         )
-        .sign_live(&parameters, &uploader);
-        let retired = state.retire(&parameters, &uploader).expect("retire");
+        .sign_live(&parameters, &uploader.hybrid_sk);
+        let retired = state
+            .retire(&parameters, uploader.vks.clone(), &uploader.hybrid_sk)
+            .expect("retire");
         retired.validate(&parameters).expect("retired manifest verifies");
         assert!(retired.chunks.is_empty());
         assert!(retired.nonce.is_none());
     }
+
     #[test]
     fn a_client_built_retirement_matches_the_contract_rules() {
         let (parameters, state, signers) = setup();
         let retired = BlobStateV1::retired_by(
             &state,
             parameters.sha256,
-            &signers[0],
+            signers[0].vks.clone(),
+            &signers[0].hybrid_sk,
             RetirementRole::Uploader,
         );
         retired.validate(&parameters).expect("a valid retirement");
@@ -749,20 +963,22 @@ mod tests {
         let wrong_role = BlobStateV1::retired_by(
             &state,
             parameters.sha256,
-            &signers[0],
+            signers[0].vks.clone(),
+            &signers[0].hybrid_sk,
             RetirementRole::OwnerCurrent,
         );
         assert!(wrong_role.validate(&parameters).is_err());
     }
+
     #[test]
     fn a_manifest_chunk_can_be_retired_by_an_owner() {
         let (uploader, founding, current, _) = keys();
         let chunk_data = vec![7u8; 1024];
         let parameters = BlobParametersV1::new(
             sha256(&chunk_data),
-            uploader.verifying_key(),
-            founding.verifying_key(),
-            current.verifying_key(),
+            uploader_key_set_id(&uploader.vks),
+            board_owner_key_set_id(&founding.vks),
+            board_owner_key_set_id(&current.vks),
         );
         let state = BlobStateV1::live(
             &parameters,
@@ -771,8 +987,10 @@ mod tests {
             10,
             chunk_data,
         )
-        .sign_live(&parameters, &uploader);
-        let retired = state.retire(&parameters, &current).expect("retire the chunk");
+        .sign_live(&parameters, &uploader.hybrid_sk);
+        let retired = state
+            .retire(&parameters, current.vks.clone(), &current.hybrid_sk)
+            .expect("retire the chunk");
         retired
             .validate(&parameters)
             .expect("a retired chunk verifies");
@@ -786,13 +1004,15 @@ mod tests {
     #[test]
     fn retired_blob_rejects_tampered_metadata() {
         let (parameters, state, signers) = setup();
-        let retired = state.retire(&parameters, &signers[0]).expect("retire");
+        let retired = state
+            .retire(&parameters, signers[0].vks.clone(), &signers[0].hybrid_sk)
+            .expect("retire");
         assert!(retired.mime.is_empty());
         assert_eq!(retired.width, 0);
         assert_eq!(retired.height, 0);
         retired.validate(&parameters).expect("canonical retired passes");
 
-        // Any peer attempting to vary mime/width/height to grind a lower
+        // Any peer attempting to vary mime/width/height/uploader_keys to grind a lower
         // canonical_blob_hash must be rejected.
         let mut bad_mime = retired.clone();
         bad_mime.mime = "image/png".to_string();
@@ -808,14 +1028,19 @@ mod tests {
         assert!(bad_height.validate(&parameters).is_err());
 
         let mut with_live_sig = retired.clone();
-        with_live_sig.live_signature = state.live_signature;
+        with_live_sig.live_signature = state.live_signature.clone();
         assert!(with_live_sig.validate(&parameters).is_err());
+
+        let mut with_uploader_keys = retired.clone();
+        with_uploader_keys.uploader_keys = state.uploader_keys.clone();
+        assert!(with_uploader_keys.validate(&parameters).is_err());
 
         // retired_by also normalizes mime/width/height.
         let client_retired = BlobStateV1::retired_by(
             &state,
             parameters.sha256,
-            &signers[1],
+            signers[1].vks.clone(),
+            &signers[1].hybrid_sk,
             RetirementRole::OwnerFounding,
         );
         assert!(client_retired.mime.is_empty());
@@ -842,12 +1067,12 @@ mod tests {
         let oversized = vec![0xABu8; MAX_BLOB_BYTES + 1];
         let params = BlobParametersV1::new(
             sha256(&oversized),
-            uploader.verifying_key(),
-            founding.verifying_key(),
-            current.verifying_key(),
+            uploader_key_set_id(&uploader.vks),
+            board_owner_key_set_id(&founding.vks),
+            board_owner_key_set_id(&current.vks),
         );
         let state = BlobStateV1::live(&params, "image/png".to_string(), 100, 100, oversized)
-            .sign_live(&params, &uploader);
+            .sign_live(&params, &uploader.hybrid_sk);
         assert!(state.validate(&params).is_err());
 
         // The exact same total size split across two 1 MiB-bounded chunks passes.
@@ -871,9 +1096,8 @@ mod tests {
             100,
             chunks,
         )
-        .sign_live(&m_params, &uploader);
+        .sign_live(&m_params, &uploader.hybrid_sk);
         m_state.validate(&m_params).expect("chunked manifest passes");
         assert_eq!(m_state.stored_len(), MAX_BLOB_BYTES + 1);
     }
 }
-

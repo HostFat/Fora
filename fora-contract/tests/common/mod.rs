@@ -1,14 +1,14 @@
 pub mod test_utils;
 
 use anyhow::Result;
-use ed25519_dalek::SigningKey;
 use freenet_scaffold::ComposableState;
 use freenet_stdlib::{
     client_api::{ClientRequest, ContractRequest, HostResponse, WebApi},
     prelude::*,
 };
 use fora_core::{
-    board_state::{configuration::AuthorizedConfigurationV1, ChatBoardParametersV1},
+    board_state::{configuration::AuthorizedConfigurationV1, ChatBoardParametersV1, OwnerKeysV1},
+    crypto::ForaSigningKey,
     ChatBoardStateV1,
 };
 use std::time::Duration;
@@ -19,12 +19,12 @@ pub struct BoardTestState {
     pub board_state: ChatBoardStateV1,
     pub parameters: ChatBoardParametersV1,
     #[allow(dead_code)]
-    pub owner_key: SigningKey,
+    pub owner_key: ForaSigningKey,
 }
 
 impl BoardTestState {
     pub fn new_test_board() -> Self {
-        let owner_key = SigningKey::from_bytes(&[1u8; 32]);
+        let owner_key = ForaSigningKey::from_bytes(&[1u8; 32]);
         let owner_verifying_key = owner_key.verifying_key();
 
         let config = AuthorizedConfigurationV1::new(
@@ -32,15 +32,15 @@ impl BoardTestState {
             &owner_key,
         );
 
-        let member1_key = SigningKey::from_bytes(&[2u8; 32]);
-        let member2_key = SigningKey::from_bytes(&[3u8; 32]);
-        let member3_key = SigningKey::from_bytes(&[4u8; 32]);
+        let member1_key = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let member2_key = ForaSigningKey::from_bytes(&[3u8; 32]);
+        let member3_key = ForaSigningKey::from_bytes(&[4u8; 32]);
 
         let member1_verifying_key = member1_key.verifying_key();
         let member2_verifying_key = member2_key.verifying_key();
         let member3_verifying_key = member3_key.verifying_key();
 
-        let owner_id = owner_verifying_key.into();
+        let owner_id = owner_key.member_id();
 
         let member1 = fora_core::board_state::member::Member {
             owner_member_id: owner_id,
@@ -78,6 +78,7 @@ impl BoardTestState {
         };
 
         let board_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_verifying_key),
             configuration: config,
             bans: fora_core::board_state::ban::BansV1::default(),
             members,
@@ -88,7 +89,7 @@ impl BoardTestState {
         };
 
         let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_key.key_set_id(),
         };
 
         Self {
@@ -99,11 +100,11 @@ impl BoardTestState {
     }
 
     #[allow(dead_code)]
-    pub fn get_member_key(node_index: u8) -> SigningKey {
+    pub fn get_member_key(node_index: u8) -> ForaSigningKey {
         match node_index {
-            1 => SigningKey::from_bytes(&[2u8; 32]),
-            2 => SigningKey::from_bytes(&[3u8; 32]),
-            3 => SigningKey::from_bytes(&[4u8; 32]),
+            1 => ForaSigningKey::from_bytes(&[2u8; 32]),
+            2 => ForaSigningKey::from_bytes(&[3u8; 32]),
+            3 => ForaSigningKey::from_bytes(&[4u8; 32]),
             _ => panic!("Invalid node index: {}", node_index),
         }
     }
@@ -413,11 +414,11 @@ pub async fn send_test_message(
     board_state: &ChatBoardStateV1,
     parameters: &ChatBoardParametersV1,
     message_content: String,
-    signing_key: &SigningKey,
+    signing_key: &ForaSigningKey,
 ) -> Result<()> {
     println!("--> [UPDATE] Sending test member_info update: '{}'", message_content);
 
-    let member_id: fora_core::board_state::member::MemberId = signing_key.verifying_key().into();
+    let member_id = signing_key.member_id();
     let next_version = board_state
         .member_info
         .member_info

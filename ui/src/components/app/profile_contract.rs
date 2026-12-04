@@ -7,7 +7,6 @@
 //! demand, and directory views (Members, Manage) load all buckets lazily.
 
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
@@ -21,6 +20,7 @@ use fora_core::board_state::profiles::{
     ProfileMailEntryV1, ProfileShardParametersV1, ProfileStateV1, PROFILE_SHARD_COUNT,
 };
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
+use fora_core::crypto::{KeySetId, VerifyingKeySet};
 use std::collections::{HashMap, HashSet};
 
 use crate::components::app::send_client_request;
@@ -72,14 +72,14 @@ pub struct ProfileShardBoard {
 pub static PROFILE_SHARDS: GlobalSignal<HashMap<ContractInstanceId, ProfileShardBoard>> =
     Global::new(HashMap::new);
 
-pub fn profile_shard_key(owner: VerifyingKey, bucket: u16) -> ContractKey {
+pub fn profile_shard_key(owner: KeySetId, bucket: u16) -> ContractKey {
     let params = ProfileShardParametersV1 { owner, bucket };
     let parameters = Parameters::from(to_cbor_vec(&params));
     contract_key_for(WasmAsset::ProfileContract, parameters)
 }
 
 async fn profile_shard_contract(
-    owner: VerifyingKey,
+    owner: KeySetId,
     bucket: u16,
 ) -> Result<ContractContainer, String> {
     let params = ProfileShardParametersV1 { owner, bucket };
@@ -106,7 +106,7 @@ pub fn is_profile_contract_response(response: &ContractResponse) -> bool {
     }
 }
 
-pub async fn load_profile_shard(owner: VerifyingKey, bucket: u16) -> Result<(), String> {
+pub async fn load_profile_shard(owner: KeySetId, bucket: u16) -> Result<(), String> {
     if bucket >= PROFILE_SHARD_COUNT {
         return Err(format!("profile shard bucket {bucket} out of range"));
     }
@@ -146,7 +146,7 @@ pub async fn load_profile_shard(owner: VerifyingKey, bucket: u16) -> Result<(), 
 
 /// Load only the profile buckets that contain the given member ids.
 pub async fn load_profile_shards_for(
-    owner: VerifyingKey,
+    owner: KeySetId,
     ids: impl IntoIterator<Item = MemberId>,
 ) {
     let buckets: HashSet<u16> = ids
@@ -161,7 +161,7 @@ pub async fn load_profile_shards_for(
 /// Lazily load all profile buckets of a board (GET-only, no PUT of empty
 /// contracts), used by views that enumerate the full member list. Synced and
 /// recently attempted unsynced buckets are skipped by `load_profile_shard`.
-pub async fn load_all_profile_shards(owner: VerifyingKey) {
+pub async fn load_all_profile_shards(owner: KeySetId) {
     for bucket in 0..PROFILE_SHARD_COUNT {
         let _ = load_profile_shard(owner, bucket).await;
     }
@@ -184,7 +184,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             network
                 .verify(&params)
                 .map_err(|error| format!("profile shard state does not verify: {error}"))?;
-            let mut hydrated_mail: Option<(VerifyingKey, Vec<AuthorizedMailAddress>)> = None;
+            let mut hydrated_mail: Option<(KeySetId, Vec<AuthorizedMailAddress>)> = None;
             PROFILE_SHARDS.with_mut(|shards| {
                 if let Some(board) = shards.get_mut(key.id()) {
                     // A Get can still carry the state from before our delta.
@@ -192,6 +192,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     board.state = if board.dirty {
                         let mut merged = board.state.clone();
                         let delta = ProfileDeltaV1 {
+                            owner_keys: network.owner_keys.clone(),
                             entries: network.entries.clone(),
                             mail_addresses: network.mail_addresses.clone(),
                         };
@@ -252,6 +253,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             ciborium::de::from_reader::<ProfileStateV1, _>(bytes.as_ref())
                                 .map_err(|error| format!("decode profile shard update: {error}"))?;
                         let delta = ProfileDeltaV1 {
+                            owner_keys: network.owner_keys,
                             entries: network.entries,
                             mail_addresses: network.mail_addresses,
                         };
@@ -286,6 +288,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             ciborium::de::from_reader::<ProfileStateV1, _>(state_bytes.as_ref())
                                 .map_err(|error| format!("decode profile shard update: {error}"))?;
                         let delta = ProfileDeltaV1 {
+                            owner_keys: network.owner_keys,
                             entries: network.entries,
                             mail_addresses: network.mail_addresses,
                         };
@@ -328,7 +331,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
 /// the board's legacy member-info list. Only entries belonging to current
 /// board members (or the owner) and within `max_nickname_size` are shown.
 pub fn apply_to_member_info(
-    owner: VerifyingKey,
+    owner: KeySetId,
     state: &ChatBoardStateV1,
     legacy: &mut MemberInfoV1,
 ) {
@@ -375,26 +378,35 @@ pub fn apply_to_member_info(
 
 /// Publish one member's nickname into its deterministic profile shard contract.
 pub async fn record_member_info(
-    owner: VerifyingKey,
+    owner: KeySetId,
     info: AuthorizedMemberInfo,
-    signer_key: VerifyingKey,
+    signer_key: VerifyingKeySet,
 ) -> Result<(), String> {
-    let proof = crate::components::app::member_contract::build_member_proof(owner, signer_key);
+    let proof = crate::components::app::member_contract::build_member_proof(owner, &signer_key);
     let entry = ProfileEntryV1::from_authorized(info, signer_key).with_optional_proof(proof);
     let bucket = profile_shard_bucket(&entry.member_id());
     let params = ProfileShardParametersV1 { owner, bucket };
-    entry.verify(&params)?;
     let key = profile_shard_key(owner, bucket);
     let contract_id = *key.id();
+    let owner_keys = crate::components::app::member_contract::owner_verifying_keys_for(owner)
+        .or_else(|| {
+            PROFILE_SHARDS
+                .peek()
+                .get(&contract_id)
+                .and_then(|board| board.state.owner_keys.clone())
+        })
+        .ok_or_else(|| "missing board owner verifying keys for profile shard".to_string())?;
+    entry.verify(&params, &owner_keys)?;
     let already_synced = PROFILE_SHARDS
         .read()
         .get(&contract_id)
         .map(|board| board.synced)
         .unwrap_or(false);
     let delta = ProfileDeltaV1 {
+        owner_keys: Some(owner_keys),
         entries: vec![entry],
-                ..Default::default()
-            };
+        ..Default::default()
+    };
     let now = now_ms();
     let mut apply_err: Option<String> = None;
     PROFILE_SHARDS.with_mut(|shards| {
@@ -445,25 +457,34 @@ pub async fn record_member_info(
 }
 
 /// Publish one member's Freenet Mail address (or clear tombstone) into its
-/// deterministic 32-shard profile contract.
+/// deterministic profile shard contract.
 pub async fn record_mail_address(
-    owner: VerifyingKey,
+    owner: KeySetId,
     authorized: AuthorizedMailAddress,
-    signer_key: VerifyingKey,
+    signer_key: VerifyingKeySet,
 ) -> Result<(), String> {
-    let proof = crate::components::app::member_contract::build_member_proof(owner, signer_key);
+    let proof = crate::components::app::member_contract::build_member_proof(owner, &signer_key);
     let entry = ProfileMailEntryV1::from_authorized(authorized, signer_key, proof);
     let bucket = profile_shard_bucket(&entry.record.member_id);
     let params = ProfileShardParametersV1 { owner, bucket };
-    entry.verify(&params)?;
     let key = profile_shard_key(owner, bucket);
     let contract_id = *key.id();
+    let owner_keys = crate::components::app::member_contract::owner_verifying_keys_for(owner)
+        .or_else(|| {
+            PROFILE_SHARDS
+                .peek()
+                .get(&contract_id)
+                .and_then(|board| board.state.owner_keys.clone())
+        })
+        .ok_or_else(|| "missing board owner verifying keys for profile shard".to_string())?;
+    entry.verify(&params, &owner_keys)?;
     let already_synced = PROFILE_SHARDS
         .read()
         .get(&contract_id)
         .map(|board| board.synced)
         .unwrap_or(false);
     let delta = ProfileDeltaV1 {
+        owner_keys: Some(owner_keys),
         entries: Vec::new(),
         mail_addresses: vec![entry],
     };

@@ -44,7 +44,7 @@ pub struct PollContentV1 {
     pub category_id: Option<MessageId>,
     /// Optional topic membership key carried with legacy poll payloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub topic_membership_key: Option<ed25519_dalek::SigningKey>,
+    pub topic_membership_key: Option<crate::crypto::ForaSigningKey>,
 }
 
 impl PollContentV1 {
@@ -77,7 +77,7 @@ impl PollContentV1 {
     /// poll message.
     pub fn with_topic_membership_key(
         mut self,
-        key: Option<ed25519_dalek::SigningKey>,
+        key: Option<crate::crypto::ForaSigningKey>,
     ) -> Self {
         self.topic_membership_key = key;
         self
@@ -397,7 +397,7 @@ mod tests {
     /// bytes when unset, so old signed content keeps verifying.
     #[test]
     fn topic_membership_key_roundtrips_and_is_omitted_when_unset() {
-        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let key = crate::crypto::ForaSigningKey::from_bytes(&[7u8; 32]);
         let poll = PollContentV1::new(
             "Question".to_string(),
             "Body".to_string(),

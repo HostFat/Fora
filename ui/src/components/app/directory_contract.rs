@@ -6,7 +6,8 @@ use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
 use crate::util::to_cbor_vec;
 use dioxus::logger::tracing::{debug, warn};
 use dioxus::prelude::*;
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use fora_core::board_state::member::MemberId;
+use fora_core::crypto::{ForaSigningKey, KeySetId};
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
@@ -14,7 +15,7 @@ use freenet_stdlib::prelude::{
 };
 use fora_directory_core::{
     derive_daily_author_tag, utc_day_from_ms, DirectoryActivityPingV1, DirectoryDeltaV1,
-    DirectoryListingV1, DirectoryParametersV1, DirectoryStateV1,
+    DirectoryListingV1, DirectoryParametersV1, DirectoryStateV1, SigningKeySet, HYBRID_DEFAULT,
 };
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
@@ -62,7 +63,7 @@ pub fn is_directory_contract_response(response: &ContractResponse) -> bool {
 }
 
 /// Return the current active listing for `owner_vk` if listed in the directory.
-pub fn listing_for_board(owner_vk: &VerifyingKey) -> Option<DirectoryListingV1> {
+pub fn listing_for_board(owner_vk: &KeySetId) -> Option<DirectoryListingV1> {
     let bytes = owner_vk.to_bytes();
     DIRECTORY_STATE
         .read()
@@ -181,21 +182,24 @@ async fn publish_directory_delta(delta: DirectoryDeltaV1) -> Result<(), String> 
 
 /// Sign (with 18-bit BLAKE3 PoW) and publish or update a public board listing.
 pub async fn publish_board_listing(
-    owner_sk: SigningKey,
+    owner_sk: ForaSigningKey,
     name: String,
     description: String,
     tag: String,
 ) -> Result<(), String> {
     let params = directory_params();
-    let owner_bytes = owner_sk.verifying_key().to_bytes();
+    let owner_bytes = owner_sk.key_set_id().to_bytes();
     let (prev_gen, prev_first) = highest_known_listing_meta(&owner_bytes);
     let now = now_ms();
     let first_listed_at = prev_first.unwrap_or(now).min(now);
     let generation = prev_gen.saturating_add(1).max(1);
+    let signing_key_set = SigningKeySet::from_seed(owner_sk.as_bytes(), HYBRID_DEFAULT)
+        .map_err(|e| format!("failed to derive directory signing key set: {e}"))?;
 
     let listing = DirectoryListingV1::new_signed(
         &params,
-        &owner_sk,
+        owner_sk.verifying_key(),
+        &signing_key_set,
         name,
         description,
         tag,
@@ -213,17 +217,20 @@ pub async fn publish_board_listing(
 }
 
 /// Sign and publish an instant delist tombstone removing a board from the directory.
-pub async fn delist_board(owner_sk: SigningKey) -> Result<(), String> {
+pub async fn delist_board(owner_sk: ForaSigningKey) -> Result<(), String> {
     let params = directory_params();
-    let owner_bytes = owner_sk.verifying_key().to_bytes();
+    let owner_bytes = owner_sk.key_set_id().to_bytes();
     let (prev_gen, prev_first) = highest_known_listing_meta(&owner_bytes);
     let now = now_ms();
     let first_listed_at = prev_first.unwrap_or(now).min(now);
     let generation = prev_gen.saturating_add(1).max(1);
+    let signing_key_set = SigningKeySet::from_seed(owner_sk.as_bytes(), HYBRID_DEFAULT)
+        .map_err(|e| format!("failed to derive directory signing key set: {e}"))?;
 
     let listing = DirectoryListingV1::new_signed(
         &params,
-        &owner_sk,
+        owner_sk.verifying_key(),
+        &signing_key_set,
         String::new(),
         String::new(),
         String::new(),
@@ -245,10 +252,10 @@ pub async fn delist_board(owner_sk: SigningKey) -> Result<(), String> {
 /// 1. User preference (`SHARE_DIRECTORY_ACTIVITY`, enabled by default, opt-out anytime)
 /// 2. Board owner opt-in (only pings boards explicitly listed in the directory)
 /// 3. Once-per-UTC-day per `(board, author)` deduplication (0 CPU / 0 traffic when already pinged)
-pub fn maybe_ping_board_activity(board_owner: VerifyingKey, author_vk: VerifyingKey) {
+pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
     #[cfg(feature = "no-sync")]
     {
-        let _ = (board_owner, author_vk);
+        let _ = (board_owner, author_id);
         return;
     }
 
@@ -262,7 +269,7 @@ pub fn maybe_ping_board_activity(board_owner: VerifyingKey, author_vk: Verifying
         let Ok(day) = utc_day_from_ms(now) else {
             return;
         };
-        let author_tag = derive_daily_author_tag(&owner_bytes, &author_vk, day);
+        let author_tag = derive_daily_author_tag(&owner_bytes, author_id.as_bytes(), day);
 
         if SENT_PINGS_SESSION
             .lock()
@@ -318,7 +325,7 @@ pub fn maybe_ping_board_activity(board_owner: VerifyingKey, author_vk: Verifying
             }
 
             let params = directory_params();
-            match DirectoryActivityPingV1::mine(&params, owner_bytes, &author_vk, now_ms()) {
+            match DirectoryActivityPingV1::mine(&params, owner_bytes, author_id.as_bytes(), now_ms()) {
                 Ok(ping) => {
                     if let Err(err) = publish_directory_delta(DirectoryDeltaV1 {
                         listings: Vec::new(),

@@ -3,6 +3,12 @@ use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configura
 use fora_core::board_state::identity::IdentityExport;
 use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
 
+fn gen_key() -> ForaSigningKey {
+    let mut seed = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
+    ForaSigningKey::from_bytes(&seed)
+}
+
 fn empty_boards() -> Boards {
     Boards {
         map: HashMap::new(),
@@ -25,28 +31,11 @@ fn empty_boards() -> Boards {
 /// keeps its entries for the migration.
 #[test]
 fn a_board_can_have_a_separate_owner_and_profile() {
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let profile = IdentityProfile::new(
-        "Shared profile".to_string(),
-        SigningKey::generate(&mut rng),
-    );
+    let owner_sk = gen_key();
+    let profile = IdentityProfile::new("Shared profile".to_string(), gen_key());
     let profile_vk = profile.signing_key.verifying_key();
-    let mut boards = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: Vec::new(),
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: Vec::new(),
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
-    let owner_vk = owner_sk.verifying_key();
+    let mut boards = empty_boards();
+    let owner_vk = owner_sk.key_set_id();
     let key = boards.create_new_board_with_identity(
         owner_sk,
         profile,
@@ -58,7 +47,7 @@ fn a_board_can_have_a_separate_owner_and_profile() {
     assert_eq!(key, owner_vk);
     let board = boards.map.get(&key).expect("board inserted");
     assert!(board.owner_sk.is_some());
-    assert_eq!(board.owner_key().verifying_key(), owner_vk);
+    assert_eq!(board.owner_key().key_set_id(), owner_vk);
     assert_eq!(board.self_sk.verifying_key(), profile_vk);
     assert!(board
         .board_state
@@ -83,24 +72,10 @@ fn a_board_can_have_a_separate_owner_and_profile() {
 /// profile key (as a named member) otherwise.
 #[test]
 fn management_signing_uses_the_key_that_holds_the_authority() {
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let profile_sk = SigningKey::generate(&mut rng);
-    let member_sk = SigningKey::generate(&mut rng);
-    let mut boards = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: Vec::new(),
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: Vec::new(),
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let owner_sk = gen_key();
+    let profile_sk = gen_key();
+    let member_sk = gen_key();
+    let mut boards = empty_boards();
     let key = boards.create_new_board_with_identity(
         owner_sk.clone(),
         IdentityProfile::new("Owner profile".to_string(), profile_sk),
@@ -112,7 +87,7 @@ fn management_signing_uses_the_key_that_holds_the_authority() {
 
     let owner_view = boards.map.get(&key).unwrap().clone();
     let (signing_key, signer) = owner_view.management_signer();
-    assert_eq!(signing_key.verifying_key(), owner_sk.verifying_key());
+    assert_eq!(signing_key.key_set_id(), owner_sk.key_set_id());
     assert_eq!(signer, None, "the owner signs without an authority proof");
 
     // A member only ever holds its own key.
@@ -120,32 +95,18 @@ fn management_signing_uses_the_key_that_holds_the_authority() {
     member_view.self_sk = member_sk.clone();
     member_view.owner_sk = None;
     let (signing_key, signer) = member_view.management_signer();
-    assert_eq!(signing_key.verifying_key(), member_sk.verifying_key());
-    assert_eq!(signer, Some(MemberId::from(&member_sk.verifying_key())));
+    assert_eq!(signing_key.key_set_id(), member_sk.key_set_id());
+    assert_eq!(signer, Some(member_sk.member_id()));
 }
 
 /// The owner's profile is a member like any other: if the contract prunes
 /// its record, the stored signed membership puts it back.
 #[test]
 fn a_split_owner_profile_can_republish_its_membership() {
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let profile_sk = SigningKey::generate(&mut rng);
+    let owner_sk = gen_key();
+    let profile_sk = gen_key();
     let profile_vk = profile_sk.verifying_key();
-    let mut boards = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: Vec::new(),
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: Vec::new(),
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let mut boards = empty_boards();
     let key = boards.create_new_board_with_identity(
         owner_sk,
         IdentityProfile::new("Profile".to_string(), profile_sk),
@@ -188,24 +149,10 @@ fn a_split_owner_profile_can_republish_its_membership() {
 fn a_split_owner_can_revoke_an_admin() {
     use fora_core::board_state::admin::{AdminsDelta, AuthorizedAdminRevocation};
 
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let profile_sk = SigningKey::generate(&mut rng);
-    let profile_id = MemberId::from(&profile_sk.verifying_key());
-    let mut boards = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: Vec::new(),
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: Vec::new(),
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let owner_sk = gen_key();
+    let profile_sk = gen_key();
+    let profile_id = profile_sk.member_id();
+    let mut boards = empty_boards();
     let key = boards.create_new_board_with_identity(
         owner_sk,
         IdentityProfile::new("Profile".to_string(), profile_sk),
@@ -251,25 +198,12 @@ fn a_handover_to_the_own_profile_makes_the_profile_the_owner() {
         AuthorizedOwnerTransfer, OutgoingOwnerAction, OwnerTransferV1, OwnershipDelta,
     };
 
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let profile_sk = SigningKey::generate(&mut rng);
+    let owner_sk = gen_key();
+    let profile_sk = gen_key();
     let profile_vk = profile_sk.verifying_key();
-    let profile_id = MemberId::from(&profile_vk);
-    let mut boards = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: Vec::new(),
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: Vec::new(),
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let profile_key_id = profile_sk.key_set_id();
+    let profile_id = profile_sk.member_id();
+    let mut boards = empty_boards();
     let key = boards.create_new_board_with_identity(
         owner_sk.clone(),
         IdentityProfile::new("Profile".to_string(), profile_sk),
@@ -310,9 +244,9 @@ fn a_handover_to_the_own_profile_makes_the_profile_the_owner() {
         )
         .expect("the handover to the profile applies");
 
-    assert_eq!(board.current_owner_key(), profile_vk);
+    assert_eq!(board.current_owner_key(), profile_key_id);
     assert!(board.is_current_owner());
-    assert_eq!(board.owner_key().verifying_key(), profile_vk);
+    assert_eq!(board.owner_key().key_set_id(), profile_key_id);
     board
         .board_state
         .verify(&board.board_state, &params)
@@ -329,29 +263,16 @@ fn deactivating_both_keys_on_handover_verifies() {
         OutgoingOwnerAction, OwnerTransferV1, OwnershipDelta,
     };
 
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let owner_vk = owner_sk.verifying_key();
-    let profile_sk = SigningKey::generate(&mut rng);
-    let profile_vk = profile_sk.verifying_key();
-    let profile_id = MemberId::from(&profile_vk);
-    let third_sk = SigningKey::generate(&mut rng);
-    let third_vk = third_sk.verifying_key();
-    let third_id = MemberId::from(&third_vk);
-    let mut boards = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: Vec::new(),
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: Vec::new(),
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let owner_sk = gen_key();
+    let owner_vks = owner_sk.verifying_key();
+    let profile_sk = gen_key();
+    let profile_vks = profile_sk.verifying_key();
+    let profile_id = profile_sk.member_id();
+    let third_sk = gen_key();
+    let third_vks = third_sk.verifying_key();
+    let third_key_id = third_sk.key_set_id();
+    let third_id = third_sk.member_id();
+    let mut boards = empty_boards();
     let key = boards.create_new_board_with_identity(
         owner_sk.clone(),
         IdentityProfile::new("Profile".to_string(), profile_sk.clone()),
@@ -368,7 +289,7 @@ fn deactivating_both_keys_on_handover_verifies() {
     let member = Member {
         owner_member_id: MemberId::from(key),
         invited_by: MemberId::from(key),
-        member_vk: third_vk,
+        member_vk: third_vks.clone(),
         join_proof: None,
         open_join: None,
     };
@@ -409,7 +330,7 @@ fn deactivating_both_keys_on_handover_verifies() {
         OwnerTransferV1 {
             from: MemberId::from(key),
             to: third_id,
-            to_key: third_vk,
+            to_key: third_vks,
             generation: 1,
             transferred_at: now + std::time::Duration::from_millis(2),
             outgoing: OutgoingOwnerAction::Deactivate,
@@ -420,7 +341,7 @@ fn deactivating_both_keys_on_handover_verifies() {
         AuthorizedKeyDeactivation::new(
             KeyDeactivationV1 {
                 member: MemberId::from(key),
-                key: owner_vk,
+                key: owner_vks,
                 generation: 1,
                 deactivated_at: now,
             },
@@ -429,7 +350,7 @@ fn deactivating_both_keys_on_handover_verifies() {
         AuthorizedKeyDeactivation::new(
             KeyDeactivationV1 {
                 member: profile_id,
-                key: profile_vk,
+                key: profile_vks,
                 generation: 1,
                 deactivated_at: now,
             },
@@ -460,7 +381,7 @@ fn deactivating_both_keys_on_handover_verifies() {
         )
         .expect("the handover with both deactivations applies");
 
-    assert_eq!(board.current_owner_key(), third_vk);
+    assert_eq!(board.current_owner_key(), third_key_id);
     assert!(
         board
             .board_state
@@ -484,40 +405,12 @@ fn deactivating_both_keys_on_handover_verifies() {
 /// Two tabs renamed the same profile: the newer name wins on merge.
 #[test]
 fn a_newer_profile_rename_wins_on_merge() {
-    let mut rng = rand::thread_rng();
-    let profile = IdentityProfile::new(
-        "Old".to_string(),
-        SigningKey::generate(&mut rng),
-    );
-    let mut local = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: vec![profile.clone()],
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: Vec::new(),
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let profile = IdentityProfile::new("Old".to_string(), gen_key());
+    let mut local = empty_boards();
+    local.profiles = vec![profile.clone()];
     local.profiles[0].updated_at = 10;
-    let mut other = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: vec![profile],
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: Vec::new(),
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let mut other = empty_boards();
+    other.profiles = vec![profile];
     other.profiles[0].name = "New".to_string();
     other.profiles[0].updated_at = 20;
 
@@ -535,26 +428,12 @@ fn switch_profile_uses_an_existing_member() {
     use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
     use fora_core::board_state::privacy::SealedBytes;
 
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let profile_sk = SigningKey::generate(&mut rng);
-    let second_sk = SigningKey::generate(&mut rng);
+    let owner_sk = gen_key();
+    let profile_sk = gen_key();
+    let second_sk = gen_key();
     let second_vk = second_sk.verifying_key();
-    let second_id = MemberId::from(&second_vk);
-    let mut boards = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: Vec::new(),
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: Vec::new(),
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let second_id = second_sk.member_id();
+    let mut boards = empty_boards();
     let key = boards.create_new_board_with_identity(
         owner_sk.clone(),
         IdentityProfile::new("First".to_string(), profile_sk),
@@ -572,7 +451,7 @@ fn switch_profile_uses_an_existing_member() {
             Member {
                 owner_member_id: MemberId::from(key),
                 invited_by: MemberId::from(key),
-                member_vk: second_vk,
+                member_vk: second_vk.clone(),
                 join_proof: None,
                 open_join: None,
             },
@@ -595,7 +474,7 @@ fn switch_profile_uses_an_existing_member() {
     assert_eq!(board.self_sk.verifying_key(), second_vk);
     assert!(board.self_authorized_member.is_some());
     assert!(board.can_participate().is_ok());
-    assert!(board.switch_profile(&SigningKey::generate(&mut rng)).is_err());
+    assert!(board.switch_profile(&gen_key()).is_err());
 }
 
 /// The client keeps the owner key when it switches to a member profile.
@@ -604,10 +483,9 @@ fn switch_profile_uses_an_existing_member() {
 fn owner_controls_follow_the_active_profile_not_the_retained_owner_key() {
     use fora_core::board_state::member::AuthorizedMember;
 
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let first_sk = SigningKey::generate(&mut rng);
-    let second_sk = SigningKey::generate(&mut rng);
+    let owner_sk = gen_key();
+    let first_sk = gen_key();
+    let second_sk = gen_key();
     let second_vk = second_sk.verifying_key();
     let mut boards = empty_boards();
     let key = boards.create_new_board_with_identity(
@@ -663,9 +541,8 @@ fn owner_controls_follow_the_active_profile_not_the_retained_owner_key() {
 /// owner profile from the first admin when that admin is visible.
 #[test]
 fn a_legacy_board_backfills_the_first_admin_as_owner_profile() {
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let profile = IdentityProfile::new("Owner".to_string(), SigningKey::generate(&mut rng));
+    let owner_sk = gen_key();
+    let profile = IdentityProfile::new("Owner".to_string(), gen_key());
     let mut boards = empty_boards();
     let key = boards.create_new_board_with_identity(
         owner_sk,
@@ -694,25 +571,11 @@ fn a_legacy_board_backfills_the_first_admin_as_owner_profile() {
 fn merge_accepts_a_profile_switch() {
     use fora_core::board_state::member::AuthorizedMember;
 
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let first_sk = SigningKey::generate(&mut rng);
-    let second_sk = SigningKey::generate(&mut rng);
+    let owner_sk = gen_key();
+    let first_sk = gen_key();
+    let second_sk = gen_key();
     let second_vk = second_sk.verifying_key();
-    let mut boards = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: Vec::new(),
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: Vec::new(),
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let mut boards = empty_boards();
     let key = boards.create_new_board_with_identity(
         owner_sk.clone(),
         IdentityProfile::new("First".to_string(), first_sk),
@@ -730,7 +593,7 @@ fn merge_accepts_a_profile_switch() {
             Member {
                 owner_member_id: MemberId::from(key),
                 invited_by: MemberId::from(key),
-                member_vk: second_vk,
+                member_vk: second_vk.clone(),
                 join_proof: None,
                 open_join: None,
             },
@@ -739,22 +602,11 @@ fn merge_accepts_a_profile_switch() {
     board.switch_profile(&second_sk).expect("the profile switches");
     boards.current_board_key = Some(key);
 
-    let mut stored = Boards {
-        map: HashMap::new(),
-        current_board_key: Some(key),
-        profiles: boards.profiles.clone(),
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: Vec::new(),
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let mut stored = empty_boards();
+    stored.current_board_key = Some(key);
+    stored.profiles = boards.profiles.clone();
     let mut old_board = boards.map.get(&key).cloned().unwrap();
-    old_board.self_sk = SigningKey::generate(&mut rng);
+    old_board.self_sk = gen_key();
     stored.map.insert(key, old_board);
 
     stored.merge(boards).expect("the switch merges");
@@ -813,9 +665,9 @@ fn owned_images_are_saved_outside_the_boards_blob() {
     // Older versions wrote the field into the same blob.
     #[derive(Serialize)]
     struct LegacyBoards {
-        map: HashMap<VerifyingKey, BoardData>,
-        current_board_key: Option<VerifyingKey>,
-        removed: Vec<VerifyingKey>,
+        map: HashMap<KeySetId, BoardData>,
+        current_board_key: Option<KeySetId>,
+        removed: Vec<KeySetId>,
         blocked_image_hashes: Vec<[u8; 32]>,
         owned_images: Vec<OwnedImage>,
     }
@@ -836,22 +688,8 @@ fn owned_images_are_saved_outside_the_boards_blob() {
 /// under their own key too, so the board map stays small.
 #[test]
 fn pending_uploads_are_saved_outside_the_boards_blob() {
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let mut boards = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: Vec::new(),
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: Vec::new(),
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let owner_sk = gen_key();
+    let mut boards = empty_boards();
     let key =
         boards.create_new_board_with_name(owner_sk, "Queue".to_string(), "alice".to_string(), false);
     boards
@@ -892,12 +730,14 @@ fn a_suspension_hides_role_powers_until_it_ends() {
         AuthorizedRole, AuthorizedRoleAssignment, Role, RoleAssignment,
     };
 
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let member_sk = SigningKey::generate(&mut rng);
-    let member = MemberId::from(&member_sk.verifying_key());
+    let owner_sk = gen_key();
+    let member_sk = gen_key();
+    let member = member_sk.member_id();
     let role_id = [7u8; 16];
-    let mut state = ChatBoardStateV1::default();
+    let mut state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
+        ..Default::default()
+    };
     state.roles.roles.push(AuthorizedRole::new(
         Role {
             id: role_id,
@@ -977,22 +817,8 @@ fn a_suspension_hides_role_powers_until_it_ends() {
 /// lenient decode keeps every entry that still deserializes.
 #[test]
 fn an_incompatible_stored_board_does_not_drop_the_others() {
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let mut boards = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: Vec::new(),
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: Vec::new(),
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let owner_sk = gen_key();
+    let mut boards = empty_boards();
     let key = boards.create_new_board_with_name(
         owner_sk,
         "Kept".to_string(),
@@ -1008,7 +834,7 @@ fn an_incompatible_stored_board_does_not_drop_the_others() {
         .map(|(_, value)| value)
         .expect("map entry");
     let map = map_value.as_map_mut().expect("board map");
-    let old_owner = SigningKey::generate(&mut rng).verifying_key();
+    let old_owner = gen_key().key_set_id();
     map.push((
         ciborium::value::Value::serialized(&old_owner).expect("owner key serializes"),
         ciborium::value::Value::Text("written by an old schema".to_string()),
@@ -1026,23 +852,9 @@ fn an_incompatible_stored_board_does_not_drop_the_others() {
 /// non-normalized new board would never be accepted.
 #[test]
 fn test_new_board_state_is_normalized() {
-    let mut rng = rand::thread_rng();
     for private in [false, true] {
-        let owner_sk = SigningKey::generate(&mut rng);
-        let mut boards = Boards {
-            map: HashMap::new(),
-            current_board_key: None,
-            profiles: Vec::new(),
-            removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-            migrated_boards: vec![],
-            blocked_image_hashes: Vec::new(),
-            auto_renew_images: false,
-            last_auto_renew_at: 0,
-            owned_images: Vec::new(),
-        };
+        let owner_sk = gen_key();
+        let mut boards = empty_boards();
         let key = boards.create_new_board_with_name(
             owner_sk.clone(),
             "Normalized?".to_string(),
@@ -1073,8 +885,7 @@ fn test_new_board_state_is_normalized() {
 /// member with no recipient blob.
 #[test]
 fn the_owner_key_recovers_a_private_board_key_after_a_reload() {
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
+    let owner_sk = gen_key();
     let mut boards = empty_boards();
     let key = boards.create_new_board_with_name(
         owner_sk.clone(),
@@ -1087,7 +898,7 @@ fn the_owner_key_recovers_a_private_board_key_after_a_reload() {
 
     board.secrets.clear();
     board.current_secret_version = None;
-    board.self_sk = SigningKey::generate(&mut rng);
+    board.self_sk = gen_key();
     board.owner_sk = Some(owner_sk);
 
     board.decrypt_board_secrets_with_extra_keys(&[]);
@@ -1103,9 +914,8 @@ fn the_owner_key_recovers_a_private_board_key_after_a_reload() {
 /// for a board whose owner key is not on this device.
 #[test]
 fn a_stored_profile_recovers_a_private_board_key_after_a_reload() {
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let profile = IdentityProfile::new("Reader".to_string(), SigningKey::generate(&mut rng));
+    let owner_sk = gen_key();
+    let profile = IdentityProfile::new("Reader".to_string(), gen_key());
     let mut boards = empty_boards();
     let key = boards.create_new_board_with_identity(
         owner_sk,
@@ -1120,7 +930,7 @@ fn a_stored_profile_recovers_a_private_board_key_after_a_reload() {
 
     board.secrets.clear();
     board.current_secret_version = None;
-    board.self_sk = SigningKey::generate(&mut rng);
+    board.self_sk = gen_key();
     board.owner_sk = None;
 
     let derived = profile.derive_for_board(&key);
@@ -1135,9 +945,8 @@ fn a_stored_profile_recovers_a_private_board_key_after_a_reload() {
 
 #[test]
 fn merging_keeps_the_owner_profile_id() {
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let profile = IdentityProfile::new("Owner".to_string(), SigningKey::generate(&mut rng));
+    let owner_sk = gen_key();
+    let profile = IdentityProfile::new("Owner".to_string(), gen_key());
     let mut local = empty_boards();
     let key = local.create_new_board_with_identity(
         owner_sk,
@@ -1166,16 +975,15 @@ fn merging_keeps_the_owner_profile_id() {
 
 #[test]
 fn board_order_archive_and_notification_mode_survive_serialization() {
-    let mut rng = rand::thread_rng();
     let mut boards = empty_boards();
     let first = boards.create_new_board_with_name(
-        SigningKey::generate(&mut rng),
+        gen_key(),
         "First".to_string(),
         "Owner".to_string(),
         false,
     );
     let second = boards.create_new_board_with_name(
-        SigningKey::generate(&mut rng),
+        gen_key(),
         "Second".to_string(),
         "Owner".to_string(),
         false,
@@ -1200,8 +1008,7 @@ fn board_order_archive_and_notification_mode_survive_serialization() {
 
 #[test]
 fn nickname_requests_move_from_pending_to_approved() {
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
+    let owner_sk = gen_key();
     let mut boards = empty_boards();
     let key = boards.create_new_board_with_name(
         owner_sk,
@@ -1233,22 +1040,8 @@ fn test_private_board_is_readable_by_members_only() {
     use fora_core::board_state::privacy::SealedBytes;
     use fora_core::board_state::ChatBoardStateV1Delta;
 
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let mut boards = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: Vec::new(),
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: vec![],
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let owner_sk = gen_key();
+    let mut boards = empty_boards();
 
     let key = boards.create_new_board_with_name(
         owner_sk.clone(),
@@ -1302,8 +1095,8 @@ fn test_private_board_is_readable_by_members_only() {
     }
 
     // The invitee joins with their own key.
-    let invitee_sk = SigningKey::generate(&mut rng);
-    let invitee_id: MemberId = invitee_sk.verifying_key().into();
+    let invitee_sk = gen_key();
+    let invitee_id: MemberId = invitee_sk.member_id();
     let owner_id: MemberId = key.into();
     let board = boards.map.get_mut(&key).unwrap();
     board
@@ -1365,7 +1158,7 @@ fn test_private_board_is_readable_by_members_only() {
     let invitee_pq_key = AuthorizedPqMemberKey::new(
         PqMemberKey {
             member_id: invitee_id,
-            ek: crate::util::pq::encapsulation_key(&invitee_sk),
+            ek: crate::util::pq::kem_public_key(&invitee_sk),
             version: 1,
         },
         &invitee_sk,
@@ -1437,25 +1230,11 @@ fn restricted_category_reaches_only_role_members() {
     use fora_core::board_state::sections::{AuthorizedSectionV1, SectionV1, SectionsDelta};
     use fora_core::board_state::ChatBoardStateV1Delta;
 
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let invitee_sk = SigningKey::generate(&mut rng);
-    let outsider_sk = SigningKey::generate(&mut rng);
+    let owner_sk = gen_key();
+    let invitee_sk = gen_key();
+    let outsider_sk = gen_key();
 
-    let mut boards = Boards {
-        map: HashMap::new(),
-        current_board_key: None,
-        profiles: Vec::new(),
-        removed: Vec::new(),
-        board_order: Vec::new(),
-        archived: Vec::new(),
-        client_features: ClientFeatures::default(),
-        migrated_boards: vec![],
-        blocked_image_hashes: Vec::new(),
-        auto_renew_images: false,
-        last_auto_renew_at: 0,
-        owned_images: Vec::new(),
-    };
+    let mut boards = empty_boards();
     let key = boards.create_new_board_with_name(
         owner_sk.clone(),
         "Public Board".to_string(),
@@ -1464,7 +1243,7 @@ fn restricted_category_reaches_only_role_members() {
     );
     let params = ChatBoardParametersV1 { owner: key };
     let owner_id: MemberId = key.into();
-    let invitee_id: MemberId = invitee_sk.verifying_key().into();
+    let invitee_id: MemberId = invitee_sk.member_id();
     let role_id = [7u8; 16];
 
     let board = boards.map.get_mut(&key).unwrap();
@@ -1597,7 +1376,7 @@ fn restricted_category_reaches_only_role_members() {
     let invitee_pq_key = AuthorizedPqMemberKey::new(
         PqMemberKey {
             member_id: invitee_id,
-            ek: crate::util::pq::encapsulation_key(&invitee_sk),
+            ek: crate::util::pq::kem_public_key(&invitee_sk),
             version: 1,
         },
         &invitee_sk,
@@ -1649,7 +1428,7 @@ fn restricted_category_reaches_only_role_members() {
     );
 
     // The outsider is a board member but not in the role: no blob.
-    let outsider_id: MemberId = outsider_sk.verifying_key().into();
+    let outsider_id: MemberId = outsider_sk.member_id();
     let mut outsider_view = owner_view.clone();
     outsider_view.self_sk = outsider_sk.clone();
     outsider_view.owner_sk = None;
@@ -1758,21 +1537,20 @@ fn restricted_category_reaches_only_role_members() {
 /// exists in the boards map must update self_sk so can_send_message() passes.
 #[test]
 fn test_can_send_message_after_self_sk_update() {
-    let mut rng = rand::thread_rng();
-
     // Create owner
-    let owner_sk = SigningKey::generate(&mut rng);
-    let owner_vk = owner_sk.verifying_key();
+    let owner_sk = gen_key();
+    let owner_vk = owner_sk.key_set_id();
 
     // Create board state with owner config
     let config = AuthorizedConfigurationV1::new(Configuration::default(), &owner_sk);
     let mut board_state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
         configuration: config,
         ..Default::default()
     };
 
     // Create an invitee and add them as a member
-    let invitee_sk = SigningKey::generate(&mut rng);
+    let invitee_sk = gen_key();
     let invitee_vk = invitee_sk.verifying_key();
     let member = Member {
         owner_member_id: owner_vk.into(),
@@ -1785,7 +1563,7 @@ fn test_can_send_message_after_self_sk_update() {
     board_state.members.members.push(authorized_member);
 
     // Create BoardData with a STALE self_sk (different from the invitee key)
-    let stale_sk = SigningKey::generate(&mut rng);
+    let stale_sk = gen_key();
     let params = ChatBoardParametersV1 { owner: owner_vk };
     let params_bytes = to_cbor_vec(&params);
     let contract_key =
@@ -1836,15 +1614,15 @@ fn test_can_send_message_after_self_sk_update() {
 fn test_capture_self_membership_data_preserves_nickname() {
     use fora_core::board_state::privacy::SealedBytes;
 
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let owner_vk = owner_sk.verifying_key();
-    let invitee_sk = SigningKey::generate(&mut rng);
+    let owner_sk = gen_key();
+    let owner_vk = owner_sk.key_set_id();
+    let invitee_sk = gen_key();
     let invitee_vk = invitee_sk.verifying_key();
-    let member_id = MemberId::from(&invitee_vk);
+    let member_id = invitee_sk.member_id();
 
     let config = AuthorizedConfigurationV1::new(Configuration::default(), &owner_sk);
     let mut board_state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
         configuration: config,
         ..Default::default()
     };
@@ -1933,19 +1711,19 @@ fn test_capture_self_membership_data_preserves_nickname() {
 
 #[test]
 fn test_is_awaiting_initial_sync() {
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let owner_vk = owner_sk.verifying_key();
-    let invitee_sk = SigningKey::generate(&mut rng);
+    let owner_sk = gen_key();
+    let owner_vk = owner_sk.key_set_id();
+    let invitee_sk = gen_key();
 
     let params = ChatBoardParametersV1 { owner: owner_vk };
     let params_bytes = to_cbor_vec(&params);
     let contract_key =
         contract_key_for(WasmAsset::BoardContract, Parameters::from(params_bytes));
 
-    let make_board = |sk: SigningKey, members: Vec<AuthorizedMember>| {
+    let make_board = |sk: ForaSigningKey, members: Vec<AuthorizedMember>| {
         let config = AuthorizedConfigurationV1::new(Configuration::default(), &owner_sk);
         let mut board_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: config,
             ..Default::default()
         };
@@ -1968,9 +1746,9 @@ fn test_is_awaiting_initial_sync() {
             topic_drafts: HashMap::new(),
             pending_uploads: Vec::new(),
             subscribed_categories: Vec::new(),
-        notification_mode: NotificationMode::All,
-        mail_visibility: MailVisibility::Hidden,
-        nickname_requests: Vec::new(),
+            notification_mode: NotificationMode::All,
+            mail_visibility: MailVisibility::Hidden,
+            nickname_requests: Vec::new(),
             current_secret_version: None,
             last_secret_rotation: None,
             key_migrated_to_delegate: false,
@@ -2039,10 +1817,9 @@ fn test_is_awaiting_initial_sync() {
 /// and is not the root key.
 #[test]
 fn profile_derivation_is_deterministic_and_board_scoped() {
-    let mut rng = rand::thread_rng();
-    let profile = IdentityProfile::new("Profile".to_string(), SigningKey::generate(&mut rng));
-    let board_a = SigningKey::generate(&mut rng).verifying_key();
-    let board_b = SigningKey::generate(&mut rng).verifying_key();
+    let profile = IdentityProfile::new("Profile".to_string(), gen_key());
+    let board_a = gen_key().key_set_id();
+    let board_b = gen_key().key_set_id();
 
     let first = profile.derive_for_board(&board_a);
     let again = profile.derive_for_board(&board_a);
@@ -2050,16 +1827,15 @@ fn profile_derivation_is_deterministic_and_board_scoped() {
 
     assert_eq!(first.to_bytes(), again.to_bytes());
     assert_ne!(first.to_bytes(), other.to_bytes());
-    assert_ne!(first.verifying_key(), profile.signing_key.verifying_key());
+    assert_ne!(first.key_set_id(), profile.signing_key.key_set_id());
 }
 
 /// A private board in derived mode signs as a board key; the root profile
 /// stays local and is reachable through `profile_id`.
 #[test]
 fn a_private_board_can_use_a_derived_profile_key() {
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let profile = IdentityProfile::new("Shared".to_string(), SigningKey::generate(&mut rng));
+    let owner_sk = gen_key();
+    let profile = IdentityProfile::new("Shared".to_string(), gen_key());
     let root_vk = profile.signing_key.verifying_key();
     let mut boards = empty_boards();
 
@@ -2110,12 +1886,11 @@ fn a_private_board_can_use_a_derived_profile_key() {
 /// root key are flagged; derived boards are not.
 #[test]
 fn profile_linkability_flags_a_shared_root_key_across_privacy_modes() {
-    let mut rng = rand::thread_rng();
-    let profile = IdentityProfile::new("Shared".to_string(), SigningKey::generate(&mut rng));
+    let profile = IdentityProfile::new("Shared".to_string(), gen_key());
     let mut boards = empty_boards();
 
     let public_key = boards.create_new_board_with_identity(
-        SigningKey::generate(&mut rng),
+        gen_key(),
         profile.clone(),
         BoardIdentityMode::Derived,
         "Public".to_string(),
@@ -2123,7 +1898,7 @@ fn profile_linkability_flags_a_shared_root_key_across_privacy_modes() {
         false,
     );
     let derived_key = boards.create_new_board_with_identity(
-        SigningKey::generate(&mut rng),
+        gen_key(),
         profile.clone(),
         BoardIdentityMode::Derived,
         "Derived private".to_string(),
@@ -2132,8 +1907,8 @@ fn profile_linkability_flags_a_shared_root_key_across_privacy_modes() {
     );
 
     assert_eq!(
-        boards.map[&public_key].self_sk.verifying_key(),
-        profile.signing_key.verifying_key()
+        boards.map[&public_key].self_sk.key_set_id(),
+        profile.signing_key.key_set_id()
     );
     let linkability = boards.profile_linkability(&profile);
     assert_eq!(linkability.public_boards, vec![public_key]);
@@ -2143,7 +1918,7 @@ fn profile_linkability_flags_a_shared_root_key_across_privacy_modes() {
 
     // Same identity on a private board: the root key now appears on both.
     let same_key = boards.create_new_board_with_identity(
-        SigningKey::generate(&mut rng),
+        gen_key(),
         profile.clone(),
         BoardIdentityMode::Same,
         "Same private".to_string(),
@@ -2152,8 +1927,8 @@ fn profile_linkability_flags_a_shared_root_key_across_privacy_modes() {
     );
     let linkability = boards.profile_linkability(&profile);
     assert_eq!(
-        boards.map[&same_key].self_sk.verifying_key(),
-        profile.signing_key.verifying_key()
+        boards.map[&same_key].self_sk.key_set_id(),
+        profile.signing_key.key_set_id()
     );
     assert_eq!(linkability.private_boards, vec![same_key]);
     assert!(linkability.linked_across);
@@ -2164,10 +1939,9 @@ fn profile_linkability_flags_a_shared_root_key_across_privacy_modes() {
 /// profile id, the root key and the owner key path.
 #[test]
 fn an_identity_export_roundtrips_the_root_profile() {
-    let mut rng = rand::thread_rng();
-    let owner_sk = SigningKey::generate(&mut rng);
-    let owner_vk = owner_sk.verifying_key();
-    let profile = IdentityProfile::new("Root".to_string(), SigningKey::generate(&mut rng));
+    let owner_sk = gen_key();
+    let owner_vk = owner_sk.key_set_id();
+    let profile = IdentityProfile::new("Root".to_string(), gen_key());
     let mut boards = empty_boards();
 
     let key = boards.create_new_board_with_identity(
@@ -2219,11 +1993,11 @@ fn an_identity_export_roundtrips_the_root_profile() {
         profile.signing_key.to_bytes()
     );
     assert_eq!(
-        imported.map[&key].self_sk.verifying_key(),
-        root.derive_for_board(&key).verifying_key()
+        imported.map[&key].self_sk.key_set_id(),
+        root.derive_for_board(&key).key_set_id()
     );
     assert_eq!(
-        imported.map[&key].owner_sk.as_ref().map(|key| key.verifying_key()),
+        imported.map[&key].owner_sk.as_ref().map(|key| key.key_set_id()),
         Some(owner_vk)
     );
 }
@@ -2237,7 +2011,7 @@ fn private_board_avoids_x25519_only_blobs_for_pq_capable_members() {
     use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 
     let mut boards = empty_boards();
-    let owner_sk = SigningKey::from_bytes(&[71u8; 32]);
+    let owner_sk = ForaSigningKey::from_bytes(&[71u8; 32]);
     let owner_vk = boards.create_new_board_with_name(
         owner_sk.clone(),
         "PQ Private".to_string(),
@@ -2266,9 +2040,9 @@ fn private_board_avoids_x25519_only_blobs_for_pq_capable_members() {
         .iter()
         .all(|s| matches!(s.suite, PqSuite::Hybrid)));
 
-    // Add a PQ-capable member who has published their ML-KEM-768 key.
-    let member_sk = SigningKey::from_bytes(&[72u8; 32]);
-    let member_id = MemberId::from(&member_sk.verifying_key());
+    // Add a PQ-capable member who has published their hybrid KEM key.
+    let member_sk = ForaSigningKey::from_bytes(&[72u8; 32]);
+    let member_id = member_sk.member_id();
     board
         .board_state
         .members
@@ -2294,7 +2068,7 @@ fn private_board_avoids_x25519_only_blobs_for_pq_capable_members() {
                     keys: vec![AuthorizedPqMemberKey::new(
                         PqMemberKey {
                             member_id,
-                            ek: crate::util::pq::encapsulation_key(&member_sk),
+                            ek: crate::util::pq::kem_public_key(&member_sk),
                             version: 1,
                         },
                         &member_sk,
@@ -2346,4 +2120,41 @@ fn private_board_avoids_x25519_only_blobs_for_pq_capable_members() {
         Some((expected_v1, 1)),
         "PQ-capable member decrypts rotated secret purely via hybrid PQ"
     );
+}
+
+#[test]
+fn legacy_pre_pq_boards_data_rescues_profiles_on_decode() {
+    #[derive(Serialize)]
+    struct OldProfile {
+        id: String,
+        name: String,
+        signing_key: ed25519_dalek::SigningKey,
+        updated_at: u64,
+    }
+    #[derive(Serialize)]
+    struct OldBoards {
+        map: HashMap<ed25519_dalek::VerifyingKey, String>,
+        profiles: Vec<OldProfile>,
+    }
+
+    let seed = [0x42u8; 32];
+    let old_sk = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let old_vk = old_sk.verifying_key();
+    let old = OldBoards {
+        map: HashMap::from([(old_vk, "legacy-ed25519-board-state".to_string())]),
+        profiles: vec![OldProfile {
+            id: bs58::encode(old_vk.as_bytes()).into_string(),
+            name: "Legacy Alice".to_string(),
+            signing_key: old_sk,
+            updated_at: 12345,
+        }],
+    };
+    let mut bytes = Vec::new();
+    ciborium::ser::into_writer(&old, &mut bytes).unwrap();
+
+    let decoded = Boards::decode(&bytes).expect("legacy pre-PQ blob decodes and rescues profiles");
+    assert!(decoded.map.is_empty(), "incompatible pre-PQ board dropped");
+    assert_eq!(decoded.profiles.len(), 1);
+    assert_eq!(decoded.profiles[0].name, "Legacy Alice");
+    assert_eq!(decoded.profiles[0].signing_key.to_bytes(), seed);
 }

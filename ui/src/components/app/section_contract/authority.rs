@@ -8,7 +8,7 @@ use fora_core::board_state::topics::{AuthorizedTopicEntryV1, AuthorizedTopicFlag
 /// ancestors from both `parent.members` and loaded `member_contract` shards,
 /// skipping any member already in `known`.
 pub(super) fn collect_members_with_ancestors(
-    owner: VerifyingKey,
+    owner: KeySetId,
     parent: &ChatBoardStateV1,
     ids: &HashSet<MemberId>,
     known: &HashSet<MemberId>,
@@ -103,7 +103,7 @@ pub(super) fn relevant_roles(parent: &ChatBoardStateV1, ids: &HashSet<MemberId>)
 /// A token-joined member carries the join proof; the section page checks it
 /// against the token record, so the token must travel with the member.
 pub(super) fn relevant_invites_for_members(
-    owner: VerifyingKey,
+    owner: KeySetId,
     parent: &ChatBoardStateV1,
     known_tokens: &HashSet<[u8; 16]>,
     members: &[AuthorizedMember],
@@ -165,7 +165,7 @@ pub(super) fn add_token_roles(
 /// manifest or `page > 0` extra page).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_initial_section_page(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section_id: SectionId,
     section_chain: Vec<SectionId>,
     allowed_roles: Vec<fora_core::board_state::roles::RoleId>,
@@ -173,12 +173,12 @@ pub(super) fn build_initial_section_page(
     page_size: u32,
     parent: &ChatBoardStateV1,
     topic_pages: Option<AuthorizedTopicPageListV1>,
-    signer_sk: &SigningKey,
+    signer_sk: &ForaSigningKey,
     authority: Option<AuthorityProof>,
 ) -> Result<SectionPageStateV1, String> {
     let header = AuthorizedSectionPageHeaderV1::new_with_authority(
         SectionPageHeaderV1 {
-            board: owner.to_bytes(),
+            board: owner,
             section: section_id,
             section_chain,
             page,
@@ -190,7 +190,14 @@ pub(super) fn build_initial_section_page(
         authority.clone(),
     );
 
+    let owner_keys = parent
+        .founding_owner_keys(&ChatBoardParametersV1 { owner })
+        .ok()
+        .or_else(|| crate::components::app::member_contract::owner_verifying_keys_for(owner))
+        .or_else(|| (signer_sk.key_set_id() == owner).then(|| signer_sk.verifying_key()));
+
     let mut page_state = SectionPageStateV1 {
+        owner_keys,
         header: Some(header),
         topic_pages: if page == 0 {
             fora_core::board_state::pages::TopicPageListV1(topic_pages)
@@ -271,7 +278,7 @@ fn collect_missing_admins(
 /// from topic entries, flags (page 0 only), and topic_pages (page 0 only),
 /// attaching only the minimal author/invite/role/admin records missing from `page_state`.
 pub(super) fn build_compact_page_delta(
-    owner: VerifyingKey,
+    owner: KeySetId,
     parent: Option<&ChatBoardStateV1>,
     page_state: &SectionPageStateV1,
     entries: Vec<AuthorizedTopicEntryV1>,
@@ -279,6 +286,13 @@ pub(super) fn build_compact_page_delta(
     topic_pages: Option<AuthorizedTopicPageListV1>,
 ) -> SectionPageDeltaV1 {
     let owner_id = MemberId::from(&owner);
+    let owner_keys = if page_state.owner_keys.is_none() {
+        parent
+            .and_then(|p| p.founding_owner_keys(&ChatBoardParametersV1 { owner }).ok())
+            .or_else(|| crate::components::app::member_contract::owner_verifying_keys_for(owner))
+    } else {
+        None
+    };
     let mut needed_admin_ids: HashSet<MemberId> = HashSet::new();
 
     if let Some(list) = &topic_pages {
@@ -320,6 +334,7 @@ pub(super) fn build_compact_page_delta(
 
     if page_state.is_sealed() {
         let mut delta = SectionPageDeltaV1 {
+            owner_keys,
             topic_pages,
             flags,
             entry_edits: entries,
@@ -361,10 +376,21 @@ pub(super) fn build_compact_page_delta(
     }
     author_ids.remove(&owner_id);
 
+    let mut author_keys = std::collections::BTreeMap::new();
+    for entry in &entries {
+        if !page_state.author_keys.contains_key(&entry.entry.author) {
+            if let Some(vk) = &entry.signer_key {
+                author_keys.insert(entry.entry.author, vk.clone());
+            }
+        }
+    }
+
     let mut delta = SectionPageDeltaV1 {
+        owner_keys,
         topic_pages,
         flags,
         entries,
+        author_keys,
         ..Default::default()
     };
     let Some(parent) = parent else {

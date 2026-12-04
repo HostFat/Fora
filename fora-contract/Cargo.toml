@@ -24,7 +24,6 @@ trace = ["freenet-stdlib/trace"]
 
 [dev-dependencies]
 anyhow = "1.0"
-ed25519-dalek = { version = "2.1.1", default-features = false, features = ["alloc", "serde"] }
 rand = { version = "0.8.5", features = ["getrandom"], default-features = true }
 # Current node release. Must match the freenet-stdlib line in the workspace,
 # otherwise the test binary links two stdlib copies and fails on duplicate
@@ -41,6 +40,12 @@ tokio = { version = "1.0", features = ["full"] }
 tokio-tungstenite = "0.27"
 tracing = "0.1.40"
 tracing-subscriber = "0.3"
+
+[profile.test.package.slh-dsa]
+opt-level = 2
+
+[profile.test.package.ml-dsa]
+opt-level = 2
 
 [profile.release]
 opt-level = 'z'

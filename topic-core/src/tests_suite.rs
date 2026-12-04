@@ -1,5 +1,4 @@
 use crate::*;
-use ed25519_dalek::SigningKey;
 use fora_core::board_state::ban::{BanRevocationsV1, BansV1};
 use fora_core::board_state::images::ImageRef;
 use fora_core::board_state::member::MemberId;
@@ -7,9 +6,10 @@ use fora_core::board_state::member_moderation::SuspensionsV1;
 use fora_core::board_state::message::MessageId;
 use fora_core::board_state::privacy::SealedBytes;
 use fora_core::board_state::roles::{AuthorizedRole, AuthorizedRoleAssignment, RolesV1};
-use fora_core::util::sign_struct;
+use fora_core::crypto::ForaSigningKey;
 use fora_core::ChatBoardStateV1;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::time::SystemTime;
 
 #[cfg(test)]
@@ -37,7 +37,7 @@ mod scale_bench {
     #[test]
     #[ignore = "scale benchmark; run in release"]
     fn scale_topic_benchmark() {
-        for count in [100usize, 200] {
+        for count in [30usize, MAX_POSTS] {
             let state = state_with_posts(count);
             let params = params();
             state.verify(&params).unwrap();
@@ -123,7 +123,7 @@ mod authority_root_tests {
             .status
             .member
             .member
-            .member_vk = SigningKey::from_bytes(&[9u8; 32]).verifying_key();
+            .member_vk = ForaSigningKey::from_bytes(&[9u8; 32]).verifying_key();
         assert!(state.verify(&params()).is_err());
     }
 }
@@ -209,28 +209,46 @@ pub(crate) mod tests {
     use fora_core::board_state::roles::{Role, RoleAssignment};
     use std::time::Duration;
 
-    pub(crate) fn owner() -> SigningKey {
-        SigningKey::from_bytes(&[1u8; 32])
+    pub(crate) fn owner() -> ForaSigningKey {
+        static K: OnceLock<ForaSigningKey> = OnceLock::new();
+        K.get_or_init(|| {
+            let k = ForaSigningKey::from_bytes(&[1u8; 32]);
+            let _ = k.verifying_key();
+            k
+        })
+        .clone()
     }
 
-    pub(crate) fn member() -> SigningKey {
-        SigningKey::from_bytes(&[2u8; 32])
+    pub(crate) fn member() -> ForaSigningKey {
+        static K: OnceLock<ForaSigningKey> = OnceLock::new();
+        K.get_or_init(|| {
+            let k = ForaSigningKey::from_bytes(&[2u8; 32]);
+            let _ = k.verifying_key();
+            k
+        })
+        .clone()
     }
 
-    pub(crate) fn other() -> SigningKey {
-        SigningKey::from_bytes(&[3u8; 32])
+    pub(crate) fn other() -> ForaSigningKey {
+        static K: OnceLock<ForaSigningKey> = OnceLock::new();
+        K.get_or_init(|| {
+            let k = ForaSigningKey::from_bytes(&[3u8; 32]);
+            let _ = k.verifying_key();
+            k
+        })
+        .clone()
     }
 
     pub(crate) fn owner_id() -> MemberId {
-        MemberId::from(&owner().verifying_key())
+        owner().member_id()
     }
 
     pub(crate) fn member_id() -> MemberId {
-        MemberId::from(&member().verifying_key())
+        member().member_id()
     }
 
     pub(crate) fn params() -> TopicParamsV1 {
-        TopicParamsV1::new(owner().verifying_key(), [7u8; 32], 0)
+        TopicParamsV1::new(owner().key_set_id(), [7u8; 32], 0)
     }
 
     pub(crate) fn at(ms: i64) -> SystemTime {
@@ -255,11 +273,14 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn header(author: &SigningKey, section: Option<SectionId>) -> AuthorizedTopicHeaderV1 {
+    pub(crate) fn header(
+        author: &ForaSigningKey,
+        section: Option<SectionId>,
+    ) -> AuthorizedTopicHeaderV1 {
         AuthorizedTopicHeaderV1::new(
             TopicHeaderV1 {
                 topic_id: [7u8; 32],
-                author: MemberId::from(&author.verifying_key()),
+                author: author.member_id(),
                 author_key: author.verifying_key(),
                 section,
                 section_chain: section.map(|id| vec![id]).unwrap_or_default(),
@@ -276,7 +297,7 @@ pub(crate) mod tests {
         )
     }
 
-    pub(crate) fn participant(sk: &SigningKey, joined_at: i64) -> AuthorizedParticipantV1 {
+    pub(crate) fn participant(sk: &ForaSigningKey, joined_at: i64) -> AuthorizedParticipantV1 {
         let member_record = AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id(),
@@ -288,7 +309,7 @@ pub(crate) mod tests {
             &owner(),
         );
         let record = ParticipantRecordV1 {
-            member_id: MemberId::from(&sk.verifying_key()),
+            member_id: sk.member_id(),
             member_vk: sk.verifying_key(),
             certificate: ParticipantCertificateV1 {
                 member: member_record,
@@ -302,10 +323,15 @@ pub(crate) mod tests {
         AuthorizedParticipantV1::new(record, sk)
     }
 
-    pub(crate) fn post(sk: &SigningKey, content: &str, created_at: i64, nonce: u8) -> AuthorizedTopicPostV1 {
+    pub(crate) fn post(
+        sk: &ForaSigningKey,
+        content: &str,
+        created_at: i64,
+        nonce: u8,
+    ) -> AuthorizedTopicPostV1 {
         AuthorizedTopicPostV1::new(
             TopicPostV1 {
-                author: MemberId::from(&sk.verifying_key()),
+                author: sk.member_id(),
                 parent: None,
                 content: SealedBytes::public(content.as_bytes().to_vec()),
                 images: Vec::new(),
@@ -319,6 +345,7 @@ pub(crate) mod tests {
 
     pub(crate) fn base_state() -> TopicStateV1 {
         TopicStateV1 {
+            board_owner_keys: Some(owner().verifying_key()),
             header: Some(header(&owner(), None)),
             authority: authority(),
             participants: vec![participant(&member(), 1)],
@@ -329,7 +356,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn action(
-        signer: &SigningKey,
+        signer: &ForaSigningKey,
         kind: TopicActionKind,
         target: MessageId,
         generation: u64,
@@ -340,14 +367,9 @@ pub(crate) mod tests {
             payload: SealedBytes::public(Vec::new()),
             generation,
             created_at: 10,
-            signer: MemberId::from(&signer.verifying_key()),
+            signer: signer.member_id(),
         };
-        AuthorizedTopicActionV1 {
-            signature: sign_struct(&value, signer),
-            action: value,
-            signer_key: Some(signer.verifying_key()),
-            authority: None,
-        }
+        AuthorizedTopicActionV1::new(value, signer, None)
     }
 
     #[test]
@@ -547,9 +569,9 @@ pub(crate) mod tests {
             created_at: 11,
         };
         state.approvals.push(AuthorizedTopicApprovalV1 {
-            signature: sign_struct(&approval, &owner()),
+            signature: sign_topic_struct(&approval, &owner()),
             approval,
-            signer_key: Some(owner().verifying_key()),
+            signer_key: None,
             authority: None,
         });
         state.verify(&params()).unwrap();
@@ -695,7 +717,7 @@ mod phase1_extra_tests {
 
     #[test]
     fn a_token_join_is_accepted() {
-        let token_sk = SigningKey::from_bytes(&[4u8; 32]);
+        let token_sk = ForaSigningKey::from_bytes(&[4u8; 32]);
         let role_id = [5u8; 16];
         let mut state = base_state();
         state.authority.roles.roles.push(AuthorizedRole::new(
@@ -705,7 +727,7 @@ mod phase1_extra_tests {
 
         let token = InviteToken {
             id: [6u8; 16],
-            verifying_key: token_sk.verifying_key(),
+            verifying_key: token_sk.token_verifying_key(),
             role_id,
             max_uses: None,
             not_after: None,
@@ -717,11 +739,11 @@ mod phase1_extra_tests {
         };
         let authorized = AuthorizedInviteToken::new(token, &owner());
         let member_sk = other();
-        let member_id = MemberId::from(&member_sk.verifying_key());
+        let member_id = member_sk.member_id();
         let proof = JoinProof::new(
             [6u8; 16],
             &token_sk,
-            &join_message(&owner().verifying_key(), &member_sk.verifying_key()),
+            &join_message(&owner().key_set_id(), &member_id),
         );
         let member_record = AuthorizedMember::new(
             Member {
@@ -748,6 +770,7 @@ mod phase1_extra_tests {
         state
             .participants
             .push(AuthorizedParticipantV1::new(record, &member_sk));
+        state.normalize();
         state.verify(&params()).unwrap();
     }
 
@@ -872,7 +895,7 @@ mod phase1_policy_tests {
         let mut state = base_state();
         let header = state.header.as_mut().unwrap();
         header.header.images = vec![sample_image(), sample_image()];
-        header.signature = sign_struct(&header.header, &owner());
+        header.signature = sign_topic_struct(&header.header, &owner());
         state.verify(&params()).unwrap();
     }
 
@@ -881,7 +904,7 @@ mod phase1_policy_tests {
         let mut state = base_state();
         let header = state.header.as_mut().unwrap();
         header.header.images = (0..=MAX_IMAGES_PER_POST).map(|_| sample_image()).collect();
-        header.signature = sign_struct(&header.header, &owner());
+        header.signature = sign_topic_struct(&header.header, &owner());
         assert!(state.verify(&params()).is_err());
     }
 
@@ -893,7 +916,7 @@ mod phase1_policy_tests {
         state.authority.policy = Some(AuthorizedTopicPolicyV1::new(policy, &owner()));
         let header = state.header.as_mut().unwrap();
         header.header.images = vec![sample_image()];
-        header.signature = sign_struct(&header.header, &owner());
+        header.signature = sign_topic_struct(&header.header, &owner());
         assert!(state.verify(&params()).is_err());
     }
 
@@ -918,7 +941,7 @@ mod phase1_policy_tests {
         header.header.section = Some(sec_id);
         header.header.section_chain = vec![sec_id];
         header.header.images = vec![sample_image()];
-        header.signature = sign_struct(&header.header, &owner());
+        header.signature = sign_topic_struct(&header.header, &owner());
         assert!(state.verify(&params()).is_err());
     }
 
@@ -930,7 +953,7 @@ mod phase1_policy_tests {
         state.authority.policy = Some(AuthorizedTopicPolicyV1::new(policy, &owner()));
         let header = state.header.as_mut().unwrap();
         header.header.auto_moderated = true;
-        header.signature = sign_struct(&header.header, &owner());
+        header.signature = sign_topic_struct(&header.header, &owner());
         assert!(state.verify(&params()).is_err());
     }
 
@@ -949,9 +972,9 @@ mod phase1_policy_tests {
             created_at: 11,
         };
         state.approvals.push(AuthorizedTopicApprovalV1 {
-            signature: sign_struct(&approval, &owner()),
+            signature: sign_topic_struct(&approval, &owner()),
             approval,
-            signer_key: Some(owner().verifying_key()),
+            signer_key: None,
             authority: None,
         });
         let summary = state.summarize();
@@ -1046,7 +1069,7 @@ mod approval_tests {
             created_at: 11,
         };
         state.approvals.push(AuthorizedTopicApprovalV1 {
-            signature: sign_struct(&approval, &other()),
+            signature: sign_topic_struct(&approval, &other()),
             approval,
             signer_key: Some(other().verifying_key()),
             authority: None,
@@ -1066,9 +1089,9 @@ mod approval_tests {
             created_at: 11,
         };
         state.approvals.push(AuthorizedTopicApprovalV1 {
-            signature: sign_struct(&approval, &owner()),
+            signature: sign_topic_struct(&approval, &owner()),
             approval,
-            signer_key: Some(owner().verifying_key()),
+            signer_key: None,
             authority: None,
         });
         state.verify(&params()).unwrap();
@@ -1086,9 +1109,9 @@ mod approval_tests {
             created_at: 11,
         };
         state.trust.push(AuthorizedTrustV1 {
-            signature: sign_struct(&trust, &owner()),
+            signature: sign_topic_struct(&trust, &owner()),
             trust,
-            signer_key: Some(owner().verifying_key()),
+            signer_key: None,
             authority: None,
         });
         state.verify(&params()).unwrap();
@@ -1245,7 +1268,7 @@ mod move_merge_split_tests {
     use super::*;
 
     fn signed_action(
-        signer: &SigningKey,
+        signer: &ForaSigningKey,
         kind: TopicActionKind,
         target: MessageId,
         payload: SealedBytes,
@@ -1256,14 +1279,9 @@ mod move_merge_split_tests {
             payload,
             generation: 1,
             created_at: 1,
-            signer: MemberId::from(&signer.verifying_key()),
+            signer: signer.member_id(),
         };
-        AuthorizedTopicActionV1 {
-            signature: sign_struct(&value, signer),
-            action: value,
-            signer_key: Some(signer.verifying_key()),
-            authority: None,
-        }
+        AuthorizedTopicActionV1::new(value, signer, None)
     }
 
     #[test]
@@ -1343,7 +1361,7 @@ mod continuation_tests {
             previous_hash: Some([1u8; 32]),
             close_proof: None,
         };
-        let params = TopicParamsV1::new(owner().verifying_key(), [7u8; 32], 1);
+        let params = TopicParamsV1::new(owner().key_set_id(), [7u8; 32], 1);
         state.verify(&params).unwrap();
 
         state.generation.previous_hash = None;
@@ -1448,7 +1466,7 @@ mod purge_tombstone_and_total_merge_tests {
         {
             let h = base.header.as_mut().unwrap();
             h.header.body = SealedBytes::public(secret_header.to_vec());
-            h.signature = sign_struct(&h.header, &owner());
+            h.signature = sign_topic_struct(&h.header, &owner());
         }
         let target_header = base.header.as_ref().unwrap().header.id();
         let entry = post(&member(), std::str::from_utf8(secret_post).unwrap(), 100, 1);
@@ -1463,12 +1481,7 @@ mod purge_tombstone_and_total_merge_tests {
             created_at: 110,
             signer: member_id(),
         };
-        let edit_action = AuthorizedTopicActionV1 {
-            signature: sign_struct(&edit_action_val, &member()),
-            action: edit_action_val,
-            signer_key: Some(member().verifying_key()),
-            authority: None,
-        };
+        let edit_action = AuthorizedTopicActionV1::new(edit_action_val, &member(), None);
         base.actions.push(edit_action);
         base.normalize();
         base.verify(&params()).unwrap();
@@ -1609,14 +1622,14 @@ mod pow_tests {
     use fora_core::board_state::member::{AuthorizedMember, Member};
 
     fn post_with_pow(
-        sk: &SigningKey,
+        sk: &ForaSigningKey,
         text: &str,
         created_at: i64,
         nonce_byte: u8,
         parent: Option<MessageId>,
         min_bits: u8,
     ) -> AuthorizedTopicPostV1 {
-        let author = MemberId::from(&sk.verifying_key());
+        let author = sk.member_id();
         let nonce = [nonce_byte; 16];
         let pow_nonce = if min_bits > 0 {
             Some(grind_post_pow_sync(
@@ -1645,7 +1658,7 @@ mod pow_tests {
     }
 
     fn set_pow_action(
-        sk: &SigningKey,
+        sk: &ForaSigningKey,
         target: MessageId,
         pow_bits: u8,
         generation: u64,
@@ -1659,20 +1672,15 @@ mod pow_tests {
             payload: SealedBytes::public(payload_bytes),
             generation,
             created_at,
-            signer: MemberId::from(&sk.verifying_key()),
+            signer: sk.member_id(),
         };
-        AuthorizedTopicActionV1 {
-            signature: fora_core::util::sign_struct(&action, sk),
-            action,
-            signer_key: Some(sk.verifying_key()),
-            authority: None,
-        }
+        AuthorizedTopicActionV1::new(action, sk, None)
     }
 
     #[test]
     fn board_and_dynamic_auto_mod_topic_pow_raise_lower_and_crdt_merge() {
         let op_sk = member();
-        let replier_sk = SigningKey::from_bytes(&[77u8; 32]);
+        let replier_sk = ForaSigningKey::from_bytes(&[77u8; 32]);
         let replier_member = AuthorizedMember::new(
             Member {
                 owner_member_id: params().owner_id(),
@@ -1867,7 +1875,7 @@ mod pow_tests {
 mod join_policy_and_ban_tests {
     use super::tests::*;
     use super::*;
-    use ed25519_dalek::{Signer, SigningKey};
+    use ed25519_dalek::{Signer, SigningKey as Ed25519SigningKey};
     use fora_core::board_state::ban::{
         AuthorizedBanRevocation, AuthorizedUserBan, BanRevocationV1, UserBan,
     };
@@ -1883,12 +1891,12 @@ mod join_policy_and_ban_tests {
     use fora_core::board_state::roles::{AuthorizedRole, Role};
 
     fn open_join_participant(
-        sk: &SigningKey,
+        sk: &ForaSigningKey,
         open_join: OpenJoinCredentialV1,
         board_config: Option<AuthorizedConfigurationV1>,
         joined_at: i64,
     ) -> AuthorizedParticipantV1 {
-        let member_id = MemberId::from(&sk.verifying_key());
+        let member_id = sk.member_id();
         let auth_member = AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id(),
@@ -1918,7 +1926,7 @@ mod join_policy_and_ban_tests {
 
     #[test]
     fn stale_participant_board_config_cannot_override_newer_source_configuration() {
-        let joiner = SigningKey::from_bytes(&[41u8; 32]);
+        let joiner = ForaSigningKey::from_bytes(&[41u8; 32]);
 
         // v1: open join enabled with 4-bit PoW.
         let mut cfg_v1 = Configuration {
@@ -1937,7 +1945,7 @@ mod join_policy_and_ban_tests {
         cfg_v1.open_join_enabled = false;
         let auth_v2 = AuthorizedConfigurationV1::new(cfg_v1, &owner());
 
-        let pow = grind_identity_pow_sync(&joiner.verifying_key(), 4);
+        let pow = grind_identity_pow_sync(&joiner.member_id(), 4);
         let cred = OpenJoinCredentialV1 {
             pow: Some(pow),
             viso: None,
@@ -1963,9 +1971,9 @@ mod join_policy_and_ban_tests {
 
     #[test]
     fn token_join_and_direct_invite_enforce_require_pow_and_ghostkey_only_join() {
-        let invitee = SigningKey::from_bytes(&[42u8; 32]);
-        let token_joiner = SigningKey::from_bytes(&[43u8; 32]);
-        let token_sk = SigningKey::from_bytes(&[44u8; 32]);
+        let invitee = ForaSigningKey::from_bytes(&[42u8; 32]);
+        let token_joiner = ForaSigningKey::from_bytes(&[43u8; 32]);
+        let token_sk = ForaSigningKey::from_bytes(&[44u8; 32]);
 
         let mut cfg = Configuration {
             owner_member_id: owner_id(),
@@ -1986,7 +1994,7 @@ mod join_policy_and_ban_tests {
         assert!(state_direct_no_pow.verify(&params()).is_err());
 
         // Direct invite WITH valid 6-bit PoW in member.open_join must succeed.
-        let direct_pow = grind_identity_pow_sync(&invitee.verifying_key(), 6);
+        let direct_pow = grind_identity_pow_sync(&invitee.member_id(), 6);
         let direct_member_with_pow = AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id(),
@@ -2002,7 +2010,7 @@ mod join_policy_and_ban_tests {
         );
         let direct_p_with_pow = AuthorizedParticipantV1::new(
             ParticipantRecordV1 {
-                member_id: MemberId::from(&invitee.verifying_key()),
+                member_id: invitee.member_id(),
                 member_vk: invitee.verifying_key(),
                 certificate: ParticipantCertificateV1 {
                     member: direct_member_with_pow,
@@ -2047,7 +2055,7 @@ mod join_policy_and_ban_tests {
         let token = AuthorizedInviteToken::new(
             InviteToken {
                 id: [9u8; 16],
-                verifying_key: token_sk.verifying_key(),
+                verifying_key: token_sk.token_verifying_key(),
                 role_id,
                 label: "link".to_string(),
                 not_after: None,
@@ -2059,10 +2067,10 @@ mod join_policy_and_ban_tests {
             },
             &owner(),
         );
-        let join_msg = join_message(&owner().verifying_key(), &token_joiner.verifying_key());
+        let join_msg = join_message(&owner().key_set_id(), &token_joiner.member_id());
         let proof = JoinProof::new(token.token.id, &token_sk, &join_msg);
         let make_token_participant = |open_join: Option<OpenJoinCredentialV1>| {
-            let tid = MemberId::from(&token_joiner.verifying_key());
+            let tid = token_joiner.member_id();
             let m = AuthorizedMember::new(
                 Member {
                     owner_member_id: owner_id(),
@@ -2098,7 +2106,7 @@ mod join_policy_and_ban_tests {
         assert!(state_tok_no_pow.verify(&params()).is_err());
 
         // Token join WITH 6-bit PoW succeeds.
-        let tok_pow = grind_identity_pow_sync(&token_joiner.verifying_key(), 6);
+        let tok_pow = grind_identity_pow_sync(&token_joiner.member_id(), 6);
         let mut state_tok_ok = base_state();
         state_tok_ok.authority.roles.roles.push(role.clone());
         state_tok_ok.authority.source_configuration = Some(auth_cfg);
@@ -2137,9 +2145,9 @@ mod join_policy_and_ban_tests {
 
     #[test]
     fn viso_ban_in_member_proofs_blocks_open_join_and_ban_revocation_unblocks() {
-        let banned_user_sk = SigningKey::from_bytes(&[51u8; 32]);
-        let evader_sk = SigningKey::from_bytes(&[52u8; 32]);
-        let viso_sk = SigningKey::from_bytes(&[53u8; 32]);
+        let banned_user_sk = ForaSigningKey::from_bytes(&[51u8; 32]);
+        let evader_sk = ForaSigningKey::from_bytes(&[52u8; 32]);
+        let viso_sk = Ed25519SigningKey::from_bytes(&[53u8; 32]);
 
         let cfg = Configuration {
             owner_member_id: owner_id(),
@@ -2151,9 +2159,9 @@ mod join_policy_and_ban_tests {
         };
         let auth_cfg = AuthorizedConfigurationV1::new(cfg, &owner());
 
-        // Build a valid Viso identity proof bound to evader_sk.
+        // Build a valid Viso identity proof bound to evader_sk.member_id().
         let pk_hex: String = evader_sk
-            .verifying_key()
+            .member_id()
             .as_bytes()
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -2243,6 +2251,179 @@ mod join_policy_and_ban_tests {
             &owner(),
         );
         state.authority.ban_revocations.revocations.push(revocation);
+        state.verify(&params()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod pq_crypto_tests {
+    use super::tests::*;
+    use super::*;
+    use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+    use fora_core::crypto::{AlgId, REQUIRED_GOVERNANCE};
+
+    #[test]
+    fn missing_or_mismatched_board_owner_keys_is_rejected() {
+        let mut missing = base_state();
+        missing.board_owner_keys = None;
+        assert!(missing.verify(&params()).is_err());
+
+        let mut wrong = base_state();
+        wrong.board_owner_keys = Some(other().verifying_key());
+        assert!(wrong.verify(&params()).is_err());
+    }
+
+    #[test]
+    fn action_id_is_payload_only_and_deduplicates_across_randomized_pq_signatures() {
+        let mut base = base_state();
+        let entry = post(&member(), "hello", 10, 1);
+        let target = entry.id();
+        base.posts.insert(target, entry);
+
+        // Construct two independently signed copies of the exact same TopicActionV1.
+        let a1 = action(&member(), TopicActionKind::React, target, 1);
+        let a2 = action(&member(), TopicActionKind::React, target, 1);
+        assert_eq!(a1.id(), a2.id(), "action id must depend only on canonical payload");
+        assert!(a1.signer_key.is_none(), "participant action should omit redundant signer_key");
+
+        let mut left = base.clone();
+        left.apply_delta(
+            &params(),
+            &TopicDeltaV1 {
+                actions: vec![a1.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut right = base;
+        right
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![a2.clone()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let mut lr = left.clone();
+        lr.merge(&params(), &right).unwrap();
+        let mut rl = right.clone();
+        rl.merge(&params(), &left).unwrap();
+        assert_eq!(lr.actions.len(), 1);
+        assert_eq!(lr, rl, "CRDT merge of duplicate actions with distinct PQ sigs must converge");
+    }
+
+    #[test]
+    fn upgraded_required_sig_algs_enforces_slh_dsa_on_topic_records() {
+        let upgraded_algs = REQUIRED_GOVERNANCE;
+        let cfg = Configuration {
+            owner_member_id: owner_id(),
+            configuration_version: 2,
+            updated_at: at(10),
+            required_sig_algs: upgraded_algs.iter().map(|a| a.0).collect(),
+            ..Default::default()
+        };
+        let auth_cfg = AuthorizedConfigurationV1::new_with_algs(cfg, &owner(), upgraded_algs);
+
+        let hdr = AuthorizedTopicHeaderV1::new_with_algs(
+            TopicHeaderV1 {
+                topic_id: [7u8; 32],
+                author: owner_id(),
+                author_key: owner().verifying_key(),
+                section: None,
+                section_chain: Vec::new(),
+                title: SealedBytes::public(b"SLH-DSA Topic".to_vec()),
+                body: SealedBytes::public(b"Body".to_vec()),
+                images: Vec::new(),
+                auto_moderated: false,
+                created_at: 10,
+                nonce: [9u8; 16],
+                initial_post_pow_bits: 0,
+                post_pow_nonce: None,
+            },
+            &owner(),
+            upgraded_algs,
+        );
+        let m = fora_core::board_state::member::Member {
+            owner_member_id: owner_id(),
+            invited_by: owner_id(),
+            member_vk: member().verifying_key(),
+            join_proof: None,
+            open_join: None,
+        };
+        let member_sig = owner().sign_cbor_with_algs(
+            fora_core::crypto::SIGNING_DOMAIN_BOARD,
+            &m,
+            upgraded_algs,
+        );
+        let member_record =
+            fora_core::board_state::member::AuthorizedMember::with_signature(m, member_sig);
+        let p = AuthorizedParticipantV1::new_with_algs(
+            ParticipantRecordV1 {
+                member_id: member_id(),
+                member_vk: member().verifying_key(),
+                certificate: ParticipantCertificateV1 {
+                    member: member_record,
+                    chain: Vec::new(),
+                    token: None,
+                    join_proof: None,
+                    board_config: None,
+                },
+                joined_at: 10,
+            },
+            &member(),
+            upgraded_algs,
+        );
+        let mut state = TopicStateV1 {
+            board_owner_keys: Some(owner().verifying_key()),
+            header: Some(hdr),
+            authority: TopicAuthorityV1 {
+                source_configuration: Some(auth_cfg),
+                ..Default::default()
+            },
+            participants: vec![p],
+            ..Default::default()
+        };
+        state.verify(&params()).unwrap();
+
+        // Ordinary 2-alg post MUST be rejected when board requires SLH-DSA!
+        let weak_post = post(&member(), "missing slh-dsa", 20, 1);
+        assert!(state
+            .clone()
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    posts: vec![weak_post],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        // 3-alg post (Ed25519 + ML-DSA-65 + SLH-DSA) succeeds!
+        let strong_post = AuthorizedTopicPostV1::new_with_algs(
+            TopicPostV1 {
+                author: member_id(),
+                parent: None,
+                content: SealedBytes::public(b"with slh-dsa".to_vec()),
+                images: Vec::new(),
+                post_pow_nonce: None,
+                created_at: 20,
+                nonce: [2u8; 16],
+            },
+            &member(),
+            upgraded_algs,
+        );
+        assert!(strong_post.signature.get(AlgId::SLH_DSA_SHA2_128S).is_some());
+        state
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    posts: vec![strong_post],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         state.verify(&params()).unwrap();
     }
 }

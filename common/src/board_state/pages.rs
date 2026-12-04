@@ -10,18 +10,20 @@ use crate::board_state::rate_limit::system_time_from_ms;
 use crate::board_state::roles::{resolve_signer_key, verify_admin_authority, AuthorityProof};
 use crate::board_state::sections::SectionId;
 use crate::board_state::ChatBoardParametersV1;
-use crate::util::{sign_struct, verify_struct};
+use crate::crypto::{
+    sig_tie_hash, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+};
+use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_TOPIC_PAGES: usize = 1_000;
 /// Default number of topics in a page. New sections sign this value.
-pub const DEFAULT_TOPIC_PAGE_SIZE: u32 = 200;
+pub const DEFAULT_TOPIC_PAGE_SIZE: u32 = 80;
 /// Largest page size a section may sign. The page contract enforces the same
 /// bound, so a client cannot grow a page past it.
-pub const MAX_TOPIC_PAGE_SIZE: u32 = 500;
+pub const MAX_TOPIC_PAGE_SIZE: u32 = 150;
 /// Hard cap on the entries of one section page, enforced by the contract.
 pub const MAX_TOPICS_PER_PAGE: usize = MAX_TOPIC_PAGE_SIZE as usize;
 
@@ -46,10 +48,10 @@ pub struct AuthorizedTopicPageListV1 {
     pub data: TopicPageListDataV1,
     pub signer: MemberId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedTopicPageListV1 {
@@ -57,7 +59,7 @@ impl AuthorizedTopicPageListV1 {
         section: SectionId,
         pages: Vec<u32>,
         page_size: u32,
-        owner: &SigningKey,
+        owner: &ForaSigningKey,
         updated_at: i64,
     ) -> Self {
         Self::new_with_authority(section, pages, page_size, owner, None, updated_at)
@@ -69,7 +71,7 @@ impl AuthorizedTopicPageListV1 {
         section: SectionId,
         mut pages: Vec<u32>,
         page_size: u32,
-        signer_key: &SigningKey,
+        signer_key: &ForaSigningKey,
         authority: Option<AuthorityProof>,
         updated_at: i64,
     ) -> Self {
@@ -85,7 +87,7 @@ impl AuthorizedTopicPageListV1 {
         Self {
             signature: sign_struct(&data, signer_key),
             data,
-            signer: MemberId::from(&signer_key.verifying_key()),
+            signer: signer_key.member_id(),
             signer_key: Some(signer_key.verifying_key()),
             authority: authority.map(Box::new),
         }
@@ -107,7 +109,7 @@ impl AuthorizedTopicPageListV1 {
         Ok(())
     }
 
-    pub fn verify(&self, owner_key: &VerifyingKey) -> Result<(), String> {
+    pub fn verify(&self, owner_key: &VerifyingKeySet) -> Result<(), String> {
         if self.signer != MemberId::from(owner_key) {
             return Err("topic pages are signed by someone other than the owner".to_string());
         }
@@ -124,16 +126,25 @@ impl AuthorizedTopicPageListV1 {
         parameters: &ChatBoardParametersV1,
     ) -> Result<(), String> {
         self.verify_structure()?;
+        let required = parent_state.required_sig_algs()?;
         let at = system_time_from_ms(self.data.updated_at);
-        let owner_key = parent_state.ownership.owner_key_at(parameters, at);
+        let owner_key = parent_state
+            .ownership
+            .owner_key_at(parent_state, parameters, at)?;
         if self.signer == MemberId::from(&owner_key) {
-            if let Some(key) = self.signer_key {
-                if key != owner_key {
+            if let Some(key) = &self.signer_key {
+                if *key != owner_key {
                     return Err("topic page signer key does not match the owner".to_string());
                 }
             }
-            return verify_struct(&self.data, &self.signature, &owner_key)
-                .map_err(|error| format!("invalid topic page signature: {error}"));
+            return verify_struct_with_algs(
+                SIGNING_DOMAIN_BOARD,
+                &self.data,
+                &self.signature,
+                &owner_key,
+                &required,
+            )
+            .map_err(|error| format!("invalid topic page signature: {error}"));
         }
         let key = resolve_signer_key(
             parent_state,
@@ -141,8 +152,14 @@ impl AuthorizedTopicPageListV1 {
             &self.signer,
             self.signer_key.as_ref(),
         )?;
-        verify_struct(&self.data, &self.signature, &key)
-            .map_err(|error| format!("invalid topic page signature: {error}"))?;
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.data,
+            &self.signature,
+            &key,
+            &required,
+        )
+        .map_err(|error| format!("invalid topic page signature: {error}"))?;
         verify_admin_authority(
             parent_state,
             parameters,
@@ -246,7 +263,7 @@ impl ComposableState for TopicPageListV1 {
                 Some(current) => {
                     list.data.updated_at > current.data.updated_at
                         || (list.data.updated_at == current.data.updated_at
-                            && list.signature.to_bytes() < current.signature.to_bytes())
+                            && sig_tie_hash(&list.signature) < sig_tie_hash(&current.signature))
                 }
             };
             if take {
@@ -260,23 +277,30 @@ impl ComposableState for TopicPageListV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
+    use crate::board_state::OwnerKeysV1;
     use freenet_scaffold::ComposableState;
 
-    fn params(owner: &SigningKey) -> ChatBoardParametersV1 {
+    fn params(owner: &ForaSigningKey) -> ChatBoardParametersV1 {
         ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
+        }
+    }
+
+    fn parent_for(owner: &ForaSigningKey) -> ChatBoardStateV1 {
+        ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
+            ..Default::default()
         }
     }
 
     #[test]
     fn a_signed_page_list_verifies() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let section = SectionId::from_bytes([7u8; 32]);
         let list =
             AuthorizedTopicPageListV1::new(section, vec![2, 1, 2, 0], 50, &owner, 10);
         let state = TopicPageListV1(Some(list));
-        let parent = ChatBoardStateV1::default();
+        let parent = parent_for(&owner);
         state.verify(&parent, &params(&owner)).unwrap();
         assert_eq!(state.pages(), vec![0, 1, 2]);
         assert_eq!(state.page_size(), Some(50));
@@ -284,7 +308,7 @@ mod tests {
 
     #[test]
     fn a_page_size_out_of_range_is_rejected() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let section = SectionId::from_bytes([7u8; 32]);
         let mut state = TopicPageListV1(Some(AuthorizedTopicPageListV1::new(
             section,
@@ -296,7 +320,7 @@ mod tests {
         if let Some(list) = &mut state.0 {
             list.data.page_size = 0;
         }
-        let parent = ChatBoardStateV1::default();
+        let parent = parent_for(&owner);
         assert!(state.verify(&parent, &params(&owner)).is_err());
 
         if let Some(list) = &mut state.0 {
@@ -307,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_new_page_size_is_clamped_to_the_contract_bound() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let section = SectionId::from_bytes([7u8; 32]);
         let list =
             AuthorizedTopicPageListV1::new(section, vec![1], u32::MAX, &owner, 10);
@@ -316,7 +340,7 @@ mod tests {
 
     #[test]
     fn a_tampered_page_list_is_rejected() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let section = SectionId::from_bytes([7u8; 32]);
         let mut state = TopicPageListV1(Some(AuthorizedTopicPageListV1::new(
             section,
@@ -328,7 +352,7 @@ mod tests {
         if let Some(list) = &mut state.0 {
             list.data.pages.push(2);
         }
-        let parent = ChatBoardStateV1::default();
+        let parent = parent_for(&owner);
         assert!(state.verify(&parent, &params(&owner)).is_err());
     }
 
@@ -336,26 +360,26 @@ mod tests {
     fn an_active_admin_can_sign_a_topic_page_list_and_non_admin_is_rejected() {
         use crate::board_state::admin::{Admin, AuthorizedAdmin};
 
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let admin = SigningKey::from_bytes(&[2u8; 32]);
-        let stranger = SigningKey::from_bytes(&[3u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let admin = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let stranger = ForaSigningKey::from_bytes(&[3u8; 32]);
         let section = SectionId::from_bytes([7u8; 32]);
 
         let admin_record = AuthorizedAdmin::new(
             Admin {
-                member_id: MemberId::from(&admin.verifying_key()),
+                member_id: admin.member_id(),
                 signed_at: system_time_from_ms(1),
                 generation: 1,
             },
             &owner,
         );
-        let mut parent = ChatBoardStateV1::default();
+        let mut parent = parent_for(&owner);
         parent.admin.admins.push(admin_record.clone());
 
         let admin_list = AuthorizedTopicPageListV1::new_with_authority(
             section,
             vec![1, 2],
-            200,
+            80,
             &admin,
             Some(AuthorityProof {
                 admin: Some(admin_record),
@@ -368,7 +392,7 @@ mod tests {
             .expect("active admin may open extra section pages");
 
         let stranger_list =
-            AuthorizedTopicPageListV1::new(section, vec![1, 2], 200, &stranger, 10);
+            AuthorizedTopicPageListV1::new(section, vec![1, 2], 80, &stranger, 10);
         assert!(TopicPageListV1(Some(stranger_list))
             .verify(&parent, &params(&owner))
             .is_err());
@@ -376,9 +400,9 @@ mod tests {
 
     #[test]
     fn compact_summary_suppresses_stale_and_heals_equal_timestamp_ties() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let section = SectionId::from_bytes([7u8; 32]);
-        let parent = ChatBoardStateV1::default();
+        let parent = parent_for(&owner);
         let p = params(&owner);
 
         let old = TopicPageListV1(Some(AuthorizedTopicPageListV1::new(

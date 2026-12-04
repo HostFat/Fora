@@ -14,9 +14,6 @@ freenet-stdlib = { version = "0.12.1", features = ["contract"] }
 fora-core = { path = "../common", features = ["contract-wasm"] }
 fora-topic-core = { path = "../topic-core" }
 
-[dev-dependencies]
-ed25519-dalek = { version = "2.1.1", default-features = false, features = ["alloc", "serde"] }
-
 [lib]
 crate-type = ["cdylib", "rlib"]
 

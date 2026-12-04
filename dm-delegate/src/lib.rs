@@ -58,15 +58,18 @@ fn check_origin(origin: Option<MessageOrigin>) -> Result<Vec<u8>, DelegateError>
     }
 }
 
-fn load_state<S: SecretStore>(ctx: &mut S, key: &[u8]) -> Result<DmDelegateStateV1, DelegateError> {
+fn load_state<S: SecretStore>(
+    ctx: &mut S,
+    key: &[u8],
+) -> Result<(DmDelegateStateV1, bool), DelegateError> {
     match ctx.get_secret(key) {
         Some(mut bytes) => {
-            let result = DmDelegateStateV1::decode(&bytes)
+            let result = DmDelegateStateV1::decode_with_migration(&bytes)
                 .map_err(|error| DelegateError::Deser(error.to_string()));
             state::wipe_bytes(&mut bytes);
             result
         }
-        None => Ok(DmDelegateStateV1::default()),
+        None => Ok((DmDelegateStateV1::default(), false)),
     }
 }
 
@@ -131,10 +134,10 @@ fn process_with_store<S: SecretStore>(
         decoded?
     };
     let key = storage_key(&origin);
-    let mut state = load_state(ctx, &key)?;
+    let (mut state, migrated) = load_state(ctx, &key)?;
     let prev_version = state.version;
     let response = state.apply(envelope.request);
-    if state.version != prev_version {
+    if migrated || state.version != prev_version {
         save_state(ctx, &key, &state)?;
     }
     Ok(vec![app_response(envelope.request_id, &response)?])
@@ -155,12 +158,13 @@ impl DelegateInterface for DmDelegate {
 /// Revision marker: a bump changes the delegate wasm and therefore its key.
 #[no_mangle]
 pub extern "C" fn fora_dm_delegate_revision() -> u32 {
-    2
+    3
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fora_dm_core::{identity_id_from_seed, signing_key_set_from_seed};
 
     #[test]
     fn the_storage_key_is_namespaced_per_origin() {
@@ -179,8 +183,10 @@ mod tests {
 
     #[test]
     fn a_response_round_trips() {
+        let vks = signing_key_set_from_seed(&[1u8; 32]).verifying_keys();
         let response = DmDelegateResponseMsg::Status {
             identity: [0u8; 32],
+            verifying_keys: vks,
             devices: Vec::new(),
             conversations: 0,
             blocked: 0,
@@ -327,12 +333,8 @@ mod tests {
         let origin = Some(MessageOrigin::WebApp(ContractInstanceId::new([7u8; 32])));
         let alice_seed = [11u8; 32];
         let bob_seed = [44u8; 32];
-        let alice_id = ed25519_dalek::SigningKey::from_bytes(&alice_seed)
-            .verifying_key()
-            .to_bytes();
-        let bob_id = ed25519_dalek::SigningKey::from_bytes(&bob_seed)
-            .verifying_key()
-            .to_bytes();
+        let alice_id = identity_id_from_seed(&alice_seed);
+        let bob_id = identity_id_from_seed(&bob_seed);
 
         send_with_store(
             &mut store,
@@ -362,8 +364,7 @@ mod tests {
                 identity: alice_id,
                 label: "Alice".to_string(),
                 signing_seed: [21u8; 32],
-                x25519_seed: [31u8; 32],
-                kem_seed: vec![41u8; 64],
+                kem_seed: [31u8; 32],
                 created_at: 1_000,
             },
         )
@@ -382,8 +383,7 @@ mod tests {
                 identity: bob_id,
                 label: "Bob".to_string(),
                 signing_seed: [22u8; 32],
-                x25519_seed: [32u8; 32],
-                kem_seed: vec![42u8; 64],
+                kem_seed: [32u8; 32],
                 created_at: 1_000,
             },
         )
@@ -420,10 +420,7 @@ mod tests {
                 key_version: 0,
                 target_member: bob_id,
                 target_device: bob_dev.device_id,
-                target_x25519_pk: bob_dev.x25519_pk,
-                target_kem_ek: bob_dev.kem_ek,
-                ephemeral_seed: [7u8; 32],
-                kem_seed: [8u8; 32],
+                target_kem_pk: bob_dev.kem_pk,
                 nonce: [9u8; 24],
                 sealed_at: 1_100,
             },
@@ -443,6 +440,7 @@ mod tests {
                 identity: bob_id,
                 device_id: bob_dev.device_id,
                 contract_key: [1u8; 32],
+                signer_vks: alice_dev.verifying_keys.clone(),
                 record: sealed.clone(),
             },
         )
@@ -464,6 +462,7 @@ mod tests {
                 identity: bob_id,
                 device_id: bob_dev.device_id,
                 contract_key: [1u8; 32],
+                signer_vks: alice_dev.verifying_keys,
                 record: sealed,
             },
         )

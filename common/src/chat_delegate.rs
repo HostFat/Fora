@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Board key identifier (owner's verifying key bytes)
+/// Board key identifier (32-byte `KeySetId` of the board's founding owner)
 pub type BoardKey = [u8; 32];
 
 /// Unique identifier for a signing request (for request/response correlation)
@@ -9,6 +9,10 @@ pub type RequestId = u64;
 /// Prefix used in `ExportAllResponse` entries for board/profile signing keys
 /// stored via `StoreSigningKey` (`b"signing_key:"` followed by the 32-byte `BoardKey`).
 pub const SIGNING_KEY_EXPORT_PREFIX: &[u8] = b"signing_key:";
+
+fn default_signing_domain() -> Vec<u8> {
+    crate::crypto::SIGNING_DOMAIN_BOARD.to_vec()
+}
 
 /// Messages sent from the App to the Chat Delegate
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,17 +35,17 @@ pub enum ChatDelegateRequestMsg {
     ExportAllRequest,
 
     // Signing key management
-    /// Store a signing key for a board (board_key = owner's verifying key bytes)
+    /// Store a 32-byte master signing seed for a board (`board_key` = owner's 32-byte `KeySetId`)
     StoreSigningKey {
         board_key: BoardKey,
         signing_key_bytes: [u8; 32],
     },
-    /// Get the public key for a stored signing key
+    /// Get the public `KeySetId` and serialized `VerifyingKeySet` for a stored signing key
     GetPublicKey {
         board_key: BoardKey,
     },
 
-    // Signing operations - pass serialized data, get signature back
+    // Signing operations - pass serialized data, get serialized `SignatureSet` back
     // All signing ops include request_id for response correlation
     /// Sign a message (MessageV1 serialized)
     SignMessage {
@@ -97,6 +101,18 @@ pub enum ChatDelegateRequestMsg {
         request_id: RequestId,
         admin_bytes: Vec<u8>,
     },
+    /// Generic domain-separated hybrid signing request.
+    /// Defaults `domain` to `SIGNING_DOMAIN_BOARD`; set `governance: true` for
+    /// `REQUIRED_GOVERNANCE` (`Ed25519 + ML-DSA-65 + SLH-DSA-SHA2-128s`).
+    SignRequest {
+        board_key: BoardKey,
+        request_id: RequestId,
+        #[serde(default = "default_signing_domain")]
+        domain: Vec<u8>,
+        #[serde(default)]
+        governance: bool,
+        payload: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -149,8 +165,11 @@ pub enum ChatDelegateResponseMsg {
     /// Response to GetPublicKey
     GetPublicKeyResponse {
         board_key: BoardKey,
-        /// The public key bytes if the signing key exists
+        /// The 32-byte `KeySetId` if the signing key exists
         public_key: Option<[u8; 32]>,
+        /// Serialized `VerifyingKeySet` bytes (`VerifyingKeySet::to_bytes`) if the signing key exists
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verifying_keys: Option<Vec<u8>>,
     },
 
     // Signing response (used for all signing operations)
@@ -159,7 +178,7 @@ pub enum ChatDelegateResponseMsg {
         board_key: BoardKey,
         /// The request ID for correlation
         request_id: RequestId,
-        /// The signature bytes (64 bytes for Ed25519, as Vec for serde compatibility)
+        /// Serialized `SignatureSet` bytes (`SignatureSet::to_bytes`)
         signature: Result<Vec<u8>, String>,
     },
 }

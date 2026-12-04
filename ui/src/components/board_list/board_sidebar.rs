@@ -19,6 +19,7 @@ use dioxus_free_icons::icons::ld_icons::{
     LdChevronLeft, LdChevronRight, LdDownload, LdEllipsisVertical, LdGlobe, LdGripVertical,
     LdPanelTop, LdPencil, LdPlus, LdX,
 };
+use fora_core::crypto::KeySetId;
 use web_sys::window;
 
 #[component]
@@ -26,10 +27,10 @@ pub fn BoardSidebar() -> Element {
     let mut collapsed = use_signal(|| false);
     let search_query = use_signal(String::new);
     let mut show_archived = use_signal(|| false);
-    let mut menu_board = use_signal(|| None::<ed25519_dalek::VerifyingKey>);
-    let mut editing_alias_board = use_signal(|| None::<ed25519_dalek::VerifyingKey>);
+    let mut menu_board = use_signal(|| None::<KeySetId>);
+    let mut editing_alias_board = use_signal(|| None::<KeySetId>);
     let mut alias_draft = use_signal(String::new);
-    let mut dragging_key = use_signal(|| None::<ed25519_dalek::VerifyingKey>);
+    let mut dragging_key = use_signal(|| None::<KeySetId>);
     let mut drag_over_index = use_signal(|| None::<usize>);
     let mut drag_origin_index = use_signal(|| None::<usize>);
     let mut suppress_next_click = use_signal(|| false);

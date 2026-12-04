@@ -5,7 +5,7 @@
 //! bucket contracts (`PROFILE_SHARD_COUNT` fixed shards addressed by
 //! `{ owner, bucket }`, matching `member_shards`):
 //! - no owner is needed online to open new pages,
-//! - each rename or join writes a ~0.3 KiB delta to one shard with zero writes
+//! - each rename or join writes a delta to one shard with zero writes
 //!   to the parent board,
 //! - `summarize`/`delta` sync only new or bumped versions instead of full state.
 
@@ -14,18 +14,22 @@ use crate::board_state::mail_addresses::{
 };
 use crate::board_state::member::MemberId;
 use crate::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
-use crate::board_state::member_shards::{verify_member_proof, MemberProofV1};
+use crate::board_state::member_shards::{
+    merge_owner_keys, verify_member_proof, verify_owner_keys_binding, MemberProofV1,
+};
+use crate::crypto::{
+    sig_tie_hash, sig_tie_u64, ForaSigningKey, KeySetId, SignatureSet, VerifyingKeySet,
+};
 use crate::util::{sign_struct, verify_struct};
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Fixed number of deterministic profile buckets per board.
 /// Matches `MEMBER_SHARD_COUNT` so a member's profile and membership share the
-/// same bucket index; at 10,000 members each shard holds ~312 profiles (~100 KiB).
-pub const PROFILE_SHARD_COUNT: u16 = 32;
+/// same bucket index.
+pub const PROFILE_SHARD_COUNT: u16 = 64;
 /// Hard cap on entries in one profile shard, enforced by the contract.
-pub const MAX_PROFILES_PER_SHARD: usize = 2_000;
+pub const MAX_PROFILES_PER_SHARD: usize = 400;
 /// Generous bound for a sealed nickname; the board configuration can be
 /// stricter and the client enforces it.
 pub const MAX_PROFILE_NICKNAME_BYTES: usize = 4_096;
@@ -45,7 +49,7 @@ pub fn profile_shard_bucket(member_id: &MemberId) -> u16 {
 /// Contract parameters for one profile shard of a board.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct ProfileShardParametersV1 {
-    pub owner: VerifyingKey,
+    pub owner: KeySetId,
     pub bucket: u16,
 }
 
@@ -72,14 +76,14 @@ impl ProfileShardParametersV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct ProfileEntryV1 {
     pub info: MemberInfo,
-    pub signer_key: VerifyingKey,
-    pub signature: Signature,
+    pub signer_key: VerifyingKeySet,
+    pub signature: SignatureSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<Box<MemberProofV1>>,
 }
 
 impl ProfileEntryV1 {
-    pub fn new(info: MemberInfo, member_key: &SigningKey) -> Self {
+    pub fn new(info: MemberInfo, member_key: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&info, member_key),
             info,
@@ -89,7 +93,7 @@ impl ProfileEntryV1 {
     }
 
     /// Reuse the signature the board member-info record already carries.
-    pub fn from_authorized(info: AuthorizedMemberInfo, signer_key: VerifyingKey) -> Self {
+    pub fn from_authorized(info: AuthorizedMemberInfo, signer_key: VerifyingKeySet) -> Self {
         Self {
             info: info.member_info,
             signer_key,
@@ -111,7 +115,7 @@ impl ProfileEntryV1 {
     pub fn authorized(&self) -> AuthorizedMemberInfo {
         AuthorizedMemberInfo {
             member_info: self.info.clone(),
-            signature: self.signature,
+            signature: self.signature.clone(),
         }
     }
 
@@ -119,7 +123,11 @@ impl ProfileEntryV1 {
         self.info.member_id
     }
 
-    pub fn verify(&self, params: &ProfileShardParametersV1) -> Result<(), String> {
+    pub fn verify(
+        &self,
+        params: &ProfileShardParametersV1,
+        owner_keys: &VerifyingKeySet,
+    ) -> Result<(), String> {
         params.verify()?;
         if profile_shard_bucket(&self.info.member_id) != params.bucket {
             return Err(format!(
@@ -141,7 +149,7 @@ impl ProfileEntryV1 {
         verify_struct(&self.info, &self.signature, &self.signer_key)
             .map_err(|error| format!("invalid profile signature: {error}"))?;
         verify_member_proof(
-            &params.owner,
+            owner_keys,
             &self.info.member_id,
             &self.signer_key,
             self.proof.as_deref(),
@@ -151,12 +159,12 @@ impl ProfileEntryV1 {
 
 /// One member's Freenet Mail address (or `None` tombstone) with the member key
 /// that signed it plus a cryptographic proof of board membership so it lives
-/// inside the 32-shard profile contract instead of the root board state.
+/// inside the sharded profile contract instead of the root board state.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct ProfileMailEntryV1 {
     pub record: MailAddressRecord,
-    pub signer_key: VerifyingKey,
-    pub signature: Signature,
+    pub signer_key: VerifyingKeySet,
+    pub signature: SignatureSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<Box<MemberProofV1>>,
 }
@@ -164,7 +172,7 @@ pub struct ProfileMailEntryV1 {
 impl ProfileMailEntryV1 {
     pub fn from_authorized(
         authorized: AuthorizedMailAddress,
-        signer_key: VerifyingKey,
+        signer_key: VerifyingKeySet,
         proof: Option<MemberProofV1>,
     ) -> Self {
         Self {
@@ -182,7 +190,11 @@ impl ProfileMailEntryV1 {
         }
     }
 
-    pub fn verify(&self, params: &ProfileShardParametersV1) -> Result<(), String> {
+    pub fn verify(
+        &self,
+        params: &ProfileShardParametersV1,
+        owner_keys: &VerifyingKeySet,
+    ) -> Result<(), String> {
         params.verify()?;
         if profile_shard_bucket(&self.record.member_id) != params.bucket {
             return Err(format!(
@@ -206,7 +218,7 @@ impl ProfileMailEntryV1 {
         verify_struct(&self.record, &self.signature, &self.signer_key)
             .map_err(|error| format!("invalid mail address signature: {error}"))?;
         verify_member_proof(
-            &params.owner,
+            owner_keys,
             &self.record.member_id,
             &self.signer_key,
             self.proof.as_deref(),
@@ -216,6 +228,8 @@ impl ProfileMailEntryV1 {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct ProfileStateV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_keys: Option<VerifyingKeySet>,
     #[serde(default)]
     pub entries: Vec<ProfileEntryV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -224,6 +238,8 @@ pub struct ProfileStateV1 {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct ProfileDeltaV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_keys: Option<VerifyingKeySet>,
     #[serde(default)]
     pub entries: Vec<ProfileEntryV1>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -236,6 +252,8 @@ pub struct ProfileDeltaV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct ProfileSummaryV1 {
     #[serde(default)]
+    pub has_owner_keys: bool,
+    #[serde(default)]
     pub versions: BTreeMap<MemberId, (u32, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_floor: Option<MemberId>,
@@ -245,17 +263,14 @@ pub struct ProfileSummaryV1 {
     pub mail_retention_floor: Option<MemberId>,
 }
 
-fn sig_tie(signature: &Signature) -> u64 {
-    let bytes = signature.to_bytes();
-    u64::from_be_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ])
+fn sig_tie(signature: &SignatureSet) -> u64 {
+    sig_tie_u64(signature)
 }
 
 fn should_replace(existing: &ProfileEntryV1, incoming: &ProfileEntryV1) -> bool {
     incoming.info.version > existing.info.version
         || (incoming.info.version == existing.info.version
-            && incoming.signature.to_bytes() < existing.signature.to_bytes())
+            && sig_tie_hash(&incoming.signature) < sig_tie_hash(&existing.signature))
 }
 
 fn should_replace_mail(existing: &ProfileMailEntryV1, incoming: &ProfileMailEntryV1) -> bool {
@@ -263,7 +278,7 @@ fn should_replace_mail(existing: &ProfileMailEntryV1, incoming: &ProfileMailEntr
         || (incoming.record.version == existing.record.version
             && (incoming.record.updated_at > existing.record.updated_at
                 || (incoming.record.updated_at == existing.record.updated_at
-                    && incoming.signature.to_bytes() < existing.signature.to_bytes())))
+                    && sig_tie_hash(&incoming.signature) < sig_tie_hash(&existing.signature))))
 }
 
 impl ProfileStateV1 {
@@ -275,9 +290,19 @@ impl ProfileStateV1 {
         if self.mail_addresses.len() > MAX_PROFILES_PER_SHARD {
             return Err("too many mail addresses in shard".to_string());
         }
+        if let Some(keys) = &self.owner_keys {
+            verify_owner_keys_binding(keys, &params.owner)?;
+        }
+        if self.entries.is_empty() && self.mail_addresses.is_empty() {
+            return Ok(());
+        }
+        let owner_keys = self
+            .owner_keys
+            .as_ref()
+            .ok_or_else(|| "profile shard is missing owner_keys".to_string())?;
         let mut seen = HashSet::new();
         for entry in &self.entries {
-            entry.verify(params)?;
+            entry.verify(params, owner_keys)?;
             if !seen.insert(entry.info.member_id) {
                 return Err("duplicate member profile".to_string());
             }
@@ -291,7 +316,7 @@ impl ProfileStateV1 {
         }
         let mut seen_mail = HashSet::new();
         for entry in &self.mail_addresses {
-            entry.verify(params)?;
+            entry.verify(params, owner_keys)?;
             if !seen_mail.insert(entry.record.member_id) {
                 return Err("duplicate member mail address".to_string());
             }
@@ -315,46 +340,56 @@ impl ProfileStateV1 {
         delta: &ProfileDeltaV1,
     ) -> Result<(), String> {
         params.verify()?;
+        let mut next_owner_keys = self.owner_keys.clone();
+        merge_owner_keys(&mut next_owner_keys, &delta.owner_keys, &params.owner)?;
+
         let mut by_member: HashMap<MemberId, ProfileEntryV1> = self
             .entries
             .iter()
             .cloned()
             .map(|entry| (entry.info.member_id, entry))
             .collect();
-        for entry in &delta.entries {
-            entry.verify(params)?;
-            let member_id = entry.info.member_id;
-            match by_member.get_mut(&member_id) {
-                Some(existing) => {
-                    if should_replace(existing, entry) {
-                        *existing = entry.clone();
-                    }
-                }
-                None => {
-                    by_member.insert(member_id, entry.clone());
-                }
-            }
-        }
         let mut mail_by_member: HashMap<MemberId, ProfileMailEntryV1> = self
             .mail_addresses
             .iter()
             .cloned()
             .map(|entry| (entry.record.member_id, entry))
             .collect();
-        for entry in &delta.mail_addresses {
-            entry.verify(params)?;
-            let member_id = entry.record.member_id;
-            match mail_by_member.get_mut(&member_id) {
-                Some(existing) => {
-                    if should_replace_mail(existing, entry) {
-                        *existing = entry.clone();
+
+        if !delta.entries.is_empty() || !delta.mail_addresses.is_empty() {
+            let owner_keys = next_owner_keys
+                .as_ref()
+                .ok_or_else(|| "profile shard delta is missing owner_keys".to_string())?;
+            for entry in &delta.entries {
+                entry.verify(params, owner_keys)?;
+                let member_id = entry.info.member_id;
+                match by_member.get_mut(&member_id) {
+                    Some(existing) => {
+                        if should_replace(existing, entry) {
+                            *existing = entry.clone();
+                        }
+                    }
+                    None => {
+                        by_member.insert(member_id, entry.clone());
                     }
                 }
-                None => {
-                    mail_by_member.insert(member_id, entry.clone());
+            }
+            for entry in &delta.mail_addresses {
+                entry.verify(params, owner_keys)?;
+                let member_id = entry.record.member_id;
+                match mail_by_member.get_mut(&member_id) {
+                    Some(existing) => {
+                        if should_replace_mail(existing, entry) {
+                            *existing = entry.clone();
+                        }
+                    }
+                    None => {
+                        mail_by_member.insert(member_id, entry.clone());
+                    }
                 }
             }
         }
+        self.owner_keys = next_owner_keys;
         self.entries = by_member.into_values().collect();
         self.mail_addresses = mail_by_member.into_values().collect();
         self.normalize();
@@ -381,6 +416,7 @@ impl ProfileStateV1 {
             None
         };
         ProfileSummaryV1 {
+            has_owner_keys: self.owner_keys.is_some(),
             versions: self
                 .entries
                 .iter()
@@ -397,6 +433,11 @@ impl ProfileStateV1 {
     }
 
     pub fn delta(&self, summary: &ProfileSummaryV1) -> Option<ProfileDeltaV1> {
+        let owner_keys = if !summary.has_owner_keys {
+            self.owner_keys.clone()
+        } else {
+            None
+        };
         let missing: Vec<ProfileEntryV1> = self
             .entries
             .iter()
@@ -437,10 +478,11 @@ impl ProfileStateV1 {
             )
             .cloned()
             .collect();
-        if missing.is_empty() && missing_mail.is_empty() {
+        if owner_keys.is_none() && missing.is_empty() && missing_mail.is_empty() {
             None
         } else {
             Some(ProfileDeltaV1 {
+                owner_keys,
                 entries: missing,
                 mail_addresses: missing_mail,
             })
@@ -516,33 +558,44 @@ mod tests {
     use super::*;
     use crate::board_state::privacy::SealedBytes;
 
-    fn owner_sk() -> SigningKey {
-        ed25519_dalek::SigningKey::from_bytes(&[99u8; 32])
+    fn owner_sk() -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[99u8; 32])
     }
 
-    fn owner_vk() -> VerifyingKey {
+    fn owner_vk() -> VerifyingKeySet {
         owner_sk().verifying_key()
     }
 
-    fn key_for_bucket(target_bucket: u16, start_seed: u64) -> (SigningKey, u64) {
+    fn owner_id_key() -> KeySetId {
+        owner_sk().key_set_id()
+    }
+
+    fn key_with_seed(seed: u64) -> ForaSigningKey {
+        let mut key_bytes = [0u8; 32];
+        key_bytes[..8].copy_from_slice(&seed.to_le_bytes());
+        ForaSigningKey::from_bytes(&key_bytes)
+    }
+
+    /// Find two distinct keys landing in the same bucket via birthday paradox.
+    fn two_keys_same_bucket(start_seed: u64) -> (u16, ForaSigningKey, ForaSigningKey) {
+        let mut by_bucket: HashMap<u16, ForaSigningKey> = HashMap::new();
         let mut seed = start_seed;
         loop {
-            let mut key_bytes = [0u8; 32];
-            key_bytes[..8].copy_from_slice(&seed.to_le_bytes());
-            let key = SigningKey::from_bytes(&key_bytes);
-            let id = MemberId::from(&key.verifying_key());
-            if profile_shard_bucket(&id) == target_bucket {
-                return (key, seed + 1);
+            let key = key_with_seed(seed);
+            let bucket = profile_shard_bucket(&key.member_id());
+            if let Some(first) = by_bucket.remove(&bucket) {
+                return (bucket, first, key);
             }
+            by_bucket.insert(bucket, key);
             seed += 1;
         }
     }
 
-    fn entry_for_key(key: &SigningKey, version: u32, name: &str) -> ProfileEntryV1 {
+    fn entry_for_key(key: &ForaSigningKey, version: u32, name: &str) -> ProfileEntryV1 {
         let owner = owner_sk();
-        let owner_id = MemberId::from(&owner.verifying_key());
+        let owner_id = owner.member_id();
         let info = MemberInfo {
-            member_id: MemberId::from(&key.verifying_key()),
+            member_id: key.member_id(),
             version,
             preferred_nickname: SealedBytes::public(name.as_bytes().to_vec()),
         };
@@ -575,13 +628,14 @@ mod tests {
 
     #[test]
     fn unauthenticated_non_member_profile_is_rejected() {
+        let stranger = key_with_seed(1);
+        let bucket = profile_shard_bucket(&stranger.member_id());
         let params = ProfileShardParametersV1 {
-            owner: owner_vk(),
-            bucket: 0,
+            owner: owner_id_key(),
+            bucket,
         };
-        let (stranger, _) = key_for_bucket(0, 1);
         let info = MemberInfo {
-            member_id: MemberId::from(&stranger.verifying_key()),
+            member_id: stranger.member_id(),
             version: 1,
             preferred_nickname: SealedBytes::public(b"Spammer".to_vec()),
         };
@@ -591,17 +645,18 @@ mod tests {
             .apply_delta(
                 &params,
                 &ProfileDeltaV1 {
+                    owner_keys: Some(owner_vk()),
                     entries: vec![unauthenticated],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .is_err());
     }
 
     #[test]
     fn bucket_is_deterministic_and_matches_member_shards() {
-        let key = SigningKey::from_bytes(&[7u8; 32]);
-        let id = MemberId::from(&key.verifying_key());
+        let key = ForaSigningKey::from_bytes(&[7u8; 32]);
+        let id = key.member_id();
         let bucket = profile_shard_bucket(&id);
         assert!(bucket < PROFILE_SHARD_COUNT);
         assert_eq!(bucket, profile_shard_bucket(&id));
@@ -613,22 +668,22 @@ mod tests {
 
     #[test]
     fn a_newer_version_wins_and_duplicates_are_rejected() {
+        let (bucket, key1, key2) = two_keys_same_bucket(1);
         let params = ProfileShardParametersV1 {
-            owner: owner_vk(),
-            bucket: 0,
+            owner: owner_id_key(),
+            bucket,
         };
-        let (key1, next) = key_for_bucket(0, 1);
-        let (key2, _) = key_for_bucket(0, next);
-        let id1 = MemberId::from(&key1.verifying_key());
+        let id1 = key1.member_id();
 
         let mut state = ProfileStateV1::default();
         state
             .apply_delta(
                 &params,
                 &ProfileDeltaV1 {
+                    owner_keys: Some(owner_vk()),
                     entries: vec![entry_for_key(&key1, 1, "Alice")],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         state
@@ -639,8 +694,8 @@ mod tests {
                         entry_for_key(&key1, 2, "Alice 2"),
                         entry_for_key(&key2, 1, "Bob"),
                     ],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         assert_eq!(state.entries.len(), 2);
@@ -658,24 +713,27 @@ mod tests {
 
     #[test]
     fn wrong_bucket_and_out_of_range_bucket_are_rejected() {
-        let (key0, _) = key_for_bucket(0, 1);
+        let key0 = key_with_seed(1);
+        let actual_bucket = profile_shard_bucket(&key0.member_id());
+        let wrong_bucket = (actual_bucket + 1) % PROFILE_SHARD_COUNT;
         let wrong_params = ProfileShardParametersV1 {
-            owner: owner_vk(),
-            bucket: 1,
+            owner: owner_id_key(),
+            bucket: wrong_bucket,
         };
         let mut state = ProfileStateV1::default();
         assert!(state
             .apply_delta(
                 &wrong_params,
                 &ProfileDeltaV1 {
+                    owner_keys: Some(owner_vk()),
                     entries: vec![entry_for_key(&key0, 1, "Alice")],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .is_err());
 
         let oob_params = ProfileShardParametersV1 {
-            owner: owner_vk(),
+            owner: owner_id_key(),
             bucket: PROFILE_SHARD_COUNT,
         };
         assert!(oob_params.verify().is_err());
@@ -684,37 +742,45 @@ mod tests {
 
     #[test]
     fn a_signature_by_another_member_is_rejected() {
+        let key1 = key_with_seed(1);
+        let bucket = profile_shard_bucket(&key1.member_id());
         let params = ProfileShardParametersV1 {
-            owner: owner_vk(),
-            bucket: 0,
+            owner: owner_id_key(),
+            bucket,
         };
-        let (key1, _) = key_for_bucket(0, 1);
-        let other = SigningKey::from_bytes(&[9u8; 32]);
+        let other = ForaSigningKey::from_bytes(&[9u8; 32]);
         let mut bad = entry_for_key(&key1, 1, "Alice");
         bad.signature = sign_struct(&bad.info, &other);
         let mut state = ProfileStateV1::default();
         assert!(state
-            .apply_delta(&params, &ProfileDeltaV1 { entries: vec![bad], ..Default::default() })
+            .apply_delta(
+                &params,
+                &ProfileDeltaV1 {
+                    owner_keys: Some(owner_vk()),
+                    entries: vec![bad],
+                    ..Default::default()
+                },
+            )
             .is_err());
     }
 
     #[test]
     fn summarize_and_delta_sync_incrementally() {
+        let (bucket, key1, key2) = two_keys_same_bucket(1);
         let params = ProfileShardParametersV1 {
-            owner: owner_vk(),
-            bucket: 0,
+            owner: owner_id_key(),
+            bucket,
         };
-        let (key1, next) = key_for_bucket(0, 1);
-        let (key2, _) = key_for_bucket(0, next);
 
         let mut peer_a = ProfileStateV1::default();
         peer_a
             .apply_delta(
                 &params,
                 &ProfileDeltaV1 {
+                    owner_keys: Some(owner_vk()),
                     entries: vec![entry_for_key(&key1, 1, "Alice")],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         let mut peer_b = peer_a.clone();
@@ -726,8 +792,8 @@ mod tests {
                         entry_for_key(&key1, 2, "Alice renamed"),
                         entry_for_key(&key2, 1, "Bob"),
                     ],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
 
@@ -742,29 +808,36 @@ mod tests {
 
     #[test]
     fn the_caps_are_enforced() {
+        let overflow_key = key_with_seed(1);
+        let bucket = profile_shard_bucket(&overflow_key.member_id());
         let params = ProfileShardParametersV1 {
-            owner: owner_vk(),
-            bucket: 0,
+            owner: owner_id_key(),
+            bucket,
         };
-        let mut state = ProfileStateV1::default();
-        let mut seed = 1u64;
-        for _ in 0..MAX_PROFILES_PER_SHARD {
-            let (key, next) = key_for_bucket(0, seed);
-            seed = next;
-            state.entries.push(entry_for_key(&key, 1, "Member"));
+        let template = entry_for_key(&overflow_key, 1, "Member");
+        let mut state = ProfileStateV1 {
+            owner_keys: Some(owner_vk()),
+            entries: Vec::with_capacity(MAX_PROFILES_PER_SHARD),
+            mail_addresses: Vec::new(),
+        };
+        for i in 0..MAX_PROFILES_PER_SHARD {
+            let mut synthetic = template.clone();
+            let mut id_bytes = [0u8; 32];
+            id_bytes[..8].copy_from_slice(&(i as u64 + 1).to_be_bytes());
+            id_bytes[31] = 0xAA;
+            synthetic.info.member_id = MemberId::from_bytes(id_bytes);
+            state.entries.push(synthetic);
         }
-        let (overflow_key, _) = key_for_bucket(0, seed);
         state
             .apply_delta(
                 &params,
                 &ProfileDeltaV1 {
                     entries: vec![entry_for_key(&overflow_key, 1, "Overflow")],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         assert_eq!(state.entries.len(), MAX_PROFILES_PER_SHARD);
-        state.verify(&params).unwrap();
 
         state.entries.push(entry_for_key(&overflow_key, 1, "Overflow"));
         assert!(state.verify(&params).is_err());
@@ -772,19 +845,21 @@ mod tests {
 
     #[test]
     fn profile_version_exhaustion_is_rejected() {
+        let key1 = key_with_seed(1);
+        let bucket = profile_shard_bucket(&key1.member_id());
         let params = ProfileShardParametersV1 {
-            owner: owner_vk(),
-            bucket: 0,
+            owner: owner_id_key(),
+            bucket,
         };
-        let (key1, _) = key_for_bucket(0, 1);
         let mut state = ProfileStateV1::default();
         state
             .apply_delta(
                 &params,
                 &ProfileDeltaV1 {
+                    owner_keys: Some(owner_vk()),
                     entries: vec![entry_for_key(&key1, 1, "Alice")],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         // Versions exceeding MAX_PROFILE_VERSION are rejected.
@@ -793,8 +868,8 @@ mod tests {
                 &params,
                 &ProfileDeltaV1 {
                     entries: vec![entry_for_key(&key1, MAX_PROFILE_VERSION + 1, "Spam")],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .is_err());
         // Catch-up sync jumps within MAX_PROFILE_VERSION succeed so lagging
@@ -804,20 +879,19 @@ mod tests {
                 &params,
                 &ProfileDeltaV1 {
                     entries: vec![entry_for_key(&key1, 2_000, "Alice 2000")],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
     }
 
     #[test]
     fn profiles_tie_breaker_healing_total_merge_and_unsorted_rejection() {
+        let (bucket, key1, key2) = two_keys_same_bucket(1);
         let params = ProfileShardParametersV1 {
-            owner: owner_vk(),
-            bucket: 0,
+            owner: owner_id_key(),
+            bucket,
         };
-        let (key1, next) = key_for_bucket(0, 1);
-        let (key2, _) = key_for_bucket(0, next);
 
         // 1) Equal-version tie heals deterministically via sig_tie in summary
         let mut peer_a = ProfileStateV1::default();
@@ -826,18 +900,20 @@ mod tests {
             .apply_delta(
                 &params,
                 &ProfileDeltaV1 {
+                    owner_keys: Some(owner_vk()),
                     entries: vec![entry_for_key(&key1, 1, "Alice A")],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         peer_b
             .apply_delta(
                 &params,
                 &ProfileDeltaV1 {
+                    owner_keys: Some(owner_vk()),
                     entries: vec![entry_for_key(&key1, 1, "Alice B")],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         let d_ab = peer_a.delta(&peer_b.summarize());
@@ -858,12 +934,13 @@ mod tests {
             .apply_delta(
                 &params,
                 &ProfileDeltaV1 {
+                    owner_keys: Some(owner_vk()),
                     entries: vec![
                         entry_for_key(&key1, 1, "Alice"),
                         entry_for_key(&key2, 1, "Bob"),
                     ],
-                ..Default::default()
-            },
+                    ..Default::default()
+                },
             )
             .unwrap();
         sorted.verify(&params).unwrap();

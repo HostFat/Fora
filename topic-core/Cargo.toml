@@ -8,6 +8,7 @@ license = "LGPL-3.0"
 serde.workspace = true
 ciborium.workspace = true
 ed25519-dalek.workspace = true
+freenet-crypto.workspace = true
 blake3.workspace = true
 fora-core.workspace = true
 freenet-scaffold.workspace = true

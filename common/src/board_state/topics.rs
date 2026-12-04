@@ -16,8 +16,10 @@ use crate::board_state::roles::{
 use crate::board_state::sections::{AuthorizedSectionV1, SectionId, SectionsV1};
 use crate::board_state::ChatBoardParametersV1;
 use crate::board_state::ChatBoardStateV1;
-use crate::util::{sign_struct, verify_struct};
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
+use crate::crypto::{
+    sig_tie_hash, sig_tie_u64, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+};
+use crate::util::{sign_struct, verify_struct_with_algs};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -91,16 +93,16 @@ pub struct AuthorizedTopicEntryV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<MemberId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
-    pub signature: Signature,
+    pub signer_key: Option<VerifyingKeySet>,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedTopicEntryV1 {
-    pub fn new(entry: TopicEntryV1, author_key: &SigningKey) -> Self {
+    pub fn new(entry: TopicEntryV1, author_key: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&entry, author_key),
             entry,
-            signer: Some(MemberId::from(&author_key.verifying_key())),
+            signer: Some(author_key.member_id()),
             signer_key: Some(author_key.verifying_key()),
         }
     }
@@ -132,8 +134,8 @@ pub struct AuthorizedTopicActivityV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<MemberId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
-    pub signature: Signature,
+    pub signer_key: Option<VerifyingKeySet>,
+    pub signature: SignatureSet,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -180,12 +182,12 @@ pub struct AuthorizedTopicFlagV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<MemberId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<Box<crate::board_state::member_shards::MemberProofV1>>,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 /// A member report about a topic or one of its posts. The report lives in the
@@ -205,9 +207,9 @@ pub struct TopicReportV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct AuthorizedTopicReportV1 {
     pub report: TopicReportV1,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<Box<crate::board_state::member_shards::MemberProofV1>>,
 }
@@ -228,14 +230,14 @@ pub struct TopicReportResolutionV1 {
 pub struct AuthorizedTopicReportResolutionV1 {
     pub resolution: TopicReportResolutionV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ownership_transfers: Vec<crate::board_state::ownership::AuthorizedOwnerTransfer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transfer_admins: Vec<crate::board_state::admin::AuthorizedAdmin>,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 pub type TopicReportKey = (TopicId, Option<MessageId>, MemberId);
@@ -291,11 +293,8 @@ pub struct TopicIndexSummary {
     pub report_resolutions: BTreeMap<TopicReportKey, (u64, u64)>,
 }
 
-fn sig_tie(signature: &Signature) -> u64 {
-    let bytes = signature.to_bytes();
-    u64::from_be_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ])
+fn sig_tie(signature: &SignatureSet) -> u64 {
+    sig_tie_u64(signature)
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -404,9 +403,9 @@ impl TopicIndexV1 {
         state: &ChatBoardStateV1,
         parameters: &ChatBoardParametersV1,
         signer: MemberId,
-        embedded: Option<VerifyingKey>,
-    ) -> Result<VerifyingKey, String> {
-        resolve_signer_key(state, parameters, &signer, embedded.as_ref())
+        embedded: Option<&VerifyingKeySet>,
+    ) -> Result<VerifyingKeySet, String> {
+        resolve_signer_key(state, parameters, &signer, embedded)
     }
 
     fn verify_entry(
@@ -417,6 +416,7 @@ impl TopicIndexV1 {
     ) -> Result<(), String> {
         let value = &entry.entry;
         value.verify_basics()?;
+        let required = state.required_sig_algs()?;
         let current_owner_id = state.ownership.current_owner(parameters);
         if value.author != parameters.owner_id()
             && value.author != current_owner_id
@@ -428,21 +428,9 @@ impl TopicIndexV1 {
         {
             return Err("topic author is not a board member".to_string());
         }
-        let author_key = if value.author == parameters.owner_id() {
-            parameters.owner
-        } else if value.author == current_owner_id {
-            state.ownership.current_owner_key(parameters)
-        } else {
-            state
-                .members
-                .members
-                .iter()
-                .find(|member| member.member.id() == value.author)
-                .map(|member| member.member.member_vk)
-                .ok_or("topic author is missing")?
-        };
-        if let Some(signer_key) = entry.signer_key {
-            if MemberId::from(&signer_key) != value.author {
+        let author_key = crate::board_state::roles::signer_key(state, parameters, &value.author)?;
+        if let Some(signer_key) = &entry.signer_key {
+            if MemberId::from(signer_key) != value.author {
                 return Err("topic entry signer is not the author".to_string());
             }
         }
@@ -451,8 +439,14 @@ impl TopicIndexV1 {
                 return Err("topic entry signer is not the author".to_string());
             }
         }
-        verify_struct(value, &entry.signature, &author_key)
-            .map_err(|error| format!("invalid topic entry signature: {error}"))?;
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            value,
+            &entry.signature,
+            &author_key,
+            &required,
+        )
+        .map_err(|error| format!("invalid topic entry signature: {error}"))?;
         if let Some(section) = value.section {
             let Some(section_value) = state.sections.section(&section) else {
                 return Err("topic section does not exist".to_string());
@@ -518,9 +512,16 @@ impl TopicIndexV1 {
         if !is_authorized_member {
             return Err("topic activity signer is not a board member".to_string());
         }
-        let key = Self::member_key(state, parameters, signer, entry.signer_key)?;
-        verify_struct(value, &entry.signature, &key)
-            .map_err(|error| format!("invalid topic activity signature: {error}"))
+        let required = state.required_sig_algs()?;
+        let key = Self::member_key(state, parameters, signer, entry.signer_key.as_ref())?;
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            value,
+            &entry.signature,
+            &key,
+            &required,
+        )
+        .map_err(|error| format!("invalid topic activity signature: {error}"))
     }
 
     fn verify_flag(
@@ -620,9 +621,16 @@ impl TopicIndexV1 {
             if !is_member {
                 return Err("only a board member can continue a topic".to_string());
             }
-            let key = Self::member_key(state, parameters, signer, entry.signer_key)?;
-            verify_struct(value, &entry.signature, &key)
-                .map_err(|error| format!("invalid continuation flag signature: {error}"))?;
+            let required = state.required_sig_algs()?;
+            let key = Self::member_key(state, parameters, signer, entry.signer_key.as_ref())?;
+            verify_struct_with_algs(
+                SIGNING_DOMAIN_BOARD,
+                value,
+                &entry.signature,
+                &key,
+                &required,
+            )
+            .map_err(|error| format!("invalid continuation flag signature: {error}"))?;
             return Ok(());
         } else if value.destination.is_some()
             || value.section.is_some()
@@ -635,10 +643,17 @@ impl TopicIndexV1 {
         if !value.scope_chain.is_empty() && value.scope_chain != chain {
             return Err("the flag scope chain does not match the topic".to_string());
         }
+        let required = state.required_sig_algs()?;
         let signer = entry.signer.unwrap_or(parameters.owner_id());
-        let key = Self::member_key(state, parameters, signer, entry.signer_key)?;
-        verify_struct(value, &entry.signature, &key)
-            .map_err(|error| format!("invalid topic flag signature: {error}"))?;
+        let key = Self::member_key(state, parameters, signer, entry.signer_key.as_ref())?;
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            value,
+            &entry.signature,
+            &key,
+            &required,
+        )
+        .map_err(|error| format!("invalid topic flag signature: {error}"))?;
         let power = match value.kind {
             TopicFlagKind::Pinned | TopicFlagKind::Announced => ModerationPower::Pin,
             TopicFlagKind::Closed => ModerationPower::Close,
@@ -674,10 +689,17 @@ impl TopicIndexV1 {
         if value.body.declared_len() > MAX_TOPIC_REPORT_BYTES {
             return Err("report body is too large".to_string());
         }
+        let required = state.required_sig_algs()?;
         let signer = value.reporter;
         let key = Self::member_key(state, parameters, signer, None)?;
-        verify_struct(value, &entry.signature, &key)
-            .map_err(|error| format!("invalid report signature: {error}"))?;
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            value,
+            &entry.signature,
+            &key,
+            &required,
+        )
+        .map_err(|error| format!("invalid report signature: {error}"))?;
         if signer != parameters.owner_id()
             && !state
                 .members
@@ -708,10 +730,17 @@ impl TopicIndexV1 {
         if value.generation == 0 {
             return Err("resolution generation must be positive".to_string());
         }
+        let required = state.required_sig_algs()?;
         let signer = value.resolved_by;
-        let key = Self::member_key(state, parameters, signer, entry.signer_key)?;
-        verify_struct(value, &entry.signature, &key)
-            .map_err(|error| format!("invalid resolution signature: {error}"))?;
+        let key = Self::member_key(state, parameters, signer, entry.signer_key.as_ref())?;
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            value,
+            &entry.signature,
+            &key,
+            &required,
+        )
+        .map_err(|error| format!("invalid resolution signature: {error}"))?;
         let chain = self.section_of(&value.topic_id).1;
         verify_moderation_authority(
             state,
@@ -777,7 +806,7 @@ impl TopicIndexV1 {
             (
                 entry.activity.topic_id.0 .0,
                 std::cmp::Reverse(entry.activity.generation),
-                entry.signature.to_bytes(),
+                sig_tie_hash(&entry.signature),
             )
         });
         self.activity.dedup_by_key(|entry| entry.activity.topic_id);
@@ -800,7 +829,7 @@ impl TopicIndexV1 {
                 entry.report.post_id.map(|id| id.0 .0),
                 entry.report.reporter.0 .0,
                 std::cmp::Reverse(entry.report.generation),
-                entry.signature.to_bytes(),
+                sig_tie_hash(&entry.signature),
             )
         });
         self.reports.dedup_by_key(|entry| {
@@ -817,7 +846,7 @@ impl TopicIndexV1 {
                 entry.resolution.post_id.map(|id| id.0 .0),
                 entry.resolution.reporter.0 .0,
                 std::cmp::Reverse(entry.resolution.generation),
-                entry.signature.to_bytes(),
+                sig_tie_hash(&entry.signature),
             )
         });
         self.report_resolutions.dedup_by_key(|entry| {
@@ -1120,7 +1149,8 @@ impl ComposableState for TopicIndexV1 {
                     Some(existing) => {
                         let take = entry.activity.generation > existing.activity.generation
                             || (entry.activity.generation == existing.activity.generation
-                                && entry.signature.to_bytes() < existing.signature.to_bytes());
+                                && sig_tie_hash(&entry.signature)
+                                    < sig_tie_hash(&existing.signature));
                         if take {
                             *existing = entry.clone();
                         }
@@ -1159,7 +1189,8 @@ impl ComposableState for TopicIndexV1 {
                     Some(existing) => {
                         let take = entry.report.generation > existing.report.generation
                             || (entry.report.generation == existing.report.generation
-                                && entry.signature.to_bytes() < existing.signature.to_bytes());
+                                && sig_tie_hash(&entry.signature)
+                                    < sig_tie_hash(&existing.signature));
                         if take {
                             *existing = entry.clone();
                         }
@@ -1177,7 +1208,8 @@ impl ComposableState for TopicIndexV1 {
                     Some(existing) => {
                         let take = entry.resolution.generation > existing.resolution.generation
                             || (entry.resolution.generation == existing.resolution.generation
-                                && entry.signature.to_bytes() < existing.signature.to_bytes());
+                                && sig_tie_hash(&entry.signature)
+                                    < sig_tie_hash(&existing.signature));
                         if take {
                             *existing = entry.clone();
                         }
@@ -1392,28 +1424,30 @@ pub(crate) mod tests {
     };
     use crate::board_state::member::{AuthorizedMember, Member};
     use crate::board_state::sections::{AuthorizedSectionV1, SectionV1};
+    use crate::board_state::OwnerKeysV1;
     use crate::util::sign_struct;
     use std::time::SystemTime;
 
-    pub(crate) fn owner() -> SigningKey {
-        SigningKey::from_bytes(&[1u8; 32])
+    pub(crate) fn owner() -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[1u8; 32])
     }
 
-    pub(crate) fn member() -> SigningKey {
-        SigningKey::from_bytes(&[2u8; 32])
+    pub(crate) fn member() -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[2u8; 32])
     }
 
     pub(crate) fn params() -> ChatBoardParametersV1 {
         ChatBoardParametersV1 {
-            owner: owner().verifying_key(),
+            owner: owner().key_set_id(),
         }
     }
 
     pub(crate) fn board() -> ChatBoardStateV1 {
         let owner = owner();
         let member = member();
-        let owner_id = MemberId::from(&owner.verifying_key());
+        let owner_id = owner.member_id();
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(
                 Configuration::default(),
                 &owner,
@@ -1433,13 +1467,13 @@ pub(crate) mod tests {
         state
     }
 
-    pub(crate) fn topic(author: &SigningKey, section: Option<SectionId>, chain: Vec<SectionId>) -> AuthorizedTopicEntryV1 {
+    pub(crate) fn topic(author: &ForaSigningKey, section: Option<SectionId>, chain: Vec<SectionId>) -> AuthorizedTopicEntryV1 {
         AuthorizedTopicEntryV1::new(
             TopicEntryV1 {
                 topic_id: TopicId::from_bytes([7u8; 32]),
                 part: 0,
                 protocol_version: TOPIC_PROTOCOL_VERSION,
-                author: MemberId::from(&author.verifying_key()),
+                author: author.member_id(),
                 section,
                 section_chain: chain,
                 title: SealedBytes::public(b"Title".to_vec()),
@@ -1465,7 +1499,7 @@ pub(crate) mod tests {
         AuthorizedTopicActivityV1 {
             signature: sign_struct(&value, &member()),
             activity: value,
-            signer: Some(MemberId::from(&member().verifying_key())),
+            signer: Some(member().member_id()),
             signer_key: Some(member().verifying_key()),
         }
     }
@@ -1487,7 +1521,7 @@ pub(crate) mod tests {
         AuthorizedTopicFlagV1 {
             signature: sign_struct(&flag, &owner()),
             flag,
-            signer: Some(MemberId::from(&owner().verifying_key())),
+            signer: Some(owner().member_id()),
             signer_key: Some(owner().verifying_key()),
             authority: None,
             proof: None,
@@ -1505,7 +1539,7 @@ pub(crate) mod tests {
     #[test]
     fn an_outsider_cannot_create_a_topic_entry() {
         let state = board();
-        let outsider = SigningKey::from_bytes(&[3u8; 32]);
+        let outsider = ForaSigningKey::from_bytes(&[3u8; 32]);
         let mut index = TopicIndexV1::default();
         index.entries.push(topic(&outsider, None, Vec::new()));
         assert!(index.verify(&state, &params()).is_err());
@@ -1880,7 +1914,7 @@ mod continuation_flag_tests {
         state.topic_pages = TopicPageListV1(Some(AuthorizedTopicPageListV1::new(
             section_id,
             vec![1],
-            200,
+            80,
             &owner(),
             10,
         )));

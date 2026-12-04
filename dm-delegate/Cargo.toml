@@ -10,11 +10,9 @@ license = "LGPL-3.0"
 [dependencies]
 ciborium = "0.2.2"
 serde = { version = "1.0.130", features = ["derive"] }
-ed25519-dalek = { version = "2.1.1", default-features = false, features = ["alloc", "serde"] }
-x25519-dalek = { version = "2.0.0", features = ["static_secrets"] }
 blake3 = { version = "1.5.3", features = ["serde"] }
 chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
-ml-kem = { version = "0.3.4", default-features = false }
+freenet-crypto = { version = "0.1.1", default-features = false, features = ["serde"] }
 freenet-stdlib = { version = "0.12.1", features = ["contract"] }
 fora-dm-core = { path = "../dm-core" }
 

@@ -17,6 +17,22 @@ use crate::util::get_current_system_time;
 use crate::util::message_actions::{apply_state_delta, ActionContext};
 use std::time::Duration;
 
+/// Yield one browser turn so disabled/busy UI state paints before
+/// synchronous SLH-DSA-SHA2-128s governance signing (~150-300 ms in WASM).
+async fn yield_before_governance_sign() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+            if let Some(win) = web_sys::window() {
+                let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 0);
+            } else {
+                let _ = resolve.call0(&wasm_bindgen::JsValue::NULL);
+            }
+        });
+        let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+    }
+}
+
 /// Hand the board to `target`: promote it when needed, then send the transfer,
 /// the outgoing owner's new membership and its admin change.
 ///
@@ -68,12 +84,12 @@ fn start_transfer(
             .members
             .iter()
             .find(|member| member.member.id() == target)
-            .map(|member| member.member.member_vk)
+            .map(|member| member.member.member_vk.clone())
             .or_else(|| {
                 shard_records
                     .iter()
                     .find(|member| member.member.id() == target)
-                    .map(|member| member.member.member_vk)
+                    .map(|member| member.member.member_vk.clone())
             })
         else {
             error.set(Some(t("The chosen member is not on this forum")));
@@ -143,13 +159,16 @@ fn start_transfer(
         // it must not be deactivated in the same bundle.
         let deactivate_profile = split_profile && target != profile_id;
 
+        // Yield one frame so the busy button state paints before SLH-DSA signing.
+        yield_before_governance_sign().await;
+
         let mut delta = ChatBoardStateV1Delta::default();
         let mut deactivations = Vec::new();
         if outgoing == OutgoingOwnerAction::Deactivate {
             deactivations.push(AuthorizedKeyDeactivation::new(
                 KeyDeactivationV1 {
                     member: owner_id,
-                    key: owner_key,
+                    key: owner_key.clone(),
                     generation: 1,
                     deactivated_at: signed_at,
                 },
@@ -161,7 +180,7 @@ fn start_transfer(
                 deactivations.push(AuthorizedKeyDeactivation::new(
                     KeyDeactivationV1 {
                         member: profile_id,
-                        key: profile_key,
+                        key: profile_key.clone(),
                         generation: 1,
                         deactivated_at: signed_at,
                     },
@@ -190,7 +209,11 @@ fn start_transfer(
         // already a member; the owner key never posts. A later handover finds
         // it already on the list: publishing a self-invitation again is
         // rejected as such.
-        let membership_key = if split_profile { profile_key } else { owner_key };
+        let membership_key = if split_profile {
+            profile_key.clone()
+        } else {
+            owner_key.clone()
+        };
         let membership_id = MemberId::from(&membership_key);
         let already_member = ctx
             .board_state
@@ -443,9 +466,11 @@ fn cast_succession_vote(
             .members
             .iter()
             .find(|member| member.member.id() == target)
-            .map(|member| member.member.member_vk)
+            .map(|member| member.member.member_vk.clone())
             .or_else(|| {
-                (target == parameters.owner_id()).then_some(parameters.owner)
+                (target == parameters.owner_id())
+                    .then(|| ctx.board_state.founding_owner_keys(&parameters).ok())
+                    .flatten()
             })
             .or_else(|| ctx.board_state.ownership.owner_key_of(&target))
         else {
@@ -485,7 +510,7 @@ fn cast_succession_vote(
                 SuccessionVoteV1 {
                     from: owner_id,
                     to: target,
-                    to_key: target_key,
+                    to_key: target_key.clone(),
                     generation,
                     voter: voter_id,
                     voter_key: voter_vk,
@@ -517,6 +542,9 @@ fn cast_succession_vote(
             })
             .count();
         let finalized = approvals.len() >= quorum && matured_count >= quorum;
+        if finalized {
+            yield_before_governance_sign().await;
+        }
         let transfers = if finalized {
             vec![AuthorizedOwnerTransfer::new_by_succession(
                 OwnerTransferV1 {
@@ -605,9 +633,8 @@ pub fn OwnershipView() -> Element {
         owner: ctx.current_board,
     };
     let owner_id = ctx.board_state.ownership.current_owner(&parameters);
-    let is_owner =
-        ctx.owner_sk.verifying_key() == ctx.board_state.ownership.current_owner_key(&parameters);
-    let self_id = MemberId::from(&ctx.self_sk.verifying_key());
+    let is_owner = ctx.owner_sk.member_id() == owner_id;
+    let self_id = ctx.self_sk.member_id();
     let active_admins = ctx
         .board_state
         .ownership

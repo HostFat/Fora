@@ -3,11 +3,11 @@
 use crate::components::app::{mark_needs_sync, BOARDS};
 use dioxus::logger::tracing::{error, info};
 use dioxus::prelude::ReadableExt;
-use ed25519_dalek::VerifyingKey;
-use freenet_scaffold::ComposableState;
 use fora_core::board_state::admin::{AdminsDelta, AuthorizedAdminRevocation};
 use fora_core::board_state::member::MemberId;
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::crypto::KeySetId;
+use freenet_scaffold::ComposableState;
 
 /// Membership and member-info records that put this client back on the board
 /// after it was pruned or banned. `None` when it is already a member or has no
@@ -18,14 +18,14 @@ pub(crate) fn self_membership_delta(
     fora_core::board_state::member::MembersDelta,
     fora_core::board_state::member_info::AuthorizedMemberInfo,
 )> {
-    let self_vk = board_data.self_sk.verifying_key();
-    let is_in_members = self_vk == board_data.current_owner_key()
+    let self_id = board_data.self_sk.member_id();
+    let is_in_members = board_data.self_sk.key_set_id() == board_data.current_owner_key()
         || board_data
             .board_state
             .members
             .members
             .iter()
-            .any(|member| member.member.member_vk == self_vk);
+            .any(|member| member.member.id() == self_id);
     if is_in_members {
         return None;
     }
@@ -54,7 +54,7 @@ pub(crate) fn self_membership_delta(
             stored_info.clone()
         } else {
             use fora_core::board_state::privacy::SealedBytes;
-            let member_id = MemberId::from(&self_vk);
+            let member_id = self_id;
             let existing_version = board_data
                 .board_state
                 .member_info
@@ -155,7 +155,7 @@ pub fn revoke_admin(member_id: MemberId) -> Result<(), String> {
 ///
 /// Only the owner signs these records, so this is a no-op on other clients.
 /// Returns true when a delta was applied and should be pushed to the network.
-pub fn distribute_category_secrets(owner: VerifyingKey) -> bool {
+pub fn distribute_category_secrets(owner: KeySetId) -> bool {
     let mut distributed = false;
     BOARDS.with_mut(|boards| {
         let Some(board_data) = boards.map.get_mut(&owner) else {

@@ -120,7 +120,10 @@ impl ContractInterface for Contract {
                         check_size(delta.as_ref(), max_incoming, "topic page delta")?;
                         let delta =
                             decode_page_delta(delta.as_ref()).map_err(ContractError::Deser)?;
-                        if !initialized || delta.header.is_some() {
+                        if !initialized
+                            || delta.header.is_some()
+                            || delta.board_owner_keys.is_some()
+                        {
                             full_verify = true;
                         }
                         current
@@ -148,7 +151,10 @@ impl ContractInterface for Contract {
                             check_size(delta_bytes.as_ref(), max_incoming, "topic page delta")?;
                             let delta = decode_page_delta(delta_bytes.as_ref())
                                 .map_err(ContractError::Deser)?;
-                            if !initialized || delta.header.is_some() {
+                            if !initialized
+                                || delta.header.is_some()
+                                || delta.board_owner_keys.is_some()
+                            {
                                 full_verify = true;
                             }
                             current
@@ -199,6 +205,7 @@ impl ContractInterface for Contract {
                     let delta = decode_delta(delta.as_ref()).map_err(ContractError::Deser)?;
                     if !initialized
                         || delta.header.is_some()
+                        || delta.board_owner_keys.is_some()
                         || delta
                             .actions
                             .iter()
@@ -229,6 +236,7 @@ impl ContractInterface for Contract {
                             decode_delta(delta_bytes.as_ref()).map_err(ContractError::Deser)?;
                         if !initialized
                             || delta.header.is_some()
+                            || delta.board_owner_keys.is_some()
                             || delta
                                 .actions
                                 .iter()
@@ -336,9 +344,9 @@ pub extern "C" fn fora_topic_contract_revision() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
-    use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+    use fora_core::board_state::member::{AuthorizedMember, Member};
     use fora_core::board_state::privacy::SealedBytes;
+    use fora_core::crypto::ForaSigningKey;
     use fora_topic_core::{
         AuthorizedParticipantV1, AuthorizedTopicPageHeaderV1, AuthorizedTopicPageSealV1,
         AuthorizedTopicPolicyV1, AuthorizedTopicPostV1, ParticipantCertificateV1,
@@ -347,33 +355,35 @@ mod tests {
         PROTOCOL_VERSION,
     };
 
-    fn owner() -> SigningKey {
-        SigningKey::from_bytes(&[1u8; 32])
+    fn owner() -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[1u8; 32])
     }
 
-    fn member() -> SigningKey {
-        SigningKey::from_bytes(&[2u8; 32])
+    fn member() -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[2u8; 32])
     }
 
     #[test]
     fn part_gt_zero_dispatches_compact_append_only_page_lifecycle() {
-        let params = TopicParamsV1::new(owner().verifying_key(), [9u8; 32], 1);
+        let owner_sk = owner();
+        let member_sk = member();
+        let params = TopicParamsV1::new(owner_sk.key_set_id(), [9u8; 32], 1);
         let params_bytes = Parameters::from(encode(&params).unwrap());
 
         let member_record = AuthorizedMember::new(
             Member {
-                owner_member_id: MemberId::from(&owner().verifying_key()),
-                invited_by: MemberId::from(&owner().verifying_key()),
-                member_vk: member().verifying_key(),
+                owner_member_id: owner_sk.member_id(),
+                invited_by: owner_sk.member_id(),
+                member_vk: member_sk.verifying_key(),
                 join_proof: None,
                 open_join: None,
             },
-            &owner(),
+            &owner_sk,
         );
         let participant = AuthorizedParticipantV1::new(
             ParticipantRecordV1 {
-                member_id: MemberId::from(&member().verifying_key()),
-                member_vk: member().verifying_key(),
+                member_id: member_sk.member_id(),
+                member_vk: member_sk.verifying_key(),
                 certificate: ParticipantCertificateV1 {
                     member: member_record,
                     chain: Vec::new(),
@@ -383,7 +393,7 @@ mod tests {
                 },
                 joined_at: 500,
             },
-            &member(),
+            &member_sk,
         );
         let mut policy = TopicPolicyV1::default();
         policy.updated_at = 100;
@@ -392,21 +402,22 @@ mod tests {
             part: 1,
             header_hash: [0x11u8; 32],
             previous_hash: [0x22u8; 32],
-            topic_author: MemberId::from(&owner().verifying_key()),
+            topic_author: owner_sk.member_id(),
             auto_moderated: false,
             section_chain: Vec::new(),
             allowed_roles: Vec::new(),
             images_allowed: true,
             max_posts: DEFAULT_TOPIC_PAGE_SIZE as u32,
-            creator: MemberId::from(&owner().verifying_key()),
+            creator: owner_sk.member_id(),
             created_at: 1_000,
             initial_post_pow_bits: 0,
         };
         let initial_page = TopicPageStateV1 {
             version: PROTOCOL_VERSION,
-            header: Some(AuthorizedTopicPageHeaderV1::new(header, &owner())),
+            board_owner_keys: Some(owner_sk.verifying_key()),
+            header: Some(AuthorizedTopicPageHeaderV1::new(header, &owner_sk)),
             authority: TopicAuthorityV1 {
-                policy: Some(AuthorizedTopicPolicyV1::new(policy, &owner())),
+                policy: Some(AuthorizedTopicPolicyV1::new(policy, &owner_sk)),
                 ..Default::default()
             },
             participants: vec![participant],
@@ -435,7 +446,7 @@ mod tests {
 
         let reply = AuthorizedTopicPostV1::new(
             TopicPostV1 {
-                author: MemberId::from(&member().verifying_key()),
+                author: member_sk.member_id(),
                 parent: None,
                 content: SealedBytes::public(b"hello page 1".to_vec()),
                 images: Vec::new(),
@@ -443,7 +454,7 @@ mod tests {
                 nonce: [3u8; 16],
                 post_pow_nonce: None,
             },
-            &member(),
+            &member_sk,
         );
         let reply_delta = TopicPageDeltaV1 {
             posts: vec![reply.clone()],
@@ -474,7 +485,7 @@ mod tests {
         let decoded_open = decode_page_state(updated_state.as_ref()).unwrap();
         let seal = AuthorizedTopicPageSealV1::new(
             decoded_open.build_seal(&params, 3_000).unwrap(),
-            &owner(),
+            &owner_sk,
             None,
         );
         let sealed_mod = Contract::update_state(
@@ -502,5 +513,6 @@ mod tests {
         let decoded_sealed = decode_page_state(sealed_state.as_ref()).unwrap();
         assert!(decoded_sealed.is_sealed());
         assert!(decoded_sealed.participants.is_empty());
+        assert!(decoded_sealed.board_owner_keys.is_some());
     }
 }

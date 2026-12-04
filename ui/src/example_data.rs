@@ -4,9 +4,6 @@ use crate::{
     constants::{contract_key_for, WasmAsset},
     util::to_cbor_vec,
 };
-use ed25519_dalek::{SigningKey, VerifyingKey};
-use freenet_scaffold::ComposableState;
-use freenet_stdlib::prelude::Parameters;
 use fora_core::board_state::configuration::*;
 use fora_core::board_state::member::*;
 use fora_core::board_state::member_info::*;
@@ -24,7 +21,8 @@ use fora_core::board_state::topics::{
     AuthorizedTopicActivityV1, AuthorizedTopicEntryV1, TopicActivityV1, TopicEntryV1,
     TOPIC_PROTOCOL_VERSION,
 };
-use fora_core::board_state::{BoardModeV1, ChatBoardParametersV1};
+use fora_core::board_state::{BoardModeV1, ChatBoardParametersV1, OwnerKeysV1};
+use fora_core::crypto::{ForaSigningKey, KeySetId};
 use fora_core::ChatBoardStateV1;
 use fora_topic_core::{
     AuthorizedParticipantV1, AuthorizedSectionSnapshotV1, AuthorizedTopicActionV1,
@@ -33,16 +31,24 @@ use fora_topic_core::{
     TopicActionV1, TopicAuthorityV1, TopicGenerationV1, TopicHeaderV1, TopicParamsV1,
     TopicPolicyV1, TopicPostContentV1, TopicPostV1, TopicStateV1,
 };
+use freenet_scaffold::ComposableState;
+use freenet_stdlib::prelude::Parameters;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+fn gen_key() -> ForaSigningKey {
+    let mut seed = [0u8; 32];
+    OsRng.fill_bytes(&mut seed);
+    ForaSigningKey::from_bytes(&seed)
+}
+
 struct SeededData {
-    sections: Vec<(VerifyingKey, SectionId, SectionPageStateV1)>,
-    activities: Vec<(VerifyingKey, SectionId, Vec<AuthorizedTopicActivityV1>)>,
-    topics: Vec<(VerifyingKey, MessageId, TopicStateV1)>,
+    sections: Vec<(KeySetId, SectionId, SectionPageStateV1)>,
+    activities: Vec<(KeySetId, SectionId, Vec<AuthorizedTopicActivityV1>)>,
+    topics: Vec<(KeySetId, MessageId, TopicStateV1)>,
 }
 
 static EXAMPLE_SEEDS: Mutex<Option<SeededData>> = Mutex::new(None);
@@ -152,19 +158,19 @@ pub fn create_example_boards() -> Boards {
     // Derive stored profiles so the device drawer can manage identities & Mail.
     let mut profiles: Vec<IdentityProfile> = Vec::new();
     for board in map.values() {
-        let self_vk = board.self_sk.verifying_key();
+        let self_key_id = board.self_sk.key_set_id();
         if !profiles
             .iter()
-            .any(|profile| profile.signing_key.verifying_key() == self_vk)
+            .any(|profile| profile.signing_key.key_set_id() == self_key_id)
         {
-            let member_id = MemberId::from(&self_vk);
+            let member_id = self_key_id.to_member_id();
             let name = board
                 .display_nickname(member_id)
                 .unwrap_or_else(|| "You".to_string());
             let id = if board.profile_id.as_deref() == Some("member-profile") {
                 "member-profile".to_string()
             } else {
-                format!("profile-{}", bs58::encode(self_vk.as_bytes()).into_string())
+                format!("profile-{}", self_key_id.to_base58())
             };
             let mut profile = IdentityProfile::new(name, board.self_sk.clone());
             profile.id = id;
@@ -172,10 +178,10 @@ pub fn create_example_boards() -> Boards {
             profiles.push(profile);
         }
         if let Some(owner_sk) = &board.owner_sk {
-            let owner_vk = owner_sk.verifying_key();
+            let owner_key_id = owner_sk.key_set_id();
             if !profiles
                 .iter()
-                .any(|profile| profile.signing_key.verifying_key() == owner_vk)
+                .any(|profile| profile.signing_key.key_set_id() == owner_key_id)
             {
                 let mut profile = IdentityProfile::new("OwnerP".to_string(), owner_sk.clone());
                 profile.id = "owner-profile".to_string();
@@ -202,11 +208,11 @@ pub fn create_example_boards() -> Boards {
 }
 
 struct CreatedBoard {
-    owner_vk: VerifyingKey,
+    owner_vk: KeySetId,
     board_data: BoardData,
-    sections: Vec<(VerifyingKey, SectionId, SectionPageStateV1)>,
-    activities: Vec<(VerifyingKey, SectionId, Vec<AuthorizedTopicActivityV1>)>,
-    topics: Vec<(VerifyingKey, MessageId, TopicStateV1)>,
+    sections: Vec<(KeySetId, SectionId, SectionPageStateV1)>,
+    activities: Vec<(KeySetId, SectionId, Vec<AuthorizedTopicActivityV1>)>,
+    topics: Vec<(KeySetId, MessageId, TopicStateV1)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -218,8 +224,8 @@ enum SelfIs {
 }
 
 fn new_section(
-    owner_vk: VerifyingKey,
-    owner_sk: &SigningKey,
+    owner_vk: KeySetId,
+    owner_sk: &ForaSigningKey,
     name: &str,
     description: Option<&str>,
     color: &str,
@@ -255,13 +261,13 @@ fn new_section(
 }
 
 fn section_manifest(
-    owner_sk: &SigningKey,
+    owner_sk: &ForaSigningKey,
     parent: &ChatBoardStateV1,
     section: &AuthorizedSectionV1,
     entries: Vec<AuthorizedTopicEntryV1>,
 ) -> SectionPageStateV1 {
-    let owner_vk = owner_sk.verifying_key();
-    let owner_id = MemberId::from(&owner_vk);
+    let owner_vk = owner_sk.key_set_id();
+    let owner_id = owner_sk.member_id();
     let author_ids: std::collections::HashSet<MemberId> = entries
         .iter()
         .map(|entry| entry.entry.author)
@@ -276,7 +282,7 @@ fn section_manifest(
         .collect();
     let header = AuthorizedSectionPageHeaderV1::new(
         SectionPageHeaderV1 {
-            board: owner_vk.to_bytes(),
+            board: owner_vk,
             section: section.section.id,
             section_chain: parent.sections.chain(&section.section.id),
             page: 0,
@@ -287,6 +293,7 @@ fn section_manifest(
         owner_sk,
     );
     let mut page = SectionPageStateV1 {
+        owner_keys: Some(owner_sk.verifying_key()),
         header: Some(header),
         entries,
         authors,
@@ -305,17 +312,17 @@ struct SeededTopic {
 
 #[allow(clippy::too_many_arguments)]
 fn build_seeded_topic(
-    owner_vk: VerifyingKey,
-    owner_sk: &SigningKey,
+    owner_vk: KeySetId,
+    owner_sk: &ForaSigningKey,
     board_config: &Configuration,
     section: &AuthorizedSectionV1,
-    author_sk: &SigningKey,
+    author_sk: &ForaSigningKey,
     participants: Vec<AuthorizedParticipantV1>,
     title: &str,
     body: &str,
     created_at: i64,
-    replies: Vec<(&SigningKey, &str, i64)>,
-    header_reactions: Vec<(&SigningKey, &str, i64)>,
+    replies: Vec<(&ForaSigningKey, &str, i64)>,
+    header_reactions: Vec<(&ForaSigningKey, &str, i64)>,
 ) -> SeededTopic {
     let mut topic_id_bytes = [0u8; 32];
     let mut nonce = [0u8; 16];
@@ -430,7 +437,7 @@ fn build_seeded_topic(
             created_at: react_at,
             signer,
         };
-        let signature = fora_core::util::sign_struct(&action, react_sk);
+        let signature = fora_topic_core::sign_topic_struct(&action, react_sk);
         actions.push(AuthorizedTopicActionV1 {
             action,
             signer_key: Some(react_vk),
@@ -441,6 +448,7 @@ fn build_seeded_topic(
 
     let reply_count = posts.len() as u32;
     let mut state = TopicStateV1 {
+        board_owner_keys: Some(owner_sk.verifying_key()),
         header: Some(authorized_header),
         section: Some(authorized_snapshot),
         authority,
@@ -506,12 +514,12 @@ fn build_seeded_topic(
 
 fn make_participant(
     member: &AuthorizedMember,
-    member_sk: &SigningKey,
+    member_sk: &ForaSigningKey,
     joined_at: i64,
 ) -> AuthorizedParticipantV1 {
     let record = ParticipantRecordV1 {
         member_id: member.member.id(),
-        member_vk: member.member.member_vk,
+        member_vk: member.member.member_vk.clone(),
         certificate: ParticipantCertificateV1 {
             member: member.clone(),
             chain: Vec::new(),
@@ -525,25 +533,27 @@ fn make_participant(
 }
 
 fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
-    let mut csprng = OsRng;
     let now = crate::util::get_current_system_time();
     let now_ms = system_time_ms(now);
 
-    let self_sk = SigningKey::generate(&mut csprng);
+    let self_sk = gen_key();
     let self_vk = self_sk.verifying_key();
-    let self_id = MemberId::from(&self_vk);
+    let self_id = self_sk.member_id();
 
-    let generated_owner_sk = SigningKey::generate(&mut csprng);
+    let generated_owner_sk = gen_key();
     let owner_sk = if self_is == SelfIs::Owner {
         &self_sk
     } else {
         &generated_owner_sk
     };
-    let owner_vk = owner_sk.verifying_key();
-    let owner_id = MemberId::from(&owner_vk);
+    let owner_vk = owner_sk.key_set_id();
+    let owner_id = owner_sk.member_id();
 
-    let mut board_state = ChatBoardStateV1::default();
-    board_state.mode = BoardModeV1::SectionedTopicIndex;
+    let mut board_state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
+        mode: BoardModeV1::SectionedTopicIndex,
+        ..Default::default()
+    };
 
     let mut config = Configuration::default();
     config.display = BoardDisplayMetadata {
@@ -602,9 +612,9 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
     };
 
     // Always add another member so mentions, member lists, and reactions have peers
-    let other_member_sk = SigningKey::generate(&mut csprng);
+    let other_member_sk = gen_key();
     let other_member_vk = other_member_sk.verifying_key();
-    let other_member_id = MemberId::from(&other_member_vk);
+    let other_member_id = other_member_sk.member_id();
     let inviter_id = if self_is == SelfIs::Owner {
         self_id
     } else {
@@ -687,7 +697,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
 
     if board_name == "Team Chat Forum" {
         // 1. Autoscroll topic with 25 replies so #message-scroll overflows & pins to bottom
-        let autoscroll_replies: Vec<(&SigningKey, String, i64)> = (1..=25)
+        let autoscroll_replies: Vec<(&ForaSigningKey, String, i64)> = (1..=25)
             .map(|i| {
                 let sk = if i % 2 == 0 { &self_sk } else { &other_member_sk };
                 (
@@ -697,7 +707,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
                 )
             })
             .collect();
-        let autoscroll_refs: Vec<(&SigningKey, &str, i64)> = autoscroll_replies
+        let autoscroll_refs: Vec<(&ForaSigningKey, &str, i64)> = autoscroll_replies
             .iter()
             .map(|(sk, txt, ts)| (*sk, txt.as_str(), *ts))
             .collect();

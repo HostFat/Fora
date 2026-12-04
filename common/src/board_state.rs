@@ -48,10 +48,98 @@ use crate::board_state::sections::SectionsV1;
 use crate::board_state::topics::TopicIndexV1;
 use crate::board_state::upgrade::OptionalUpgradeV1;
 use crate::board_state::version::StateVersion;
-use ed25519_dalek::VerifyingKey;
+use crate::crypto::{
+    governance_required_algs, identity_key_set_id, sig_tie_hash, AlgId, KeySetId, VerifyingKeySet,
+};
 use freenet_scaffold_macro::composable;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+
+/// Immutable founding owner verifying key set bound to `ChatBoardParametersV1.owner`.
+///
+/// Lives as the first composable field of [`ChatBoardStateV1`] so every
+/// subsequent field (`configuration`, `admin`, `ownership`, ...) can resolve
+/// the founding owner's full [`VerifyingKeySet`] without embedding kilobyte
+/// post-quantum keys in contract parameters.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+pub struct OwnerKeysV1(pub Option<VerifyingKeySet>);
+
+impl OwnerKeysV1 {
+    pub fn new(keys: VerifyingKeySet) -> Self {
+        Self(Some(keys))
+    }
+
+    pub fn verify_binding(
+        keys: &VerifyingKeySet,
+        parameters: &ChatBoardParametersV1,
+    ) -> Result<(), String> {
+        if identity_key_set_id(keys) != parameters.owner {
+            return Err("owner_keys does not match ChatBoardParametersV1.owner".to_string());
+        }
+        if keys.get(AlgId::ED25519).is_none() || keys.get(AlgId::ML_DSA_65).is_none() {
+            return Err("owner_keys must include Ed25519 and ML-DSA-65 verifying keys".to_string());
+        }
+        Ok(())
+    }
+}
+
+impl ComposableState for OwnerKeysV1 {
+    type ParentState = ChatBoardStateV1;
+    type Summary = bool;
+    type Delta = OwnerKeysV1;
+    type Parameters = ChatBoardParametersV1;
+
+    fn verify(
+        &self,
+        _parent_state: &Self::ParentState,
+        parameters: &Self::Parameters,
+    ) -> Result<(), String> {
+        if let Some(keys) = &self.0 {
+            Self::verify_binding(keys, parameters)?;
+        }
+        Ok(())
+    }
+
+    fn summarize(
+        &self,
+        _parent_state: &Self::ParentState,
+        _parameters: &Self::Parameters,
+    ) -> Self::Summary {
+        self.0.is_some()
+    }
+
+    fn delta(
+        &self,
+        _parent_state: &Self::ParentState,
+        _parameters: &Self::Parameters,
+        old_state_summary: &Self::Summary,
+    ) -> Option<Self::Delta> {
+        if self.0.is_some() && !*old_state_summary {
+            Some(self.clone())
+        } else {
+            None
+        }
+    }
+
+    fn apply_delta(
+        &mut self,
+        _parent_state: &Self::ParentState,
+        parameters: &Self::Parameters,
+        delta: &Option<Self::Delta>,
+    ) -> Result<(), String> {
+        if let Some(OwnerKeysV1(Some(incoming))) = delta {
+            Self::verify_binding(incoming, parameters)?;
+            match &self.0 {
+                None => self.0 = Some(incoming.clone()),
+                Some(existing) if existing == incoming => {}
+                Some(_) => {
+                    return Err("founding owner_keys are immutable once set".to_string());
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 /// How this board stores discussions.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -119,10 +207,15 @@ impl ComposableState for BoardModeV1 {
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 pub struct ChatBoardStateV1 {
     // WARNING: The order of these fields is important for the purposes of the #[composable] macro.
-    // `configuration` must be first, followed by `admin`, `ownership`, `bans`, `ban_revocations`,
-    // `roles`, `invites`, `members`, `member_info`, `category_secrets`, `secrets`, etc.
+    // `owner_keys` must be first, followed by `configuration`, `admin`, `ownership`, `bans`,
+    // `ban_revocations`, `roles`, `invites`, `members`, `member_info`, `category_secrets`,
+    // `secrets`, etc.
     // This is due to interdependencies between the fields and the order in which they must be applied in
     // the `apply_delta` function. DO NOT reorder fields without fully understanding the implications.
+    /// Founding owner's full hybrid [`VerifyingKeySet`], bound to `ChatBoardParametersV1.owner`.
+    #[serde(default)]
+    pub owner_keys: OwnerKeysV1,
+
     /// Configures things like maximum message length, can be updated by the owner.
     pub configuration: AuthorizedConfigurationV1,
 
@@ -224,6 +317,32 @@ pub struct ChatBoardStateV1 {
 }
 
 impl ChatBoardStateV1 {
+    /// Founding owner's [`VerifyingKeySet`], verified against `parameters.owner`.
+    pub fn founding_owner_keys(
+        &self,
+        parameters: &ChatBoardParametersV1,
+    ) -> Result<VerifyingKeySet, String> {
+        let keys = self
+            .owner_keys
+            .0
+            .as_ref()
+            .ok_or_else(|| "board state is missing founding owner_keys".to_string())?;
+        OwnerKeysV1::verify_binding(keys, parameters)?;
+        Ok(keys.clone())
+    }
+
+    /// Required signature algorithms for ordinary operations on this board.
+    pub fn required_sig_algs(&self) -> Result<Vec<AlgId>, String> {
+        self.configuration.configuration.required_sig_algs()
+    }
+
+    /// Required signature algorithms for irreversible governance operations on
+    /// this board (`Ed25519 + ML-DSA-65 + SLH-DSA-SHA2-128s`, plus any extra
+    /// algorithms configured on the board).
+    pub fn governance_sig_algs(&self) -> Result<Vec<AlgId>, String> {
+        Ok(governance_required_algs(&self.required_sig_algs()?))
+    }
+
     /// Strip all sharded/externalized fields so only lightweight root board
     /// governance (`configuration`, `admin`, `ownership`, `bans`, `ban_revocations`,
     /// `roles`, `invites`, `sections`, `upgrade`, `version`, `mode`, `authority_root`)
@@ -639,7 +758,7 @@ impl ChatBoardStateV1 {
     /// suspensions, retirements, sections, and topic index, and keep records
     /// canonically sorted for deterministic CRDT convergence.
     fn post_apply_cleanup(&mut self, parameters: &ChatBoardParametersV1) -> Result<(), String> {
-        let owner_id = MemberId::from(&parameters.owner);
+        let owner_id = parameters.owner_id();
 
         // Normalize the ownership chain first: the cleanups below resolve
         // authority against it.
@@ -794,9 +913,12 @@ impl ChatBoardStateV1 {
 
         // 6. Re-sort and deduplicate deterministically before checking the
         // authority root and deterministic pruning watermark.
-        self.members
-            .members
-            .sort_by(|a, b| a.member.id().cmp(&b.member.id()).then_with(|| a.signature.to_bytes().cmp(&b.signature.to_bytes())));
+        self.members.members.sort_by(|a, b| {
+            a.member
+                .id()
+                .cmp(&b.member.id())
+                .then_with(|| sig_tie_hash(&a.signature).cmp(&sig_tie_hash(&b.signature)))
+        });
         self.members.members.dedup_by_key(|m| m.member.id());
         self.member_info
             .member_info
@@ -946,12 +1068,12 @@ impl ChatBoardStateV1 {
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 pub struct ChatBoardParametersV1 {
-    pub owner: VerifyingKey,
+    pub owner: KeySetId,
 }
 
 impl ChatBoardParametersV1 {
     pub fn owner_id(&self) -> MemberId {
-        self.owner.into()
+        self.owner.to_member_id()
     }
 }
 

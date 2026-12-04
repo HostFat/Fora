@@ -1,9 +1,11 @@
 use crate::board_state::id::BoardId;
 use crate::board_state::member::{AuthorizedMember, MemberId};
 use crate::board_state::ChatBoardParametersV1;
-use crate::util::{sign_struct, verify_struct};
+use crate::crypto::{
+    payload_id_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+};
+use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -22,10 +24,13 @@ pub struct BansV1(pub Vec<AuthorizedUserBan>);
 /// Verify a signed membership proof for a target that is no longer present.
 /// The proof is part of the signed ban, so a member cannot invent an absent id.
 fn verify_member_proof(
+    parent_state: &ChatBoardStateV1,
     parameters: &ChatBoardParametersV1,
     ban: &AuthorizedUserBan,
 ) -> Result<(), String> {
     let owner_id = parameters.owner_id();
+    let owner_vk = parent_state.founding_owner_keys(parameters)?.clone();
+    let required_algs = parent_state.required_sig_algs()?;
     let target = ban
         .ban
         .target_member
@@ -54,16 +59,16 @@ fn verify_member_proof(
             return Err("Self-invitation detected in membership proof".to_string());
         }
         if inviter == owner_id {
-            member.verify_signature(&parameters.owner)?;
+            member.verify_signature_with_algs(&owner_vk, &required_algs)?;
         } else if let Some(parent) = by_id.get(&inviter) {
-            member.verify_signature(&parent.member.member_vk)?;
+            member.verify_signature_with_algs(&parent.member.member_vk, &required_algs)?;
         } else {
             return Err("Membership proof is incomplete".to_string());
         }
     }
 
     if let Some(oj) = &target.member.open_join {
-        oj.verify_against_policy(&target.member.member_vk, 0, None, false)?;
+        oj.verify_against_policy(&target.member.id(), 0, None, false)?;
     }
 
     let mut current = target.member.id();
@@ -187,7 +192,7 @@ impl BansV1 {
 
     /// Returns true if the given Viso persona public key belongs to any
     /// currently banned user.
-    pub fn is_viso_pk_banned(&self, viso_pk: &VerifyingKey) -> bool {
+    pub fn is_viso_pk_banned(&self, viso_pk: &ed25519_dalek::VerifyingKey) -> bool {
         self.0.iter().any(|b| {
             b.ban.banned_viso_pk.as_ref() == Some(viso_pk)
                 || b.ban
@@ -220,6 +225,7 @@ impl BansV1 {
             return Err("Number of bans exceeds the maximum allowed".to_string());
         }
 
+        let required_algs = parent_state.required_sig_algs()?;
         for ban in &self.0 {
             let key = crate::board_state::roles::resolve_signer_key(
                 parent_state,
@@ -227,7 +233,7 @@ impl BansV1 {
                 &ban.banned_by,
                 ban.signer_key.as_ref(),
             )?;
-            ban.verify_signature(&key)
+            ban.verify_signature_with_algs(&key, &required_algs)
                 .map_err(|e| format!("Invalid ban signature: {}", e))?;
         }
         Ok(())
@@ -267,8 +273,8 @@ impl BansV1 {
             self.validate_single_ban(
                 ban,
                 &member_map,
+                parent_state,
                 parameters,
-                &parent_state.ownership,
                 &admin_ids,
                 &revoked_admin_ids,
                 &mut invalid_bans,
@@ -288,14 +294,15 @@ impl BansV1 {
         &self,
         ban: &AuthorizedUserBan,
         member_map: &HashMap<MemberId, &AuthorizedMember>,
+        parent_state: &ChatBoardStateV1,
         parameters: &ChatBoardParametersV1,
-        ownership: &crate::board_state::ownership::OwnershipV1,
         admin_ids: &HashSet<MemberId>,
         revoked_admin_ids: &HashSet<MemberId>,
         invalid_bans: &mut BTreeMap<BanId, BanValidationError>,
         banned_user_ids: &HashSet<MemberId>,
         allow_missing_banner: bool,
     ) {
+        let ownership = &parent_state.ownership;
         if ban.ban.owner_member_id != parameters.owner_id() {
             invalid_bans.insert(ban.id(), BanValidationError::OwnerMismatch);
             return;
@@ -309,14 +316,22 @@ impl BansV1 {
 
         let is_owner = ban.banned_by == ownership.owner_at(parameters, ban.ban.banned_at)
             || ban.banned_by == ownership.current_owner(parameters);
+        let required_algs = parent_state.required_sig_algs().ok();
         let proof_admin = ban
             .authority
             .as_ref()
             .and_then(|proof| proof.admin.as_ref())
             .map(|admin| {
-                let owner_key = ownership.owner_key_at(parameters, admin.admin.signed_at);
+                let Ok(owner_key) =
+                    ownership.owner_key_at(parent_state, parameters, admin.admin.signed_at)
+                else {
+                    return false;
+                };
+                let sig_ok = required_algs
+                    .as_deref()
+                    .is_some_and(|algs| admin.verify_signature_with_algs(&owner_key, algs).is_ok());
                 admin.admin.id() == ban.banned_by
-                    && admin.verify_signature(&owner_key).is_ok()
+                    && sig_ok
                     // A revoked adminship cannot vouch for later bans.
                     && !revoked_admin_ids.contains(&ban.banned_by)
             })
@@ -347,7 +362,7 @@ impl BansV1 {
             // so it works after the banner or the target has been pruned.
             if ban.ban.target_member.is_some() {
                 let _ = banned_user_ids;
-                if let Err(error) = verify_member_proof(parameters, ban) {
+                if let Err(error) = verify_member_proof(parent_state, parameters, ban) {
                     let _ = error;
                     invalid_bans.insert(ban.id(), BanValidationError::InvalidMembershipProof);
                     return;
@@ -534,15 +549,18 @@ impl ComposableState for BansV1 {
 
         // Verify signatures for all bans. The banner's key may be embedded so a
         // ban stays verifiable after the banner is pruned.
-        for ban in &self.0 {
-            let key = crate::board_state::roles::resolve_signer_key(
-                parent_state,
-                parameters,
-                &ban.banned_by,
-                ban.signer_key.as_ref(),
-            )?;
-            ban.verify_signature(&key)
-                .map_err(|e| format!("Invalid ban signature: {}", e))?;
+        if !self.0.is_empty() {
+            let required_algs = parent_state.required_sig_algs()?;
+            for ban in &self.0 {
+                let key = crate::board_state::roles::resolve_signer_key(
+                    parent_state,
+                    parameters,
+                    &ban.banned_by,
+                    ban.signer_key.as_ref(),
+                )?;
+                ban.verify_signature_with_algs(&key, &required_algs)
+                    .map_err(|e| format!("Invalid ban signature: {}", e))?;
+            }
         }
 
         // A banner may not issue more bans than the window allows. The check
@@ -696,8 +714,8 @@ impl ComposableState for BansV1 {
                     incoming_view.validate_single_ban(
                         ban,
                         &member_map,
+                        parent_state,
                         parameters,
-                        &parent_state.ownership,
                         &admin_ids,
                         &revoked_admin_ids,
                         &mut invalid_incoming,
@@ -712,6 +730,9 @@ impl ComposableState for BansV1 {
                         .collect();
                     return Err(format!("Invalid delta: Invalid bans: {}", error_messages.join(", ")));
                 }
+                let required_algs = parent_state
+                    .required_sig_algs()
+                    .map_err(|e| format!("Invalid delta: {e}"))?;
                 for ban in &new_bans {
                     let key = crate::board_state::roles::resolve_signer_key(
                         parent_state,
@@ -720,7 +741,7 @@ impl ComposableState for BansV1 {
                         ban.signer_key.as_ref(),
                     )
                     .map_err(|e| format!("Invalid delta: {e}"))?;
-                    ban.verify_signature(&key)
+                    ban.verify_signature_with_algs(&key, &required_algs)
                         .map_err(|e| format!("Invalid delta: Invalid ban signature: {}", e))?;
                 }
             }
@@ -867,9 +888,9 @@ impl BansV1 {
 pub struct AuthorizedUserBan {
     pub ban: UserBan,
     pub banned_by: MemberId,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     /// Admin authority at signing time, so an admin's bans survive a demotion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<crate::board_state::roles::AuthorityProof>>,
@@ -879,7 +900,7 @@ impl Eq for AuthorizedUserBan {}
 
 impl Hash for AuthorizedUserBan {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.signature.to_bytes().hash(state);
+        self.id().hash(state);
     }
 }
 
@@ -888,11 +909,8 @@ impl AuthorizedUserBan {
     ///
     /// Signs the ban with the provided signing key and verifies that the
     /// banned_by ID matches the public key derived from the signing key
-    pub fn new(ban: UserBan, banned_by: MemberId, banner_signing_key: &SigningKey) -> Self {
-        assert_eq!(
-            MemberId::from(banner_signing_key.verifying_key()),
-            banned_by
-        );
+    pub fn new(ban: UserBan, banned_by: MemberId, banner_signing_key: &ForaSigningKey) -> Self {
+        assert_eq!(banner_signing_key.member_id(), banned_by);
 
         let signature = sign_struct(&ban, banner_signing_key);
 
@@ -907,7 +925,7 @@ impl AuthorizedUserBan {
 
     /// Create an AuthorizedUserBan with a pre-computed signature.
     /// Use this when signing is done externally (e.g., via delegate).
-    pub fn with_signature(ban: UserBan, banned_by: MemberId, signature: Signature) -> Self {
+    pub fn with_signature(ban: UserBan, banned_by: MemberId, signature: SignatureSet) -> Self {
         Self {
             ban,
             banned_by,
@@ -917,7 +935,7 @@ impl AuthorizedUserBan {
         }
     }
 
-    pub fn with_signer_key(mut self, key: VerifyingKey) -> Self {
+    pub fn with_signer_key(mut self, key: VerifyingKeySet) -> Self {
         self.signer_key = Some(key);
         self
     }
@@ -933,14 +951,33 @@ impl AuthorizedUserBan {
     /// Verifies that the ban's signature is valid
     ///
     /// Checks that the signature was created by the key corresponding to the provided verifying key
-    pub fn verify_signature(&self, banner_verifying_key: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature(&self, banner_verifying_key: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.ban, &self.signature, banner_verifying_key)
             .map_err(|e| format!("Invalid ban signature: {}", e))
     }
 
-    /// Generates a unique identifier for this ban based on its signature
+    pub fn verify_signature_with_algs(
+        &self,
+        banner_verifying_key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.ban,
+            &self.signature,
+            banner_verifying_key,
+            required,
+        )
+        .map_err(|e| format!("Invalid ban signature: {}", e))
+    }
+
+    /// Generates a deterministic unique identifier for this ban from its canonical
+    /// payload hash (independent of randomized post-quantum signature bytes).
     pub fn id(&self) -> BanId {
-        BanId(BoardId::hash(&self.signature.to_bytes()))
+        BanId(BoardId::from_bytes(payload_id_hash(
+            b"fora-v2-ban-id",
+            &self.ban,
+        )))
     }
 }
 
@@ -968,15 +1005,15 @@ pub struct UserBan {
     /// GhostKey cannot re-enter the board under a fresh `member_vk`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub banned_ghostkey_fingerprint: Option<[u8; 8]>,
-    /// Optional Viso persona public key of the banned user so the same Viso
-    /// persona cannot re-enter the board under a fresh `member_vk`.
+    /// Optional Viso persona public key (external Ed25519) of the banned user
+    /// so the same Viso persona cannot re-enter the board under a fresh identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub banned_viso_pk: Option<VerifyingKey>,
+    pub banned_viso_pk: Option<ed25519_dalek::VerifyingKey>,
 }
 
 /// A unique identifier for a ban
 ///
-/// Created from a hash of the ban's signature to ensure uniqueness
+/// Created from a canonical hash of the ban payload to ensure determinism
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Hash, Debug, Ord, PartialOrd)]
 pub struct BanId(pub BoardId);
 
@@ -1000,17 +1037,17 @@ pub struct BanRevocationV1 {
 pub struct AuthorizedBanRevocation {
     pub revocation: BanRevocationV1,
     pub signer: Option<MemberId>,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
 }
 
 impl AuthorizedBanRevocation {
-    pub fn new(revocation: BanRevocationV1, signing_key: &SigningKey) -> Self {
+    pub fn new(revocation: BanRevocationV1, signing_key: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&revocation, signing_key),
             revocation,
-            signer: Some(MemberId::from(&signing_key.verifying_key())),
+            signer: Some(signing_key.member_id()),
             signer_key: Some(signing_key.verifying_key()),
         }
     }
@@ -1019,14 +1056,29 @@ impl AuthorizedBanRevocation {
         self.signer.unwrap_or_else(|| parameters.owner_id())
     }
 
-    pub fn verify_signature_with(&self, key: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature_with(&self, key: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.revocation, &self.signature, key)
             .map_err(|e| format!("Invalid ban revocation signature: {}", e))
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.revocation,
+            &self.signature,
+            key,
+            required,
+        )
+        .map_err(|e| format!("Invalid ban revocation signature: {}", e))
     }
 }
 
 /// Hard cap on retained ban revocation tombstones so the root board contract stays bounded.
-pub const MAX_BAN_REVOCATIONS: usize = 1_000;
+pub const MAX_BAN_REVOCATIONS: usize = 150;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct BanRevocationsV1 {
@@ -1038,6 +1090,7 @@ fn verify_revocation(
     parameters: &ChatBoardParametersV1,
     entry: &AuthorizedBanRevocation,
 ) -> Result<(), String> {
+    let required_algs = state.required_sig_algs()?;
     let signer = entry.signer_id(parameters);
     let key = crate::board_state::roles::resolve_signer_key(
         state,
@@ -1045,7 +1098,7 @@ fn verify_revocation(
         &signer,
         entry.signer_key.as_ref(),
     )?;
-    entry.verify_signature_with(&key)?;
+    entry.verify_signature_with_algs(&key, &required_algs)?;
     // Owner-only keeps the tombstone verifiable forever: the owner key is in
     // the ownership chain even if every member record is pruned.
     if signer != state
@@ -1183,12 +1236,19 @@ mod tests {
     use super::*;
     use crate::board_state::configuration::AuthorizedConfigurationV1;
     use crate::board_state::member::{AuthorizedMember, Member, MembersV1};
-    use ed25519_dalek::SigningKey;
+    use crate::board_state::OwnerKeysV1;
+    use rand::RngCore;
     use std::time::Duration;
 
-    fn create_test_chat_board_state() -> ChatBoardStateV1 {
-        // Create a minimal ChatBoardStateV1 for testing
+    fn random_sk() -> ForaSigningKey {
+        let mut seed = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        ForaSigningKey::from_bytes(&seed)
+    }
+
+    fn create_test_chat_board_state(owner_key: &ForaSigningKey) -> ChatBoardStateV1 {
         ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_key.verifying_key()),
             configuration: AuthorizedConfigurationV1::default(),
             bans: Default::default(),
             members: MembersV1::default(),
@@ -1199,40 +1259,26 @@ mod tests {
         }
     }
 
-    fn create_test_parameters() -> ChatBoardParametersV1 {
-        // Create minimal ChatBoardParametersV1 for testing
-        let owner_key = SigningKey::generate(&mut rand::thread_rng());
-        ChatBoardParametersV1 {
-            owner: owner_key.verifying_key(),
-        }
+    fn create_test_state_and_parameters() -> (ChatBoardStateV1, ChatBoardParametersV1, ForaSigningKey)
+    {
+        let owner_key = random_sk();
+        let state = create_test_chat_board_state(&owner_key);
+        let params = ChatBoardParametersV1 {
+            owner: owner_key.key_set_id(),
+        };
+        (state, params, owner_key)
     }
 
     #[test]
     fn test_bans_verify() {
-        let mut state = create_test_chat_board_state();
-
-        // Create some test members
-        let owner_key = SigningKey::generate(&mut rand::thread_rng());
-        let owner_id: MemberId = owner_key.verifying_key().into();
-        let params = ChatBoardParametersV1 {
-            owner: owner_key.verifying_key(),
-        };
-        let member1_key = SigningKey::generate(&mut rand::thread_rng());
-        let member1_id: MemberId = member1_key.verifying_key().into();
-        let member2_key = SigningKey::generate(&mut rand::thread_rng());
-        let member2_id: MemberId = member2_key.verifying_key().into();
+        let (mut state, params, owner_key) = create_test_state_and_parameters();
+        let owner_id = owner_key.member_id();
+        let member1_key = random_sk();
+        let member1_id = member1_key.member_id();
+        let member2_key = random_sk();
+        let member2_id = member2_key.member_id();
 
         // Add members to the board_state
-        state.members.members.push(AuthorizedMember::new(
-            Member {
-                owner_member_id: owner_id,
-                invited_by: owner_id,
-                member_vk: owner_key.verifying_key(),
-                join_proof: None,
-                open_join: None,
-            },
-            &owner_key,
-        ));
         state.members.members.push(AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id,
@@ -1282,11 +1328,12 @@ mod tests {
 
         // Test 2: Exceeding max_user_bans
         let mut many_bans = Vec::new();
-        for _ in 0..6 {
+        let base_now = SystemTime::now();
+        for i in 0..6u64 {
             many_bans.push(AuthorizedUserBan::new(
                 UserBan {
                     owner_member_id: owner_id,
-                    banned_at: SystemTime::now(),
+                    banned_at: base_now + Duration::from_secs(i),
                     banned_user: member1_id,
                     expires_at: None,
                     target_member: None,
@@ -1304,11 +1351,9 @@ mod tests {
             "Exceeding max_user_bans should fail verification"
         );
 
-        // Test 3: Ban by pruned member (not in member list, not banned) — valid
-        // With message-based lifecycle, banners not in the members list who
-        // are not themselves banned are considered pruned for inactivity.
-        let pruned_key = SigningKey::generate(&mut rand::thread_rng());
-        let pruned_id: MemberId = pruned_key.verifying_key().into();
+        // Test 3: Ban by unknown/pruned member without membership proof — invalid
+        let pruned_key = random_sk();
+        let pruned_id = pruned_key.member_id();
         let pruned_ban = AuthorizedUserBan::new(
             UserBan {
                 owner_member_id: owner_id,
@@ -1331,8 +1376,8 @@ mod tests {
         );
 
         // Test 3b: Orphaned ban (banner was banned) — invalid
-        let orphaned_key = SigningKey::generate(&mut rand::thread_rng());
-        let orphaned_id: MemberId = orphaned_key.verifying_key().into();
+        let orphaned_key = random_sk();
+        let orphaned_id = orphaned_key.member_id();
         let orphaned_ban = AuthorizedUserBan::new(
             UserBan {
                 owner_member_id: owner_id,
@@ -1347,7 +1392,6 @@ mod tests {
             orphaned_id,
             &orphaned_key,
         );
-        // A ban targeting the orphaned member makes them "banned" (not just pruned)
         let ban_of_orphaned = AuthorizedUserBan::new(
             UserBan {
                 owner_member_id: owner_id,
@@ -1393,16 +1437,16 @@ mod tests {
 
     #[test]
     fn test_bans_summarize() {
-        let state = create_test_chat_board_state();
-        let params = create_test_parameters();
+        let (state, params, _) = create_test_state_and_parameters();
 
-        let key = SigningKey::generate(&mut rand::thread_rng());
-        let id: MemberId = key.verifying_key().into();
+        let key = random_sk();
+        let id = key.member_id();
+        let now = SystemTime::now();
 
         let ban1 = AuthorizedUserBan::new(
             UserBan {
                 owner_member_id: id,
-                banned_at: SystemTime::now(),
+                banned_at: now,
                 banned_user: id,
                 expires_at: None,
                 target_member: None,
@@ -1417,7 +1461,7 @@ mod tests {
         let ban2 = AuthorizedUserBan::new(
             UserBan {
                 owner_member_id: id,
-                banned_at: SystemTime::now() + Duration::from_secs(1),
+                banned_at: now + Duration::from_secs(1),
                 banned_user: id,
                 expires_at: None,
                 target_member: None,
@@ -1439,16 +1483,16 @@ mod tests {
 
     #[test]
     fn test_bans_delta() {
-        let state = create_test_chat_board_state();
-        let params = create_test_parameters();
+        let (state, params, _) = create_test_state_and_parameters();
 
-        let key = SigningKey::generate(&mut rand::thread_rng());
-        let id: MemberId = key.verifying_key().into();
+        let key = random_sk();
+        let id = key.member_id();
+        let now = SystemTime::now();
 
         let ban1 = AuthorizedUserBan::new(
             UserBan {
                 owner_member_id: id,
-                banned_at: SystemTime::now(),
+                banned_at: now,
                 banned_user: id,
                 expires_at: None,
                 target_member: None,
@@ -1463,7 +1507,7 @@ mod tests {
         let ban2 = AuthorizedUserBan::new(
             UserBan {
                 owner_member_id: id,
-                banned_at: SystemTime::now() + Duration::from_secs(1),
+                banned_at: now + Duration::from_secs(1),
                 banned_user: id,
                 expires_at: None,
                 target_member: None,
@@ -1501,10 +1545,9 @@ mod tests {
 
     #[test]
     fn ban_summary_is_order_independent() {
-        let state = create_test_chat_board_state();
-        let params = create_test_parameters();
-        let key = SigningKey::generate(&mut rand::thread_rng());
-        let id: MemberId = key.verifying_key().into();
+        let (state, params, _) = create_test_state_and_parameters();
+        let key = random_sk();
+        let id = key.member_id();
 
         let make = |secs: u64| {
             AuthorizedUserBan::new(
@@ -1540,16 +1583,12 @@ mod tests {
 
     #[test]
     fn owner_bans_survive_the_cap() {
-        let owner_key = SigningKey::generate(&mut rand::thread_rng());
-        let params = ChatBoardParametersV1 {
-            owner: owner_key.verifying_key(),
-        };
+        let (mut state, params, owner_key) = create_test_state_and_parameters();
         let owner_id = params.owner_id();
-        let mut state = create_test_chat_board_state();
         state.configuration.configuration.max_user_bans = 1;
 
-        let member_key = SigningKey::generate(&mut rand::thread_rng());
-        let member_id: MemberId = member_key.verifying_key().into();
+        let member_key = random_sk();
+        let member_id = member_key.member_id();
         let at = |secs: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
 
         let older_member_ban = AuthorizedUserBan::new(
@@ -1597,27 +1636,11 @@ mod tests {
 
     #[test]
     fn test_bans_apply_delta() {
-        let mut state = create_test_chat_board_state();
+        let (mut state, params, owner_key) = create_test_state_and_parameters();
+        let owner_id = owner_key.member_id();
+        let member_key = random_sk();
+        let member_id = member_key.member_id();
 
-        let owner_key = SigningKey::generate(&mut rand::thread_rng());
-        let owner_id: MemberId = owner_key.verifying_key().into();
-        let params = ChatBoardParametersV1 {
-            owner: owner_key.verifying_key(),
-        };
-        let member_key = SigningKey::generate(&mut rand::thread_rng());
-        let member_id: MemberId = member_key.verifying_key().into();
-
-        // Add members to the board_state
-        state.members.members.push(AuthorizedMember::new(
-            Member {
-                owner_member_id: owner_id,
-                invited_by: owner_id,
-                member_vk: owner_key.verifying_key(),
-                join_proof: None,
-                open_join: None,
-            },
-            &owner_key,
-        ));
         state.members.members.push(AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id,
@@ -1633,11 +1656,12 @@ mod tests {
         state.configuration.configuration.max_user_bans = 5;
 
         let mut bans = BansV1::default();
+        let now = SystemTime::now();
 
         let new_ban = AuthorizedUserBan::new(
             UserBan {
                 owner_member_id: owner_id,
-                banned_at: SystemTime::now(),
+                banned_at: now,
                 banned_user: member_id,
                 expires_at: None,
                 target_member: None,
@@ -1671,7 +1695,7 @@ mod tests {
                 UserBan {
                     owner_member_id: owner_id,
                     // Give each ban a different timestamp so we can verify oldest are removed
-                    banned_at: SystemTime::now() + Duration::from_secs(i as u64 + 10),
+                    banned_at: now + Duration::from_secs(i as u64 + 10),
                     banned_user: member_id,
                     expires_at: None,
                     target_member: None,
@@ -1722,7 +1746,7 @@ mod tests {
             additional_bans.push(AuthorizedUserBan::new(
                 UserBan {
                     owner_member_id: owner_id,
-                    banned_at: SystemTime::now() + Duration::from_secs(i as u64 + 100),
+                    banned_at: now + Duration::from_secs(i as u64 + 100),
                     banned_user: member_id,
                     expires_at: None,
                     target_member: None,
@@ -1749,14 +1773,15 @@ mod tests {
 
     #[test]
     fn test_authorized_user_ban() {
-        let owner_key = SigningKey::generate(&mut rand::thread_rng());
-        let owner_id: MemberId = owner_key.verifying_key().into();
-        let member_key = SigningKey::generate(&mut rand::thread_rng());
-        let member_id: MemberId = member_key.verifying_key().into();
+        let owner_key = random_sk();
+        let owner_id = owner_key.member_id();
+        let member_key = random_sk();
+        let member_id = member_key.member_id();
+        let now = SystemTime::now();
 
         let ban = UserBan {
             owner_member_id: owner_id,
-            banned_at: SystemTime::now(),
+            banned_at: now,
             banned_user: member_id,
             expires_at: None,
             target_member: None,
@@ -1773,12 +1798,12 @@ mod tests {
             .is_ok());
 
         // Test 2: Verify signature with wrong key
-        let wrong_key = SigningKey::generate(&mut rand::thread_rng());
+        let wrong_key = random_sk();
         assert!(authorized_ban
             .verify_signature(&wrong_key.verifying_key())
             .is_err());
 
-        // Test 3: Check ban ID
+        // Test 3: Check ban ID determinism (payload-derived)
         let id1 = authorized_ban.id();
         let id2 = authorized_ban.id();
         assert_eq!(id1, id2);
@@ -1787,7 +1812,7 @@ mod tests {
         let another_ban = AuthorizedUserBan::new(
             UserBan {
                 owner_member_id: owner_id,
-                banned_at: SystemTime::now() + Duration::from_secs(1),
+                banned_at: now + Duration::from_secs(1),
                 banned_user: member_id,
                 expires_at: None,
                 target_member: None,
@@ -1809,17 +1834,26 @@ mod revocation_tests {
     use crate::board_state::member::{AuthorizedMember, Member, MembersV1};
     use crate::board_state::member_info::MemberInfoV1;
     use crate::board_state::secret::BoardSecretsV1;
+    use crate::board_state::OwnerKeysV1;
+    use rand::RngCore;
     use std::time::Duration;
+
+    fn random_sk() -> ForaSigningKey {
+        let mut seed = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        ForaSigningKey::from_bytes(&seed)
+    }
 
     #[test]
     fn owner_lifts_a_ban_and_the_tombstone_stays() {
-        let owner_sk = SigningKey::generate(&mut rand::thread_rng());
-        let owner_vk = owner_sk.verifying_key();
-        let owner_id = MemberId::from(&owner_vk);
-        let params = ChatBoardParametersV1 { owner: owner_vk };
-        let member_sk = SigningKey::generate(&mut rand::thread_rng());
+        let owner_sk = random_sk();
+        let owner_id = owner_sk.member_id();
+        let params = ChatBoardParametersV1 {
+            owner: owner_sk.key_set_id(),
+        };
+        let member_sk = random_sk();
         let member_vk = member_sk.verifying_key();
-        let member_id = MemberId::from(&member_vk);
+        let member_id = member_sk.member_id();
         let member = AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id,
@@ -1854,6 +1888,7 @@ mod revocation_tests {
             &owner_sk,
         );
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner_sk),
             bans: BansV1(vec![ban]),
             ban_revocations: BanRevocationsV1 {
@@ -1878,13 +1913,14 @@ mod revocation_tests {
 
     #[test]
     fn members_cannot_lift_bans() {
-        let owner_sk = SigningKey::generate(&mut rand::thread_rng());
-        let owner_vk = owner_sk.verifying_key();
-        let owner_id = MemberId::from(&owner_vk);
-        let params = ChatBoardParametersV1 { owner: owner_vk };
-        let member_sk = SigningKey::generate(&mut rand::thread_rng());
+        let owner_sk = random_sk();
+        let owner_id = owner_sk.member_id();
+        let params = ChatBoardParametersV1 {
+            owner: owner_sk.key_set_id(),
+        };
+        let member_sk = random_sk();
         let member_vk = member_sk.verifying_key();
-        let member_id = MemberId::from(&member_vk);
+        let member_id = member_sk.member_id();
         let member = AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id,
@@ -1904,6 +1940,7 @@ mod revocation_tests {
             &member_sk,
         );
         let state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner_sk),
             ban_revocations: BanRevocationsV1 {
                 revocations: vec![revocation],
@@ -1928,16 +1965,17 @@ mod revocation_tests {
         use crate::board_state::ChatBoardStateV1Delta;
         use std::time::SystemTime;
 
-        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
-        let owner_id = MemberId::from(&owner_sk.verifying_key());
-        let admin_sk = SigningKey::from_bytes(&[2u8; 32]);
-        let admin_id = MemberId::from(&admin_sk.verifying_key());
-        let target_sk = SigningKey::from_bytes(&[3u8; 32]);
-        let target_id = MemberId::from(&target_sk.verifying_key());
+        let owner_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let owner_id = owner_sk.member_id();
+        let admin_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let admin_id = admin_sk.member_id();
+        let target_sk = ForaSigningKey::from_bytes(&[3u8; 32]);
+        let target_id = target_sk.member_id();
         let params = ChatBoardParametersV1 {
-            owner: owner_sk.verifying_key(),
+            owner: owner_sk.key_set_id(),
         };
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(
                 Configuration {
                     max_user_bans: 10,
@@ -2077,16 +2115,17 @@ mod revocation_tests {
         use crate::board_state::roles::admin_authority_proof;
         use std::time::SystemTime;
 
-        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
-        let owner_id = MemberId::from(&owner_sk.verifying_key());
-        let admin_sk = SigningKey::from_bytes(&[2u8; 32]);
-        let admin_id = MemberId::from(&admin_sk.verifying_key());
-        let target_sk = SigningKey::from_bytes(&[3u8; 32]);
-        let target_id = MemberId::from(&target_sk.verifying_key());
+        let owner_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let owner_id = owner_sk.member_id();
+        let admin_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let admin_id = admin_sk.member_id();
+        let target_sk = ForaSigningKey::from_bytes(&[3u8; 32]);
+        let target_id = target_sk.member_id();
         let params = ChatBoardParametersV1 {
-            owner: owner_sk.verifying_key(),
+            owner: owner_sk.key_set_id(),
         };
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner_sk),
             ..Default::default()
         };
@@ -2151,15 +2190,16 @@ mod revocation_tests {
     fn bans_total_merge_across_rate_limit_and_retention_horizon() {
         use crate::board_state::rate_limit::system_time_from_ms;
 
-        let owner_sk = SigningKey::from_bytes(&[21u8; 32]);
-        let owner_id = MemberId::from(&owner_sk.verifying_key());
+        let owner_sk = ForaSigningKey::from_bytes(&[21u8; 32]);
+        let owner_id = owner_sk.member_id();
         let params = ChatBoardParametersV1 {
-            owner: owner_sk.verifying_key(),
+            owner: owner_sk.key_set_id(),
         };
         let mut cfg = Configuration::default();
         cfg.owner_member_id = owner_id;
         cfg.max_user_bans = 4;
         let mut base = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(cfg, &owner_sk),
             ..Default::default()
         };
@@ -2169,8 +2209,8 @@ mod revocation_tests {
         for i in 1..=10 {
             let mut seed = [0u8; 32];
             seed[0] = (i + 50) as u8;
-            let sk = SigningKey::from_bytes(&seed);
-            let id = MemberId::from(&sk.verifying_key());
+            let sk = ForaSigningKey::from_bytes(&seed);
+            let id = sk.member_id();
             base.members.members.push(AuthorizedMember::new(
                 Member {
                     owner_member_id: owner_id,
@@ -2255,21 +2295,21 @@ mod revocation_tests {
         use data_encoding::HEXLOWER;
         use ed25519_dalek::Signer;
 
-        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
-        let inviter_sk = SigningKey::from_bytes(&[2u8; 32]);
-        let invitee_sk = SigningKey::from_bytes(&[3u8; 32]);
-        let victim_viso_sk = SigningKey::from_bytes(&[9u8; 32]);
-        let invitee_viso_sk = SigningKey::from_bytes(&[10u8; 32]);
-        let owner_id = MemberId::from(&owner_sk.verifying_key());
-        let inviter_id = MemberId::from(&inviter_sk.verifying_key());
-        let invitee_id = MemberId::from(&invitee_sk.verifying_key());
+        let owner_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let inviter_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let invitee_sk = ForaSigningKey::from_bytes(&[3u8; 32]);
+        let victim_viso_sk = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let invitee_viso_sk = ed25519_dalek::SigningKey::from_bytes(&[10u8; 32]);
+        let owner_id = owner_sk.member_id();
+        let inviter_id = inviter_sk.member_id();
+        let invitee_id = invitee_sk.member_id();
         let params = ChatBoardParametersV1 {
-            owner: owner_sk.verifying_key(),
+            owner: owner_sk.key_set_id(),
         };
 
-        let make_viso_cred = |viso_sk: &SigningKey, member_vk: &VerifyingKey| {
+        let make_viso_cred = |viso_sk: &ed25519_dalek::SigningKey, member_id: &MemberId| {
             let base = "http://127.0.0.1:7509/v1/contract/web/TestBoard/".to_string();
-            let challenge = format!("wd1.{}.nonce1", HEXLOWER.encode(member_vk.as_bytes()));
+            let challenge = format!("wd1.{}.nonce1", HEXLOWER.encode(member_id.as_bytes()));
             let ts = 1_796_000_000_000u64;
             let msg = viso_connect_message(&viso_sk.verifying_key(), &base, &challenge, ts);
             OpenJoinCredentialV1 {
@@ -2305,12 +2345,13 @@ mod revocation_tests {
                 invited_by: inviter_id,
                 member_vk: invitee_sk.verifying_key(),
                 join_proof: None,
-                open_join: Some(make_viso_cred(&invitee_viso_sk, &invitee_sk.verifying_key())),
+                open_join: Some(make_viso_cred(&invitee_viso_sk, &invitee_id)),
             },
             &inviter_sk,
         );
 
         let mut base = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(
                 Configuration {
                     owner_member_id: owner_id,

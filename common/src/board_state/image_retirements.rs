@@ -10,15 +10,16 @@
 //! Retiring here does not delete bytes from nodes that never see this board;
 //! it stops the forum from distributing the image.
 
-use crate::board_state::id::BoardId;
 use crate::board_state::message::MessageId;
 use crate::board_state::roles::{
     resolve_signer_key, verify_image_retire_authority, AuthorityProof,
 };
 use crate::board_state::ChatBoardParametersV1;
-use crate::util::{sign_struct, verify_struct};
+use crate::crypto::{
+    payload_id_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+};
+use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -39,23 +40,21 @@ pub struct ImageRetirementV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedImageRetirement {
     pub retirement: ImageRetirementV1,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<crate::board_state::member::MemberId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
 }
 
 impl AuthorizedImageRetirement {
-    pub fn new(retirement: ImageRetirementV1, signing_key: &SigningKey) -> Self {
+    pub fn new(retirement: ImageRetirementV1, signing_key: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&retirement, signing_key),
             retirement,
-            signer: Some(crate::board_state::member::MemberId::from(
-                &signing_key.verifying_key(),
-            )),
+            signer: Some(signing_key.member_id()),
             signer_key: Some(signing_key.verifying_key()),
             authority: None,
         }
@@ -71,12 +70,30 @@ impl AuthorizedImageRetirement {
     }
 
     pub fn id(&self) -> MessageId {
-        MessageId(BoardId::hash(&self.signature.to_bytes()))
+        MessageId::from_bytes(payload_id_hash(
+            b"fora-v2-img-retire-id",
+            &self.retirement,
+        ))
     }
 
-    pub fn verify_signature_with(&self, key: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature_with(&self, key: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.retirement, &self.signature, key)
             .map_err(|e| format!("Invalid image retirement signature: {e}"))
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.retirement,
+            &self.signature,
+            key,
+            required,
+        )
+        .map_err(|e| format!("Invalid image retirement signature: {e}"))
     }
 }
 
@@ -92,9 +109,10 @@ fn verify_retirement(
     if retirement.instance == [0u8; 32] || retirement.sha256 == [0u8; 32] {
         return Err("Image retirement needs a contract and a hash".to_string());
     }
+    let required_algs = state.required_sig_algs()?;
     let signer = entry.signer_id(parameters);
     let key = resolve_signer_key(state, parameters, &signer, entry.signer_key.as_ref())?;
-    entry.verify_signature_with(&key)?;
+    entry.verify_signature_with_algs(&key, &required_algs)?;
     verify_image_retire_authority(
         state,
         parameters,
@@ -227,21 +245,22 @@ mod tests {
     use super::*;
     use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
     use crate::board_state::member::{AuthorizedMember, Member};
+    use crate::board_state::OwnerKeysV1;
 
     fn fixture() -> (
-        SigningKey,
-        SigningKey,
+        ForaSigningKey,
+        ForaSigningKey,
         ChatBoardStateV1,
         ChatBoardParametersV1,
         crate::board_state::member::MemberId,
         crate::board_state::member::MemberId,
     ) {
-        use crate::board_state::member::MemberId;
-        let owner = SigningKey::from_bytes(&[51u8; 32]);
-        let member = SigningKey::from_bytes(&[52u8; 32]);
-        let owner_id = MemberId::from(&owner.verifying_key());
-        let member_id = MemberId::from(&member.verifying_key());
+        let owner = ForaSigningKey::from_bytes(&[51u8; 32]);
+        let member = ForaSigningKey::from_bytes(&[52u8; 32]);
+        let owner_id = owner.member_id();
+        let member_id = member.member_id();
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner),
             ..Default::default()
         };
@@ -256,7 +275,7 @@ mod tests {
             &owner,
         ));
         let parameters = ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
         };
         (owner, member, state, parameters, owner_id, member_id)
     }
@@ -272,7 +291,7 @@ mod tests {
 
     fn grant_retire_role(
         state: &mut ChatBoardStateV1,
-        owner: &SigningKey,
+        owner: &ForaSigningKey,
         member: crate::board_state::member::MemberId,
     ) {
         use crate::board_state::roles::{

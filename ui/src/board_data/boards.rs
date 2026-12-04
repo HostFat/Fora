@@ -17,7 +17,7 @@ fn default_vault_version() -> u8 {
     SIGNING_KEY_VAULT_VERSION
 }
 
-fn is_scrubbed_signing_key(sk: &SigningKey) -> bool {
+fn is_scrubbed_signing_key(sk: &ForaSigningKey) -> bool {
     sk.to_bytes() == SCRUBBED_KEY_SENTINEL
 }
 
@@ -140,7 +140,7 @@ static CACHED_KEY_VAULT: LazyLock<Mutex<Option<SigningKeyVault>>> =
     LazyLock::new(|| Mutex::new(None));
 
 pub struct CurrentBoard {
-    pub owner_key: Option<VerifyingKey>,
+    pub owner_key: Option<KeySetId>,
 }
 
 impl CurrentBoard {
@@ -148,7 +148,7 @@ impl CurrentBoard {
         self.owner_key.map(|vk| vk.into())
     }
 
-    pub fn owner_key(&self) -> Option<&VerifyingKey> {
+    pub fn owner_key(&self) -> Option<&KeySetId> {
         self.owner_key.as_ref()
     }
 }
@@ -166,7 +166,7 @@ impl PartialEq for CurrentBoard {
 pub struct IdentityProfile {
     pub id: String,
     pub name: String,
-    pub signing_key: SigningKey,
+    pub signing_key: ForaSigningKey,
     /// Optional Freenet Mail address. Kept on this device and published only
     /// on boards where the user enables visibility.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,12 +175,13 @@ pub struct IdentityProfile {
     /// newest name when two tabs saved different ones.
     #[serde(default)]
     pub updated_at: u64,
-    /// Upgradable global BLAKE3 identity Proof-of-Work bound to `signing_key.verifying_key()`.
+    /// Upgradable global BLAKE3 identity Proof-of-Work bound to `signing_key.member_id()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_pow: Option<fora_core::board_state::identity_proof::IdentityPowV1>,
     /// Linked Viso persona public key (from `connect=v1&key=v1` or `wd1`).
+    /// External Viso keys remain Ed25519.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub viso_pk: Option<VerifyingKey>,
+    pub viso_pk: Option<ed25519_dalek::VerifyingKey>,
     /// On-chain verifiable Viso delegation + `ante` proof bound to this profile's key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viso_proof: Option<fora_core::board_state::identity_proof::VisoIdentityProofV1>,
@@ -202,8 +203,8 @@ pub struct IdentityProfile {
 }
 
 impl IdentityProfile {
-    pub fn new(name: String, signing_key: SigningKey) -> Self {
-        let id = bs58::encode(signing_key.verifying_key().as_bytes()).into_string();
+    pub fn new(name: String, signing_key: ForaSigningKey) -> Self {
+        let id = signing_key.key_set_id().to_base58();
         Self {
             id,
             name,
@@ -221,24 +222,23 @@ impl IdentityProfile {
         }
     }
 
-    /// Native BLAKE3 identity PoW bits achieved on this profile's public key.
+    /// Native BLAKE3 identity PoW bits achieved on this profile's identity.
     pub fn native_pow_bits(&self) -> u8 {
+        let member_id = self.signing_key.member_id();
         self.identity_pow
             .as_ref()
             .map(|p| {
-                fora_core::board_state::identity_proof::identity_pow_bits(
-                    &self.signing_key.verifying_key(),
-                    p.nonce,
-                )
+                fora_core::board_state::identity_proof::identity_pow_bits(&member_id, p.nonce)
             })
             .unwrap_or(0)
     }
 
     /// Verified Viso `ante` PoW bits usable on-chain (only when `viso_proof` is bound).
     pub fn verified_viso_ante_bits(&self) -> u8 {
+        let member_id = self.signing_key.member_id();
         self.viso_proof
             .as_ref()
-            .and_then(|vp| vp.verify(&self.signing_key.verifying_key()).ok().flatten())
+            .and_then(|vp| vp.verify(&member_id).ok().flatten())
             .unwrap_or(0)
     }
 
@@ -273,11 +273,11 @@ impl IdentityProfile {
     /// A board-scoped signing key for this profile. The result is deterministic
     /// per board and cannot be turned back into the root key, so two boards
     /// that use different derived keys are not cryptographically linked.
-    pub fn derive_for_board(&self, board_owner_vk: &VerifyingKey) -> SigningKey {
+    pub fn derive_for_board(&self, board_owner_vk: &KeySetId) -> ForaSigningKey {
         let material =
             [self.signing_key.to_bytes().as_slice(), board_owner_vk.as_bytes()].concat();
         let bytes = blake3::derive_key("fora-profile-board-v1", &material);
-        SigningKey::from_bytes(&bytes)
+        ForaSigningKey::from_bytes(&bytes)
     }
 }
 
@@ -296,11 +296,11 @@ pub enum BoardIdentityMode {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProfileLinkability {
     /// Public boards signed with the profile's root key.
-    pub public_boards: Vec<VerifyingKey>,
+    pub public_boards: Vec<KeySetId>,
     /// Private boards signed with the profile's root key.
-    pub private_boards: Vec<VerifyingKey>,
+    pub private_boards: Vec<KeySetId>,
     /// Private boards signed with a key derived from the profile.
-    pub derived_boards: Vec<VerifyingKey>,
+    pub derived_boards: Vec<KeySetId>,
     /// The same root key is visible on a public and on a private board.
     pub linked_across: bool,
 }
@@ -314,22 +314,22 @@ pub(super) fn profile_stamp() -> u64 {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Boards {
-    pub map: HashMap<VerifyingKey, BoardData>,
+    pub map: HashMap<KeySetId, BoardData>,
     #[serde(default)]
-    pub current_board_key: Option<VerifyingKey>,
+    pub current_board_key: Option<KeySetId>,
     /// Reusable identities created on this device.
     #[serde(default)]
     pub profiles: Vec<IdentityProfile>,
     /// Boards the user left on this device. A stale tab must not resurrect
     /// them when its save merges the stored map.
     #[serde(default)]
-    pub removed: Vec<VerifyingKey>,
+    pub removed: Vec<KeySetId>,
     /// Local display order for the board switcher.
     #[serde(default)]
-    pub board_order: Vec<VerifyingKey>,
+    pub board_order: Vec<KeySetId>,
     /// Boards hidden from the main switcher but kept on this device.
     #[serde(default)]
-    pub archived: Vec<VerifyingKey>,
+    pub archived: Vec<KeySetId>,
     /// Per-device UI feature flags.
     #[serde(default)]
     pub client_features: ClientFeatures,
@@ -337,7 +337,7 @@ pub struct Boards {
     /// Each entry is (owner_vk, old_contract_key) for boards where the owner
     /// should send an upgrade pointer to the old contract.
     #[serde(skip)]
-    pub migrated_boards: Vec<(VerifyingKey, ContractKey)>,
+    pub migrated_boards: Vec<(KeySetId, ContractKey)>,
     /// Image hashes this device refuses to download or show, independent of
     /// any board.
     #[serde(default)]
@@ -371,6 +371,83 @@ impl PartialEq for Boards {
     }
 }
 
+/// Lightweight pre-PQ profile schema used by `Boards::decode` to rescue local
+/// identity seeds from legacy Ed25519 `boards_data` blobs on cutover.
+#[derive(Deserialize)]
+struct LegacyIdentityProfileV1 {
+    id: String,
+    name: String,
+    signing_key: ed25519_dalek::SigningKey,
+    #[serde(default)]
+    mail_address: Option<String>,
+    #[serde(default)]
+    updated_at: u64,
+    #[serde(default)]
+    viso_pk: Option<ed25519_dalek::VerifyingKey>,
+    #[serde(default)]
+    viso_ante_bits: Option<u8>,
+    #[serde(default)]
+    viso_poh_github: bool,
+    #[serde(default)]
+    ghostkey_fingerprint: Option<String>,
+    #[serde(default)]
+    ghostkey_amount_usd: Option<u32>,
+}
+
+/// Lightweight pre-PQ `boards_data` schema used as a fallback rescue path.
+#[derive(Deserialize)]
+struct LegacyBoardsV1 {
+    #[serde(default)]
+    profiles: Vec<LegacyIdentityProfileV1>,
+    #[serde(default)]
+    client_features: ClientFeatures,
+    #[serde(default)]
+    blocked_image_hashes: Vec<[u8; 32]>,
+    #[serde(default)]
+    auto_renew_images: bool,
+    #[serde(default)]
+    last_auto_renew_at: i64,
+    #[serde(default)]
+    owned_images: Vec<OwnedImage>,
+}
+
+fn convert_legacy_profile(legacy: LegacyIdentityProfileV1) -> IdentityProfile {
+    let seed = legacy.signing_key.to_bytes();
+    let sk = ForaSigningKey::from_bytes(&seed);
+    let mut profile = IdentityProfile::new(legacy.name, sk);
+    // Preserve the legacy profile id when scrubbed so vault hydration can
+    // look up the real 32-byte seed by its stored key in `SigningKeyVault`.
+    if seed == SCRUBBED_KEY_SENTINEL {
+        profile.id = legacy.id;
+    }
+    profile.mail_address = legacy.mail_address;
+    profile.updated_at = legacy.updated_at;
+    profile.viso_pk = legacy.viso_pk;
+    profile.viso_ante_bits = legacy.viso_ante_bits;
+    profile.viso_poh_github = legacy.viso_poh_github;
+    profile.ghostkey_fingerprint = legacy.ghostkey_fingerprint;
+    profile.ghostkey_amount_usd = legacy.ghostkey_amount_usd;
+    profile
+}
+
+fn decode_profiles_lenient(value: &ciborium::value::Value) -> Vec<IdentityProfile> {
+    if let Ok(profiles) = value.deserialized::<Vec<IdentityProfile>>() {
+        return profiles;
+    }
+    let Some(items) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if let Ok(profile) = item.deserialized::<IdentityProfile>() {
+            out.push(profile);
+        } else if let Ok(legacy) = item.deserialized::<LegacyIdentityProfileV1>() {
+            out.push(convert_legacy_profile(legacy));
+        }
+    }
+    out
+}
+
 impl Boards {
     /// Decode the stored blob even when one board is incompatible. A board
     /// written by an older schema (the ids changed before v95) must not take
@@ -384,14 +461,14 @@ impl Boards {
 
     /// Display order for the switcher. Keys missing from the saved order keep
     /// the map's deterministic order at the end.
-    pub fn ordered_keys(&self) -> Vec<VerifyingKey> {
-        let mut keys: Vec<VerifyingKey> = self
+    pub fn ordered_keys(&self) -> Vec<KeySetId> {
+        let mut keys: Vec<KeySetId> = self
             .board_order
             .iter()
             .copied()
             .filter(|key| self.map.contains_key(key))
             .collect();
-        let mut extra: Vec<VerifyingKey> = self
+        let mut extra: Vec<KeySetId> = self
             .map
             .keys()
             .copied()
@@ -403,8 +480,8 @@ impl Boards {
     }
 
     /// Move one visible board one slot up (`delta = -1`) or down (`delta = 1`).
-    pub fn move_board(&mut self, key: VerifyingKey, delta: isize) {
-        let mut keys: Vec<VerifyingKey> = self
+    pub fn move_board(&mut self, key: KeySetId, delta: isize) {
+        let mut keys: Vec<KeySetId> = self
             .ordered_keys()
             .into_iter()
             .filter(|candidate| !self.is_archived(*candidate))
@@ -421,8 +498,8 @@ impl Boards {
     }
 
     /// Move one visible (non-archived) board directly to `to_index`.
-    pub fn reorder_board(&mut self, key: VerifyingKey, to_index: usize) {
-        let mut keys: Vec<VerifyingKey> = self
+    pub fn reorder_board(&mut self, key: KeySetId, to_index: usize) {
+        let mut keys: Vec<KeySetId> = self
             .ordered_keys()
             .into_iter()
             .filter(|candidate| !self.is_archived(*candidate))
@@ -439,7 +516,7 @@ impl Boards {
         self.board_order = keys;
     }
 
-    pub fn set_archived(&mut self, key: VerifyingKey, archived: bool) {
+    pub fn set_archived(&mut self, key: KeySetId, archived: bool) {
         if archived {
             if !self.archived.contains(&key) {
                 self.archived.push(key);
@@ -449,7 +526,7 @@ impl Boards {
         }
     }
 
-    pub fn is_archived(&self, key: VerifyingKey) -> bool {
+    pub fn is_archived(&self, key: KeySetId) -> bool {
         self.archived.contains(&key)
     }
 
@@ -459,7 +536,7 @@ impl Boards {
     pub fn refresh_contract_keys(&mut self) {
         let mut changed = 0usize;
         let mut queued = 0usize;
-        let expected: Vec<(VerifyingKey, ContractKey)> = self
+        let expected: Vec<(KeySetId, ContractKey)> = self
             .map
             .keys()
             .map(|owner| (*owner, crate::util::owner_vk_to_contract_key(owner)))
@@ -501,7 +578,31 @@ impl Boards {
             boards.refresh_contract_keys();
             return Some(boards);
         }
-        let value: ciborium::value::Value = ciborium::de::from_reader(bytes).ok()?;
+        let value: ciborium::value::Value = match ciborium::de::from_reader(bytes) {
+            Ok(v) => v,
+            Err(_) => {
+                // Fallback: try direct LegacyBoardsV1 profile rescue.
+                let legacy = ciborium::de::from_reader::<LegacyBoardsV1, _>(bytes).ok()?;
+                return Some(Boards {
+                    map: HashMap::new(),
+                    current_board_key: None,
+                    profiles: legacy
+                        .profiles
+                        .into_iter()
+                        .map(convert_legacy_profile)
+                        .collect(),
+                    removed: Vec::new(),
+                    board_order: Vec::new(),
+                    archived: Vec::new(),
+                    client_features: legacy.client_features,
+                    migrated_boards: Vec::new(),
+                    blocked_image_hashes: legacy.blocked_image_hashes,
+                    auto_renew_images: legacy.auto_renew_images,
+                    last_auto_renew_at: legacy.last_auto_renew_at,
+                    owned_images: legacy.owned_images,
+                });
+            }
+        };
         let entries = value.as_map()?;
         let mut boards = Boards {
             map: HashMap::new(),
@@ -523,7 +624,7 @@ impl Boards {
                 Some("map") => {
                     let Some(map) = value.as_map() else { continue };
                     for (board_key, board_value) in map {
-                        let Ok(owner) = board_key.deserialized::<VerifyingKey>() else {
+                        let Ok(owner) = board_key.deserialized::<KeySetId>() else {
                             dropped += 1;
                             continue;
                         };
@@ -548,7 +649,7 @@ impl Boards {
                     boards.removed = value.deserialized().unwrap_or_default();
                 }
                 Some("profiles") => {
-                    boards.profiles = value.deserialized().unwrap_or_default();
+                    boards.profiles = decode_profiles_lenient(value);
                 }
                 Some("board_order") => {
                     boards.board_order = value.deserialized().unwrap_or_default();
@@ -584,11 +685,11 @@ impl Boards {
 
     pub fn create_new_board_with_name(
         &mut self,
-        self_sk: SigningKey,
+        self_sk: ForaSigningKey,
         name: String,
         nickname: String,
         is_private: bool,
-    ) -> VerifyingKey {
+    ) -> KeySetId {
         // Old callers use one key for ownership and posts. New boards can
         // choose a separate owner key and a reusable profile.
         let profile = IdentityProfile::new(nickname.clone(), self_sk.clone());
@@ -607,26 +708,26 @@ impl Boards {
     /// and GhostKey bindings) from `incoming` onto `existing`, filling missing fields and
     /// keeping whichever proof has higher work bits or USD tier.
     fn merge_profile_proofs(existing: &mut IdentityProfile, incoming: &IdentityProfile) {
-        let vk = if !is_scrubbed_signing_key(&existing.signing_key) {
-            Some(existing.signing_key.verifying_key())
+        let member_id = if !is_scrubbed_signing_key(&existing.signing_key) {
+            Some(existing.signing_key.member_id())
         } else if !is_scrubbed_signing_key(&incoming.signing_key) {
-            Some(incoming.signing_key.verifying_key())
+            Some(incoming.signing_key.member_id())
         } else {
-            bs58::decode(&existing.id)
-                .into_vec()
+            KeySetId::from_base58(&existing.id)
                 .ok()
-                .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
-                .and_then(|raw| VerifyingKey::from_bytes(&raw).ok())
+                .map(|id| id.to_member_id())
         };
 
         if let Some(ref inc_pow) = incoming.identity_pow {
-            let take = match (&existing.identity_pow, vk) {
+            let take = match (&existing.identity_pow, member_id) {
                 (None, _) => true,
-                (Some(ex_pow), Some(vk)) => {
+                (Some(ex_pow), Some(mid)) => {
                     let ex_bits =
-                        fora_core::board_state::identity_proof::identity_pow_bits(&vk, ex_pow.nonce);
-                    let inc_bits =
-                        fora_core::board_state::identity_proof::identity_pow_bits(&vk, inc_pow.nonce);
+                        fora_core::board_state::identity_proof::identity_pow_bits(&mid, ex_pow.nonce);
+                    let inc_bits = fora_core::board_state::identity_proof::identity_pow_bits(
+                        &mid,
+                        inc_pow.nonce,
+                    );
                     inc_bits > ex_bits
                 }
                 (Some(_), None) => false,
@@ -709,10 +810,10 @@ impl Boards {
             }
             return;
         }
-        let vk = profile.signing_key.verifying_key();
+        let key_id = profile.signing_key.key_set_id();
         if let Some(existing) = self.profiles.iter_mut().find(|existing| {
             (!is_scrubbed_signing_key(&existing.signing_key)
-                && existing.signing_key.verifying_key() == vk)
+                && existing.signing_key.key_set_id() == key_id)
                 || existing.id == profile.id
         }) {
             if is_scrubbed_signing_key(&existing.signing_key) {
@@ -779,10 +880,10 @@ impl Boards {
     /// derived keys on private boards. The root key on a public board and on
     /// a private board links the same person across both.
     pub fn profile_linkability(&self, profile: &IdentityProfile) -> ProfileLinkability {
-        let root_vk = profile.signing_key.verifying_key();
+        let root_id = profile.signing_key.key_set_id();
         let mut linkability = ProfileLinkability::default();
         for (owner, board) in &self.map {
-            let uses_root = board.self_sk.verifying_key() == root_vk;
+            let uses_root = board.self_sk.key_set_id() == root_id;
             let named_here = board.profile_id.as_deref() == Some(profile.id.as_str());
             if !uses_root && !named_here {
                 continue;
@@ -793,8 +894,8 @@ impl Boards {
                 } else {
                     linkability.public_boards.push(*owner);
                 }
-            } else if board.self_sk.verifying_key()
-                == profile.derive_for_board(&board.owner_vk).verifying_key()
+            } else if board.self_sk.key_set_id()
+                == profile.derive_for_board(&board.owner_vk).key_set_id()
             {
                 linkability.derived_boards.push(*owner);
             }
@@ -844,31 +945,36 @@ impl Boards {
     /// mode signs with a key derived from the profile instead.
     pub fn create_new_board_with_identity(
         &mut self,
-        owner_sk: SigningKey,
+        owner_sk: ForaSigningKey,
         profile: IdentityProfile,
         identity_mode: BoardIdentityMode,
         name: String,
         nickname: String,
         is_private: bool,
-    ) -> VerifyingKey {
+    ) -> KeySetId {
         use dioxus::logger::tracing::info;
         info!(
             "🟢 create_new_board_with_identity called: name='{}', nickname='{}', is_private={}",
             name, nickname, is_private
         );
 
-        let owner_vk = owner_sk.verifying_key();
+        let owner_vks = owner_sk.verifying_key();
+        let owner_vk = owner_sk.key_set_id();
         let self_sk = if is_private
             && identity_mode == BoardIdentityMode::Derived
-            && profile.signing_key.verifying_key() != owner_vk
+            && profile.signing_key.key_set_id() != owner_vk
         {
             profile.derive_for_board(&owner_vk)
         } else {
             profile.signing_key.clone()
         };
         let profile_vk = self_sk.verifying_key();
-        let has_separate_profile = profile_vk != owner_vk;
-        let mut board_state = ChatBoardStateV1::default();
+        let profile_key_id = self_sk.key_set_id();
+        let has_separate_profile = profile_key_id != owner_vk;
+        let mut board_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_vks),
+            ..Default::default()
+        };
         if self.client_features.topic_boards {
             // Topic boards are section-sharded by default. The older
             // `sectioned_boards` flag stays in the stored features so a
@@ -941,7 +1047,7 @@ impl Boards {
 
         // Add the profile to member_info; the owner key is not a member.
         let owner_info = MemberInfo {
-            member_id: profile_vk.into(),
+            member_id: profile_key_id.into(),
             version: 0,
             preferred_nickname: if let Some(ref secret) = board_secret {
                 // Encrypt nickname for private boards
@@ -977,7 +1083,7 @@ impl Boards {
             let authorized = AuthorizedMember::new(member, &owner_sk);
             board_state.members.members.push(authorized.clone());
             let admin = Admin {
-                member_id: profile_vk.into(),
+                member_id: profile_key_id.into(),
                 generation: 0,
                 signed_at: get_current_system_time(),
             };
@@ -1284,7 +1390,7 @@ impl Boards {
     /// local edits can be dropped before they reach the network.
     pub fn compact_for_delegate_storage(
         &mut self,
-        unsynced_owners: &std::collections::HashSet<VerifyingKey>,
+        unsynced_owners: &std::collections::HashSet<KeySetId>,
     ) {
         for (vk, board_data) in self.map.iter_mut() {
             if unsynced_owners.contains(vk) {
@@ -1316,7 +1422,7 @@ impl Boards {
     }
 
     /// Returns true if `sk` holds the scrubbed storage sentinel `[0u8; 32]`.
-    pub fn is_scrubbed_key(sk: &SigningKey) -> bool {
+    pub fn is_scrubbed_key(sk: &ForaSigningKey) -> bool {
         is_scrubbed_signing_key(sk)
     }
 
@@ -1349,7 +1455,7 @@ impl Boards {
     /// Replace all raw private signing keys in `self` with `SCRUBBED_KEY_SENTINEL`
     /// before encoding `boards_data` for delegate storage. `owner_sk: None` stays `None`.
     pub fn scrub_private_keys_for_storage(&mut self) {
-        let sentinel = SigningKey::from_bytes(&SCRUBBED_KEY_SENTINEL);
+        let sentinel = ForaSigningKey::from_bytes(&SCRUBBED_KEY_SENTINEL);
         for board in self.map.values_mut() {
             board.self_sk = sentinel.clone();
             if board.owner_sk.is_some() {
@@ -1370,7 +1476,7 @@ impl Boards {
             if is_scrubbed_signing_key(&profile.signing_key) {
                 if let Some(&key_bytes) = vault.profile_keys.get(&profile.id) {
                     if key_bytes != SCRUBBED_KEY_SENTINEL {
-                        profile.signing_key = SigningKey::from_bytes(&key_bytes);
+                        profile.signing_key = ForaSigningKey::from_bytes(&key_bytes);
                         hydrated += 1;
                     }
                 }
@@ -1383,22 +1489,21 @@ impl Boards {
             if is_scrubbed_signing_key(&board.self_sk) {
                 if let Some(&self_bytes) = vault.board_self_keys.get(&board_key) {
                     if self_bytes != SCRUBBED_KEY_SENTINEL {
-                        board.self_sk = SigningKey::from_bytes(&self_bytes);
+                        board.self_sk = ForaSigningKey::from_bytes(&self_bytes);
                         hydrated += 1;
                     }
                 } else if let Some(pid) = board.profile_id.as_deref() {
                     if let Some(&profile_bytes) = vault.profile_keys.get(pid) {
                         if profile_bytes != SCRUBBED_KEY_SENTINEL {
-                            let root_sk = SigningKey::from_bytes(&profile_bytes);
+                            let root_sk = ForaSigningKey::from_bytes(&profile_bytes);
                             let chosen = if board.is_private() {
                                 let derived_sk = IdentityProfile::new(String::new(), root_sk.clone())
                                     .derive_for_board(owner_vk);
-                                let derived_vk = derived_sk.verifying_key();
-                                let derived_id = MemberId::from(&derived_vk);
+                                let derived_id = derived_sk.member_id();
                                 let matches_derived = board
                                     .self_authorized_member
                                     .as_ref()
-                                    .is_some_and(|m| m.member.member_vk == derived_vk)
+                                    .is_some_and(|m| m.member.id() == derived_id)
                                     || board
                                         .self_member_info
                                         .as_ref()
@@ -1443,7 +1548,7 @@ impl Boards {
                             .filter(|b| *b != SCRUBBED_KEY_SENTINEL)
                     });
                 if let Some(owner_bytes) = restored_owner_bytes {
-                    board.owner_sk = Some(SigningKey::from_bytes(&owner_bytes));
+                    board.owner_sk = Some(ForaSigningKey::from_bytes(&owner_bytes));
                     hydrated += 1;
                 }
             }
@@ -1592,8 +1697,8 @@ mod compaction_tests {
     };
     use std::collections::HashSet;
 
-    fn make_signing_key(seed: u8) -> SigningKey {
-        SigningKey::from_bytes(&[seed; 32])
+    fn make_signing_key(seed: u8) -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[seed; 32])
     }
 
     fn empty_boards() -> Boards {
@@ -1613,12 +1718,12 @@ mod compaction_tests {
         }
     }
 
-    fn make_sample_topic(sk: &SigningKey, seed: u8, title: &str) -> AuthorizedTopicEntryV1 {
+    fn make_sample_topic(sk: &ForaSigningKey, seed: u8, title: &str) -> AuthorizedTopicEntryV1 {
         let entry = TopicEntryV1 {
             topic_id: MessageId::from_bytes([seed; 32]),
             part: 0,
             protocol_version: TOPIC_PROTOCOL_VERSION,
-            author: MemberId::from(&sk.verifying_key()),
+            author: sk.member_id(),
             section: None,
             section_chain: Vec::new(),
             title: SealedBytes::public(title.as_bytes().to_vec()),
@@ -1741,12 +1846,12 @@ mod compaction_tests {
 mod key_vault_tests {
     use super::*;
 
-    fn make_signing_key(seed: u8) -> SigningKey {
+    fn make_signing_key(seed: u8) -> ForaSigningKey {
         let mut bytes = [0u8; 32];
         for (i, slot) in bytes.iter_mut().enumerate() {
             *slot = seed.wrapping_mul(31).wrapping_add(i as u8 + 1);
         }
-        SigningKey::from_bytes(&bytes)
+        ForaSigningKey::from_bytes(&bytes)
     }
 
     fn empty_boards() -> Boards {

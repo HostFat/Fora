@@ -8,8 +8,6 @@ use crate::components::app::{
 use crate::invites::{PendingBoardJoin, PendingBoardStatus};
 use dioxus::logger::tracing::{debug, info};
 use dioxus::prelude::ReadableExt;
-use ed25519_dalek::{SigningKey, VerifyingKey};
-use freenet_scaffold::ComposableState;
 use fora_core::board_state::invites::{join_message, InviteToken, JoinProof, TokenId};
 use fora_core::board_state::invites::{AuthorizedInviteToken, InviteTokensDelta};
 use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
@@ -19,6 +17,8 @@ use fora_core::board_state::roles::{
     RoleAssignment, RoleId, RolesDelta,
 };
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::crypto::{ForaSigningKey, KeySetId};
+use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 
 /// What a link carries: which board, which token, and the token's signing key.
@@ -28,9 +28,9 @@ use serde::{Deserialize, Serialize};
 /// those categories even while every key holder is offline.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct JoinLink {
-    pub board: VerifyingKey,
+    pub board: KeySetId,
     pub token_id: TokenId,
-    pub token_key: SigningKey,
+    pub token_key: ForaSigningKey,
     #[serde(default)]
     pub category_keys: Vec<(MessageId, [u8; 32])>,
 }
@@ -48,9 +48,9 @@ impl PartialEq for JoinLink {
 /// existed, and older clients ignore the field they do not know.
 #[derive(Serialize, Deserialize, Clone)]
 struct JoinLinkWire {
-    board: VerifyingKey,
+    board: KeySetId,
     token_id: TokenId,
-    token_key: SigningKey,
+    token_key: ForaSigningKey,
     #[serde(default)]
     category_keys: Vec<(MessageId, [u8; 32])>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,7 +146,7 @@ impl JoinLink {
 }
 
 fn with_manager_board<T>(
-    f: impl FnOnce(&BoardData, SigningKey, VerifyingKey, Option<MemberId>) -> Result<T, String>,
+    f: impl FnOnce(&BoardData, ForaSigningKey, KeySetId, Option<MemberId>) -> Result<T, String>,
 ) -> Result<T, String> {
     let (board_key, data) = {
         let current_board = CURRENT_BOARD.read().owner_key.ok_or("No forum selected")?;
@@ -158,7 +158,7 @@ fn with_manager_board<T>(
             .clone();
         (current_board, data)
     };
-    let self_id = MemberId::from(&data.self_sk.verifying_key());
+    let self_id = data.self_sk.member_id();
     data.ensure_can_write()?;
     if !data.is_current_owner() && !data.board_state.roles.can_manage_access(&self_id) {
         return Err("You are not allowed to manage access on this forum".to_string());
@@ -169,7 +169,7 @@ fn with_manager_board<T>(
 
 /// Role definitions may be signed by the owner or a board admin.
 fn with_admin_board<T>(
-    f: impl FnOnce(&BoardData, SigningKey, VerifyingKey, Option<MemberId>) -> Result<T, String>,
+    f: impl FnOnce(&BoardData, ForaSigningKey, KeySetId, Option<MemberId>) -> Result<T, String>,
 ) -> Result<T, String> {
     let (board_key, data) = {
         let current_board = CURRENT_BOARD.read().owner_key.ok_or("No forum selected")?;
@@ -181,7 +181,7 @@ fn with_admin_board<T>(
             .clone();
         (current_board, data)
     };
-    let self_id = MemberId::from(&data.self_sk.verifying_key());
+    let self_id = data.self_sk.member_id();
     data.ensure_can_write()?;
     if !data.is_current_owner()
         && !fora_core::board_state::roles::is_board_admin(&data.board_state, &self_id)
@@ -198,7 +198,7 @@ fn with_admin_board<T>(
 fn authorized_invite_token(
     data: &BoardData,
     token: InviteToken,
-    signing_key: &SigningKey,
+    signing_key: &ForaSigningKey,
     signer: Option<MemberId>,
 ) -> AuthorizedInviteToken {
     match signer {
@@ -218,7 +218,7 @@ fn authorized_invite_token(
 /// Role definitions are owner-only: a manager must not be able to widen its own
 /// permissions.
 fn with_owner_board<T>(
-    f: impl FnOnce(&BoardData, SigningKey, VerifyingKey) -> Result<T, String>,
+    f: impl FnOnce(&BoardData, ForaSigningKey, KeySetId) -> Result<T, String>,
 ) -> Result<T, String> {
     let (board_key, data) = {
         let current_board = CURRENT_BOARD.read().owner_key.ok_or("No forum selected")?;
@@ -238,7 +238,7 @@ fn with_owner_board<T>(
 }
 
 fn apply_and_sync(
-    board_key: VerifyingKey,
+    board_key: KeySetId,
     parent: &fora_core::ChatBoardStateV1,
     delta: ChatBoardStateV1Delta,
 ) -> Result<(), String> {
@@ -275,7 +275,7 @@ fn apply_and_sync(
 fn authorized_role(
     data: &BoardData,
     role: Role,
-    signing_key: &SigningKey,
+    signing_key: &ForaSigningKey,
     signer: Option<MemberId>,
 ) -> AuthorizedRole {
     match signer {
@@ -291,7 +291,7 @@ fn authorized_role(
 fn authorized_role_assignment(
     data: &BoardData,
     assignment: RoleAssignment,
-    signing_key: &SigningKey,
+    signing_key: &ForaSigningKey,
     signer: Option<MemberId>,
 ) -> AuthorizedRoleAssignment {
     match signer {
@@ -701,13 +701,15 @@ pub fn create_invite_link(
             return Err("Role not found".to_string());
         }
 
-        let token_key = SigningKey::generate(&mut rand::rngs::OsRng);
+        let mut token_seed = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut token_seed);
+        let token_key = ForaSigningKey::from_bytes(&token_seed);
         let mut id: TokenId = [0u8; 16];
         rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut id);
 
         let token = InviteToken {
             id,
-            verifying_key: token_key.verifying_key(),
+            verifying_key: token_key.token_verifying_key(),
             role_id,
             max_uses,
             not_after: None,
@@ -778,10 +780,10 @@ pub fn revoke_invite_link(token_id: TokenId) -> Result<(), String> {
 /// before joining, so a separate identity derives a board key by default and
 /// reusing the root key is the explicit same-identity choice.
 pub fn join_identity_key(
-    board: &VerifyingKey,
+    board: &KeySetId,
     profile: &crate::board_data::IdentityProfile,
     separate_identity: bool,
-) -> SigningKey {
+) -> ForaSigningKey {
     if separate_identity {
         profile.derive_for_board(board)
     } else {
@@ -806,7 +808,7 @@ pub fn join_with_token(
     let (member_sk, profile_id, open_join_cred) = match profile {
         Some(profile) => {
             let member_sk = join_identity_key(&link.board, &profile, separate_identity);
-            let same_vk = member_sk.verifying_key() == profile.signing_key.verifying_key();
+            let same_vk = member_sk.key_set_id() == profile.signing_key.key_set_id();
             let cred = if same_vk
                 && (profile.ghostkey_proof.is_some()
                     || profile.identity_pow.is_some()
@@ -824,7 +826,9 @@ pub fn join_with_token(
             (member_sk, Some(profile_id), cred)
         }
         None => {
-            let member_sk = SigningKey::generate(&mut rand::thread_rng());
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
+            let member_sk = ForaSigningKey::from_bytes(&seed);
             let profile =
                 crate::board_data::IdentityProfile::new(nickname.clone(), member_sk.clone());
             let profile_id = profile.id.clone();
@@ -839,7 +843,7 @@ pub fn join_with_token(
     let proof = JoinProof::new(
         link.token_id,
         &link.token_key,
-        &join_message(&link.board, &member_vk),
+        &join_message(&link.board, &member_id),
     );
     let member = Member {
         owner_member_id: owner_id,
@@ -854,7 +858,7 @@ pub fn join_with_token(
         pending.map.insert(
             link.board,
             PendingBoardJoin {
-                authorized_member: authorized.clone(),
+                authorized_member: Some(authorized.clone()),
                 invitee_signing_key: member_sk.clone(),
                 preferred_nickname: nickname.clone(),
                 status: PendingBoardStatus::PendingSubscription,
@@ -885,8 +889,8 @@ pub fn join_with_token(
 mod tests {
     use super::*;
 
-    fn key(byte: u8) -> SigningKey {
-        SigningKey::from_bytes(&[byte; 32])
+    fn key(byte: u8) -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[byte; 32])
     }
 
     /// A join derives a board key by default and reuses the root key only
@@ -894,23 +898,23 @@ mod tests {
     #[test]
     fn a_join_derives_a_separate_identity_or_reuses_the_root_key() {
         let profile = crate::board_data::IdentityProfile::new("Profile".to_string(), key(9));
-        let board = key(1).verifying_key();
+        let board = key(1).key_set_id();
 
         let derived = join_identity_key(&board, &profile, true);
         assert_eq!(
-            derived.verifying_key(),
-            profile.derive_for_board(&board).verifying_key()
+            derived.key_set_id(),
+            profile.derive_for_board(&board).key_set_id()
         );
-        assert_ne!(derived.verifying_key(), profile.signing_key.verifying_key());
+        assert_ne!(derived.key_set_id(), profile.signing_key.key_set_id());
 
         let same = join_identity_key(&board, &profile, false);
-        assert_eq!(same.verifying_key(), profile.signing_key.verifying_key());
+        assert_eq!(same.key_set_id(), profile.signing_key.key_set_id());
     }
 
     #[test]
     fn a_link_roundtrips_the_category_keys_it_carries() {
         let link = JoinLink {
-            board: key(1).verifying_key(),
+            board: key(1).key_set_id(),
             token_id: [2u8; 16],
             token_key: key(3),
             category_keys: vec![(MessageId::from_bytes([7u8; 32]), [4u8; 32])],
@@ -925,13 +929,13 @@ mod tests {
     fn an_old_link_decodes_without_category_keys() {
         #[derive(Serialize)]
         struct OldLink {
-            board: VerifyingKey,
+            board: KeySetId,
             token_id: TokenId,
-            token_key: SigningKey,
+            token_key: ForaSigningKey,
         }
 
         let old = OldLink {
-            board: key(1).verifying_key(),
+            board: key(1).key_set_id(),
             token_id: [2u8; 16],
             token_key: key(3),
         };
@@ -949,13 +953,13 @@ mod tests {
     fn an_older_client_can_still_read_a_new_link() {
         #[derive(Deserialize)]
         struct OlderLink {
-            board: VerifyingKey,
+            board: KeySetId,
             token_id: TokenId,
-            token_key: SigningKey,
+            token_key: ForaSigningKey,
         }
 
         let link = JoinLink {
-            board: key(1).verifying_key(),
+            board: key(1).key_set_id(),
             token_id: [2u8; 16],
             token_key: key(3),
             category_keys: vec![],
@@ -965,15 +969,15 @@ mod tests {
         assert_eq!(decoded.board, link.board);
         assert_eq!(decoded.token_id, link.token_id);
         assert_eq!(
-            decoded.token_key.verifying_key(),
-            link.token_key.verifying_key()
+            decoded.token_key.key_set_id(),
+            link.token_key.key_set_id()
         );
     }
 
     #[test]
     fn a_full_link_and_a_wrapped_token_both_decode() {
         let link = JoinLink {
-            board: key(1).verifying_key(),
+            board: key(1).key_set_id(),
             token_id: [2u8; 16],
             token_key: key(3),
             category_keys: vec![],
@@ -997,7 +1001,7 @@ mod tests {
     #[test]
     fn a_broken_checksum_is_reported_as_a_damaged_link() {
         let link = JoinLink {
-            board: key(1).verifying_key(),
+            board: key(1).key_set_id(),
             token_id: [2u8; 16],
             token_key: key(3),
             category_keys: vec![],

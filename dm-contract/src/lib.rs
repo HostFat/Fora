@@ -204,22 +204,23 @@ impl ContractInterface for Contract {
 /// Revision marker: a bump changes the wasm hash and therefore the contract key.
 #[no_mangle]
 pub extern "C" fn fora_dm_contract_revision() -> u32 {
-    4
+    5
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
     use fora_dm_core::{
-        device_id, identity_id, AuthorizedDmMessage, DmMessage, DmParamsV1, DmStateDeltaV1,
-        CONTENT_TYPE_TEXT, PROTOCOL_VERSION,
+        device_id, identity_id, kem_secret_from_seed, signing_key_set_from_seed,
+        AuthorizedDmMessage, DmMessage, DmParamsV1, DmStateDeltaV1, CONTENT_TYPE_TEXT,
+        PROTOCOL_VERSION,
     };
 
     #[test]
     fn contract_enforces_sizes_fixpoint_and_incremental_delta() {
-        let creator_id_sk = SigningKey::from_bytes(&[1u8; 32]);
-        let creator_dev_sk = SigningKey::from_bytes(&[2u8; 32]);
+        let creator_id_sk = signing_key_set_from_seed(&[1u8; 32]);
+        let creator_dev_sk = signing_key_set_from_seed(&[2u8; 32]);
+        let creator_kem = kem_secret_from_seed(&[3u8; 32]);
         let params = DmParamsV1::root([9u8; 32]);
         let params_bytes = encode(&params).unwrap();
 
@@ -241,8 +242,7 @@ mod tests {
             [7u8; 32],
             &creator_id_sk,
             &creator_dev_sk,
-            [3u8; 32],
-            vec![4u8; 64],
+            creator_kem.public_key().clone(),
             1_000,
         );
         let msg1 = AuthorizedDmMessage::new(
@@ -361,15 +361,15 @@ mod tests {
 
     #[test]
     fn continuation_part_validates_and_rejects_mismatched_secret_or_keys() {
-        let creator_id_sk = SigningKey::from_bytes(&[11u8; 32]);
-        let creator_dev_sk = SigningKey::from_bytes(&[12u8; 32]);
+        let creator_id_sk = signing_key_set_from_seed(&[11u8; 32]);
+        let creator_dev_sk = signing_key_set_from_seed(&[12u8; 32]);
+        let creator_kem = kem_secret_from_seed(&[13u8; 32]);
         let conv_id = [42u8; 32];
         let root_state = DmStateV1::new(
             conv_id,
             &creator_id_sk,
             &creator_dev_sk,
-            [3u8; 32],
-            vec![4u8; 64],
+            creator_kem.public_key().clone(),
             1_000,
         );
 

@@ -1,9 +1,11 @@
 use crate::board_state::ban::BansV1;
 use crate::board_state::id::BoardId;
 use crate::board_state::ChatBoardParametersV1;
-use crate::util::{sign_struct, truncated_base32, verify_struct};
+use crate::crypto::{
+    identity_key_set_id, AlgId, ForaSigningKey, KeySetId, SignatureSet, VerifyingKeySet,
+};
+use crate::util::{sign_struct, truncated_base32, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,7 @@ impl ComposableState for MembersV1 {
         }
 
         let owner_id = parameters.owner_id();
+        let required_algs = parent_state.required_sig_algs()?;
         let members_by_id = self.members_by_member_id();
         let mut seen_ids = HashSet::with_capacity(self.members.len());
 
@@ -56,11 +59,19 @@ impl ComposableState for MembersV1 {
                     member.member.id()
                 ));
             }
+            if member.member.member_vk.get(AlgId::ED25519).is_none()
+                || member.member.member_vk.get(AlgId::ML_DSA_65).is_none()
+            {
+                return Err(format!(
+                    "Member {:?} verifying key set must include Ed25519 and ML-DSA-65",
+                    member.member.id()
+                ));
+            }
             let has_transferred = !parent_state.ownership.transfers.is_empty();
             if member.member.id() == owner_id && !has_transferred {
                 return Err("Owner should not be included in the members list".to_string());
             }
-            if member.member.member_vk == parameters.owner && !has_transferred {
+            if identity_key_set_id(&member.member.member_vk) == parameters.owner && !has_transferred {
                 return Err(
                     "Member cannot have the same verifying key as the board owner".to_string(),
                 );
@@ -80,18 +91,20 @@ impl ComposableState for MembersV1 {
                 if !parent_state.ownership.was_owner(&member.member.id()) {
                     return Err("Self-invitation detected".to_string());
                 }
-                member.verify_signature(&member.member.member_vk).map_err(|e| {
-                    format!(
-                        "Invalid self-registration signature for member {:?}: {}",
-                        member.member.id(),
-                        e
-                    )
-                })?;
+                member
+                    .verify_signature_with_algs(&member.member.member_vk, &required_algs)
+                    .map_err(|e| {
+                        format!(
+                            "Invalid self-registration signature for member {:?}: {}",
+                            member.member.id(),
+                            e
+                        )
+                    })?;
                 continue;
             }
 
-            // Verify the full invite chain with Ed25519 signature checks
-            self.get_invite_chain_with_lookup(member, parameters, &members_by_id)?;
+            // Verify the full invite chain with hybrid PQ signature checks
+            self.get_invite_chain_with_lookup(member, parent_state, parameters, &members_by_id)?;
             if let Some(cred) = &member.member.open_join {
                 Self::verify_attached_credential_integrity(member, cred, parent_state)?;
             }
@@ -146,6 +159,7 @@ impl ComposableState for MembersV1 {
             }
 
             let owner_id = parameters.owner_id();
+            let required_algs = parent_state.required_sig_algs()?;
             // Verify that all new members have valid invites
             for member in &delta.added {
                 // Already-admitted identical member records are idempotent
@@ -159,6 +173,14 @@ impl ComposableState for MembersV1 {
                         member.member.id()
                     ));
                 }
+                if member.member.member_vk.get(AlgId::ED25519).is_none()
+                    || member.member.member_vk.get(AlgId::ML_DSA_65).is_none()
+                {
+                    return Err(format!(
+                        "Member {:?} verifying key set must include Ed25519 and ML-DSA-65",
+                        member.member.id()
+                    ));
+                }
                 if let Some(proof) = &member.member.join_proof {
                     Self::verify_token_join(member, proof, parent_state, parameters)?;
                 } else if member.member.invited_by == member.member.id() {
@@ -169,7 +191,7 @@ impl ComposableState for MembersV1 {
                             return Err("Self-invitation detected".to_string());
                         }
                         member
-                            .verify_signature(&member.member.member_vk)
+                            .verify_signature_with_algs(&member.member.member_vk, &required_algs)
                             .map_err(|e| {
                                 format!(
                                     "Invalid self-registration signature for member {:?}: {}",
@@ -181,6 +203,7 @@ impl ComposableState for MembersV1 {
                 } else {
                     self.verify_member_invite_with_lookup(
                         member,
+                        parent_state,
                         parameters,
                         &combined_members_by_id,
                     )?;
@@ -193,7 +216,7 @@ impl ComposableState for MembersV1 {
                             )
                         })?;
                         let verified = cred.verify_against_policy(
-                            &member.member.member_vk,
+                            &member.member.id(),
                             0,
                             Some(min_usd),
                             true,
@@ -251,7 +274,7 @@ impl MembersV1 {
         cred: &crate::board_state::identity_proof::OpenJoinCredentialV1,
         parent_state: &ChatBoardStateV1,
     ) -> Result<(), String> {
-        let verified = cred.verify_against_policy(&member.member.member_vk, 0, None, false)?;
+        let verified = cred.verify_against_policy(&member.member.id(), 0, None, false)?;
         if let Some(gk) = &verified.ghostkey {
             if parent_state.bans.is_ghostkey_banned(&gk.fingerprint) {
                 return Err("This GhostKey is banned from this board".to_string());
@@ -281,7 +304,8 @@ impl MembersV1 {
         if member.member.invited_by != member.member.id() {
             return Err("A token-joined member must be self-signed".to_string());
         }
-        member.verify_signature(&member.member.member_vk)?;
+        let required_algs = parent_state.required_sig_algs()?;
+        member.verify_signature_with_algs(&member.member.member_vk, &required_algs)?;
 
         let token = parent_state
             .invites
@@ -298,7 +322,7 @@ impl MembersV1 {
 
         proof.verify(
             &token.verifying_key,
-            &crate::board_state::invites::join_message(&parameters.owner, &member.member.member_vk),
+            &crate::board_state::invites::join_message(&parameters.owner, &member.member.id()),
         )?;
 
         if let Some(cred) = &member.member.open_join {
@@ -323,7 +347,8 @@ impl MembersV1 {
         if member.member.invited_by != member.member.id() {
             return Err("A token-joined member must be self-signed".to_string());
         }
-        member.verify_signature(&member.member.member_vk)?;
+        let required_algs = parent_state.required_sig_algs()?;
+        member.verify_signature_with_algs(&member.member.member_vk, &required_algs)?;
 
         let token = parent_state
             .invites
@@ -335,7 +360,7 @@ impl MembersV1 {
 
         proof.verify(
             &token.verifying_key,
-            &crate::board_state::invites::join_message(&parameters.owner, &member.member.member_vk),
+            &crate::board_state::invites::join_message(&parameters.owner, &member.member.id()),
         )?;
 
         let cfg = &parent_state.configuration.configuration;
@@ -348,7 +373,7 @@ impl MembersV1 {
                 0
             };
             let verified = cred.verify_against_policy(
-                &member.member.member_vk,
+                &member.member.id(),
                 min_bits,
                 cfg.ghostkey_bypass_min_usd,
                 require_gk_on_invite,
@@ -393,7 +418,8 @@ impl MembersV1 {
         if member.member.invited_by != member.member.id() {
             return Err("An open-joined member must be self-signed".to_string());
         }
-        member.verify_signature(&member.member.member_vk)?;
+        let required_algs = parent_state.required_sig_algs()?;
+        member.verify_signature_with_algs(&member.member.member_vk, &required_algs)?;
         Self::verify_attached_credential_integrity(member, cred, parent_state)
     }
 
@@ -419,10 +445,11 @@ impl MembersV1 {
         if member.member.invited_by != member.member.id() {
             return Err("An open-joined member must be self-signed".to_string());
         }
-        member.verify_signature(&member.member.member_vk)?;
+        let required_algs = parent_state.required_sig_algs()?;
+        member.verify_signature_with_algs(&member.member.member_vk, &required_algs)?;
 
         let verified = cred.verify_against_policy(
-            &member.member.member_vk,
+            &member.member.id(),
             cfg.min_identity_pow_bits,
             cfg.ghostkey_bypass_min_usd,
             cfg.ghostkey_only_join,
@@ -516,6 +543,7 @@ impl MembersV1 {
     fn verify_member_invite_with_lookup(
         &self,
         member: &AuthorizedMember,
+        parent_state: &ChatBoardStateV1,
         parameters: &ChatBoardParametersV1,
         members_by_id: &HashMap<MemberId, &AuthorizedMember>,
     ) -> Result<(), String> {
@@ -527,12 +555,14 @@ impl MembersV1 {
         }
         if member.member.invited_by == parameters.owner_id() {
             // Member was invited by the owner, verify signature against owner's key
+            let owner_vk = parent_state.founding_owner_keys(parameters)?;
+            let required_algs = parent_state.required_sig_algs()?;
             member
-                .verify_signature(&parameters.owner)
+                .verify_signature_with_algs(&owner_vk, &required_algs)
                 .map_err(|e| format!("Invalid signature for member invited by owner: {}", e))?;
         } else {
             // Member was invited by another member, verify the invite chain
-            self.get_invite_chain_with_lookup(member, parameters, members_by_id)?;
+            self.get_invite_chain_with_lookup(member, parent_state, parameters, members_by_id)?;
         }
         Ok(())
     }
@@ -666,28 +696,31 @@ impl MembersV1 {
         }
     }
 
-    /// Get the full invite chain with Ed25519 signature verification at each link.
+    /// Get the full invite chain with hybrid PQ signature verification at each link.
     /// This is the authoritative verification used by `verify()`.
     pub fn get_invite_chain(
         &self,
         member: &AuthorizedMember,
+        parent_state: &ChatBoardStateV1,
         parameters: &ChatBoardParametersV1,
     ) -> Result<Vec<AuthorizedMember>, String> {
         let members_by_id = self.members_by_member_id();
-        self.get_invite_chain_with_lookup(member, parameters, &members_by_id)
+        self.get_invite_chain_with_lookup(member, parent_state, parameters, &members_by_id)
     }
 
-    /// Get the full invite chain with Ed25519 signature verification, using a pre-built
+    /// Get the full invite chain with hybrid PQ signature verification, using a pre-built
     /// HashMap for O(1) member lookups instead of linear scans.
     pub(crate) fn get_invite_chain_with_lookup(
         &self,
         member: &AuthorizedMember,
+        parent_state: &ChatBoardStateV1,
         parameters: &ChatBoardParametersV1,
         members_by_id: &HashMap<MemberId, &AuthorizedMember>,
     ) -> Result<Vec<AuthorizedMember>, String> {
         let mut invite_chain = Vec::new();
         let mut current_member = member;
         let owner_id = parameters.owner_id();
+        let required_algs = parent_state.required_sig_algs()?;
         let mut visited_members = HashSet::new();
 
         loop {
@@ -710,7 +743,7 @@ impl MembersV1 {
                         || current_member.member.open_join.is_some())
                 {
                     current_member
-                        .verify_signature(&current_member.member.member_vk)
+                        .verify_signature_with_algs(&current_member.member.member_vk, &required_algs)
                         .map_err(|e| {
                             format!(
                                 "Invalid signature for root member {:?}: {}",
@@ -727,8 +760,9 @@ impl MembersV1 {
             }
 
             if current_member.member.invited_by == owner_id {
+                let owner_vk = parent_state.founding_owner_keys(parameters)?;
                 current_member
-                    .verify_signature(&parameters.owner)
+                    .verify_signature_with_algs(&owner_vk, &required_algs)
                     .map_err(|e| {
                         format!(
                             "Invalid signature for member {:?} invited by owner: {}",
@@ -749,7 +783,7 @@ impl MembersV1 {
                     })?;
 
                 current_member
-                    .verify_signature(&inviter.member.member_vk)
+                    .verify_signature_with_algs(&inviter.member.member_vk, &required_algs)
                     .map_err(|e| {
                         format!(
                             "Invalid signature for member {:?}: {}",
@@ -808,14 +842,14 @@ impl MembersDelta {
 #[derive(Serialize, Deserialize, Eq, PartialEq, Clone, Debug)]
 pub struct AuthorizedMember {
     pub member: Member,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedMember {
-    pub fn new(member: Member, inviter_signing_key: &SigningKey) -> Self {
+    pub fn new(member: Member, inviter_signing_key: &ForaSigningKey) -> Self {
         assert_eq!(
             member.invited_by,
-            VerifyingKey::from(inviter_signing_key).into(),
+            inviter_signing_key.member_id(),
             "The member's invited_by must match the inviter's signing key"
         );
         Self {
@@ -826,13 +860,28 @@ impl AuthorizedMember {
 
     /// Create an AuthorizedMember with a pre-computed signature.
     /// Use this when signing is done externally (e.g., via delegate).
-    pub fn with_signature(member: Member, signature: Signature) -> Self {
+    pub fn with_signature(member: Member, signature: SignatureSet) -> Self {
         Self { member, signature }
     }
 
-    pub fn verify_signature(&self, inviter_vk: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature(&self, inviter_vk: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.member, &self.signature, inviter_vk)
             .map_err(|e| format!("Invalid signature: {}", e))
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        inviter_vk: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            crate::crypto::SIGNING_DOMAIN_BOARD,
+            &self.member,
+            &self.signature,
+            inviter_vk,
+            required,
+        )
+        .map_err(|e| format!("Invalid signature: {}", e))
     }
 }
 
@@ -842,11 +891,11 @@ impl Hash for AuthorizedMember {
     }
 }
 
-#[derive(Serialize, Deserialize, Eq, PartialEq, Hash, Clone)]
+#[derive(Serialize, Deserialize, Eq, PartialEq, Clone)]
 pub struct Member {
     pub owner_member_id: MemberId,
     pub invited_by: MemberId,
-    pub member_vk: VerifyingKey,
+    pub member_vk: VerifyingKeySet,
     /// Present when the member joined through a reusable invite link instead of
     /// a personal invitation. Such a member is self-signed and the proof is
     /// checked against the token key.
@@ -858,19 +907,27 @@ pub struct Member {
     pub open_join: Option<crate::board_state::identity_proof::OpenJoinCredentialV1>,
 }
 
+impl Hash for Member {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.owner_member_id.hash(state);
+        self.invited_by.hash(state);
+        self.id().hash(state);
+    }
+}
+
 impl fmt::Debug for Member {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Member")
             .field(
                 "public_key",
-                &format_args!("{}", truncated_base32(self.member_vk.as_bytes())),
+                &format_args!("{}", truncated_base32(self.id().as_bytes())),
             )
             .finish()
     }
 }
 
 /*
-Finding a VerifyingKey that would have a MemberId collision would require approximately
+Finding a VerifyingKeySet that would have a MemberId collision would require approximately
 3 * 10^59 years on current hardware.
 */
 #[derive(Eq, PartialEq, Hash, Serialize, Deserialize, Clone, Ord, PartialOrd, Copy)]
@@ -906,21 +963,33 @@ impl FromStr for MemberId {
     }
 }
 
-impl From<&VerifyingKey> for MemberId {
-    fn from(vk: &VerifyingKey) -> Self {
-        MemberId(BoardId::hash(&vk.to_bytes()))
+impl From<&VerifyingKeySet> for MemberId {
+    fn from(vk: &VerifyingKeySet) -> Self {
+        identity_key_set_id(vk).to_member_id()
     }
 }
 
-impl From<VerifyingKey> for MemberId {
-    fn from(vk: VerifyingKey) -> Self {
-        MemberId(BoardId::hash(&vk.to_bytes()))
+impl From<VerifyingKeySet> for MemberId {
+    fn from(vk: VerifyingKeySet) -> Self {
+        identity_key_set_id(&vk).to_member_id()
+    }
+}
+
+impl From<&KeySetId> for MemberId {
+    fn from(id: &KeySetId) -> Self {
+        id.to_member_id()
+    }
+}
+
+impl From<KeySetId> for MemberId {
+    fn from(id: KeySetId) -> Self {
+        id.to_member_id()
     }
 }
 
 impl Member {
     pub fn id(&self) -> MemberId {
-        self.member_vk.into()
+        MemberId::from(&self.member_vk)
     }
 }
 
@@ -928,12 +997,33 @@ impl Member {
 mod tests {
     use super::*;
     use crate::board_state::ban::{AuthorizedUserBan, UserBan};
-    use ed25519_dalek::SigningKey;
-    use rand::rngs::OsRng;
+    use crate::board_state::OwnerKeysV1;
+    use rand::RngCore;
     use std::time::SystemTime;
 
-    fn create_test_member(owner_id: MemberId, invited_by: MemberId) -> (Member, SigningKey) {
-        let signing_key = SigningKey::generate(&mut OsRng);
+    fn random_sk() -> ForaSigningKey {
+        let mut seed = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        ForaSigningKey::from_bytes(&seed)
+    }
+
+    fn bogus_sig() -> SignatureSet {
+        SignatureSet::new(vec![]).unwrap()
+    }
+
+    fn state_for_owner(owner_sk: &ForaSigningKey) -> (ChatBoardStateV1, ChatBoardParametersV1) {
+        let params = ChatBoardParametersV1 {
+            owner: owner_sk.key_set_id(),
+        };
+        let state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
+            ..Default::default()
+        };
+        (state, params)
+    }
+
+    fn create_test_member(owner_id: MemberId, invited_by: MemberId) -> (Member, ForaSigningKey) {
+        let signing_key = random_sk();
         let verifying_key = signing_key.verifying_key();
         let member = Member {
             owner_member_id: owner_id,
@@ -947,9 +1037,9 @@ mod tests {
 
     #[test]
     fn test_members_verify() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_verifying_key = owner_signing_key.verifying_key();
+        let owner_id = owner_signing_key.member_id();
 
         let (member1, member1_signing_key) = create_test_member(owner_id, owner_id);
         let (member2, _) = create_test_member(owner_id, member1.id());
@@ -961,17 +1051,9 @@ mod tests {
             members: vec![authorized_member1.clone(), authorized_member2.clone()],
         };
 
-        println!("Member1 ID: {:?}", member1.id());
-        println!("Member2 ID: {:?}", member2.id());
-        println!("Owner ID: {:?}", owner_id);
-
-        let parent_state = ChatBoardStateV1::default();
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         let result = members.verify(&parent_state, &parameters);
-        println!("Verification result: {:?}", result);
         assert!(result.is_ok(), "Verification failed: {:?}", result);
 
         // Test that including the owner in the members list fails verification
@@ -987,7 +1069,6 @@ mod tests {
             members: vec![authorized_owner, authorized_member1, authorized_member2],
         };
         let result_with_owner = members_with_owner.verify(&parent_state, &parameters);
-        println!("Verification result with owner: {:?}", result_with_owner);
         assert!(
             result_with_owner.is_err(),
             "Verification should fail when owner is included: {:?}",
@@ -997,9 +1078,8 @@ mod tests {
 
     #[test]
     fn test_members_summarize() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         let (member1, member1_signing_key) = create_test_member(owner_id, owner_id);
         let (member2, _) = create_test_member(owner_id, member1.id());
@@ -1011,10 +1091,7 @@ mod tests {
             members: vec![authorized_member1, authorized_member2],
         };
 
-        let parent_state = ChatBoardStateV1::default();
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         let summary = members.summarize(&parent_state, &parameters);
         assert_eq!(summary.len(), 2);
@@ -1024,9 +1101,8 @@ mod tests {
 
     #[test]
     fn test_members_delta() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         let (member1, member1_signing_key) = create_test_member(owner_id, owner_id);
         let (member2, _) = create_test_member(owner_id, member1.id());
@@ -1044,10 +1120,7 @@ mod tests {
             members: vec![authorized_member1.clone(), authorized_member3.clone()],
         };
 
-        let parent_state = ChatBoardStateV1::default();
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         let old_summary = old_members.summarize(&parent_state, &parameters);
         let delta = new_members
@@ -1060,9 +1133,8 @@ mod tests {
 
     #[test]
     fn test_members_apply_delta_simple() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         let (member1, member1_signing_key) = create_test_member(owner_id, owner_id);
         let (member2, _) = create_test_member(owner_id, member1.id());
@@ -1080,11 +1152,7 @@ mod tests {
             added: vec![authorized_member3.clone()],
         };
 
-        let parent_state = ChatBoardStateV1::default();
-
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         let mut modified_members = original_members.clone();
 
@@ -1109,9 +1177,9 @@ mod tests {
 
     #[test]
     fn test_authorized_member_validate() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_verifying_key = owner_signing_key.verifying_key();
+        let owner_id = owner_signing_key.member_id();
 
         let (member1, member1_signing_key) = create_test_member(owner_id, owner_id);
         let (member2, _) = create_test_member(owner_id, member1.id());
@@ -1129,7 +1197,7 @@ mod tests {
         // Test with invalid signature
         let invalid_member2 = AuthorizedMember {
             member: member2.clone(),
-            signature: Signature::from_bytes(&[0; 64]),
+            signature: bogus_sig(),
         };
         assert!(invalid_member2
             .verify_signature(&member1.member_vk)
@@ -1142,14 +1210,13 @@ mod tests {
         let (member, _) = create_test_member(owner_id, owner_id);
         let member_id = member.id();
 
-        assert_eq!(member_id, member.member_vk.into());
+        assert_eq!(member_id, MemberId::from(&member.member_vk));
     }
 
     #[test]
     fn test_verify_self_invited_member() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         let (mut member, member_signing_key) = create_test_member(owner_id, owner_id);
         member.invited_by = member.id(); // Self-invite
@@ -1160,10 +1227,7 @@ mod tests {
             members: vec![authorized_member],
         };
 
-        let parent_state = ChatBoardStateV1::default();
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         let result = members.verify(&parent_state, &parameters);
         assert!(result.is_err());
@@ -1172,9 +1236,8 @@ mod tests {
 
     #[test]
     fn test_verify_circular_invite_chain() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         let (mut member1, member1_signing_key) = create_test_member(owner_id, owner_id);
         let (member2, member2_signing_key) = create_test_member(owner_id, member1.id());
@@ -1189,10 +1252,7 @@ mod tests {
             members: vec![authorized_member1, authorized_member2, authorized_member3],
         };
 
-        let parent_state = ChatBoardStateV1::default();
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         let result = members.verify(&parent_state, &parameters);
         assert!(result.is_err());
@@ -1203,9 +1263,8 @@ mod tests {
 
     #[test]
     fn test_check_invite_chain() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         // Test case 1: Valid invite chain
         let (member1, member1_signing_key) = create_test_member(owner_id, owner_id);
@@ -1220,11 +1279,9 @@ mod tests {
             members: vec![authorized_member1, authorized_member2.clone()],
         };
 
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
-        let result = members.get_invite_chain(&authorized_member3, &parameters);
+        let result = members.get_invite_chain(&authorized_member3, &parent_state, &parameters);
         assert!(result.is_ok());
         assert_eq!(result.unwrap().len(), 2);
 
@@ -1247,7 +1304,11 @@ mod tests {
             ],
         };
 
-        let result = circular_members.get_invite_chain(&circular_authorized_member1, &parameters);
+        let result = circular_members.get_invite_chain(
+            &circular_authorized_member1,
+            &parent_state,
+            &parameters,
+        );
         assert!(result.is_err());
         assert!(result
             .clone()
@@ -1259,10 +1320,11 @@ mod tests {
         let (orphan_member, _) = create_test_member(owner_id, non_existent_inviter_id);
         let orphan_authorized_member = AuthorizedMember {
             member: orphan_member,
-            signature: Signature::from_bytes(&[0; 64]), // Use a dummy signature
+            signature: bogus_sig(),
         };
 
-        let result = members.get_invite_chain(&orphan_authorized_member, &parameters);
+        let result =
+            members.get_invite_chain(&orphan_authorized_member, &parent_state, &parameters);
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(err.contains("Inviter"), "Error message: {}", err);
@@ -1272,19 +1334,19 @@ mod tests {
         let (invalid_member, _) = create_test_member(owner_id, member1.id());
         let invalid_authorized_member = AuthorizedMember {
             member: invalid_member,
-            signature: Signature::from_bytes(&[0; 64]),
+            signature: bogus_sig(),
         };
 
-        let result = members.get_invite_chain(&invalid_authorized_member, &parameters);
+        let result =
+            members.get_invite_chain(&invalid_authorized_member, &parent_state, &parameters);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Invalid signature"));
     }
 
     #[test]
     fn test_has_banned_members() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         let (member1, member1_signing_key) = create_test_member(owner_id, owner_id);
         let (member2, member2_signing_key) = create_test_member(owner_id, member1.id());
@@ -1299,7 +1361,7 @@ mod tests {
         };
 
         let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         };
 
         // Test case 1: No banned members
@@ -1324,9 +1386,8 @@ mod tests {
 
     #[test]
     fn test_remove_banned_members() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         let (member1, member1_signing_key) = create_test_member(owner_id, owner_id);
         let (member2, member2_signing_key) = create_test_member(owner_id, member1.id());
@@ -1348,7 +1409,7 @@ mod tests {
         };
 
         let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         };
 
         // Test case 1: No banned members
@@ -1431,13 +1492,12 @@ mod tests {
 
     #[test]
     fn banning_a_token_joined_member_terminates() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = owner_signing_key.verifying_key();
-        let owner_id: MemberId = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
-        let joined_signing_key = SigningKey::generate(&mut OsRng);
+        let joined_signing_key = random_sk();
         let joined_verifying_key = joined_signing_key.verifying_key();
-        let joined_id = MemberId::from(&joined_verifying_key);
+        let joined_id = joined_signing_key.member_id();
         let joined = AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id,
@@ -1453,7 +1513,7 @@ mod tests {
             members: vec![joined.clone()],
         };
         let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         };
         let ban = UserBan {
             owner_member_id: owner_id,
@@ -1478,9 +1538,8 @@ mod tests {
 
     #[test]
     fn test_members_by_member_id() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         let (member1, member1_signing_key) = create_test_member(owner_id, owner_id);
         let (member2, _) = create_test_member(owner_id, member1.id());
@@ -1507,9 +1566,8 @@ mod tests {
 
     #[test]
     fn test_invite_chain_ids() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id: MemberId = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         // Build a chain: owner -> m1 -> m2 -> m3
         let (member1, member1_signing_key) = create_test_member(owner_id, owner_id);
@@ -1540,9 +1598,8 @@ mod tests {
 
     #[test]
     fn test_members_apply_delta_complex() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         let (member1, member1_signing_key) = create_test_member(owner_id, owner_id);
         let (member2, _) = create_test_member(owner_id, member1.id());
@@ -1558,11 +1615,7 @@ mod tests {
             members: vec![authorized_member1.clone(), authorized_member2.clone()],
         };
 
-        let parent_state = ChatBoardStateV1::default();
-
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         // Test applying delta - all members are kept
         let delta = MembersDelta {
@@ -1602,27 +1655,21 @@ mod tests {
     #[test]
     #[should_panic(expected = "The member's invited_by must match the inviter's signing key")]
     fn test_authorized_member_new_mismatch() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
         let (member, _) = create_test_member(owner_id, owner_id);
-        let wrong_signing_key = SigningKey::generate(&mut OsRng);
+        let wrong_signing_key = random_sk();
 
         AuthorizedMember::new(member, &wrong_signing_key);
     }
 
     #[test]
     fn test_members_verify_edge_cases() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_id = owner_signing_key.member_id();
 
-        let parent_state = ChatBoardStateV1::default();
-
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         // Test with empty member list
         let empty_members = MembersV1 { members: vec![] };
@@ -1641,9 +1688,8 @@ mod tests {
         assert!(valid_members.verify(&parent_state, &parameters).is_ok());
 
         // Test with members invited by non-existent members
-        let non_existent_signing_key = SigningKey::generate(&mut OsRng);
-        let non_existent_verifying_key = VerifyingKey::from(&non_existent_signing_key);
-        let non_existent_id = non_existent_verifying_key.into();
+        let non_existent_signing_key = random_sk();
+        let non_existent_id = non_existent_signing_key.member_id();
         let (invalid_member, _) = create_test_member(owner_id, non_existent_id);
         let invalid_authorized_member =
             AuthorizedMember::new(invalid_member, &non_existent_signing_key);
@@ -1656,9 +1702,9 @@ mod tests {
 
     #[test]
     fn test_board_owner_key_not_allowed_in_members() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = VerifyingKey::from(&owner_signing_key);
-        let owner_id = owner_verifying_key.into();
+        let owner_signing_key = random_sk();
+        let owner_verifying_key = owner_signing_key.verifying_key();
+        let owner_id = owner_signing_key.member_id();
 
         let owner_member = Member {
             owner_member_id: owner_id,
@@ -1674,11 +1720,7 @@ mod tests {
             members: vec![authorized_owner_member],
         };
 
-        let parent_state = ChatBoardStateV1::default();
-
-        let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
-        };
+        let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         let result = members.verify(&parent_state, &parameters);
         assert!(
@@ -1691,8 +1733,8 @@ mod tests {
     }
 
     fn make_test_viso_cred(
-        viso_sk: &SigningKey,
-        member_vk: &VerifyingKey,
+        viso_sk: &ed25519_dalek::SigningKey,
+        member_id: &MemberId,
     ) -> crate::board_state::identity_proof::OpenJoinCredentialV1 {
         use crate::board_state::identity_proof::{
             viso_connect_message, OpenJoinCredentialV1, VisoDelegationCertV1, VisoIdentityProofV1,
@@ -1701,7 +1743,7 @@ mod tests {
         use ed25519_dalek::Signer;
 
         let base = "http://127.0.0.1:7509/v1/contract/web/TestBoard/".to_string();
-        let challenge = format!("wd1.{}.nonce1", HEXLOWER.encode(member_vk.as_bytes()));
+        let challenge = format!("wd1.{}.nonce1", HEXLOWER.encode(member_id.as_bytes()));
         let ts = 1_796_000_000_000u64;
         let msg = viso_connect_message(&viso_sk.verifying_key(), &base, &challenge, ts);
         OpenJoinCredentialV1 {
@@ -1723,14 +1765,14 @@ mod tests {
 
     #[test]
     fn has_banned_members_detects_viso_ban_and_downstream_invitees() {
-        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
-        let alice_sk = SigningKey::from_bytes(&[2u8; 32]);
-        let bob_sk = SigningKey::from_bytes(&[3u8; 32]);
-        let viso_sk = SigningKey::from_bytes(&[9u8; 32]);
-        let owner_id = MemberId::from(&owner_sk.verifying_key());
-        let alice_id = MemberId::from(&alice_sk.verifying_key());
+        let owner_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let alice_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let bob_sk = ForaSigningKey::from_bytes(&[3u8; 32]);
+        let viso_sk = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let owner_id = owner_sk.member_id();
+        let alice_id = alice_sk.member_id();
         let params = ChatBoardParametersV1 {
-            owner: owner_sk.verifying_key(),
+            owner: owner_sk.key_set_id(),
         };
 
         let alice = AuthorizedMember::new(
@@ -1739,7 +1781,7 @@ mod tests {
                 invited_by: alice_id,
                 member_vk: alice_sk.verifying_key(),
                 join_proof: None,
-                open_join: Some(make_test_viso_cred(&viso_sk, &alice_sk.verifying_key())),
+                open_join: Some(make_test_viso_cred(&viso_sk, &alice_id)),
             },
             &alice_sk,
         );
@@ -1783,17 +1825,19 @@ mod tests {
     fn direct_invite_with_attached_credential_dispatches_as_direct_invite() {
         use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 
-        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
-        let alice_sk = SigningKey::from_bytes(&[2u8; 32]);
-        let viso_sk = SigningKey::from_bytes(&[9u8; 32]);
-        let owner_id = MemberId::from(&owner_sk.verifying_key());
+        let owner_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let alice_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let viso_sk = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let owner_id = owner_sk.member_id();
+        let alice_id = alice_sk.member_id();
         let params = ChatBoardParametersV1 {
-            owner: owner_sk.verifying_key(),
+            owner: owner_sk.key_set_id(),
         };
 
         // Board with open_join_enabled = false: direct invite carrying open_join
         // credential must NOT be routed into verify_open_join.
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(
                 Configuration {
                     owner_member_id: owner_id,
@@ -1810,7 +1854,7 @@ mod tests {
                 invited_by: owner_id,
                 member_vk: alice_sk.verifying_key(),
                 join_proof: None,
-                open_join: Some(make_test_viso_cred(&viso_sk, &alice_sk.verifying_key())),
+                open_join: Some(make_test_viso_cred(&viso_sk, &alice_id)),
             },
             &owner_sk,
         );
@@ -1825,6 +1869,7 @@ mod tests {
         // invite carrying only a Viso credential hits the direct-invite GhostKey
         // check (not the open-join self-signed error).
         let gk_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(
                 Configuration {
                     owner_member_id: owner_id,
@@ -1853,14 +1898,14 @@ mod tests {
         use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
         use crate::board_state::identity_proof::{grind_identity_pow_sync, OpenJoinCredentialV1};
 
-        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
-        let alice_sk = SigningKey::from_bytes(&[2u8; 32]);
-        let bob_sk = SigningKey::from_bytes(&[3u8; 32]);
-        let owner_id = MemberId::from(&owner_sk.verifying_key());
-        let alice_id = MemberId::from(&alice_sk.verifying_key());
-        let bob_id = MemberId::from(&bob_sk.verifying_key());
+        let owner_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let alice_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let bob_sk = ForaSigningKey::from_bytes(&[3u8; 32]);
+        let owner_id = owner_sk.member_id();
+        let alice_id = alice_sk.member_id();
+        let bob_id = bob_sk.member_id();
         let params = ChatBoardParametersV1 {
-            owner: owner_sk.verifying_key(),
+            owner: owner_sk.key_set_id(),
         };
 
         let mut cfg = Configuration {
@@ -1870,6 +1915,7 @@ mod tests {
             ..Default::default()
         };
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(cfg.clone(), &owner_sk),
             ..Default::default()
         };
@@ -1881,7 +1927,7 @@ mod tests {
                 member_vk: alice_sk.verifying_key(),
                 join_proof: None,
                 open_join: Some(OpenJoinCredentialV1 {
-                    pow: Some(grind_identity_pow_sync(&alice_sk.verifying_key(), 4)),
+                    pow: Some(grind_identity_pow_sync(&alice_id, 4)),
                     viso: None,
                     ghostkey: None,
                     joined_at: 1_000,
@@ -1940,7 +1986,7 @@ mod tests {
                 member_vk: bob_sk.verifying_key(),
                 join_proof: None,
                 open_join: Some(OpenJoinCredentialV1 {
-                    pow: Some(grind_identity_pow_sync(&bob_sk.verifying_key(), 4)),
+                    pow: Some(grind_identity_pow_sync(&bob_id, 4)),
                     viso: None,
                     ghostkey: None,
                     joined_at: 2_000,
@@ -1959,18 +2005,19 @@ mod tests {
     fn concurrent_duplicate_viso_open_joins_converge_to_smallest_member_id() {
         use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 
-        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
-        let sk_a = SigningKey::from_bytes(&[2u8; 32]);
-        let sk_b = SigningKey::from_bytes(&[3u8; 32]);
-        let shared_viso_sk = SigningKey::from_bytes(&[9u8; 32]);
-        let owner_id = MemberId::from(&owner_sk.verifying_key());
-        let id_a = MemberId::from(&sk_a.verifying_key());
-        let id_b = MemberId::from(&sk_b.verifying_key());
+        let owner_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let sk_a = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let sk_b = ForaSigningKey::from_bytes(&[3u8; 32]);
+        let shared_viso_sk = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let owner_id = owner_sk.member_id();
+        let id_a = sk_a.member_id();
+        let id_b = sk_b.member_id();
         let params = ChatBoardParametersV1 {
-            owner: owner_sk.verifying_key(),
+            owner: owner_sk.key_set_id(),
         };
 
         let base = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(
                 Configuration {
                     owner_member_id: owner_id,
@@ -1989,7 +2036,7 @@ mod tests {
                 invited_by: id_a,
                 member_vk: sk_a.verifying_key(),
                 join_proof: None,
-                open_join: Some(make_test_viso_cred(&shared_viso_sk, &sk_a.verifying_key())),
+                open_join: Some(make_test_viso_cred(&shared_viso_sk, &id_a)),
             },
             &sk_a,
         );
@@ -1999,7 +2046,7 @@ mod tests {
                 invited_by: id_b,
                 member_vk: sk_b.verifying_key(),
                 join_proof: None,
-                open_join: Some(make_test_viso_cred(&shared_viso_sk, &sk_b.verifying_key())),
+                open_join: Some(make_test_viso_cred(&shared_viso_sk, &id_b)),
             },
             &sk_b,
         );

@@ -135,8 +135,9 @@ async fn test_invitation_message_propagation() -> TestResult {
         };
 
 
-        let alice_signing_key = ed25519_dalek::SigningKey::from_bytes(&[1u8; 32]);
+        let alice_signing_key = fora_core::crypto::ForaSigningKey::from_bytes(&[1u8; 32]);
         let alice_verifying_key = alice_signing_key.verifying_key();
+        let alice_member_id = alice_signing_key.member_id();
         let initial_state = BoardTestState::new_test_board();
 
         println!("[CONFIG] Pre-configured Alice owner key: {:?}", alice_verifying_key);
@@ -187,16 +188,16 @@ async fn test_invitation_message_propagation() -> TestResult {
 
             println!("\n[STEP 3] Alice creates invitation for Bob");
 
-            let bob_signing_key = ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]);
+            let bob_signing_key = fora_core::crypto::ForaSigningKey::from_bytes(&[5u8; 32]);
             let bob_verifying_key = bob_signing_key.verifying_key();
 
             println!("   - Bob's key: {:?}", bob_verifying_key);
 
             let bob_member = fora_core::board_state::member::Member {
-                owner_member_id: alice_verifying_key.into(),
+                owner_member_id: alice_member_id,
                 member_vk: bob_verifying_key,
                 join_proof: None,
-                invited_by: alice_verifying_key.into(),
+                invited_by: alice_member_id,
                 open_join: None,
             };
 
@@ -224,7 +225,7 @@ async fn test_invitation_message_propagation() -> TestResult {
                 .map_err(|e| format!("Failed to add Bob to members: {}", e))?;
 
             let bob_member_info = fora_core::board_state::member_info::MemberInfo {
-                member_id: bob_signing_key.verifying_key().into(),
+                member_id: bob_signing_key.member_id(),
                 version: 0,
                 preferred_nickname: fora_core::board_state::privacy::SealedBytes::public("Bob".to_string().into_bytes()),
             };

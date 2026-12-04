@@ -28,7 +28,7 @@ use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
 use crate::util::ecies::{decrypt_with_symmetric_key, encrypt_with_symmetric_key};
 use crate::util::{get_current_system_time, to_cbor_vec};
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
+use fora_core::crypto::KeySetId;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use freenet_scaffold::ComposableState;
@@ -306,7 +306,7 @@ pub fn topic_asset_for_version(protocol_version: u16) -> Option<WasmAsset> {
 
 pub fn topic_key_for_version(
     protocol_version: u16,
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
 ) -> Option<ContractKey> {
@@ -317,7 +317,7 @@ pub fn topic_key_for_version(
     Some(contract_key_for(asset, parameters))
 }
 
-pub fn topic_key_for(owner: VerifyingKey, topic_id: MessageId, part: u32) -> ContractKey {
+pub fn topic_key_for(owner: KeySetId, topic_id: MessageId, part: u32) -> ContractKey {
     topic_key_for_version(1, owner, topic_id, part).expect("topic protocol v1 code hash is known")
 }
 
@@ -337,7 +337,7 @@ pub fn is_topic_contract_response(response: &ContractResponse) -> bool {
 }
 
 pub fn topic_state(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
 ) -> Option<TopicPartState> {
@@ -349,7 +349,7 @@ pub fn topic_state(
 }
 
 /// Convenience accessor for the topic head (`part == 0`).
-pub fn topic_head(owner: VerifyingKey, topic_id: MessageId) -> Option<TopicStateV1> {
+pub fn topic_head(owner: KeySetId, topic_id: MessageId) -> Option<TopicStateV1> {
     topic_state(owner, topic_id, 0).and_then(|state| match state {
         TopicPartState::Head(head) => Some(head),
         TopicPartState::Page(_) => None,
@@ -358,7 +358,7 @@ pub fn topic_head(owner: VerifyingKey, topic_id: MessageId) -> Option<TopicState
 
 /// Latest post (or topic creation) timestamp across all loaded parts of a topic.
 /// Reading `TOPIC_CACHE` makes callers reactive to newly arrived replies too.
-pub fn latest_loaded_post_at(owner: VerifyingKey, topic_id: MessageId) -> Option<i64> {
+pub fn latest_loaded_post_at(owner: KeySetId, topic_id: MessageId) -> Option<i64> {
     let tid = *topic_id.as_bytes();
     let cache = TOPIC_CACHE.read();
     let mut latest: Option<i64> = None;
@@ -425,7 +425,7 @@ pub fn topic_involves_or_mentions_member(
 
 /// Mark a topic as read locally and persist to the delegate after this user
 /// publishes a new topic or reply, so self-authored posts never appear unread.
-fn mark_own_topic_activity_read(owner: VerifyingKey, topic_id: MessageId, at: i64) {
+fn mark_own_topic_activity_read(owner: KeySetId, topic_id: MessageId, at: i64) {
     let mut changed = false;
     BOARDS.with_mut(|boards| {
         if let Some(board) = boards.map.get_mut(&owner) {
@@ -444,7 +444,7 @@ fn mark_own_topic_activity_read(owner: VerifyingKey, topic_id: MessageId, at: i6
 
 /// Seed a pre-built topic head into `TOPIC_CACHE` for the static `example-data` build.
 #[cfg(feature = "example-data")]
-pub fn seed_topic_head(owner: VerifyingKey, topic_id: MessageId, state: TopicStateV1) {
+pub fn seed_topic_head(owner: KeySetId, topic_id: MessageId, state: TopicStateV1) {
     let key = topic_key_for(owner, topic_id, 0);
     let contract_id = *key.id();
     TOPIC_CACHE.with_mut(|topics| {
@@ -464,7 +464,7 @@ pub fn seed_topic_head(owner: VerifyingKey, topic_id: MessageId, state: TopicSta
 /// Ensure a topic part is in the cache and fetch its state. Safe to call on
 /// every render; a loaded state is not fetched again.
 pub async fn load_topic(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
 ) -> Result<ContractInstanceId, String> {
@@ -518,7 +518,7 @@ pub async fn fetch_topic(contract_id: ContractInstanceId) -> Result<(), String> 
 /// sealed with `AuthorizedTopicPageSealV1` so future verifications run in O(1)
 /// and old extra pages strip all duplicated authority records.
 pub async fn continue_topic(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
 ) -> Result<u32, String> {
@@ -652,6 +652,7 @@ pub async fn continue_topic(
     let authority = authority_from_board(&board, is_owner, &member_ids)?;
     let next_page = TopicPageStateV1 {
         version: fora_topic_core::PROTOCOL_VERSION,
+        board_owner_keys: board.owner_verifying_keys(),
         header: Some(AuthorizedTopicPageHeaderV1::new(page_header, &signer_sk)),
         authority,
         participants,
@@ -852,10 +853,10 @@ pub async fn continue_topic(
         generation: current_generation + 1,
         created_at: now,
     };
-    let part_proof = if signer_sk.verifying_key() == owner {
+    let part_proof = if signer_sk.key_set_id() == owner {
         None
     } else {
-        crate::components::app::member_contract::build_member_proof(owner, signer_sk.verifying_key())
+        crate::components::app::member_contract::build_member_proof(owner, &signer_sk.verifying_key())
             .map(Box::new)
     };
     let authorized_flag = AuthorizedTopicFlagV1 {
@@ -903,12 +904,12 @@ fn member_has_valid_ghostkey(board: &BoardData, member_id: MemberId) -> bool {
     m.open_join
         .as_ref()
         .and_then(|oj| oj.ghostkey.as_ref())
-        .is_some_and(|gk| gk.verify(&m.member_vk).is_ok())
+        .is_some_and(|gk| gk.verify(&m.id()).is_ok())
 }
 
 /// Minimum posting PoW bits required for the active user to create a new topic
 /// in `section` on `owner`'s board (returns `0` if exempt or disabled).
-pub fn required_topic_creation_pow(owner: VerifyingKey, section: Option<MessageId>) -> u8 {
+pub fn required_topic_creation_pow(owner: KeySetId, section: Option<MessageId>) -> u8 {
     let Ok(board) = board_for(owner) else {
         return 0;
     };
@@ -933,7 +934,7 @@ pub fn required_topic_creation_pow(owner: VerifyingKey, section: Option<MessageI
 }
 
 /// Active `(board_min_pow, topic_override_pow, effective_pow)` for a topic part.
-pub fn topic_post_pow_info(owner: VerifyingKey, topic_id: MessageId, part: u32) -> (u8, u8, u8) {
+pub fn topic_post_pow_info(owner: KeySetId, topic_id: MessageId, part: u32) -> (u8, u8, u8) {
     let board_cfg_pow = board_for(owner)
         .map(|b| {
             b.board_state
@@ -973,7 +974,7 @@ pub fn topic_post_pow_info(owner: VerifyingKey, topic_id: MessageId, part: u32) 
 
 /// Minimum posting PoW bits required for the active user to post a reply in
 /// `(owner, topic_id, part)` (accounts for owner/admin/mod, GhostKey, and OP exemptions).
-pub fn required_reply_pow(owner: VerifyingKey, topic_id: MessageId, part: u32) -> u8 {
+pub fn required_reply_pow(owner: KeySetId, topic_id: MessageId, part: u32) -> u8 {
     let Ok(board) = board_for(owner) else {
         return 0;
     };
@@ -1016,7 +1017,7 @@ pub fn required_reply_pow(owner: VerifyingKey, topic_id: MessageId, part: u32) -
 /// to the board index.
 #[allow(dead_code)]
 pub async fn create_topic(
-    owner: VerifyingKey,
+    owner: KeySetId,
     title: String,
     body: String,
     section: Option<MessageId>,
@@ -1026,7 +1027,7 @@ pub async fn create_topic(
 
 /// Create a topic contract with explicit options (e.g. `auto_moderated`, `images`).
 pub async fn create_topic_with_options(
-    owner: VerifyingKey,
+    owner: KeySetId,
     title: String,
     body: String,
     section: Option<MessageId>,
@@ -1052,7 +1053,7 @@ pub async fn create_topic_with_options(
 /// live progress callback when board-level topic creation PoW is required.
 #[allow(clippy::too_many_arguments)]
 pub async fn create_topic_with_pow<F>(
-    owner: VerifyingKey,
+    owner: KeySetId,
     title: String,
     body: String,
     section: Option<MessageId>,
@@ -1154,7 +1155,7 @@ where
         if !board.is_private() {
             crate::components::app::directory_contract::maybe_ping_board_activity(
                 owner,
-                board.self_sk.verifying_key(),
+                board.self_sk.member_id(),
             );
         }
     }
@@ -1162,7 +1163,7 @@ where
 }
 
 async fn ensure_part_for_new_post(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
 ) -> Result<u32, String> {
@@ -1193,7 +1194,7 @@ async fn ensure_part_for_new_post(
 /// Publish a reply in a topic and bump the board activity hint.
 #[allow(dead_code)]
 pub async fn send_reply(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     text: String,
@@ -1203,7 +1204,7 @@ pub async fn send_reply(
 
 /// Publish a reply with optional attached images and bump the board activity hint.
 pub async fn send_reply_with_images(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     text: String,
@@ -1215,7 +1216,7 @@ pub async fn send_reply_with_images(
 
 /// Publish a reply with optional attached images and a live PoW progress callback.
 pub async fn send_reply_with_pow<F>(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     text: String,
@@ -1245,7 +1246,7 @@ where
 
 /// Create a poll reply. Votes are separate signed actions.
 pub async fn send_poll_reply(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     question: String,
@@ -1267,7 +1268,7 @@ pub async fn send_poll_reply(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn send_poll_reply_with_options(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     question: String,
@@ -1294,7 +1295,7 @@ pub async fn send_poll_reply_with_options(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn send_poll_reply_with_pow<F>(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     question: String,
@@ -1345,7 +1346,7 @@ where
 }
 
 async fn publish_prepared_reply(
-    owner: VerifyingKey,
+    owner: KeySetId,
     prepared: PreparedReply,
 ) -> Result<(), String> {
     let contract_id = prepared.contract_id;
@@ -1383,7 +1384,7 @@ async fn publish_prepared_reply(
         if !board.is_private() {
             crate::components::app::directory_contract::maybe_ping_board_activity(
                 owner,
-                board.self_sk.verifying_key(),
+                board.self_sk.member_id(),
             );
         }
     }
@@ -1392,7 +1393,7 @@ async fn publish_prepared_reply(
 
 /// Soft-delete a post (author or moderator authority checked by the contract).
 pub async fn delete_post(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     target: MessageId,
@@ -1419,12 +1420,9 @@ pub async fn delete_post(
     } else if board.is_active_owner() {
         (board.owner_key().clone(), None)
     } else {
-        (
-            board.self_sk.clone(),
-            delete_authority(&board, &self_id).map(Box::new),
-        )
+        (board.self_sk.clone(), delete_authority(&board, &self_id))
     };
-    let signer = MemberId::from(&signing_key.verifying_key());
+    let signer = signing_key.member_id();
     let action = fora_topic_core::TopicActionV1 {
         kind: TopicActionKind::Delete,
         target,
@@ -1437,19 +1435,18 @@ pub async fn delete_post(
         created_at: now,
         signer,
     };
-    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
-        signature: fora_core::util::sign_struct(&action, &signing_key),
-        action,
-        signer_key: Some(signing_key.verifying_key()),
-        authority,
-    };
+    let mut authorized =
+        fora_topic_core::AuthorizedTopicActionV1::new(action, &signing_key, authority);
+    if matches!(&conversation.state, TopicPartState::Page(page) if page.is_sealed()) {
+        authorized = authorized.with_signer_key(signing_key.verifying_key());
+    }
     publish_part_action(&conversation, authorized).await
 }
 
 /// Set one moderation flag on a topic. Topic-level flags always live on
 /// `part == 0` (the topic head) and in the board/section manifest.
 pub async fn set_flag(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     _part: u32,
     kind: TopicFlagKind,
@@ -1505,12 +1502,7 @@ pub async fn set_flag(
         created_at: now,
         signer,
     };
-    let authorized = fora_topic_core::AuthorizedTopicActionV1 {
-        signature: fora_core::util::sign_struct(&action, owner_key),
-        action,
-        signer_key: Some(owner_key.verifying_key()),
-        authority: None,
-    };
+    let authorized = fora_topic_core::AuthorizedTopicActionV1::new(action, owner_key, None);
     let delta = TopicDeltaV1 {
         actions: vec![authorized],
         ..Default::default()
@@ -1572,7 +1564,7 @@ struct PreparedTopic {
 
 #[allow(clippy::too_many_arguments)]
 async fn prepare_topic<F>(
-    owner: VerifyingKey,
+    owner: KeySetId,
     title: &str,
     body: &str,
     section: Option<MessageId>,
@@ -1743,6 +1735,7 @@ where
         .map(|participant| vec![participant])
         .unwrap_or_default();
     let state = TopicStateV1 {
+        board_owner_keys: board.owner_verifying_keys(),
         header: Some(authorized_header),
         section: section_snapshot,
         authority,
@@ -1808,7 +1801,7 @@ struct PreparedReply {
 }
 
 async fn prepare_reply<F>(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
     content: TopicPostContentV1,
@@ -2077,7 +2070,7 @@ fn participant_for(
         .then(|| board.board_state.configuration.clone());
     let record = ParticipantRecordV1 {
         member_id,
-        member_vk: member.member.member_vk,
+        member_vk: member.member.member_vk.clone(),
         certificate: ParticipantCertificateV1 {
             member,
             chain,
@@ -2125,7 +2118,7 @@ pub fn read_text(board: &BoardData, sealed: &SealedBytes) -> Option<String> {
     }
 }
 
-fn board_for(owner: VerifyingKey) -> Result<BoardData, String> {
+fn board_for(owner: KeySetId) -> Result<BoardData, String> {
     BOARDS
         .read()
         .map
@@ -2135,7 +2128,7 @@ fn board_for(owner: VerifyingKey) -> Result<BoardData, String> {
 }
 
 fn conversation_for(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     part: u32,
 ) -> Result<TopicConversation, String> {
@@ -2147,7 +2140,7 @@ fn conversation_for(
         .ok_or_else(|| "the topic is not loaded".to_string())
 }
 
-fn section_for_topic(owner: VerifyingKey, topic_id: MessageId) -> Option<(MessageId, u32)> {
+fn section_for_topic(owner: KeySetId, topic_id: MessageId) -> Option<(MessageId, u32)> {
     let board = board_for(owner).ok()?;
     if let Some(entry) = board.board_state.topics.entry(&topic_id) {
         return entry.entry.section.map(|section| (section, 0));
@@ -2173,7 +2166,7 @@ fn section_for_topic(owner: VerifyingKey, topic_id: MessageId) -> Option<(Messag
 /// be in memory yet. The topic state knows its section; load that section's
 /// pages and retry.
 async fn locate_section_page(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
 ) -> Result<(MessageId, u32), String> {
     if let Some(found) = section_for_topic(owner, topic_id) {
@@ -2196,7 +2189,7 @@ async fn locate_section_page(
 }
 
 async fn apply_topic_board_delta(
-    owner: VerifyingKey,
+    owner: KeySetId,
     topic_id: MessageId,
     delta: ChatBoardStateV1Delta,
 ) -> Result<(), String> {
@@ -2212,7 +2205,7 @@ async fn apply_topic_board_delta(
         .await
 }
 
-fn apply_board_delta(owner: VerifyingKey, delta: ChatBoardStateV1Delta) -> Result<(), String> {
+fn apply_board_delta(owner: KeySetId, delta: ChatBoardStateV1Delta) -> Result<(), String> {
     let activity_only = delta.is_activity_only();
     let mut apply_error = None;
     BOARDS.with_mut(|boards| {
@@ -2299,7 +2292,7 @@ async fn send_topic_delta_bytes(
 
 async fn publish_topic_delta(
     contract_id: ContractInstanceId,
-    delta: TopicDeltaV1,
+    mut delta: TopicDeltaV1,
 ) -> Result<(), String> {
     let (key, next_state, bytes) = {
         let topics = TOPIC_CACHE.read();
@@ -2311,6 +2304,12 @@ async fn publish_topic_delta(
             .as_head()
             .ok_or_else(|| "expected topic head state for part 0 delta".to_string())?
             .clone();
+        if next_head.board_owner_keys.is_none() && delta.board_owner_keys.is_none() {
+            delta.board_owner_keys =
+                crate::components::app::member_contract::owner_verifying_keys_for(
+                    conversation.params.board_owner,
+                );
+        }
         next_head
             .apply_delta(&conversation.params, &delta)
             .map_err(|error| format!("apply topic delta: {error}"))?;
@@ -2322,7 +2321,7 @@ async fn publish_topic_delta(
 
 async fn publish_topic_page_delta(
     contract_id: ContractInstanceId,
-    delta: TopicPageDeltaV1,
+    mut delta: TopicPageDeltaV1,
 ) -> Result<(), String> {
     let (key, next_state, bytes) = {
         let topics = TOPIC_CACHE.read();
@@ -2334,6 +2333,12 @@ async fn publish_topic_page_delta(
             .as_page()
             .ok_or_else(|| "expected compact topic page state for part > 0 delta".to_string())?
             .clone();
+        if next_page.board_owner_keys.is_none() && delta.board_owner_keys.is_none() {
+            delta.board_owner_keys =
+                crate::components::app::member_contract::owner_verifying_keys_for(
+                    conversation.params.board_owner,
+                );
+        }
         next_page
             .apply_delta(&conversation.params, &delta)
             .map_err(|error| format!("apply topic page delta: {error}"))?;

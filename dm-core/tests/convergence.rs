@@ -1,39 +1,82 @@
-use ed25519_dalek::SigningKey;
 use fora_dm_core::*;
 use rand::rngs::OsRng;
+use rand::RngCore;
 use std::collections::HashSet;
 
-#[derive(Clone)]
+fn random_seed() -> [u8; 32] {
+    let mut seed = [0u8; 32];
+    OsRng.fill_bytes(&mut seed);
+    seed
+}
+
+fn gen_signing_keys() -> SigningKeySet {
+    signing_key_set_from_seed(&random_seed())
+}
+
+fn gen_kem_pk() -> KemPublicKey {
+    kem_secret_from_seed(&random_seed()).public_key().clone()
+}
+
+fn gen_kem_ct() -> KemCiphertext {
+    let pk = gen_kem_pk();
+    let coins = [0x42u8; ENCAPS_COINS_LEN];
+    let (ct, _) = encapsulate(&pk, &coins, DM_KEM_CONTEXT).expect("encapsulate");
+    ct
+}
+
 struct Fixture {
     params: DmParamsV1,
-    creator_identity: SigningKey,
-    creator_device: SigningKey,
+    creator_identity_seed: [u8; 32],
+    creator_device_seed: [u8; 32],
     state: DmStateV1,
 }
 
+impl Clone for Fixture {
+    fn clone(&self) -> Self {
+        Self {
+            params: self.params.clone(),
+            creator_identity_seed: self.creator_identity_seed,
+            creator_device_seed: self.creator_device_seed,
+            state: self.state.clone(),
+        }
+    }
+}
+
+impl Fixture {
+    fn creator_identity(&self) -> SigningKeySet {
+        signing_key_set_from_seed(&self.creator_identity_seed)
+    }
+
+    fn creator_device(&self) -> SigningKeySet {
+        signing_key_set_from_seed(&self.creator_device_seed)
+    }
+}
+
 fn fixture() -> Fixture {
-    let creator_identity = SigningKey::generate(&mut OsRng);
-    let creator_device = SigningKey::generate(&mut OsRng);
+    let creator_identity_seed = random_seed();
+    let creator_device_seed = random_seed();
+    let creator_identity = signing_key_set_from_seed(&creator_identity_seed);
+    let creator_device = signing_key_set_from_seed(&creator_device_seed);
     let state = DmStateV1::new(
         [1u8; 32],
         &creator_identity,
         &creator_device,
-        [5u8; 32],
-        vec![2u8; 1184],
+        gen_kem_pk(),
         1_000,
     );
     Fixture {
         params: DmParamsV1::root([7u8; 32]),
-        creator_identity,
-        creator_device,
+        creator_identity_seed,
+        creator_device_seed,
         state,
     }
 }
 
 fn invite(fixture: &mut Fixture, invite_id: [u8; 32], token: [u8; 32], now: i64) -> DmInvite {
+    let creator_identity = fixture.creator_identity();
     let invite = DmInvite::new(
         invite_id,
-        &fixture.creator_identity,
+        &creator_identity,
         &token,
         now,
         now + 10_000,
@@ -55,21 +98,21 @@ fn invite(fixture: &mut Fixture, invite_id: [u8; 32], token: [u8; 32], now: i64)
 fn join(
     fixture: &mut Fixture,
     invite: &DmInvite,
-    invitee_identity: &SigningKey,
-    invitee_device: &SigningKey,
+    invitee_identity: &SigningKeySet,
+    invitee_device: &SigningKeySet,
     now: i64,
 ) {
     let identity = identity_id(invitee_identity);
     let device = DmDevice {
         device_id: device_id(invitee_device),
-        signing_key: invitee_device.verifying_key().to_bytes(),
-        x25519_pk: [6u8; 32],
-        kem_ek: vec![3u8; 1184],
+        verifying_keys: invitee_device.verifying_keys(),
+        kem_pk: gen_kem_pk(),
         created_at: now,
         revoked_at: None,
     };
     let member = DmMember {
         identity,
+        verifying_keys: invitee_identity.verifying_keys(),
         version: 0,
         role: DmRole::Member,
         joined_at: now,
@@ -79,7 +122,8 @@ fn join(
         join_token: None,
     };
     let mut used = invite.clone();
-    used.mark_used(identity, now, &fixture.creator_identity);
+    let creator_identity = fixture.creator_identity();
+    used.mark_used(identity, now, &creator_identity);
     fixture
         .state
         .apply_delta(
@@ -95,8 +139,8 @@ fn join(
 
 fn message(
     fixture: &mut Fixture,
-    author: &SigningKey,
-    device: &SigningKey,
+    author: &SigningKeySet,
+    device: &SigningKeySet,
     text: &str,
     now: i64,
 ) -> AuthorizedDmMessage {
@@ -164,8 +208,8 @@ fn an_invite_adds_the_second_member() {
     let mut fixture = fixture();
     let token = [9u8; 32];
     let invite = invite(&mut fixture, [4u8; 32], token, 1_100);
-    let invitee_identity = SigningKey::generate(&mut OsRng);
-    let invitee_device = SigningKey::generate(&mut OsRng);
+    let invitee_identity = gen_signing_keys();
+    let invitee_device = gen_signing_keys();
     join(
         &mut fixture,
         &invite,
@@ -191,8 +235,8 @@ fn an_invite_adds_the_second_member() {
 fn messages_round_trip_and_duplicates_are_ignored() {
     let mut fixture = fixture();
     let invite = invite(&mut fixture, [4u8; 32], [9u8; 32], 1_100);
-    let invitee_identity = SigningKey::generate(&mut OsRng);
-    let invitee_device = SigningKey::generate(&mut OsRng);
+    let invitee_identity = gen_signing_keys();
+    let invitee_device = gen_signing_keys();
     join(
         &mut fixture,
         &invite,
@@ -201,8 +245,8 @@ fn messages_round_trip_and_duplicates_are_ignored() {
         1_200,
     );
 
-    let creator_identity = fixture.creator_identity.clone();
-    let creator_device = fixture.creator_device.clone();
+    let creator_identity = fixture.creator_identity();
+    let creator_device = fixture.creator_device();
     let sent = message(
         &mut fixture,
         &creator_identity,
@@ -210,6 +254,10 @@ fn messages_round_trip_and_duplicates_are_ignored() {
         "hello",
         1_300,
     );
+    // Message ID is derived deterministically from payload content hash, never signature bytes.
+    assert_eq!(sent.message.id, sent.message.expected_id());
+    assert_ne!(sent.message.id, sig_digest(&sent.signature));
+
     fixture
         .state
         .apply_delta(
@@ -236,10 +284,10 @@ fn messages_round_trip_and_duplicates_are_ignored() {
 #[test]
 fn a_message_from_an_unknown_device_is_rejected() {
     let mut fixture = fixture();
-    let rogue = SigningKey::generate(&mut OsRng);
+    let rogue = gen_signing_keys();
     let message = DmMessage {
         id: [0u8; 32],
-        author: identity_id(&fixture.creator_identity),
+        author: identity_id(&fixture.creator_identity()),
         device: device_id(&rogue),
         key_version: 0,
         created_at: 1_300,
@@ -266,13 +314,15 @@ fn a_message_from_an_unknown_device_is_rejected() {
 #[test]
 fn the_message_cap_is_enforced() {
     let mut fixture = fixture();
+    let creator_id = fixture.creator_identity();
+    let creator_dev = fixture.creator_device();
     let mut messages = Vec::new();
     for index in 0..=MAX_MESSAGES {
         let text = format!("message {index}");
         let message = DmMessage {
             id: [0u8; 32],
-            author: identity_id(&fixture.creator_identity),
-            device: device_id(&fixture.creator_device),
+            author: identity_id(&creator_id),
+            device: device_id(&creator_dev),
             key_version: 0,
             created_at: 1_000 + index as i64,
             content_type: CONTENT_TYPE_TEXT,
@@ -281,7 +331,7 @@ fn the_message_cap_is_enforced() {
             reply_to: None,
             declared_len: text.len() as u32,
         };
-        messages.push(AuthorizedDmMessage::new(message, &fixture.creator_device));
+        messages.push(AuthorizedDmMessage::new(message, &creator_dev));
     }
     let error = fixture
         .state
@@ -299,11 +349,13 @@ fn the_message_cap_is_enforced() {
 #[test]
 fn an_oversized_message_is_rejected() {
     let mut fixture = fixture();
+    let creator_id = fixture.creator_identity();
+    let creator_dev = fixture.creator_device();
     let text = vec![b'x'; MAX_MESSAGE_BYTES + 1];
     let message = DmMessage {
         id: [0u8; 32],
-        author: identity_id(&fixture.creator_identity),
-        device: device_id(&fixture.creator_device),
+        author: identity_id(&creator_id),
+        device: device_id(&creator_dev),
         key_version: 0,
         created_at: 1_300,
         content_type: CONTENT_TYPE_TEXT,
@@ -312,7 +364,7 @@ fn an_oversized_message_is_rejected() {
         reply_to: None,
         declared_len: text.len() as u32,
     };
-    let authorized = AuthorizedDmMessage::new(message, &fixture.creator_device);
+    let authorized = AuthorizedDmMessage::new(message, &creator_dev);
     let error = fixture
         .state
         .apply_delta(
@@ -330,8 +382,8 @@ fn an_oversized_message_is_rejected() {
 fn merging_two_histories_converges_on_content() {
     let mut base = fixture();
     let invite = invite(&mut base, [4u8; 32], [9u8; 32], 1_100);
-    let invitee_identity = SigningKey::generate(&mut OsRng);
-    let invitee_device = SigningKey::generate(&mut OsRng);
+    let invitee_identity = gen_signing_keys();
+    let invitee_device = gen_signing_keys();
     join(
         &mut base,
         &invite,
@@ -342,10 +394,12 @@ fn merging_two_histories_converges_on_content() {
 
     let mut left = base.clone();
     let mut right = base.clone();
+    let creator_identity = base.creator_identity();
+    let creator_device = base.creator_device();
     message(
         &mut left,
-        &base.creator_identity.clone(),
-        &base.creator_device.clone(),
+        &creator_identity,
+        &creator_device,
         "from left",
         1_300,
     );
@@ -369,6 +423,7 @@ fn merging_two_histories_converges_on_content() {
             .collect::<HashSet<_>>()
     };
     assert_eq!(ids(&left.state), ids(&right.state));
+    assert_eq!(left.state, right.state);
     left.state.verify(&base.params).unwrap();
     right.state.verify(&base.params).unwrap();
 }
@@ -377,8 +432,8 @@ fn merging_two_histories_converges_on_content() {
 fn a_used_invite_cannot_be_reopened() {
     let mut fixture = fixture();
     let invite = invite(&mut fixture, [4u8; 32], [9u8; 32], 1_100);
-    let invitee_identity = SigningKey::generate(&mut OsRng);
-    let invitee_device = SigningKey::generate(&mut OsRng);
+    let invitee_identity = gen_signing_keys();
+    let invitee_device = gen_signing_keys();
     join(
         &mut fixture,
         &invite,
@@ -411,20 +466,19 @@ fn a_used_invite_cannot_be_reopened() {
 #[test]
 fn a_revoked_device_cannot_send_new_messages() {
     let mut fixture = fixture();
+    let creator_id = fixture.creator_identity();
+    let creator_dev = fixture.creator_device();
     let mut member = fixture.state.members.members[0].member.clone();
     member.version = 1;
     let mut device = member.devices[0].device.clone();
     device.revoked_at = Some(2_000);
-    member.devices[0] = AuthorizedDmDevice::new(device, &fixture.creator_identity);
+    member.devices[0] = AuthorizedDmDevice::new(device, &creator_id);
     fixture
         .state
         .apply_delta(
             &fixture.params,
             &DmStateDeltaV1 {
-                members: Some(vec![AuthorizedDmMember::new(
-                    member,
-                    &fixture.creator_identity,
-                )]),
+                members: Some(vec![AuthorizedDmMember::new(member, &creator_id)]),
                 ..Default::default()
             },
         )
@@ -432,8 +486,8 @@ fn a_revoked_device_cannot_send_new_messages() {
 
     let message = DmMessage {
         id: [0u8; 32],
-        author: identity_id(&fixture.creator_identity),
-        device: device_id(&fixture.creator_device),
+        author: identity_id(&creator_id),
+        device: device_id(&creator_dev),
         key_version: 0,
         created_at: 2_001,
         content_type: CONTENT_TYPE_TEXT,
@@ -442,7 +496,7 @@ fn a_revoked_device_cannot_send_new_messages() {
         reply_to: None,
         declared_len: 12,
     };
-    let authorized = AuthorizedDmMessage::new(message, &fixture.creator_device);
+    let authorized = AuthorizedDmMessage::new(message, &creator_dev);
     let error = fixture
         .state
         .apply_delta(
@@ -459,8 +513,9 @@ fn a_revoked_device_cannot_send_new_messages() {
 #[test]
 fn a_generation_pointer_is_signed_and_stored() {
     let mut fixture = fixture();
+    let creator_dev = fixture.creator_device();
     let next = [5u8; 32];
-    let generation = DmGenerationV1::new(1, None, Some(next), Some(1_500), &fixture.creator_device);
+    let generation = DmGenerationV1::new(1, None, Some(next), Some(1_500), &creator_dev);
     fixture
         .state
         .apply_delta(
@@ -481,15 +536,15 @@ fn sealed_key(
     member: DmIdentityId,
     device: DmDeviceId,
     sealed_at: i64,
-    signer: &SigningKey,
+    signer: &SigningKeySet,
+    kem_ct: &KemCiphertext,
 ) -> AuthorizedSealedDmKey {
     let record = SealedDmKey {
         key_version,
         member,
         device,
         suite: KEY_SUITE_X25519_MLKEM768_XCHACHA20,
-        ephemeral_x25519_pk: [4u8; 32],
-        kem_ciphertext: vec![9u8; 32],
+        kem_ciphertext: kem_ct.clone(),
         ciphertext: vec![8u8; 48],
         nonce: [1u8; 24],
         sealed_at,
@@ -501,8 +556,8 @@ fn sealed_key(
 fn incremental_delta_sends_only_missing_items_and_respects_message_horizon() {
     let mut peer_a = fixture();
     let inv = invite(&mut peer_a, [4u8; 32], [9u8; 32], 1_100);
-    let invitee_identity = SigningKey::generate(&mut OsRng);
-    let invitee_device = SigningKey::generate(&mut OsRng);
+    let invitee_identity = gen_signing_keys();
+    let invitee_device = gen_signing_keys();
     join(
         &mut peer_a,
         &inv,
@@ -511,8 +566,8 @@ fn incremental_delta_sends_only_missing_items_and_respects_message_horizon() {
         1_200,
     );
 
-    let creator_id = peer_a.creator_identity.clone();
-    let creator_dev = peer_a.creator_device.clone();
+    let creator_id = peer_a.creator_identity();
+    let creator_dev = peer_a.creator_device();
     let m1 = message(&mut peer_a, &creator_id, &creator_dev, "hello 1", 1_300);
 
     // peer_b catches up from peer_a.
@@ -545,7 +600,7 @@ fn incremental_delta_sends_only_missing_items_and_respects_message_horizon() {
     assert!(peer_a.state.delta(&peer_b.state.summarize()).is_none());
 
     // Now test message_horizon anti-entropy termination:
-    // Fill peer_a with 500 newer messages (ts 10_000..10_500) so m1 & m2 are evicted.
+    // Fill peer_a with MAX_MESSAGES newer messages so m1 & m2 are evicted.
     let mut batch = Vec::with_capacity(MAX_MESSAGES);
     for i in 0..MAX_MESSAGES {
         let text = format!("new {i}");
@@ -574,6 +629,7 @@ fn incremental_delta_sends_only_missing_items_and_respects_message_horizon() {
         )
         .unwrap();
     assert_eq!(peer_a.state.messages.messages.len(), MAX_MESSAGES);
+    assert!(encode(&peer_a.state).unwrap().len() <= MAX_STATE_BYTES);
 
     let summary_a = peer_a.state.summarize();
     assert_eq!(summary_a.message_horizon.unwrap().0, 10_000);
@@ -585,10 +641,10 @@ fn incremental_delta_sends_only_missing_items_and_respects_message_horizon() {
 #[test]
 fn message_cap_keeps_newest_messages_and_reply_survives_eviction() {
     let mut base = fixture();
-    let creator_id = base.creator_identity.clone();
-    let creator_dev = base.creator_device.clone();
+    let creator_id = base.creator_identity();
+    let creator_dev = base.creator_device();
 
-    // Insert 500 initial messages (ts 2_000..2_500).
+    // Insert MAX_MESSAGES initial messages (ts 2_000..2_000+MAX_MESSAGES).
     let mut initial = Vec::with_capacity(MAX_MESSAGES);
     for i in 0..MAX_MESSAGES {
         let text = format!("msg {i}");
@@ -619,7 +675,8 @@ fn message_cap_keeps_newest_messages_and_reply_survives_eviction() {
     assert_eq!(base.state.messages.messages.len(), MAX_MESSAGES);
     assert_eq!(base.state.messages.messages[0].message.created_at, 2_000);
 
-    // Add 10 newer messages (ts 2_500..2_510), one replying to oldest_id (which will be evicted).
+    // Add 10 newer messages, one replying to oldest_id (which will be evicted).
+    let base_newer_ts = 2_000 + MAX_MESSAGES as i64;
     let mut newer = Vec::new();
     for i in 0..10 {
         let text = format!("newer {i}");
@@ -628,7 +685,7 @@ fn message_cap_keeps_newest_messages_and_reply_survives_eviction() {
             author: identity_id(&creator_id),
             device: device_id(&creator_dev),
             key_version: 0,
-            created_at: 2_500 + i as i64,
+            created_at: base_newer_ts + i as i64,
             content_type: CONTENT_TYPE_TEXT,
             ciphertext: text.as_bytes().to_vec(),
             nonce: [2u8; 24],
@@ -647,7 +704,7 @@ fn message_cap_keeps_newest_messages_and_reply_survives_eviction() {
         )
         .unwrap();
 
-    // Newest 500 messages retained (2_010..=2_509) in canonical ascending order,
+    // Newest MAX_MESSAGES retained in canonical ascending order,
     // and the reply pointing to evicted oldest_id still verifies!
     assert_eq!(base.state.messages.messages.len(), MAX_MESSAGES);
     assert_eq!(
@@ -656,7 +713,7 @@ fn message_cap_keeps_newest_messages_and_reply_survives_eviction() {
     );
     assert_eq!(
         base.state.messages.messages.last().unwrap().message.created_at,
-        2_509
+        base_newer_ts + 9
     );
     assert!(!base
         .state
@@ -676,15 +733,18 @@ fn message_cap_keeps_newest_messages_and_reply_survives_eviction() {
 #[test]
 fn total_keys_merge_evicts_oldest_deterministically() {
     let base = fixture();
-    let creator_id = identity_id(&base.creator_identity);
-    let creator_dev = device_id(&base.creator_device);
+    let creator_id = identity_id(&base.creator_identity());
+    let creator_dev_sk = base.creator_device();
+    let creator_dev = device_id(&creator_dev_sk);
+    let kem_ct = gen_kem_ct();
 
     let mut left = base.clone();
     let mut right = base.clone();
 
-    // left has key versions 1..=256
+    let half = (MAX_KEYS / 2) as u32;
+    // left has key versions 1..=MAX_KEYS
     let left_keys: Vec<_> = (1..=(MAX_KEYS as u32))
-        .map(|v| sealed_key(v, creator_id, creator_dev, 2_000 + v as i64, &base.creator_device))
+        .map(|v| sealed_key(v, creator_id, creator_dev, 2_000 + v as i64, &creator_dev_sk, &kem_ct))
         .collect();
     left.state
         .apply_delta(
@@ -696,9 +756,9 @@ fn total_keys_merge_evicts_oldest_deterministically() {
         )
         .unwrap();
 
-    // right has key versions 129..=384
-    let right_keys: Vec<_> = (129..=(128 + MAX_KEYS as u32))
-        .map(|v| sealed_key(v, creator_id, creator_dev, 2_000 + v as i64, &base.creator_device))
+    // right has key versions (half + 1)..=(half + MAX_KEYS)
+    let right_keys: Vec<_> = ((half + 1)..=(half + MAX_KEYS as u32))
+        .map(|v| sealed_key(v, creator_id, creator_dev, 2_000 + v as i64, &creator_dev_sk, &kem_ct))
         .collect();
     right
         .state
@@ -711,22 +771,28 @@ fn total_keys_merge_evicts_oldest_deterministically() {
         )
         .unwrap();
 
-    // Union has 384 > MAX_KEYS (256): merge must succeed in both orders and converge
-    // to the newest 256 keys (129..=384).
+    // Union exceeds MAX_KEYS: merge must succeed in both orders and converge
+    // to the newest MAX_KEYS.
     let mut ab = left.state.clone();
-    ab.merge(&base.params, &right.state).expect("left merge right succeeds");
+    ab.merge(&base.params, &right.state)
+        .expect("left merge right succeeds");
     let mut ba = right.state.clone();
-    ba.merge(&base.params, &left.state).expect("right merge left succeeds");
+    ba.merge(&base.params, &left.state)
+        .expect("right merge left succeeds");
 
     assert_eq!(ab, ba);
     assert_eq!(ab.keys.keys.len(), MAX_KEYS);
-    assert_eq!(ab.keys.keys.first().unwrap().record.key_version, 129);
-    assert_eq!(ab.keys.keys.last().unwrap().record.key_version, 384);
+    assert_eq!(ab.keys.keys.first().unwrap().record.key_version, half + 1);
+    assert_eq!(
+        ab.keys.keys.last().unwrap().record.key_version,
+        half + MAX_KEYS as u32
+    );
+    assert!(encode(&ab).unwrap().len() <= MAX_STATE_BYTES);
     ab.verify(&base.params).unwrap();
 
-    // Lagging left state (keys 1..=256) must NOT send keys 1..=128 to ab (key_horizon = 129).
+    // Lagging left state must NOT send evicted keys below key_horizon.
     let summary_ab = ab.summarize();
-    assert_eq!(summary_ab.key_horizon.unwrap().0, 129);
+    assert_eq!(summary_ab.key_horizon.unwrap().0, half + 1);
     assert!(left.state.delta(&summary_ab).is_none());
 }
 
@@ -759,7 +825,7 @@ fn signed_meta_and_fixpoint_validation() {
     assert!(unsigned_name.verify(&f.params).is_err());
 
     // Signing meta.name with a non-creator key is rejected.
-    let rogue = SigningKey::generate(&mut OsRng);
+    let rogue = gen_signing_keys();
     let mut rogue_name = f.state.clone();
     rogue_name
         .set_signed_name(Some(b"rogue".to_vec()), &rogue)
@@ -767,20 +833,20 @@ fn signed_meta_and_fixpoint_validation() {
     assert!(rogue_name.verify(&f.params).is_err());
 
     // Signing meta.name with the creator's identity key verifies cleanly.
+    let creator_id = f.creator_identity();
     let mut named = f.state.clone();
     named
-        .set_signed_name(Some(b"sealed-title".to_vec()), &f.creator_identity)
+        .set_signed_name(Some(b"sealed-title".to_vec()), &creator_id)
         .unwrap();
     named.verify(&f.params).unwrap();
 
-    // Unsigned non-default generation is rejected.
+    // Unsigned non-default generation is rejected (no zero_signature sentinel).
     let mut forged_gen = f.state.clone();
     forged_gen.generation.next_contract = Some([9u8; 32]);
     assert!(forged_gen.verify(&f.params).is_err());
 
     // Fixpoint: unsorted messages/invites/keys/members are rejected by verify().
-    let creator_id = f.creator_identity.clone();
-    let creator_dev = f.creator_device.clone();
+    let creator_dev = f.creator_device();
     let _ = message(&mut f, &creator_id, &creator_dev, "m1", 1_500);
     let _ = message(&mut f, &creator_id, &creator_dev, "m2", 1_600);
     f.state.verify(&f.params).unwrap();
@@ -808,12 +874,14 @@ fn signed_meta_and_fixpoint_validation() {
 #[test]
 fn max_plaintext_message_with_aead_tag_is_accepted_and_beyond_is_rejected() {
     let mut fixture = fixture();
+    let creator_id = fixture.creator_identity();
+    let creator_dev = fixture.creator_device();
     let max_ciphertext = vec![0xABu8; MAX_MESSAGE_CIPHERTEXT_BYTES];
     let valid = AuthorizedDmMessage::new(
         DmMessage {
             id: [0u8; 32],
-            author: identity_id(&fixture.creator_identity),
-            device: device_id(&fixture.creator_device),
+            author: identity_id(&creator_id),
+            device: device_id(&creator_dev),
             key_version: 0,
             created_at: 1_300,
             content_type: CONTENT_TYPE_TEXT,
@@ -822,7 +890,7 @@ fn max_plaintext_message_with_aead_tag_is_accepted_and_beyond_is_rejected() {
             reply_to: None,
             declared_len: MAX_MESSAGE_BYTES as u32,
         },
-        &fixture.creator_device,
+        &creator_dev,
     );
     fixture
         .state
@@ -840,8 +908,8 @@ fn max_plaintext_message_with_aead_tag_is_accepted_and_beyond_is_rejected() {
     let oversized_ct = AuthorizedDmMessage::new(
         DmMessage {
             id: [0u8; 32],
-            author: identity_id(&fixture.creator_identity),
-            device: device_id(&fixture.creator_device),
+            author: identity_id(&creator_id),
+            device: device_id(&creator_dev),
             key_version: 0,
             created_at: 1_400,
             content_type: CONTENT_TYPE_TEXT,
@@ -850,7 +918,7 @@ fn max_plaintext_message_with_aead_tag_is_accepted_and_beyond_is_rejected() {
             reply_to: None,
             declared_len: MAX_MESSAGE_BYTES as u32,
         },
-        &fixture.creator_device,
+        &creator_dev,
     );
     let err = fixture
         .state
@@ -877,19 +945,19 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
     let mut f = fixture();
     let token = [44u8; 32];
     let _inv = invite(&mut f, [45u8; 32], token, 1_100);
-    let peer_identity = SigningKey::generate(&mut OsRng);
-    let peer_device = SigningKey::generate(&mut OsRng);
+    let peer_identity = gen_signing_keys();
+    let peer_device = gen_signing_keys();
     let peer_dev_rec = DmDevice {
         device_id: device_id(&peer_device),
-        signing_key: peer_device.verifying_key().to_bytes(),
-        x25519_pk: [6u8; 32],
-        kem_ek: vec![8u8; 1184],
+        verifying_keys: peer_device.verifying_keys(),
+        kem_pk: gen_kem_pk(),
         created_at: 1_200,
         revoked_at: None,
     };
     let peer_member = AuthorizedDmMember::new(
         DmMember {
             identity: identity_id(&peer_identity),
+            verifying_keys: peer_identity.verifying_keys(),
             version: 0,
             role: DmRole::Member,
             joined_at: 1_200,
@@ -910,18 +978,20 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
         )
         .expect("peer joins");
 
+    let creator_id = f.creator_identity();
+    let creator_dev = f.creator_device();
+
     // Advance root generation to part 1 using `generation_sign_bytes` (same path as DM delegate).
     let mut gen = DmGenerationV1 {
         generation: 1,
         previous_contract: Some([10u8; 32]),
         next_contract: Some([11u8; 32]),
         closed_at: Some(2_000),
-        signer: device_id(&f.creator_device),
-        signature: ed25519_dalek::Signature::from_bytes(&[0u8; 64]),
+        signer: device_id(&creator_dev),
+        signature: None,
     };
     let sig_bytes = generation_sign_bytes(&gen);
-    use ed25519_dalek::Signer;
-    gen.signature = f.creator_device.sign(&sig_bytes);
+    gen.signature = Some(creator_dev.sign(DM_SIGN_DOMAIN, &sig_bytes).unwrap());
     f.state
         .apply_delta(
             &f.params,
@@ -942,8 +1012,8 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
     let m_creator = AuthorizedDmMessage::new(
         DmMessage {
             id: [0u8; 32],
-            author: identity_id(&f.creator_identity),
-            device: device_id(&f.creator_device),
+            author: identity_id(&creator_id),
+            device: device_id(&creator_dev),
             key_version: 0,
             created_at: 2_100,
             content_type: CONTENT_TYPE_TEXT,
@@ -952,7 +1022,7 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
             reply_to: None,
             declared_len: 18,
         },
-        &f.creator_device,
+        &creator_dev,
     );
     let m_peer = AuthorizedDmMessage::new(
         DmMessage {
@@ -999,13 +1069,13 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
     // Continuation part rejects read cursors.
     let read_entry = AuthorizedDmRead::new(
         DmReadEntry {
-            member: identity_id(&f.creator_identity),
-            device: device_id(&f.creator_device),
+            member: identity_id(&creator_id),
+            device: device_id(&creator_dev),
             last_message: m_creator.message.id,
             version: 1,
             updated_at: 2_300,
         },
-        &f.creator_device,
+        &creator_dev,
     );
     assert!(ab
         .apply_delta(
@@ -1015,5 +1085,53 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
                 ..Default::default()
             },
         )
+        .is_err());
+}
+
+#[test]
+fn verify_exact_rejects_extra_unrequested_signatures_and_invalid_kem_pk() {
+    let f = fixture();
+    let creator_id = f.creator_identity();
+    let creator_dev = f.creator_device();
+
+    // 1. Extra unknown-algorithm signature injected into SignatureSet must fail verify_exact.
+    let mut msg = AuthorizedDmMessage::new(
+        DmMessage {
+            id: [0u8; 32],
+            author: identity_id(&creator_id),
+            device: device_id(&creator_dev),
+            key_version: 0,
+            created_at: 1_500,
+            content_type: CONTENT_TYPE_TEXT,
+            ciphertext: b"hello".to_vec(),
+            nonce: [1u8; 24],
+            reply_to: None,
+            declared_len: 5,
+        },
+        &creator_dev,
+    );
+    let mut sigs: Vec<TaggedSignature> = msg.signature.signatures().to_vec();
+    sigs.push(TaggedSignature::new(AlgId(0x00fe), vec![0xAA; 16]).unwrap());
+    msg.signature = SignatureSet::new(sigs).unwrap();
+    let err = msg
+        .verify(&creator_dev.verifying_keys())
+        .expect_err("extra signature must be rejected by verify_exact");
+    assert!(err.contains("UnexpectedSignature"), "{err}");
+
+    // 2. Low-order all-zero X25519 half in KemPublicKey must be rejected by validate().
+    let valid_pk = gen_kem_pk();
+    let mut bad_body = valid_pk.body().to_vec();
+    bad_body[..32].fill(0);
+    let bad_kem_pk = KemPublicKey::new(AlgId::X25519_ML_KEM_768, bad_body).unwrap();
+    let bad_device = DmDevice {
+        device_id: device_id(&creator_dev),
+        verifying_keys: creator_dev.verifying_keys(),
+        kem_pk: bad_kem_pk,
+        created_at: 1_000,
+        revoked_at: None,
+    };
+    let auth_bad = AuthorizedDmDevice::new(bad_device, &creator_id);
+    assert!(auth_bad
+        .verify_with_identity(&creator_id.verifying_keys())
         .is_err());
 }

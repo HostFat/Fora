@@ -17,12 +17,12 @@ use crate::i18n::{t, tf};
 use crate::util::image_processing::ImageMode;
 use crate::util::mentions::{MentionAutocomplete, MentionDirectory};
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::prelude::serde_json;
 use fora_core::board_state::content::PollResultsVisibility;
 use fora_core::board_state::images::ImageRef;
 use fora_core::board_state::member::MemberId;
 use fora_core::board_state::message::MessageId;
+use fora_core::crypto::KeySetId;
 use serde::{Deserialize, Serialize};
 
 const COMPOSE_BODY_ID: &str = "compose-topic-body";
@@ -42,7 +42,7 @@ struct SavedTopicDraft {
     saved_at: i64,
 }
 
-fn load_saved_drafts(owner: VerifyingKey) -> Vec<SavedTopicDraft> {
+fn load_saved_drafts(owner: KeySetId) -> Vec<SavedTopicDraft> {
     let raw = BOARDS
         .read()
         .map
@@ -55,7 +55,7 @@ fn load_saved_drafts(owner: VerifyingKey) -> Vec<SavedTopicDraft> {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
-fn persist_saved_drafts(owner: VerifyingKey, drafts: &[SavedTopicDraft]) {
+fn persist_saved_drafts(owner: KeySetId, drafts: &[SavedTopicDraft]) {
     let encoded = if drafts.is_empty() {
         String::new()
     } else {
@@ -74,7 +74,7 @@ fn persist_saved_drafts(owner: VerifyingKey, drafts: &[SavedTopicDraft]) {
 #[component]
 pub fn ComposeTopicModal(
     open: Signal<bool>,
-    owner: VerifyingKey,
+    owner: KeySetId,
     board_id: String,
     sections: Vec<(MessageId, String)>,
     initial_section: Option<MessageId>,

@@ -6,10 +6,10 @@
 
 use crate::components::app::sync_info::{retry_board_sync, BoardSyncStatus, SYNC_INFO};
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
+use fora_core::crypto::KeySetId;
 
 #[component]
-pub fn BoardSyncChip(board: VerifyingKey) -> Element {
+pub fn BoardSyncChip(board: KeySetId) -> Element {
     // Subscribe to the periodic tick: the "Syncing" window ends on time even
     // when no signal carrying the board changes.
     let _tick = crate::components::app::SYNC_TICK.read();

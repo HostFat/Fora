@@ -13,9 +13,12 @@ use crate::board_state::member_moderation::AuthorizedSuspension;
 use crate::board_state::rate_limit::system_time_from_ms;
 use crate::board_state::roles::{AuthorizedRole, AuthorizedRoleAssignment};
 use crate::board_state::ChatBoardParametersV1;
-use crate::util::{sign_struct, verify_struct};
+use crate::crypto::{
+    identity_key_set_id, sig_tie_hash, AlgId, ForaSigningKey, KeySetId, SignatureSet,
+    VerifyingKeySet, REQUIRED_DEFAULT, SIGNING_DOMAIN_BOARD,
+};
+use crate::util::{sign_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 
@@ -65,10 +68,10 @@ impl MemberStatusV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorityRootV1 {
     pub version: u8,
-    /// Board owner key this root belongs to, so a root cannot be replayed on
-    /// another board with the same owner and member set.
+    /// Founding board owner [`KeySetId`] this root belongs to, so a root cannot
+    /// be replayed on another board with the same owner and member set.
     #[serde(default)]
-    pub board: [u8; 32],
+    pub board: KeySetId,
     /// Monotonic client timestamp; a newer root wins when merging.
     pub epoch: i64,
     /// Hash of the authority content, so a sync can skip an unchanged set.
@@ -85,13 +88,13 @@ pub struct AuthorizedAuthorityRootV1 {
     pub root: AuthorityRootV1,
     pub signer: MemberId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
-    pub signature: Signature,
+    pub signer_key: Option<VerifyingKeySet>,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedAuthorityRootV1 {
-    pub fn new(root: AuthorityRootV1, owner: &SigningKey) -> Self {
-        Self::new_for_board(root, &owner.verifying_key(), owner)
+    pub fn new(root: AuthorityRootV1, owner: &ForaSigningKey) -> Self {
+        Self::new_for_board(root, &owner.key_set_id(), owner)
     }
 
     /// Sign an authority root bound to `founding_board_owner` (`parameters.owner`)
@@ -99,42 +102,58 @@ impl AuthorizedAuthorityRootV1 {
     /// multiple boards after an ownership transfer.
     pub fn new_for_board(
         mut root: AuthorityRootV1,
-        founding_board_owner: &VerifyingKey,
-        signer_owner: &SigningKey,
+        founding_board_owner: &KeySetId,
+        signer_owner: &ForaSigningKey,
     ) -> Self {
-        root.board = founding_board_owner.to_bytes();
+        root.board = *founding_board_owner;
         Self {
             signature: sign_struct(&root, signer_owner),
             root,
-            signer: MemberId::from(&signer_owner.verifying_key()),
+            signer: signer_owner.member_id(),
             signer_key: Some(signer_owner.verifying_key()),
         }
     }
 
-    pub fn verify(&self, owner_key: &VerifyingKey) -> Result<(), String> {
-        self.verify_for_board(owner_key, owner_key)
+    pub fn verify(&self, owner_key: &VerifyingKeySet) -> Result<(), String> {
+        let board_id = identity_key_set_id(owner_key);
+        self.verify_for_board(&board_id, owner_key)
     }
 
     /// Verify that the root is bound to `founding_board_owner` (`parameters.owner`)
     /// and validly signed by `signer_owner_key` (the board owner at `root.epoch`).
     pub fn verify_for_board(
         &self,
-        founding_board_owner: &VerifyingKey,
-        signer_owner_key: &VerifyingKey,
+        founding_board_owner: &KeySetId,
+        signer_owner_key: &VerifyingKeySet,
+    ) -> Result<(), String> {
+        self.verify_for_board_with_algs(founding_board_owner, signer_owner_key, REQUIRED_DEFAULT)
+    }
+
+    pub fn verify_for_board_with_algs(
+        &self,
+        founding_board_owner: &KeySetId,
+        signer_owner_key: &VerifyingKeySet,
+        required: &[AlgId],
     ) -> Result<(), String> {
         if self.signer != MemberId::from(signer_owner_key) {
             return Err("authority root is signed by someone other than the owner".to_string());
         }
-        if let Some(key) = self.signer_key {
-            if key != *signer_owner_key {
+        if let Some(key) = &self.signer_key {
+            if key != signer_owner_key {
                 return Err("authority root signer key does not match the owner".to_string());
             }
         }
-        if self.root.board != founding_board_owner.to_bytes() {
+        if self.root.board != *founding_board_owner {
             return Err("authority root belongs to another board".to_string());
         }
-        verify_struct(&self.root, &self.signature, signer_owner_key)
-            .map_err(|error| format!("invalid authority root signature: {error}"))
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.root,
+            &self.signature,
+            signer_owner_key,
+            required,
+        )
+        .map_err(|error| format!("invalid authority root signature: {error}"))
     }
     pub fn summary_digest(&self) -> [u8; 32] {
         let mut bytes = Vec::new();
@@ -224,10 +243,13 @@ impl ComposableState for AuthorityRootStateV1 {
         }
 
         if let Some(root) = delta {
-            let owner_key = parent_state
-                .ownership
-                .owner_key_at(parameters, system_time_from_ms(root.root.epoch));
-            root.verify_for_board(&parameters.owner, &owner_key)?;
+            let required = parent_state.required_sig_algs()?;
+            let owner_key = parent_state.ownership.owner_key_at(
+                parent_state,
+                parameters,
+                system_time_from_ms(root.root.epoch),
+            )?;
+            root.verify_for_board_with_algs(&parameters.owner, &owner_key, &required)?;
 
             // Ignore a genuinely-signed historical root from before the latest
             // ownership transfer (e.g. gossiped by a peer that has not seen the
@@ -238,7 +260,8 @@ impl ComposableState for AuthorityRootStateV1 {
                     Some(existing) => {
                         root.root.epoch > existing.root.epoch
                             || (root.root.epoch == existing.root.epoch
-                                && root.signature.to_bytes() < existing.signature.to_bytes())
+                                && sig_tie_hash(&root.signature)
+                                    < sig_tie_hash(&existing.signature))
                     }
                     None => true,
                 };
@@ -274,10 +297,13 @@ impl AuthorityRootStateV1 {
                 );
             }
         }
-        let owner_key = parent_state
-            .ownership
-            .owner_key_at(parameters, system_time_from_ms(root.root.epoch));
-        root.verify_for_board(&parameters.owner, &owner_key)
+        let required = parent_state.required_sig_algs()?;
+        let owner_key = parent_state.ownership.owner_key_at(
+            parent_state,
+            parameters,
+            system_time_from_ms(root.root.epoch),
+        )?;
+        root.verify_for_board_with_algs(&parameters.owner, &owner_key, &required)
     }
 }
 
@@ -410,7 +436,7 @@ impl AuthorityTreeV1 {
     pub fn root(&self, epoch: i64) -> AuthorityRootV1 {
         AuthorityRootV1 {
             version: AUTHORITY_ROOT_VERSION,
-            board: [0u8; 32],
+            board: KeySetId::ZERO,
             epoch,
             content_hash: 0,
             digest: *self
@@ -515,16 +541,16 @@ impl MemberStatusProofV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
     use crate::board_state::member::{Member, MembersV1};
+    use crate::board_state::OwnerKeysV1;
     use std::time::SystemTime;
 
-    fn member(index: u8, owner: &SigningKey) -> AuthorizedMember {
+    fn member(index: u8, owner: &ForaSigningKey) -> AuthorizedMember {
         AuthorizedMember::new(
             Member {
-                owner_member_id: MemberId::from(&owner.verifying_key()),
-                invited_by: MemberId::from(&owner.verifying_key()),
-                member_vk: SigningKey::from_bytes(&[index; 32]).verifying_key(),
+                owner_member_id: owner.member_id(),
+                invited_by: owner.member_id(),
+                member_vk: ForaSigningKey::from_bytes(&[index; 32]).verifying_key(),
                 join_proof: None,
                 open_join: None,
             },
@@ -532,7 +558,7 @@ mod tests {
         )
     }
 
-    fn status(index: u8, owner: &SigningKey) -> MemberStatusV1 {
+    fn status(index: u8, owner: &ForaSigningKey) -> MemberStatusV1 {
         MemberStatusV1 {
             member: member(index, owner),
             roles: Vec::new(),
@@ -546,11 +572,11 @@ mod tests {
 
     #[test]
     fn a_proof_verifies_against_the_root() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let tree = AuthorityTreeV1::new(vec![status(2, &owner), status(3, &owner), status(4, &owner)]);
         let root = tree.root(10);
         for index in [2u8, 3, 4] {
-            let id = MemberId::from(&SigningKey::from_bytes(&[index; 32]).verifying_key());
+            let id = ForaSigningKey::from_bytes(&[index; 32]).member_id();
             let proof = tree.proof(id).expect("a proof exists");
             proof.verify(&root).expect("the proof verifies");
         }
@@ -558,10 +584,10 @@ mod tests {
 
     #[test]
     fn a_tampered_status_breaks_the_proof() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let tree = AuthorityTreeV1::new(vec![status(2, &owner), status(3, &owner)]);
         let root = tree.root(10);
-        let id = MemberId::from(&SigningKey::from_bytes(&[2u8; 32]).verifying_key());
+        let id = ForaSigningKey::from_bytes(&[2u8; 32]).member_id();
         let mut proof = tree.proof(id).unwrap();
         proof.status.member = member(9, &owner);
         assert!(proof.verify(&root).is_err());
@@ -569,52 +595,58 @@ mod tests {
 
     #[test]
     fn a_member_outside_the_tree_has_no_proof() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let tree = AuthorityTreeV1::new(vec![status(2, &owner)]);
-        let id = MemberId::from(&SigningKey::from_bytes(&[9u8; 32]).verifying_key());
+        let id = ForaSigningKey::from_bytes(&[9u8; 32]).member_id();
         assert!(tree.proof(id).is_none());
     }
 
     #[test]
     fn a_signed_root_matches_the_board() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let mut state = ChatBoardStateV1::default();
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
+            ..Default::default()
+        };
         state.members.members.push(member(2, &owner));
         let tree = AuthorityTreeV1::from_board(&state);
         let mut root = tree.root(1);
         root.content_hash = tree.content_hash();
         let stored = AuthorityRootStateV1(Some(AuthorizedAuthorityRootV1::new(root, &owner)));
         let params = crate::board_state::ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
         };
         stored.verify(&state, &params).unwrap();
     }
 
     #[test]
     fn a_root_from_another_board_is_rejected() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let other = SigningKey::from_bytes(&[9u8; 32]);
-        let mut state = ChatBoardStateV1::default();
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let other = ForaSigningKey::from_bytes(&[9u8; 32]);
+        let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
+            ..Default::default()
+        };
         state.members.members.push(member(2, &owner));
         let tree = AuthorityTreeV1::from_board(&state);
         let root = AuthorizedAuthorityRootV1::new(tree.root(1), &other);
-        let params = crate::board_state::ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
-        };
-        assert!(root.verify(&params.owner).is_err());
+        assert!(root.verify(&owner.verifying_key()).is_err());
     }
 
     #[test]
     fn a_stale_root_is_rejected() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let mut state = ChatBoardStateV1::default();
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
+            ..Default::default()
+        };
         state.members.members.push(member(2, &owner));
         let tree = AuthorityTreeV1::from_board(&state);
         let mut root = tree.root(1);
         root.content_hash = tree.content_hash();
         let stored = AuthorityRootStateV1(Some(AuthorizedAuthorityRootV1::new(root, &owner)));
         let params = crate::board_state::ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
         };
         state.members.members.push(member(3, &owner));
         assert!(stored.verify(&state, &params).is_err());
@@ -623,8 +655,8 @@ mod tests {
     #[test]
     fn a_banned_non_member_gets_a_status_leaf() {
         use crate::board_state::ban::UserBan;
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let owner_id = MemberId::from(&owner.verifying_key());
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let owner_id = owner.member_id();
         let target = member(2, &owner);
         let mut state = ChatBoardStateV1::default();
         state.bans.0.push(AuthorizedUserBan::new(
@@ -648,7 +680,7 @@ mod tests {
 
     #[test]
     fn a_board_status_contains_roles_and_bans_for_one_member() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
         let mut state = ChatBoardStateV1::default();
         state.members = MembersV1 {
             members: vec![member(2, &owner), member(3, &owner)],
@@ -656,9 +688,7 @@ mod tests {
         let tree = AuthorityTreeV1::from_board(&state);
         assert_eq!(tree.statuses.len(), 2);
         let proof = tree
-            .proof(MemberId::from(
-                &SigningKey::from_bytes(&[2u8; 32]).verifying_key(),
-            ))
+            .proof(ForaSigningKey::from_bytes(&[2u8; 32]).member_id())
             .unwrap();
         assert!(proof.status.roles.is_empty());
         assert!(proof.status.bans.is_empty());
@@ -674,18 +704,19 @@ mod tests {
         use crate::board_state::ChatBoardStateV1Delta;
         use std::time::Duration;
 
-        let founder = SigningKey::from_bytes(&[1u8; 32]);
-        let next_owner = SigningKey::from_bytes(&[2u8; 32]);
-        let founder_id = MemberId::from(&founder.verifying_key());
-        let next_id = MemberId::from(&next_owner.verifying_key());
+        let founder = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let next_owner = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let founder_id = founder.member_id();
+        let next_id = next_owner.member_id();
         let params = ChatBoardParametersV1 {
-            owner: founder.verifying_key(),
+            owner: founder.key_set_id(),
         };
 
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
         let t_transfer = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000);
 
         let mut base = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(founder.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &founder),
             mode: crate::board_state::BoardModeV1::SectionedTopicIndex,
             ..Default::default()
@@ -765,14 +796,15 @@ mod tests {
     #[test]
     fn compact_authority_root_summary_skips_stale_epochs() {
         use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
-        let founder = SigningKey::from_bytes(&[71u8; 32]);
+        let founder = ForaSigningKey::from_bytes(&[71u8; 32]);
         let params = ChatBoardParametersV1 {
-            owner: founder.verifying_key(),
+            owner: founder.key_set_id(),
         };
         let parent = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(founder.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(
                 Configuration {
-                    owner_member_id: MemberId::from(&founder.verifying_key()),
+                    owner_member_id: founder.member_id(),
                     ..Default::default()
                 },
                 &founder,
@@ -806,22 +838,23 @@ mod tests {
         use std::time::Duration;
 
         // Alice founded Board 1; Bob founded Board 2 and transferred Board 2 to Alice.
-        let alice = SigningKey::from_bytes(&[1u8; 32]);
-        let bob = SigningKey::from_bytes(&[2u8; 32]);
-        let alice_id = MemberId::from(&alice.verifying_key());
-        let bob_id = MemberId::from(&bob.verifying_key());
+        let alice = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let bob = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let alice_id = alice.member_id();
+        let bob_id = bob.member_id();
 
         let board1_params = ChatBoardParametersV1 {
-            owner: alice.verifying_key(),
+            owner: alice.key_set_id(),
         };
         let board2_params = ChatBoardParametersV1 {
-            owner: bob.verifying_key(),
+            owner: bob.key_set_id(),
         };
 
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
         let t_transfer = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000);
 
         let mut board2 = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(bob.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(
                 Configuration {
                     owner_member_id: bob_id,
@@ -877,6 +910,7 @@ mod tests {
 
         // ...and is rejected if replayed onto Board 1!
         let board1 = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(alice.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(
                 Configuration {
                     owner_member_id: alice_id,

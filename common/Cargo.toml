@@ -18,7 +18,9 @@ serde.workspace = true
 
 # Cryptography
 ed25519-dalek = { workspace = true, default-features = false, features = ["alloc", "serde"] }
+freenet-crypto.workspace = true
 blake3.workspace = true
+zeroize = { version = "1.8.1", default-features = false }
 bs58.workspace = true
 ghostkey_lib = "0.2"
 serde_bytes = "0.11"

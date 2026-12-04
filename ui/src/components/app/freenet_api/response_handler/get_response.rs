@@ -6,7 +6,6 @@ use crate::components::app::sync_info::{BoardSyncStatus, SYNC_INFO};
 use crate::components::app::{BOARDS, PENDING_INVITES, WEB_API};
 use crate::constants::{load_contract_code, WasmAsset};
 use crate::invites::PendingBoardStatus;
-use crate::util::ecies::decrypt_secret_from_member_blob;
 use crate::util::{owner_vk_to_contract_key, to_cbor_vec, try_from_cbor_slice};
 use dioxus::logger::tracing::{error, info, warn};
 use dioxus::prelude::ReadableExt;
@@ -20,12 +19,12 @@ use fora_core::board_state::member::MemberId;
 use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
 use fora_core::board_state::privacy::{PrivacyMode, SealedBytes};
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta};
-use x25519_dalek::PublicKey as X25519PublicKey;
+use fora_core::crypto::KeySetId;
 
 /// Guards against duplicate GET responses re-entering the pending-invite PUT
 /// branch while an invite PUT is already in flight.
 static IN_FLIGHT_INVITE_PUTS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashSet<ed25519_dalek::VerifyingKey>>,
+    std::sync::Mutex<std::collections::HashSet<KeySetId>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
 pub async fn handle_get_response(
@@ -156,8 +155,11 @@ pub async fn handle_get_response(
                 invite_snapshot.profile_id.clone(),
             );
 
-            // Prepare the member ID for checking
-            let member_id: MemberId = authorized_member.member.member_vk.into();
+            // Prepare the member ID for checking (works for both full and compact QR invites)
+            let member_id: MemberId = authorized_member
+                .as_ref()
+                .map(|m| m.member.id())
+                .unwrap_or_else(|| self_sk.member_id());
 
             // Clone self_sk before moving into defer closure, since it's needed later for signing key migration
             let self_sk_for_migration = self_sk.clone();
@@ -219,8 +221,7 @@ pub async fn handle_get_response(
                     // invitee the active posting identity.
                     if !was_spectator
                         && board_data.owner_sk.is_none()
-                        && board_data.self_sk.verifying_key()
-                            == board_data.current_owner_key()
+                        && board_data.self_sk.member_id() == board_data.current_owner_id()
                     {
                         board_data.owner_sk = Some(board_data.self_sk.clone());
                     }
@@ -272,46 +273,7 @@ pub async fn handle_get_response(
                 // Decrypt ALL board secret versions if this is a private board
                 if board_data.board_state.configuration.configuration.privacy_mode == PrivacyMode::Private {
                     let current_version = board_data.board_state.secrets.current_version;
-
-                    // Extract encrypted secret data to avoid borrow issues
-                    let member_secrets: Vec<_> = board_data
-                        .board_state
-                        .secrets
-                        .encrypted_secrets
-                        .iter()
-                        .filter(|s| s.secret.member_id == member_id)
-                        .map(|s| (
-                            s.secret.secret_version,
-                            s.secret.ciphertext.clone(),
-                            s.secret.nonce,
-                            s.secret.sender_ephemeral_public_key,
-                        ))
-                        .collect();
-
-                    if member_secrets.is_empty() {
-                        warn!("No encrypted secrets found for member {:?}", member_id);
-                    } else {
-                        info!("Found {} encrypted secrets for member {:?}", member_secrets.len(), member_id);
-                        for (version, ciphertext, nonce, ephemeral_key_bytes) in member_secrets {
-                            let ephemeral_key = X25519PublicKey::from(ephemeral_key_bytes);
-
-                            match decrypt_secret_from_member_blob(
-                                &ciphertext,
-                                &nonce,
-                                &ephemeral_key,
-                                &self_sk,
-                            ) {
-                                Ok(decrypted_secret) => {
-                                    info!("Successfully decrypted board secret version {} for member {:?}", version, member_id);
-                                    board_data.set_secret(decrypted_secret, version);
-                                }
-                                Err(e) => {
-                                    warn!("Failed to decrypt board secret version {}: {}", version, e);
-                                }
-                            }
-                        }
-                    }
-
+                    board_data.decrypt_board_secrets();
                     // Ensure current_secret_version is set to the actual current version
                     board_data.current_secret_version = Some(current_version);
                     board_data.decrypt_pq_board_secrets();
@@ -338,62 +300,129 @@ pub async fn handle_get_response(
                     Some(SealedBytes::public(preferred_nickname.clone().into_bytes()))
                 };
 
-                // Store membership credentials for future rejoin.
-                // We do NOT apply the member to board_state here — membership
-                // is published atomically with the first message to avoid
-                // post_apply_cleanup pruning a member with no messages.
-                board_data.self_authorized_member = Some(authorized_member.clone());
-
-                if let Some(preferred_nickname_sealed) = preferred_nickname_sealed {
+                let pending_profile_info = preferred_nickname_sealed.map(|sealed| {
                     let member_info = MemberInfo {
                         member_id,
                         version: 0,
-                        preferred_nickname: preferred_nickname_sealed,
+                        preferred_nickname: sealed,
                     };
-
                     let authorized_member_info =
-                        AuthorizedMemberInfo::new_with_member_key(member_info.clone(), &self_sk);
-
+                        AuthorizedMemberInfo::new_with_member_key(member_info, &self_sk);
                     board_data.self_member_info = Some(authorized_member_info.clone());
-                    // The nickname goes to the profile contract; the board only
-                    // receives the member record with the first message.
-                    let signer_key = self_sk.verifying_key();
+                    (authorized_member_info, self_sk.verifying_key())
+                });
+
+                if let Some(auth_member) = authorized_member.clone() {
+                    // Store membership credentials for future rejoin.
+                    // We do NOT apply the member to board_state here — membership
+                    // is published atomically with the first message to avoid
+                    // post_apply_cleanup pruning a member with no messages.
+                    board_data.self_authorized_member = Some(auth_member.clone());
+
+                    if let Some((authorized_member_info, signer_key)) = pending_profile_info {
+                        // The nickname goes to the profile contract; the board only
+                        // receives the member record with the first message.
+                        crate::util::safe_spawn_local(async move {
+                            if let Err(e) =
+                                crate::components::app::profile_contract::record_member_info(
+                                    owner_vk,
+                                    authorized_member_info,
+                                    signer_key,
+                                )
+                                .await
+                            {
+                                warn!("Failed to record member profile info on join: {}", e);
+                            }
+                        });
+                    }
+                    // Capture invite chain from current state
+                    if let Ok(chain) = board_data.board_state.members.get_invite_chain(
+                        &auth_member,
+                        &board_data.board_state,
+                        &ChatBoardParametersV1 { owner: owner_vk },
+                    ) {
+                        board_data.invite_chain = chain;
+                    }
+                    // Publish the member record into its deterministic shard
+                    // bucket so sectioned boards do not rewrite the parent board
+                    // on every join.
+                    let shard_entry =
+                        crate::components::app::member_contract::build_member_shard_entry(
+                            board_data,
+                            auth_member,
+                        );
                     crate::util::safe_spawn_local(async move {
-                        if let Err(e) = crate::components::app::profile_contract::record_member_info(
+                        if let Err(e) = crate::components::app::member_contract::record_member(
                             owner_vk,
-                            authorized_member_info,
-                            signer_key,
+                            shard_entry,
                         )
                         .await
                         {
-                            warn!("Failed to record member profile info on join: {}", e);
+                            warn!("Failed to record member shard entry on join: {}", e);
+                        }
+                    });
+                } else {
+                    // Compact QR invite: the inviter already published the invitee's
+                    // AuthorizedMember record to their deterministic member shard.
+                    // Subscribe to that shard so the record arrives, then publish our nickname.
+                    let bucket =
+                        fora_core::board_state::member_shards::member_shard_bucket(&member_id);
+                    crate::util::safe_spawn_local(async move {
+                        if let Err(e) =
+                            crate::components::app::member_contract::load_member_shard(
+                                owner_vk, bucket,
+                            )
+                            .await
+                        {
+                            warn!(
+                                "Failed to subscribe to invitee member shard {bucket} for compact QR join: {e}"
+                            );
+                        }
+                        // Give the node a brief moment to deliver the shard GET response
+                        // before reading the member proof and publishing our nickname.
+                        for _ in 0..10 {
+                            let found =
+                                crate::components::app::member_contract::cached_member_entry(
+                                    owner_vk, member_id,
+                                );
+                            if let Some(entry) = found {
+                                crate::util::defer(move || {
+                                    BOARDS.with_mut(|boards| {
+                                        if let Some(board_data) = boards.map.get_mut(&owner_vk) {
+                                            if board_data.self_authorized_member.is_none() {
+                                                board_data.self_authorized_member =
+                                                    Some(entry.member.clone());
+                                            }
+                                            if board_data.invite_chain.is_empty()
+                                                && !entry.invite_chain.is_empty()
+                                            {
+                                                board_data.invite_chain =
+                                                    entry.invite_chain.clone();
+                                            }
+                                        }
+                                    });
+                                });
+                                break;
+                            }
+                            crate::util::sleep(std::time::Duration::from_millis(250)).await;
+                        }
+                        if let Some((authorized_member_info, signer_key)) = pending_profile_info {
+                            if let Err(e) =
+                                crate::components::app::profile_contract::record_member_info(
+                                    owner_vk,
+                                    authorized_member_info,
+                                    signer_key,
+                                )
+                                .await
+                            {
+                                warn!(
+                                    "Failed to record member profile info after compact QR join: {}",
+                                    e
+                                );
+                            }
                         }
                     });
                 }
-                // Capture invite chain from current state
-                if let Ok(chain) = board_data.board_state.members.get_invite_chain(
-                    &authorized_member,
-                    &ChatBoardParametersV1 { owner: owner_vk },
-                ) {
-                    board_data.invite_chain = chain;
-                }
-                // Publish the member record into its deterministic shard
-                // bucket so sectioned boards do not rewrite the parent board
-                // on every join.
-                let shard_entry = crate::components::app::member_contract::build_member_shard_entry(
-                    board_data,
-                    authorized_member.clone(),
-                );
-                crate::util::safe_spawn_local(async move {
-                    if let Err(e) = crate::components::app::member_contract::record_member(
-                        owner_vk,
-                        shard_entry,
-                    )
-                    .await
-                    {
-                        warn!("Failed to record member shard entry on join: {}", e);
-                    }
-                });
 
                 board_data.decrypt_category_secrets();
             });

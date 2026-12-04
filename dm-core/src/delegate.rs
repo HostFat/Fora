@@ -1,18 +1,17 @@
 //! Request/response types shared by the DM delegate and the client.
 //!
 //! The delegate owns the private seeds: per-profile identities, per-device
-//! signing/encapsulation seeds and per-conversation keys. The client sends
-//! public device records and asks the delegate to sign bytes; private seeds
-//! never leave the delegate.
+//! signing/KEM seeds and per-conversation keys. The client sends public device
+//! records and asks the delegate to sign domain-separated payloads; private
+//! seeds never leave the delegate.
 
 use crate::{
     AuthorizedDmMessage, AuthorizedSealedDmKey, DmContractId, DmDevice, DmDeviceId, DmIdentityId,
-    DmMessageId,
+    DmMessageId, KemPublicKey, SignatureSet, VerifyingKeySet,
 };
-use ed25519_dalek::Signature;
 use serde::{Deserialize, Serialize};
 
-pub const DM_DELEGATE_STORAGE_VERSION: u16 = 2;
+pub const DM_DELEGATE_STORAGE_VERSION: u16 = 3;
 
 /// Wire envelope for correlation. The delegate echoes the id in the response.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,16 +41,15 @@ pub enum DmDelegateRequestMsg {
     InitIdentity {
         identity_seed: [u8; 32],
     },
-    /// The client generates the seeds; the delegate derives the public device
-    /// record and keeps the private material.
+    /// The client generates the 32-byte signing and hybrid-KEM seeds; the
+    /// delegate derives the public [`DmDevice`] (`VerifyingKeySet` +
+    /// `KemPublicKey`) and keeps the private seeds.
     CreateDevice {
         identity: DmIdentityId,
         label: String,
         signing_seed: [u8; 32],
-        /// X25519 static seed for the classical half of the hybrid seal.
-        x25519_seed: [u8; 32],
-        /// 64-byte ML-KEM seed as bytes; serde has no array impl for 64.
-        kem_seed: Vec<u8>,
+        /// 32-byte seed for `freenet-crypto` `X25519 + ML-KEM-768` hybrid KEM.
+        kem_seed: [u8; 32],
         created_at: i64,
     },
     ListDevices {
@@ -62,17 +60,23 @@ pub enum DmDelegateRequestMsg {
         device_id: DmDeviceId,
         revoked_at: i64,
     },
+    /// Sign `bytes` with the identity's hybrid [`SigningKeySet`] under `domain`
+    /// (for example [`crate::DM_META_SIGN_DOMAIN`] or [`crate::DM_SIGN_DOMAIN`]).
     SignIdentity {
         identity: DmIdentityId,
+        domain: Vec<u8>,
         bytes: Vec<u8>,
     },
+    /// Sign `bytes` with a local device's hybrid [`SigningKeySet`] under `domain`
+    /// (for example [`crate::DM_SIGN_DOMAIN`]).
     SignDevice {
         identity: DmIdentityId,
         device_id: DmDeviceId,
+        domain: Vec<u8>,
         bytes: Vec<u8>,
     },
     /// Build the creator state for a new conversation. The delegate signs the
-    /// creator member and its device with the identity key.
+    /// creator member, its device, and `meta_signature` with the identity key.
     CreateConversation {
         identity: DmIdentityId,
         device_id: DmDeviceId,
@@ -142,8 +146,9 @@ pub enum DmDelegateRequestMsg {
         identity: DmIdentityId,
         contract_key: DmContractId,
     },
-    /// Seal the stored conversation key to a target device. The delegate
-    /// signs the record with `sealer_device`.
+    /// Seal the stored conversation key to a target device's hybrid
+    /// [`KemPublicKey`]. The delegate derives deterministic 64-byte KEM coins
+    /// internally and signs the record with `sealer_device`.
     SealConversationKey {
         identity: DmIdentityId,
         sealer_device: DmDeviceId,
@@ -151,18 +156,17 @@ pub enum DmDelegateRequestMsg {
         key_version: u32,
         target_member: DmIdentityId,
         target_device: DmDeviceId,
-        target_x25519_pk: [u8; 32],
-        target_kem_ek: Vec<u8>,
-        ephemeral_seed: [u8; 32],
-        kem_seed: [u8; 32],
+        target_kem_pk: KemPublicKey,
         nonce: [u8; 24],
         sealed_at: i64,
     },
-    /// Verify and decrypt a signed sealed key with a local device and store it in the index.
+    /// Verify `record` against `signer_vks`, decapsulate and decrypt the
+    /// conversation key with a local device, and store it in the index.
     OpenConversationKey {
         identity: DmIdentityId,
         device_id: DmDeviceId,
         contract_key: DmContractId,
+        signer_vks: VerifyingKeySet,
         record: AuthorizedSealedDmKey,
     },
     /// Encrypt a message with the stored conversation key and sign it with
@@ -178,9 +182,12 @@ pub enum DmDelegateRequestMsg {
         created_at: i64,
         nonce: [u8; 24],
     },
+    /// Verify `message` against `device_vks` and decrypt it with the stored
+    /// conversation key.
     DecryptMessage {
         identity: DmIdentityId,
         contract_key: DmContractId,
+        device_vks: VerifyingKeySet,
         message: AuthorizedDmMessage,
     },
     ExportBackup,
@@ -227,8 +234,7 @@ pub struct DmDeviceBackup {
     pub device: DmDevice,
     pub label: String,
     pub signing_seed: [u8; 32],
-    pub x25519_seed: [u8; 32],
-    pub kem_seed: Vec<u8>,
+    pub kem_seed: [u8; 32],
 }
 
 impl std::fmt::Debug for DmDeviceBackup {
@@ -237,7 +243,6 @@ impl std::fmt::Debug for DmDeviceBackup {
             .field("device", &self.device)
             .field("label", &self.label)
             .field("signing_seed", &"<redacted>")
-            .field("x25519_seed", &"<redacted>")
             .field("kem_seed", &"<redacted>")
             .finish()
     }
@@ -246,7 +251,6 @@ impl std::fmt::Debug for DmDeviceBackup {
 impl Drop for DmDeviceBackup {
     fn drop(&mut self) {
         wipe_bytes(&mut self.signing_seed);
-        wipe_bytes(&mut self.x25519_seed);
         wipe_bytes(&mut self.kem_seed);
     }
 }
@@ -317,6 +321,7 @@ pub struct DmBackupV1 {
 pub enum DmDelegateResponseMsg {
     Status {
         identity: DmIdentityId,
+        verifying_keys: VerifyingKeySet,
         devices: Vec<DmDeviceInfo>,
         conversations: usize,
         blocked: usize,
@@ -332,7 +337,7 @@ pub enum DmDelegateResponseMsg {
         devices: Vec<DmDeviceInfo>,
     },
     Signature {
-        signature: Signature,
+        signature: SignatureSet,
     },
     SealedKey {
         key: AuthorizedSealedDmKey,
@@ -382,6 +387,7 @@ impl DmDelegateResponseMsg {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{device_id, kem_secret_from_seed, signing_key_set_from_seed};
 
     #[test]
     fn wipe_bytes_zeroizes_buffer() {
@@ -392,19 +398,21 @@ mod tests {
 
     #[test]
     fn backup_structs_implement_drop_and_redact_debug() {
+        let signing_seed = [0x11u8; 32];
+        let kem_seed = [0x22u8; 32];
+        let sks = signing_key_set_from_seed(&signing_seed);
+        let kem = kem_secret_from_seed(&kem_seed);
         let dev = DmDeviceBackup {
             device: DmDevice {
-                device_id: [1u8; 32],
-                signing_key: [1u8; 32],
-                x25519_pk: [2u8; 32],
-                kem_ek: vec![3u8; 16],
+                device_id: device_id(&sks),
+                verifying_keys: sks.verifying_keys(),
+                kem_pk: kem.public_key().clone(),
                 created_at: 100,
                 revoked_at: None,
             },
             label: "laptop".to_string(),
-            signing_seed: [0x11u8; 32],
-            x25519_seed: [0x22u8; 32],
-            kem_seed: vec![0x33u8; 64],
+            signing_seed,
+            kem_seed,
         };
         let key = DmKeyBackup {
             contract_key: [4u8; 32],

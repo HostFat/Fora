@@ -89,7 +89,7 @@ mod tests {
         let v = StateVersion(CURRENT_STATE_VERSION);
         let parent = ChatBoardStateV1::default();
         let params = ChatBoardParametersV1 {
-            owner: ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng).verifying_key(),
+            owner: crate::crypto::ForaSigningKey::from_bytes(&[1u8; 32]).key_set_id(),
         };
         assert!(v.verify(&parent, &params).is_ok());
     }
@@ -99,7 +99,7 @@ mod tests {
         let v = StateVersion(0);
         let parent = ChatBoardStateV1::default();
         let params = ChatBoardParametersV1 {
-            owner: ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng).verifying_key(),
+            owner: crate::crypto::ForaSigningKey::from_bytes(&[2u8; 32]).key_set_id(),
         };
         assert!(v.verify(&parent, &params).is_ok());
     }
@@ -109,7 +109,7 @@ mod tests {
         let v = StateVersion(CURRENT_STATE_VERSION + 1);
         let parent = ChatBoardStateV1::default();
         let params = ChatBoardParametersV1 {
-            owner: ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng).verifying_key(),
+            owner: crate::crypto::ForaSigningKey::from_bytes(&[3u8; 32]).key_set_id(),
         };
         assert!(v.verify(&parent, &params).is_err());
     }
@@ -129,13 +129,12 @@ mod tests {
         // The #[serde(default)] attribute should make version = 0
         use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 
-        let owner_sk = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
-        let owner_vk = owner_sk.verifying_key();
+        let owner_sk = crate::crypto::ForaSigningKey::from_bytes(&[4u8; 32]);
 
         // Create a minimal state and serialize it
         let mut state = ChatBoardStateV1::default();
         let config = Configuration {
-            owner_member_id: owner_vk.into(),
+            owner_member_id: owner_sk.member_id(),
             updated_at: std::time::SystemTime::UNIX_EPOCH,
             ..Default::default()
         };
@@ -160,12 +159,11 @@ mod tests {
     fn test_state_with_version_field_roundtrips() {
         use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 
-        let owner_sk = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
-        let owner_vk = owner_sk.verifying_key();
+        let owner_sk = crate::crypto::ForaSigningKey::from_bytes(&[5u8; 32]);
 
         let mut state = ChatBoardStateV1::default();
         let config = Configuration {
-            owner_member_id: owner_vk.into(),
+            owner_member_id: owner_sk.member_id(),
             updated_at: std::time::SystemTime::UNIX_EPOCH,
             ..Default::default()
         };

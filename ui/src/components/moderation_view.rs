@@ -21,7 +21,7 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut last_prefetch = use_signal(|| {
         None::<(
-            ed25519_dalek::VerifyingKey,
+            fora_core::crypto::KeySetId,
             Vec<fora_core::board_state::message::MessageId>,
             Vec<MemberId>,
         )>

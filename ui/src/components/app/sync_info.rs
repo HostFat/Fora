@@ -3,10 +3,10 @@ use crate::components::app::BOARDS;
 use crate::util::owner_vk_to_contract_key;
 use dioxus::logger::tracing::{debug, warn};
 use dioxus::prelude::{Global, GlobalSignal, ReadableExt};
-use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::prelude::tracing::info;
 use freenet_stdlib::prelude::ContractInstanceId;
 use fora_core::board_state::member::MemberId;
+use fora_core::crypto::KeySetId;
 use fora_core::ChatBoardStateV1;
 use std::collections::HashMap;
 
@@ -34,8 +34,8 @@ pub static SYNC_INFO: GlobalSignal<SyncInfo> = Global::new(SyncInfo::new);
 const SYNCING_VISIBLE_MS: f64 = 60_000.0;
 
 pub struct SyncInfo {
-    map: HashMap<VerifyingKey, BoardSyncInfo>,
-    instances: HashMap<ContractInstanceId, VerifyingKey>,
+    map: HashMap<KeySetId, BoardSyncInfo>,
+    instances: HashMap<ContractInstanceId, KeySetId>,
 }
 
 pub struct BoardSyncInfo {
@@ -63,7 +63,7 @@ impl SyncInfo {
         }
     }
 
-    pub fn register_new_board(&mut self, owner_key: VerifyingKey) {
+    pub fn register_new_board(&mut self, owner_key: KeySetId) {
         let contract_key = owner_vk_to_contract_key(&owner_key);
         let contract_id = contract_key.id();
 
@@ -98,7 +98,7 @@ impl SyncInfo {
         }
     }
 
-    pub fn update_sync_status(&mut self, owner_key: &VerifyingKey, status: BoardSyncStatus) {
+    pub fn update_sync_status(&mut self, owner_key: &KeySetId, status: BoardSyncStatus) {
         if let Some(sync_info) = self.map.get_mut(owner_key) {
             // Track when subscription starts for timeout detection
             if status == BoardSyncStatus::Subscribing {
@@ -111,12 +111,12 @@ impl SyncInfo {
     }
 
     /// Current sync status of a board, if it is known.
-    pub fn sync_status_of(&self, owner_key: &VerifyingKey) -> Option<BoardSyncStatus> {
+    pub fn sync_status_of(&self, owner_key: &KeySetId) -> Option<BoardSyncStatus> {
         self.map.get(owner_key).map(|info| info.sync_status.clone())
     }
 
     /// Record a local change that has to be published.
-    pub fn mark_local_change(&mut self, owner_key: &VerifyingKey) {
+    pub fn mark_local_change(&mut self, owner_key: &KeySetId) {
         if !self.map.contains_key(owner_key) {
             self.register_new_board(*owner_key);
         }
@@ -127,7 +127,7 @@ impl SyncInfo {
     }
 
     /// Record that the last request carried the current local revision.
-    pub fn mark_sent(&mut self, owner_key: &VerifyingKey) {
+    pub fn mark_sent(&mut self, owner_key: &KeySetId) {
         if let Some(info) = self.map.get_mut(owner_key) {
             info.sent_revision = Some(info.local_revision);
         }
@@ -135,7 +135,7 @@ impl SyncInfo {
 
     /// The node confirmed the last request: it carried that revision.
     /// A confirmation also clears an earlier send error.
-    pub fn mark_acked(&mut self, owner_key: &VerifyingKey) {
+    pub fn mark_acked(&mut self, owner_key: &KeySetId) {
         if let Some(info) = self.map.get_mut(owner_key) {
             let revision = info.sent_revision.take().unwrap_or(info.local_revision);
             info.acked_revision = info.acked_revision.max(revision);
@@ -147,14 +147,14 @@ impl SyncInfo {
 
     /// True when the node has not confirmed every local change, regardless of
     /// how old the change is.
-    pub fn has_unacked(&self, owner_key: &VerifyingKey) -> bool {
+    pub fn has_unacked(&self, owner_key: &KeySetId) -> bool {
         self.map
             .get(owner_key)
             .is_some_and(|info| info.local_revision > info.acked_revision)
     }
 
     /// True while a local change has not been confirmed by the node.
-    pub fn is_syncing(&self, owner_key: &VerifyingKey) -> bool {
+    pub fn is_syncing(&self, owner_key: &KeySetId) -> bool {
         self.map.get(owner_key).is_some_and(|info| {
             info.local_revision > info.acked_revision
                 && info
@@ -163,7 +163,7 @@ impl SyncInfo {
         })
     }
 
-    pub fn update_last_synced_state(&mut self, owner_key: &VerifyingKey, state: &ChatBoardStateV1) {
+    pub fn update_last_synced_state(&mut self, owner_key: &KeySetId, state: &ChatBoardStateV1) {
         if let Some(sync_info) = self.map.get_mut(owner_key) {
             sync_info.last_synced_state = Some(state.slim_root_projection());
         }
@@ -172,7 +172,7 @@ impl SyncInfo {
     pub fn get_owner_vk_for_instance_id(
         &self,
         instance_id: &ContractInstanceId,
-    ) -> Option<VerifyingKey> {
+    ) -> Option<KeySetId> {
         let result = self.instances.get(instance_id).copied();
         if result.is_some() {
             debug!("Found owner key for contract ID {}", instance_id);
@@ -190,7 +190,7 @@ impl SyncInfo {
         result
     }
 
-    pub fn boards_awaiting_subscription(&mut self) -> HashMap<VerifyingKey, ChatBoardStateV1> {
+    pub fn boards_awaiting_subscription(&mut self) -> HashMap<KeySetId, ChatBoardStateV1> {
         let mut boards_awaiting_subscription = HashMap::new();
         let boards = BOARDS.read();
         let current_time = now_ms();
@@ -254,7 +254,7 @@ impl SyncInfo {
 
     /// Returns a list of boards for which an update should be sent to the network,
     /// automatically updates the last_synced_state for each board
-    pub fn needs_to_send_update(&mut self) -> HashMap<VerifyingKey, ChatBoardStateV1> {
+    pub fn needs_to_send_update(&mut self) -> HashMap<KeySetId, ChatBoardStateV1> {
         let mut boards_needing_update = HashMap::new();
 
         // FIXME: Temporarily disabled to fix infinite loop bug
@@ -364,14 +364,14 @@ impl SyncInfo {
     }
 
     /// Last state confirmed by the network for this board, if any.
-    pub fn last_synced_state(&self, owner_key: &VerifyingKey) -> Option<ChatBoardStateV1> {
+    pub fn last_synced_state(&self, owner_key: &KeySetId) -> Option<ChatBoardStateV1> {
         self.map
             .get(owner_key)
             .and_then(|info| info.last_synced_state.clone())
     }
 
     /// Register that the state's current value has been sent to the network
-    pub fn state_updated(&mut self, owner_key: &VerifyingKey, new_state: ChatBoardStateV1) {
+    pub fn state_updated(&mut self, owner_key: &KeySetId, new_state: ChatBoardStateV1) {
         if let Some(sync_info) = self.map.get_mut(owner_key) {
             sync_info.last_synced_state = Some(new_state.slim_root_projection());
         }
@@ -382,7 +382,7 @@ impl SyncInfo {
 ///
 /// Resetting to `Disconnected` makes `ProcessBoards` send the whole state with
 /// a PUT; that also recovers boards that never finished subscribing.
-pub fn retry_board_sync(owner_key: VerifyingKey) {
+pub fn retry_board_sync(owner_key: KeySetId) {
     SYNC_INFO.with_mut(|info| {
         info.update_sync_status(&owner_key, BoardSyncStatus::Disconnected);
     });
@@ -392,7 +392,7 @@ pub fn retry_board_sync(owner_key: VerifyingKey) {
 /// Test hook: put a board in the error state so the "Sync failed" chip and its
 /// Retry can be exercised without a node failure. Reachable from the
 /// Developer section of Board Settings.
-pub fn simulate_board_error(owner_key: VerifyingKey) {
+pub fn simulate_board_error(owner_key: KeySetId) {
     SYNC_INFO.with_mut(|info| {
         info.register_new_board(owner_key);
         info.update_sync_status(
@@ -417,8 +417,10 @@ pub enum BoardSyncStatus {
 mod tests {
     use super::*;
 
-    fn board() -> VerifyingKey {
-        ed25519_dalek::SigningKey::generate(&mut rand::thread_rng()).verifying_key()
+    fn board() -> KeySetId {
+        let mut seed = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut seed);
+        fora_core::crypto::ForaSigningKey::from_bytes(&seed).key_set_id()
     }
 
     #[test]

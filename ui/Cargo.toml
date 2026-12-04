@@ -20,6 +20,7 @@ curve25519-dalek.workspace = true
 x25519-dalek.workspace = true
 # We can use rand_core in the UI crate because the wasm runs in a browser
 ed25519-dalek = { workspace = true, features = ["rand_core"] }
+freenet-crypto.workspace = true
 sha2.workspace = true
 aes-gcm.workspace = true
 

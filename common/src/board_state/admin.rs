@@ -1,8 +1,8 @@
 use crate::board_state::member::MemberId;
 use crate::board_state::ChatBoardParametersV1;
-use crate::util::{sign_struct, verify_struct};
+use crate::crypto::{AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD};
+use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -37,6 +37,7 @@ impl ComposableState for AdminsV1 {
     ) -> Result<(), String> {
         let owner_id = parameters.owner_id();
 
+        let required = parent_state.required_sig_algs()?;
         if !self.admins.is_empty() {
             if self.admins.len() > parent_state.configuration.configuration.max_admins {
                 return Err(format!(
@@ -51,18 +52,22 @@ impl ComposableState for AdminsV1 {
                     return Err("Owner should not be included in the admins list".to_string());
                 }
 
-                let owner_key = parent_state
-                    .ownership
-                    .owner_key_at(parameters, admin.admin.signed_at);
-                admin.verify_signature(&owner_key)?;
+                let owner_key = parent_state.ownership.owner_key_at(
+                    parent_state,
+                    parameters,
+                    admin.admin.signed_at,
+                )?;
+                admin.verify_signature_with_algs(&owner_key, &required)?;
             }
         }
 
         for revocation in &self.revoked {
-            let owner_key = parent_state
-                .ownership
-                .owner_key_at(parameters, revocation.revocation.signed_at);
-            revocation.verify_signature(&owner_key)?;
+            let owner_key = parent_state.ownership.owner_key_at(
+                parent_state,
+                parameters,
+                revocation.revocation.signed_at,
+            )?;
+            revocation.verify_signature_with_algs(&owner_key, &required)?;
         }
 
         // One record per member: the winner is decided by generation when the
@@ -156,22 +161,22 @@ impl ComposableState for AdminsV1 {
         let max_admins = parent_state.configuration.configuration.max_admins;
 
         if let Some(delta) = delta {
-            // No "owner is not an admin" rejection here: an outgoing owner
-            // keeps its admin rights across a transfer, so the appointment is
-            // signed while it still owns the board. The resulting state passes
-            // `verify`, which allows the owner in the list once a transfer
-            // exists.
+            let required = parent_state.required_sig_algs()?;
             for admin in &delta.added {
-                let owner_key = parent_state
-                    .ownership
-                    .owner_key_at(parameters, admin.admin.signed_at);
-                admin.verify_signature(&owner_key)?;
+                let owner_key = parent_state.ownership.owner_key_at(
+                    parent_state,
+                    parameters,
+                    admin.admin.signed_at,
+                )?;
+                admin.verify_signature_with_algs(&owner_key, &required)?;
             }
             for revocation in &delta.revoked {
-                let owner_key = parent_state
-                    .ownership
-                    .owner_key_at(parameters, revocation.revocation.signed_at);
-                revocation.verify_signature(&owner_key)?;
+                let owner_key = parent_state.ownership.owner_key_at(
+                    parent_state,
+                    parameters,
+                    revocation.revocation.signed_at,
+                )?;
+                revocation.verify_signature_with_algs(&owner_key, &required)?;
             }
 
             for admin in &delta.added {
@@ -354,25 +359,40 @@ impl AdminsDelta {
 #[derive(Serialize, Deserialize, Eq, PartialEq, Clone, Debug)]
 pub struct AuthorizedAdmin {
     pub admin: Admin,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedAdmin {
-    pub fn new(admin: Admin, owner_vk: &SigningKey) -> Self {
+    pub fn new(admin: Admin, owner_sk: &ForaSigningKey) -> Self {
         Self {
-            admin: admin.clone(),
-            signature: sign_struct(&admin, owner_vk),
+            signature: sign_struct(&admin, owner_sk),
+            admin,
         }
     }
 
     /// Create an AuthorizedAdmin with a pre-computed signature.
-    pub fn with_signature(admin: Admin, signature: Signature) -> Self {
+    pub fn with_signature(admin: Admin, signature: SignatureSet) -> Self {
         Self { admin, signature }
     }
 
-    pub fn verify_signature(&self, owner_vk: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature(&self, owner_vk: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.admin, &self.signature, owner_vk)
             .map_err(|e| format!("Invalid signature: {}", e))
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        owner_vk: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.admin,
+            &self.signature,
+            owner_vk,
+            required,
+        )
+        .map_err(|e| format!("Invalid signature: {}", e))
     }
 }
 
@@ -450,11 +470,11 @@ impl AdminRevocation {
 #[derive(Serialize, Deserialize, Eq, PartialEq, Clone, Debug)]
 pub struct AuthorizedAdminRevocation {
     pub revocation: AdminRevocation,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedAdminRevocation {
-    pub fn new(member_id: MemberId, generation: u64, owner_sk: &SigningKey) -> Self {
+    pub fn new(member_id: MemberId, generation: u64, owner_sk: &ForaSigningKey) -> Self {
         Self::new_at(member_id, generation, SystemTime::now(), owner_sk)
     }
 
@@ -465,7 +485,7 @@ impl AuthorizedAdminRevocation {
         member_id: MemberId,
         generation: u64,
         signed_at: SystemTime,
-        owner_sk: &SigningKey,
+        owner_sk: &ForaSigningKey,
     ) -> Self {
         Self::new_at_with_appointment(member_id, generation, signed_at, None, owner_sk)
     }
@@ -477,7 +497,7 @@ impl AuthorizedAdminRevocation {
         generation: u64,
         signed_at: SystemTime,
         appointed_at: Option<SystemTime>,
-        owner_sk: &SigningKey,
+        owner_sk: &ForaSigningKey,
     ) -> Self {
         let revocation = AdminRevocation {
             member_id,
@@ -492,7 +512,7 @@ impl AuthorizedAdminRevocation {
     }
 
     /// Create one with a pre-computed signature (e.g. produced by the delegate).
-    pub fn with_signature(revocation: AdminRevocation, signature: Signature) -> Self {
+    pub fn with_signature(revocation: AdminRevocation, signature: SignatureSet) -> Self {
         Self {
             revocation,
             signature,
@@ -503,31 +523,54 @@ impl AuthorizedAdminRevocation {
         self.revocation.id()
     }
 
-    pub fn verify_signature(&self, owner_vk: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature(&self, owner_vk: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.revocation, &self.signature, owner_vk)
             .map_err(|e| format!("Invalid revocation signature: {}", e))
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        owner_vk: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.revocation,
+            &self.signature,
+            owner_vk,
+            required,
+        )
+        .map_err(|e| format!("Invalid revocation signature: {}", e))
     }
 }
 
 #[cfg(test)]
 mod revocation_tests {
     use super::*;
+    use crate::board_state::OwnerKeysV1;
 
-    fn owner_key() -> SigningKey {
-        SigningKey::from_bytes(&[1u8; 32])
+    fn owner_key() -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[1u8; 32])
     }
 
-    fn member_key() -> SigningKey {
-        SigningKey::from_bytes(&[2u8; 32])
+    fn member_key() -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[2u8; 32])
     }
 
-    fn params(owner: &SigningKey) -> ChatBoardParametersV1 {
+    fn params(owner: &ForaSigningKey) -> ChatBoardParametersV1 {
         ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
         }
     }
 
-    fn grant(member_id: MemberId, generation: u64, owner: &SigningKey) -> AuthorizedAdmin {
+    fn parent(owner: &ForaSigningKey) -> ChatBoardStateV1 {
+        ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
+            ..ChatBoardStateV1::default()
+        }
+    }
+
+    fn grant(member_id: MemberId, generation: u64, owner: &ForaSigningKey) -> AuthorizedAdmin {
         AuthorizedAdmin::new(
             Admin {
                 member_id,
@@ -541,9 +584,9 @@ mod revocation_tests {
     #[test]
     fn revoke_then_readd_with_a_newer_generation() {
         let owner = owner_key();
-        let admin_id = MemberId::from(member_key().verifying_key());
+        let admin_id = member_key().member_id();
         let params = params(&owner);
-        let parent = ChatBoardStateV1::default();
+        let parent = parent(&owner);
 
         let mut admins = AdminsV1::default();
         admins
@@ -584,14 +627,13 @@ mod revocation_tests {
     #[test]
     fn stale_records_are_ignored_in_both_orders() {
         let owner = owner_key();
-        let admin_id = MemberId::from(member_key().verifying_key());
+        let admin_id = member_key().member_id();
         let params = params(&owner);
-        let parent = ChatBoardStateV1::default();
+        let parent = parent(&owner);
 
         let revocation = AuthorizedAdminRevocation::new(admin_id, 2, &owner);
         let grant_v3 = grant(admin_id, 3, &owner);
 
-        // Revocation first, then the newer grant.
         let mut a = AdminsV1::default();
         a.apply_delta(
             &parent,
@@ -606,7 +648,6 @@ mod revocation_tests {
         )
         .unwrap();
 
-        // The reverse order must converge to the same state.
         let mut b = AdminsV1::default();
         b.apply_delta(&parent, &params, &Some(AdminsDelta::new(vec![grant_v3])))
             .unwrap();
@@ -625,9 +666,9 @@ mod revocation_tests {
     #[test]
     fn an_older_grant_does_not_beat_a_revocation() {
         let owner = owner_key();
-        let admin_id = MemberId::from(member_key().verifying_key());
+        let admin_id = member_key().member_id();
         let params = params(&owner);
-        let parent = ChatBoardStateV1::default();
+        let parent = parent(&owner);
 
         let mut admins = AdminsV1::default();
         admins
@@ -655,10 +696,10 @@ mod revocation_tests {
     #[test]
     fn non_owner_revocations_are_rejected() {
         let owner = owner_key();
-        let admin_id = MemberId::from(member_key().verifying_key());
-        let imposter = SigningKey::from_bytes(&[3u8; 32]);
+        let admin_id = member_key().member_id();
+        let imposter = ForaSigningKey::from_bytes(&[3u8; 32]);
         let params = params(&owner);
-        let parent = ChatBoardStateV1::default();
+        let parent = parent(&owner);
 
         let fake = AuthorizedAdminRevocation::new(admin_id, 1, &imposter);
         let mut admins = AdminsV1::default();

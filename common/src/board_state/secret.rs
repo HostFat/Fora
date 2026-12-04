@@ -2,9 +2,11 @@ use crate::board_state::member::MemberId;
 use crate::board_state::message::MessageId;
 use crate::board_state::privacy::{BoardCipherSpec, SecretVersion};
 use crate::board_state::ChatBoardParametersV1;
-use crate::util::{sign_struct, verify_struct};
+use crate::crypto::{
+    sig_tie_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+};
+use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -18,19 +20,22 @@ pub struct BoardSecretsV1 {
     pub encrypted_secrets: Vec<AuthorizedEncryptedSecretForMember>,
 }
 
-fn verify_owner_signature_any_epoch<F>(
+pub(crate) fn verify_owner_signature_any_epoch<F>(
     parent_state: &ChatBoardStateV1,
     parameters: &ChatBoardParametersV1,
     verify: F,
 ) -> Result<(), String>
 where
-    F: Fn(&VerifyingKey) -> Result<(), String>,
+    F: Fn(&VerifyingKeySet) -> Result<(), String>,
 {
-    let current_key = parent_state.ownership.current_owner_key(parameters);
+    let current_key = parent_state
+        .ownership
+        .current_owner_key(parent_state, parameters)?;
     if verify(&current_key).is_ok() {
         return Ok(());
     }
-    if current_key != parameters.owner && verify(&parameters.owner).is_ok() {
+    let founding_key = parent_state.founding_owner_keys(parameters)?.clone();
+    if current_key != founding_key && verify(&founding_key).is_ok() {
         return Ok(());
     }
     for transfer in &parent_state.ownership.transfers {
@@ -52,24 +57,27 @@ impl ComposableState for BoardSecretsV1 {
         parent_state: &Self::ParentState,
         parameters: &Self::Parameters,
     ) -> Result<(), String> {
-        // Verify all secret version records are signed by an owner key along the
-        // ownership chain (supporting post-transfer owners while keeping prior
-        // rotated versions verifiable).
-        for version_record in &self.versions {
-            verify_owner_signature_any_epoch(parent_state, parameters, |key| {
-                version_record
-                    .verify_signature(key)
-                    .map_err(|e| format!("Invalid version record signature: {}", e))
-            })?;
-        }
+        if !self.versions.is_empty() || !self.encrypted_secrets.is_empty() {
+            let required_algs = parent_state.required_sig_algs()?;
+            // Verify all secret version records are signed by an owner key along the
+            // ownership chain (supporting post-transfer owners while keeping prior
+            // rotated versions verifiable).
+            for version_record in &self.versions {
+                verify_owner_signature_any_epoch(parent_state, parameters, |key| {
+                    version_record
+                        .verify_signature_with_algs(key, &required_algs)
+                        .map_err(|e| format!("Invalid version record signature: {}", e))
+                })?;
+            }
 
-        // Verify all encrypted secrets are signed by an owner key along the chain.
-        for encrypted_secret in &self.encrypted_secrets {
-            verify_owner_signature_any_epoch(parent_state, parameters, |key| {
-                encrypted_secret
-                    .verify_signature(key)
-                    .map_err(|e| format!("Invalid encrypted secret signature: {}", e))
-            })?;
+            // Verify all encrypted secrets are signed by an owner key along the chain.
+            for encrypted_secret in &self.encrypted_secrets {
+                verify_owner_signature_any_epoch(parent_state, parameters, |key| {
+                    encrypted_secret
+                        .verify_signature_with_algs(key, &required_algs)
+                        .map_err(|e| format!("Invalid encrypted secret signature: {}", e))
+                })?;
+            }
         }
 
         // Verify current_version matches the maximum version in versions
@@ -157,6 +165,7 @@ impl ComposableState for BoardSecretsV1 {
         delta: &Option<Self::Delta>,
     ) -> Result<(), String> {
         if let Some(delta) = delta {
+            let required_algs = parent_state.required_sig_algs()?;
             let current_owner_id = parent_state.ownership.current_owner(parameters);
             let mut next = self.clone();
 
@@ -164,7 +173,7 @@ impl ComposableState for BoardSecretsV1 {
             for version_record in &delta.new_versions {
                 verify_owner_signature_any_epoch(parent_state, parameters, |key| {
                     version_record
-                        .verify_signature(key)
+                        .verify_signature_with_algs(key, &required_algs)
                         .map_err(|e| format!("Invalid version record signature in delta: {}", e))
                 })?;
 
@@ -174,8 +183,8 @@ impl ComposableState for BoardSecretsV1 {
                     .find(|v| v.record.version == version_record.record.version)
                 {
                     Some(existing) => {
-                        if version_record.owner_signature.to_bytes()
-                            < existing.owner_signature.to_bytes()
+                        if sig_tie_hash(&version_record.owner_signature)
+                            < sig_tie_hash(&existing.owner_signature)
                         {
                             *existing = version_record.clone();
                         }
@@ -189,7 +198,7 @@ impl ComposableState for BoardSecretsV1 {
             for encrypted_secret in &delta.new_encrypted_secrets {
                 verify_owner_signature_any_epoch(parent_state, parameters, |key| {
                     encrypted_secret
-                        .verify_signature(key)
+                        .verify_signature_with_algs(key, &required_algs)
                         .map_err(|e| format!("Invalid encrypted secret signature in delta: {}", e))
                 })?;
 
@@ -220,8 +229,8 @@ impl ComposableState for BoardSecretsV1 {
                         && s.secret.member_id == member_id
                 }) {
                     Some(existing) => {
-                        if encrypted_secret.owner_signature.to_bytes()
-                            < existing.owner_signature.to_bytes()
+                        if sig_tie_hash(&encrypted_secret.owner_signature)
+                            < sig_tie_hash(&existing.owner_signature)
                         {
                             *existing = encrypted_secret.clone();
                         }
@@ -299,11 +308,11 @@ pub struct SecretVersionRecordV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct AuthorizedSecretVersionRecord {
     pub record: SecretVersionRecordV1,
-    pub owner_signature: Signature,
+    pub owner_signature: SignatureSet,
 }
 
 impl AuthorizedSecretVersionRecord {
-    pub fn new(record: SecretVersionRecordV1, owner_signing_key: &SigningKey) -> Self {
+    pub fn new(record: SecretVersionRecordV1, owner_signing_key: &ForaSigningKey) -> Self {
         let signature = sign_struct(&record, owner_signing_key);
         Self {
             record,
@@ -313,16 +322,31 @@ impl AuthorizedSecretVersionRecord {
 
     /// Create an AuthorizedSecretVersionRecord with a pre-computed signature.
     /// Use this when signing is done externally (e.g., via delegate).
-    pub fn with_signature(record: SecretVersionRecordV1, owner_signature: Signature) -> Self {
+    pub fn with_signature(record: SecretVersionRecordV1, owner_signature: SignatureSet) -> Self {
         Self {
             record,
             owner_signature,
         }
     }
 
-    pub fn verify_signature(&self, owner_verifying_key: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature(&self, owner_verifying_key: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.record, &self.owner_signature, owner_verifying_key)
             .map_err(|e| format!("Invalid signature: {}", e))
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        owner_verifying_key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.record,
+            &self.owner_signature,
+            owner_verifying_key,
+            required,
+        )
+        .map_err(|e| format!("Invalid signature: {}", e))
     }
 }
 
@@ -346,19 +370,19 @@ pub struct EncryptedSecretForMemberV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct AuthorizedEncryptedSecretForMember {
     pub secret: EncryptedSecretForMemberV1,
-    pub owner_signature: Signature,
+    pub owner_signature: SignatureSet,
     /// Who signed it. `None` means the owner. Kept outside the signed payload
     /// so records written before delegated distribution existed still verify.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<MemberId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<crate::board_state::roles::AuthorityProof>>,
 }
 
 impl AuthorizedEncryptedSecretForMember {
-    pub fn new(secret: EncryptedSecretForMemberV1, owner_signing_key: &SigningKey) -> Self {
+    pub fn new(secret: EncryptedSecretForMemberV1, owner_signing_key: &ForaSigningKey) -> Self {
         let signature = sign_struct(&secret, owner_signing_key);
         Self {
             secret,
@@ -373,7 +397,7 @@ impl AuthorizedEncryptedSecretForMember {
     pub fn signed_by(
         secret: EncryptedSecretForMemberV1,
         signer: MemberId,
-        signing_key: &SigningKey,
+        signing_key: &ForaSigningKey,
     ) -> Self {
         let signature = sign_struct(&secret, signing_key);
         Self {
@@ -395,7 +419,10 @@ impl AuthorizedEncryptedSecretForMember {
 
     /// Create an AuthorizedEncryptedSecretForMember with a pre-computed signature.
     /// Use this when signing is done externally (e.g., via delegate).
-    pub fn with_signature(secret: EncryptedSecretForMemberV1, owner_signature: Signature) -> Self {
+    pub fn with_signature(
+        secret: EncryptedSecretForMemberV1,
+        owner_signature: SignatureSet,
+    ) -> Self {
         Self {
             secret,
             owner_signature,
@@ -410,13 +437,28 @@ impl AuthorizedEncryptedSecretForMember {
     }
 
     /// Verify against the key of the member recorded in `signer`.
-    pub fn verify_signature_with(&self, signing_key: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature_with(&self, signing_key: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.secret, &self.owner_signature, signing_key)
             .map_err(|e| format!("Invalid signature: {}", e))
     }
 
-    pub fn verify_signature(&self, owner_verifying_key: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature(&self, owner_verifying_key: &VerifyingKeySet) -> Result<(), String> {
         self.verify_signature_with(owner_verifying_key)
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        signing_key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.secret,
+            &self.owner_signature,
+            signing_key,
+            required,
+        )
+        .map_err(|e| format!("Invalid signature: {}", e))
     }
 }
 
@@ -447,16 +489,23 @@ impl BoardSecretsV1 {
 mod tests {
     use super::*;
     use crate::board_state::member::{AuthorizedMember, Member};
-    use ed25519_dalek::SigningKey;
-    use rand::rngs::OsRng;
+    use crate::board_state::OwnerKeysV1;
+    use rand::RngCore;
 
-    fn create_test_state_and_params() -> (ChatBoardStateV1, ChatBoardParametersV1, SigningKey) {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = owner_signing_key.verifying_key();
+    fn random_sk() -> ForaSigningKey {
+        let mut seed = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        ForaSigningKey::from_bytes(&seed)
+    }
 
-        let state = ChatBoardStateV1::default();
+    fn create_test_state_and_params() -> (ChatBoardStateV1, ChatBoardParametersV1, ForaSigningKey) {
+        let owner_signing_key = random_sk();
+        let state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_signing_key.verifying_key()),
+            ..Default::default()
+        };
         let params = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         };
 
         (state, params, owner_signing_key)
@@ -464,7 +513,7 @@ mod tests {
 
     fn create_version_record(
         version: SecretVersion,
-        owner_sk: &SigningKey,
+        owner_sk: &ForaSigningKey,
     ) -> AuthorizedSecretVersionRecord {
         let record = SecretVersionRecordV1 {
             version,
@@ -478,7 +527,7 @@ mod tests {
     fn create_encrypted_secret(
         member_id: MemberId,
         version: SecretVersion,
-        owner_sk: &SigningKey,
+        owner_sk: &ForaSigningKey,
     ) -> AuthorizedEncryptedSecretForMember {
         let secret = EncryptedSecretForMemberV1 {
             member_id,
@@ -502,7 +551,7 @@ mod tests {
 
     #[test]
     fn test_authorized_secret_version_record() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
+        let owner_signing_key = random_sk();
         let owner_verifying_key = owner_signing_key.verifying_key();
 
         let record = SecretVersionRecordV1 {
@@ -521,15 +570,15 @@ mod tests {
             .is_ok());
 
         // Test with wrong key
-        let wrong_key = SigningKey::generate(&mut OsRng).verifying_key();
+        let wrong_key = random_sk().verifying_key();
         assert!(authorized_record.verify_signature(&wrong_key).is_err());
     }
 
     #[test]
     fn test_authorized_encrypted_secret_for_member() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
+        let owner_signing_key = random_sk();
         let owner_verifying_key = owner_signing_key.verifying_key();
-        let member_id = MemberId::from(&owner_verifying_key);
+        let member_id = owner_signing_key.member_id();
 
         let secret = EncryptedSecretForMemberV1 {
             member_id,
@@ -550,7 +599,7 @@ mod tests {
             .is_ok());
 
         // Test with wrong key
-        let wrong_key = SigningKey::generate(&mut OsRng).verifying_key();
+        let wrong_key = random_sk().verifying_key();
         assert!(authorized_secret.verify_signature(&wrong_key).is_err());
     }
 
@@ -586,7 +635,7 @@ mod tests {
     #[test]
     fn test_verify_fails_with_invalid_version_signature() {
         let (state, params, _owner_sk) = create_test_state_and_params();
-        let wrong_sk = SigningKey::generate(&mut OsRng);
+        let wrong_sk = random_sk();
 
         let mut secrets = BoardSecretsV1 {
             current_version: 1,
@@ -605,7 +654,7 @@ mod tests {
     fn test_verify_fails_with_invalid_secret_signature() {
         let (state, params, owner_sk) = create_test_state_and_params();
         let owner_id = params.owner_id();
-        let wrong_sk = SigningKey::generate(&mut OsRng);
+        let wrong_sk = random_sk();
 
         let mut secrets = BoardSecretsV1 {
             current_version: 1,
@@ -809,7 +858,7 @@ mod tests {
     #[test]
     fn test_apply_delta_skips_secret_for_nonexistent_member() {
         let (state, params, owner_sk) = create_test_state_and_params();
-        let fake_member_id = MemberId::from(&SigningKey::generate(&mut OsRng).verifying_key());
+        let fake_member_id = random_sk().member_id();
 
         let mut secrets = BoardSecretsV1 {
             current_version: 1,
@@ -927,9 +976,9 @@ mod tests {
         let owner_id = params.owner_id();
 
         // Add a member
-        let member_sk = SigningKey::generate(&mut OsRng);
+        let member_sk = random_sk();
         let member_vk = member_sk.verifying_key();
-        let member_id = MemberId::from(&member_vk);
+        let member_id = member_sk.member_id();
 
         let member = Member {
             owner_member_id: owner_id,
@@ -1024,7 +1073,7 @@ mod tests {
         let member = Member {
             owner_member_id: owner_id,
             invited_by: owner_id,
-            member_vk: params.owner,
+            member_vk: owner_sk.verifying_key(),
             join_proof: None,
             open_join: None,
         };
@@ -1041,9 +1090,9 @@ mod tests {
         let (_state, params, owner_sk) = create_test_state_and_params();
         let owner_id = params.owner_id();
 
-        let member_sk = SigningKey::generate(&mut OsRng);
+        let member_sk = random_sk();
         let member_vk = member_sk.verifying_key();
-        let member_id = MemberId::from(&member_vk);
+        let member_id = member_sk.member_id();
 
         let mut secrets = BoardSecretsV1 {
             current_version: 1,
@@ -1079,9 +1128,9 @@ mod tests {
         let owner_id = params.owner_id();
 
         // Add a member
-        let member_sk = SigningKey::generate(&mut OsRng);
+        let member_sk = random_sk();
         let member_vk = member_sk.verifying_key();
-        let member_id = MemberId::from(&member_vk);
+        let member_id = member_sk.member_id();
 
         let member = Member {
             owner_member_id: owner_id,

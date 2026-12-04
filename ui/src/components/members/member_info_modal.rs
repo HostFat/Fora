@@ -169,7 +169,11 @@ pub fn MemberInfoModal() -> Element {
             .and_then(|m| {
                 owner_key_signal.as_ref().map(|owner| {
                     let params = ChatBoardParametersV1 { owner: *owner };
-                    let invite_chain = board_state.board_state.members.get_invite_chain(m, &params);
+                    let invite_chain = board_state.board_state.members.get_invite_chain(
+                        m,
+                        &board_state.board_state,
+                        &params,
+                    );
                     invite_chain
                         .is_ok_and(|chain| chain.iter().any(|entry| entry.member.id() == viewer_id))
                 })

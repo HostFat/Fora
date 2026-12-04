@@ -86,6 +86,7 @@ impl ContractInterface for DmInboxContract {
                         .apply_delta(
                             &params,
                             &DmInboxDeltaV1 {
+                                recipient_keys: next.recipient_keys,
                                 entries: next.entries,
                                 dismissed: next.dismissed,
                                 policy: next.policy,
@@ -124,6 +125,7 @@ impl ContractInterface for DmInboxContract {
                             .apply_delta(
                                 &params,
                                 &DmInboxDeltaV1 {
+                                    recipient_keys: next.recipient_keys,
                                     entries: next.entries,
                                     dismissed: next.dismissed,
                                     policy: next.policy,
@@ -229,7 +231,7 @@ pub extern "C" fn dm_inbox_contract_revision() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
+    use fora_core::crypto::ForaSigningKey;
     use fora_core::dm_inbox::{
         derive_board_commitment_tag, DmInboxEntryV1, DmInboxPolicyV1,
     };
@@ -243,10 +245,10 @@ mod tests {
     #[test]
     fn contract_enforces_size_limits_and_fixpoint() {
         assert_eq!(dm_inbox_contract_revision(), 3);
-        let recipient_sk = SigningKey::from_bytes(&[1u8; 32]);
-        let sender_a = SigningKey::from_bytes(&[2u8; 32]);
-        let sender_b = SigningKey::from_bytes(&[3u8; 32]);
-        let params = DmInboxParametersV1::new(recipient_sk.verifying_key());
+        let recipient_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let sender_a = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let sender_b = ForaSigningKey::from_bytes(&[3u8; 32]);
+        let params = DmInboxParametersV1::new(recipient_sk.key_set_id());
         let params_bytes = encode(&params);
 
         // Oversized raw parameters / state / summary / delta rejected before CBOR decode.
@@ -269,7 +271,7 @@ mod tests {
         .is_err());
 
         let e1 = DmInboxEntryV1::new(
-            &params.recipient_vk,
+            &params.recipient_id,
             [0u8; 32],
             &sender_a,
             1_000,
@@ -278,7 +280,7 @@ mod tests {
             vec![1, 2, 3],
         );
         let e2 = DmInboxEntryV1::new(
-            &params.recipient_vk,
+            &params.recipient_id,
             [0u8; 32],
             &sender_b,
             2_000,
@@ -288,6 +290,7 @@ mod tests {
         );
 
         let delta = DmInboxDeltaV1 {
+            recipient_keys: None,
             entries: vec![e1.clone(), e2.clone()],
             dismissed: Vec::new(),
             policy: None,
@@ -312,6 +315,7 @@ mod tests {
 
         // Non-canonical order rejected by validate_state.
         let non_canonical = DmInboxStateV1 {
+            recipient_keys: None,
             entries: vec![e1, e2], // ascending instead of descending!
             dismissed: Vec::new(),
             policy: None,
@@ -348,20 +352,20 @@ mod tests {
 
     #[test]
     fn contract_enforces_blind_board_commitment_policy_and_converges() {
-        let recipient_sk = SigningKey::from_bytes(&[11u8; 32]);
-        let sender_member = SigningKey::from_bytes(&[12u8; 32]);
-        let sender_outsider = SigningKey::from_bytes(&[13u8; 32]);
-        let attacker_sk = SigningKey::from_bytes(&[14u8; 32]);
-        let params = DmInboxParametersV1::new(recipient_sk.verifying_key());
+        let recipient_sk = ForaSigningKey::from_bytes(&[11u8; 32]);
+        let sender_member = ForaSigningKey::from_bytes(&[12u8; 32]);
+        let sender_outsider = ForaSigningKey::from_bytes(&[13u8; 32]);
+        let attacker_sk = ForaSigningKey::from_bytes(&[14u8; 32]);
+        let params = DmInboxParametersV1::new(recipient_sk.key_set_id());
         let params_bytes = encode(&params);
 
         let board_secret = [0x55u8; 32];
         let wrong_secret = [0x66u8; 32];
-        let tag = derive_board_commitment_tag(&board_secret, &params.recipient_vk);
+        let tag = derive_board_commitment_tag(&board_secret, &params.recipient_id);
         let policy = DmInboxPolicyV1::new(&recipient_sk, 1, true, vec![tag]);
 
         let valid_entry = DmInboxEntryV1::new_with_board_proof(
-            &params.recipient_vk,
+            &params.recipient_id,
             [0u8; 32],
             &sender_member,
             2_000,
@@ -371,7 +375,7 @@ mod tests {
             Some(&board_secret),
         );
         let unproved_entry = DmInboxEntryV1::new(
-            &params.recipient_vk,
+            &params.recipient_id,
             [0u8; 32],
             &sender_outsider,
             1_000,
@@ -380,7 +384,7 @@ mod tests {
             vec![40, 50, 60],
         );
         let wrong_board_entry = DmInboxEntryV1::new_with_board_proof(
-            &params.recipient_vk,
+            &params.recipient_id,
             [0u8; 32],
             &sender_outsider,
             3_000,
@@ -396,6 +400,7 @@ mod tests {
             State::from(Vec::new()),
             vec![UpdateData::Delta(StateDelta::from(encode(
                 &DmInboxDeltaV1 {
+                    recipient_keys: None,
                     entries: vec![unproved_entry.clone()],
                     dismissed: Vec::new(),
                     policy: None,
@@ -411,6 +416,7 @@ mod tests {
             open_state.clone(),
             vec![UpdateData::Delta(StateDelta::from(encode(
                 &DmInboxDeltaV1 {
+                    recipient_keys: Some(recipient_sk.verifying_key()),
                     entries: vec![valid_entry.clone(), wrong_board_entry.clone()],
                     dismissed: Vec::new(),
                     policy: Some(policy.clone()),
@@ -475,6 +481,7 @@ mod tests {
         let delta: DmInboxDeltaV1 =
             from_reader(delta_bytes.as_ref()).expect("decode policy delta");
         assert_eq!(delta.policy, Some(policy.clone()));
+        assert_eq!(delta.recipient_keys, Some(recipient_sk.verifying_key()));
 
         // Synced summary yields empty delta.
         let locked_summary = DmInboxContract::summarize_state(
@@ -497,6 +504,7 @@ mod tests {
             locked_state.clone(),
             vec![UpdateData::Delta(StateDelta::from(encode(
                 &DmInboxDeltaV1 {
+                    recipient_keys: None,
                     entries: Vec::new(),
                     dismissed: Vec::new(),
                     policy: Some(forged_policy),
@@ -507,6 +515,7 @@ mod tests {
 
         // Fixpoint: state with private-only policy + unproved entry rejected by validate_state.
         let invalid_state = DmInboxStateV1 {
+            recipient_keys: Some(recipient_sk.verifying_key()),
             entries: vec![unproved_entry],
             dismissed: Vec::new(),
             policy: Some(policy),

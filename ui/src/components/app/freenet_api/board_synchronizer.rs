@@ -12,7 +12,6 @@ use crate::invites::PendingBoardStatus;
 use crate::util::{owner_vk_to_contract_key, to_cbor_vec};
 use dioxus::logger::tracing::{error, info, warn};
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
 use freenet_stdlib::{
     client_api::{ClientRequest, ContractRequest},
@@ -23,6 +22,7 @@ use freenet_stdlib::{
 };
 use fora_core::board_state::member::MemberId;
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta};
+use fora_core::crypto::KeySetId;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -37,7 +37,7 @@ impl BoardSynchronizer {
     ///
     /// Like update_board_state, deferred via setTimeout(0) on WASM to prevent
     /// re-entrant signal borrow issues. See update_board_state docs for details.
-    pub(crate) fn apply_delta(&self, owner_vk: &VerifyingKey, delta: ChatBoardStateV1Delta) {
+    pub(crate) fn apply_delta(&self, owner_vk: &KeySetId, delta: ChatBoardStateV1Delta) {
         let owner_vk = *owner_vk;
         crate::util::defer(move || {
             Self::apply_delta_inner(owner_vk, delta);
@@ -45,7 +45,7 @@ impl BoardSynchronizer {
     }
 
     /// Inner implementation of apply_delta, runs in a clean execution context on WASM.
-    fn apply_delta_inner(owner_vk: VerifyingKey, delta: ChatBoardStateV1Delta) {
+    fn apply_delta_inner(owner_vk: KeySetId, delta: ChatBoardStateV1Delta) {
         // Set when the owner hands the board secret to a newly joined member,
         // so an update is sent without waiting for the next sync tick.
         let mut distributed_secrets = false;
@@ -199,7 +199,7 @@ impl BoardSynchronizer {
 
         // Reset stuck invitations that have been in Subscribing state too long
         if web_api_available {
-            let stuck_invites: Vec<VerifyingKey> = {
+            let stuck_invites: Vec<KeySetId> = {
                 let pending = PENDING_INVITES.read();
                 let now = now_ms();
                 pending
@@ -234,7 +234,7 @@ impl BoardSynchronizer {
 
         // First, check for pending invitations that need subscription
         // Collect keys that need subscription without holding the read lock
-        let invites_to_subscribe: Vec<VerifyingKey> = if web_api_available {
+        let invites_to_subscribe: Vec<KeySetId> = if web_api_available {
             let pending_invites = PENDING_INVITES.read();
             pending_invites
                 .map
@@ -439,7 +439,7 @@ impl BoardSynchronizer {
 
         // Send upgrade pointers for migrated boards (owner only)
         if web_api_available {
-            let migrated_BOARDS: Vec<(VerifyingKey, freenet_stdlib::prelude::ContractKey)> =
+            let migrated_BOARDS: Vec<(KeySetId, freenet_stdlib::prelude::ContractKey)> =
                 BOARDS.with_mut(|boards| std::mem::take(&mut boards.migrated_boards));
 
             for (owner_vk, old_contract_key) in &migrated_BOARDS {
@@ -485,8 +485,10 @@ impl BoardSynchronizer {
                         let authorized_upgrade =
                             AuthorizedUpgradeV1::new(upgrade, board_data.owner_key());
 
-                        // Create a minimal state with just the upgrade field set
+                        // Create a minimal state with owner_keys, ownership chain, and upgrade field set
                         let upgrade_state = ChatBoardStateV1 {
+                            owner_keys: board_data.board_state.owner_keys.clone(),
+                            ownership: board_data.board_state.ownership.clone(),
                             upgrade: OptionalUpgradeV1(Some(authorized_upgrade)),
                             ..Default::default()
                         };
@@ -621,7 +623,7 @@ impl BoardSynchronizer {
         // Also sync private/category/PQ secrets to `secret-contract` shards
         // for any subscribed non-spectator boards that hold secret records.
         if web_api_available {
-            let secret_targets: Vec<(VerifyingKey, ChatBoardStateV1)> = {
+            let secret_targets: Vec<(KeySetId, ChatBoardStateV1)> = {
                 let boards = BOARDS.read();
                 boards
                     .map
@@ -665,7 +667,7 @@ impl BoardSynchronizer {
     /// clean execution context where no signal borrows are active.
     pub(crate) fn update_board_state(
         &self,
-        board_owner_vk: &VerifyingKey,
+        board_owner_vk: &KeySetId,
         state: &ChatBoardStateV1,
     ) {
         let board_owner_vk = *board_owner_vk;
@@ -676,7 +678,7 @@ impl BoardSynchronizer {
     }
 
     /// Inner implementation of update_board_state, runs in a clean execution context on WASM.
-    fn update_board_state_inner(board_owner_vk: VerifyingKey, state: ChatBoardStateV1) {
+    fn update_board_state_inner(board_owner_vk: KeySetId, state: ChatBoardStateV1) {
         let board_owner_copy = board_owner_vk;
         // Set when the owner hands category keys to newly added members.
         let mut distributed_secrets = false;
@@ -800,7 +802,7 @@ impl BoardSynchronizer {
         // retirements, warnings, and suspensions) once the root state lands.
         let load_info = BOARDS.peek().map.get(&board_owner_copy).map(|b| {
             (
-                MemberId::from(&b.self_sk.verifying_key()),
+                b.self_sk.member_id(),
                 b.is_private() || !b.restricted_categories().is_empty(),
             )
         });
@@ -836,7 +838,7 @@ impl BoardSynchronizer {
         }
 
         // Collect all board owner keys that we're currently tracking
-        let board_owners: Vec<VerifyingKey> = BOARDS.read().map.keys().copied().collect();
+        let board_owners: Vec<KeySetId> = BOARDS.read().map.keys().copied().collect();
 
         if board_owners.is_empty() {
             info!("No boards to refresh");
@@ -959,7 +961,7 @@ impl BoardSynchronizer {
 /// Stores information about a contract being synchronized
 #[derive(Clone)]
 pub struct ContractSyncInfo {
-    pub owner_vk: VerifyingKey,
+    pub owner_vk: KeySetId,
 }
 
 /// Send upgrade pointers for boards whose contract key changed. Called right
@@ -969,7 +971,7 @@ pub async fn send_upgrade_pointers() -> usize {
     use fora_core::board_state::upgrade::{
         AuthorizedUpgradeV1, OptionalUpgradeV1, UpgradeV1,
     };
-    let migrated: Vec<(VerifyingKey, freenet_stdlib::prelude::ContractKey)> =
+    let migrated: Vec<(KeySetId, freenet_stdlib::prelude::ContractKey)> =
         BOARDS.with_mut(|boards| std::mem::take(&mut boards.migrated_boards));
     let queued = migrated.len();
     let mut sent = 0usize;
@@ -983,12 +985,14 @@ pub async fn send_upgrade_pointers() -> usize {
                     let new_id = board.contract_key.id().as_bytes().to_vec();
                     let owner_id = board.owner_id();
                     let owner_key = board.owner_key().clone();
-                    Some((new_id, owner_id, owner_key))
+                    let owner_keys = board.board_state.owner_keys.clone();
+                    let ownership = board.board_state.ownership.clone();
+                    Some((new_id, owner_id, owner_key, owner_keys, ownership))
                 }
                 _ => None,
             }
         };
-        let Some((new_id, owner_id, owner_key)) = snapshot else {
+        let Some((new_id, owner_id, owner_key, owner_keys, ownership)) = snapshot else {
             // Only the owner can sign the pointer. Other clients should not
             // report this as a failure.
             skipped += 1;
@@ -1008,6 +1012,8 @@ pub async fn send_upgrade_pointers() -> usize {
         };
         let authorized = AuthorizedUpgradeV1::new(upgrade, &owner_key);
         let upgrade_state = fora_core::board_state::ChatBoardStateV1 {
+            owner_keys,
+            ownership,
             upgrade: OptionalUpgradeV1(Some(authorized)),
             ..Default::default()
         };

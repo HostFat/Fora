@@ -7,19 +7,19 @@ use crate::components::app::chat_delegate::save_boards_and_wait;
 use crate::components::app::{mark_needs_sync, BOARDS};
 use crate::util::get_current_system_time;
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
-use freenet_scaffold::ComposableState;
 use fora_core::board_state::member::{AuthorizedMember, Member, MemberId, MembersDelta};
 use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
 use fora_core::board_state::privacy::{PrivacyMode, SealedBytes};
 use fora_core::board_state::rate_limit::system_time_ms;
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::crypto::KeySetId;
+use freenet_scaffold::ComposableState;
 
 /// Join a public board that has `open_join_enabled = true`, upgrading the local
 /// spectator `BoardData` into a full member and syncing the signed delta +
 /// member shard entry to Freenet.
 pub async fn join_public_board_open(
-    owner_vk: VerifyingKey,
+    owner_vk: KeySetId,
     profile: IdentityProfile,
     nickname: String,
     include_ghostkey: bool,
@@ -64,7 +64,7 @@ pub async fn join_public_board_open(
     let credential = profile.build_open_join_credential(include_ghostkey, include_viso, joined_at);
     // Validate locally against board policy before modifying board state.
     credential.verify_against_policy(
-        &member_vk,
+        &member_id,
         config.min_identity_pow_bits,
         config.ghostkey_bypass_min_usd,
         config.ghostkey_only_join,
@@ -73,7 +73,7 @@ pub async fn join_public_board_open(
     let member = Member {
         owner_member_id: owner_id,
         invited_by: member_id,
-        member_vk,
+        member_vk: member_vk.clone(),
         join_proof: None,
         open_join: Some(credential),
     };

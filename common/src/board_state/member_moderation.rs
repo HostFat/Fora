@@ -10,9 +10,11 @@ use crate::board_state::message::MessageId;
 use crate::board_state::reports::ReportReason;
 use crate::board_state::roles::{resolve_signer_key, AuthorityProof};
 use crate::board_state::ChatBoardParametersV1;
-use crate::util::{sign_struct, verify_struct};
+use crate::crypto::{
+    payload_id_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+};
+use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -30,21 +32,21 @@ pub struct WarningV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedWarning {
     pub warning: WarningV1,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<MemberId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
 }
 
 impl AuthorizedWarning {
-    pub fn new(warning: WarningV1, signing_key: &SigningKey) -> Self {
+    pub fn new(warning: WarningV1, signing_key: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&warning, signing_key),
             warning,
-            signer: Some(MemberId::from(&signing_key.verifying_key())),
+            signer: Some(signing_key.member_id()),
             signer_key: Some(signing_key.verifying_key()),
             authority: None,
         }
@@ -60,14 +62,30 @@ impl AuthorizedWarning {
     }
 
     pub fn id(&self) -> MessageId {
-        MessageId(crate::board_state::id::BoardId::hash(
-            &self.signature.to_bytes(),
+        MessageId::from_bytes(payload_id_hash(
+            b"fora-v2-member-mod-id",
+            &self.warning,
         ))
     }
 
-    pub fn verify_signature_with(&self, key: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature_with(&self, key: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.warning, &self.signature, key)
             .map_err(|e| format!("Invalid warning signature: {}", e))
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.warning,
+            &self.signature,
+            key,
+            required,
+        )
+        .map_err(|e| format!("Invalid warning signature: {}", e))
     }
 }
 
@@ -108,9 +126,10 @@ fn verify_warning(
     parameters: &ChatBoardParametersV1,
     entry: &AuthorizedWarning,
 ) -> Result<(), String> {
+    let required_algs = state.required_sig_algs()?;
     let signer = entry.signer_id(parameters);
     let key = resolve_signer_key(state, parameters, &signer, entry.signer_key.as_ref())?;
-    entry.verify_signature_with(&key)?;
+    entry.verify_signature_with_algs(&key, &required_algs)?;
     crate::board_state::roles::verify_admin_authority(
         state,
         parameters,
@@ -293,21 +312,21 @@ pub struct SuspensionV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedSuspension {
     pub suspension: SuspensionV1,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<MemberId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
 }
 
 impl AuthorizedSuspension {
-    pub fn new(suspension: SuspensionV1, signing_key: &SigningKey) -> Self {
+    pub fn new(suspension: SuspensionV1, signing_key: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&suspension, signing_key),
             suspension,
-            signer: Some(MemberId::from(&signing_key.verifying_key())),
+            signer: Some(signing_key.member_id()),
             signer_key: Some(signing_key.verifying_key()),
             authority: None,
         }
@@ -322,9 +341,24 @@ impl AuthorizedSuspension {
         self.signer.unwrap_or_else(|| parameters.owner_id())
     }
 
-    pub fn verify_signature_with(&self, key: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature_with(&self, key: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.suspension, &self.signature, key)
             .map_err(|e| format!("Invalid suspension signature: {}", e))
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.suspension,
+            &self.signature,
+            key,
+            required,
+        )
+        .map_err(|e| format!("Invalid suspension signature: {}", e))
     }
 }
 
@@ -383,9 +417,10 @@ fn verify_suspension(
     parameters: &ChatBoardParametersV1,
     entry: &AuthorizedSuspension,
 ) -> Result<(), String> {
+    let required_algs = state.required_sig_algs()?;
     let signer = entry.signer_id(parameters);
     let key = resolve_signer_key(state, parameters, &signer, entry.signer_key.as_ref())?;
-    entry.verify_signature_with(&key)?;
+    entry.verify_signature_with_algs(&key, &required_algs)?;
     crate::board_state::roles::verify_admin_authority(
         state,
         parameters,
@@ -559,24 +594,31 @@ mod tests {
     use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
     use crate::board_state::member::{AuthorizedMember, Member, MembersV1};
     use crate::board_state::secret::BoardSecretsV1;
+    use crate::board_state::OwnerKeysV1;
     use crate::ChatBoardStateV1;
-    use ed25519_dalek::SigningKey;
-    use rand::rngs::OsRng;
+    use rand::RngCore;
+
+    fn random_sk() -> ForaSigningKey {
+        let mut seed = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        ForaSigningKey::from_bytes(&seed)
+    }
 
     fn board() -> (
         ChatBoardStateV1,
         ChatBoardParametersV1,
-        SigningKey,
-        SigningKey,
+        ForaSigningKey,
+        ForaSigningKey,
         MemberId,
     ) {
-        let owner_sk = SigningKey::generate(&mut OsRng);
-        let owner_vk = owner_sk.verifying_key();
-        let owner_id = MemberId::from(&owner_vk);
-        let parameters = ChatBoardParametersV1 { owner: owner_vk };
-        let member_sk = SigningKey::generate(&mut OsRng);
+        let owner_sk = random_sk();
+        let owner_id = owner_sk.member_id();
+        let parameters = ChatBoardParametersV1 {
+            owner: owner_sk.key_set_id(),
+        };
+        let member_sk = random_sk();
         let member_vk = member_sk.verifying_key();
-        let member_id = MemberId::from(&member_vk);
+        let member_id = member_sk.member_id();
         let member = AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id,
@@ -588,6 +630,7 @@ mod tests {
             &owner_sk,
         );
         let state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner_sk),
             members: MembersV1 {
                 members: vec![member],

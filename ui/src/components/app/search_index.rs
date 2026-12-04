@@ -11,11 +11,11 @@ use crate::board_data::BoardData;
 use crate::components::app::chat_delegate::{send_delegate_request, SEARCH_INDEX_STORAGE_KEY};
 use crate::components::app::topic_contract;
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use fora_core::board_state::member::MemberId;
 use fora_core::board_state::message::MessageId;
 use fora_core::board_state::sections::SectionId;
 use fora_core::chat_delegate::{ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg};
+use fora_core::crypto::KeySetId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,11 +42,11 @@ pub struct IndexedTopicSummary {
 
 #[derive(Serialize, Deserialize)]
 struct PersistedBoardSearchIndex {
-    owner: VerifyingKey,
+    owner: KeySetId,
     topics: Vec<IndexedTopicSummary>,
 }
 
-pub static SEARCH_INDEX: GlobalSignal<HashMap<VerifyingKey, HashMap<MessageId, IndexedTopicSummary>>> =
+pub static SEARCH_INDEX: GlobalSignal<HashMap<KeySetId, HashMap<MessageId, IndexedTopicSummary>>> =
     Global::new(HashMap::new);
 
 static SEARCH_SAVE_SCHEDULED: AtomicBool = AtomicBool::new(false);
@@ -69,7 +69,7 @@ fn schedule_search_index_save() {
 }
 
 async fn save_search_index_now() -> Result<(), String> {
-    let mut flat: Vec<(VerifyingKey, IndexedTopicSummary)> = {
+    let mut flat: Vec<(KeySetId, IndexedTopicSummary)> = {
         let index = SEARCH_INDEX.read();
         let mut items = Vec::new();
         for (owner, map) in index.iter() {
@@ -86,7 +86,7 @@ async fn save_search_index_now() -> Result<(), String> {
     flat.sort_by_key(|(_, item)| std::cmp::Reverse(item.last_activity));
     flat.truncate(MAX_INDEXED_TOPICS_TOTAL);
 
-    let mut grouped: HashMap<VerifyingKey, Vec<IndexedTopicSummary>> = HashMap::new();
+    let mut grouped: HashMap<KeySetId, Vec<IndexedTopicSummary>> = HashMap::new();
     let mut est_bytes = 64usize;
     for (owner, item) in flat {
         let item_bytes = 128 + item.title.len() + item.preview.len();
@@ -202,7 +202,7 @@ pub fn record_board_topics(board: &BoardData) {
     }
 }
 
-pub fn entries_for(owner: VerifyingKey) -> Vec<IndexedTopicSummary> {
+pub fn entries_for(owner: KeySetId) -> Vec<IndexedTopicSummary> {
     SEARCH_INDEX
         .read()
         .get(&owner)
@@ -210,7 +210,7 @@ pub fn entries_for(owner: VerifyingKey) -> Vec<IndexedTopicSummary> {
         .unwrap_or_default()
 }
 
-pub fn count_for(owner: VerifyingKey) -> usize {
+pub fn count_for(owner: KeySetId) -> usize {
     SEARCH_INDEX
         .read()
         .get(&owner)

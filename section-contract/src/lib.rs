@@ -235,8 +235,7 @@ pub extern "C" fn fora_section_contract_revision() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
-    use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+    use fora_core::board_state::member::{AuthorizedMember, Member};
     use fora_core::board_state::message::MessageId;
     use fora_core::board_state::pages::{AuthorizedTopicPageListV1, TopicPageListV1};
     use fora_core::board_state::privacy::SealedBytes;
@@ -246,6 +245,7 @@ mod tests {
     use fora_core::board_state::topics::{
         AuthorizedTopicEntryV1, AuthorizedTopicFlagV1, TopicEntryV1, TopicFlagKind, TopicFlagV1,
     };
+    use fora_core::crypto::ForaSigningKey;
     use fora_core::util::sign_struct;
 
     fn cbor<T: serde::Serialize>(value: &T) -> Vec<u8> {
@@ -256,21 +256,22 @@ mod tests {
 
     #[test]
     fn compact_page_contract_round_trip_and_seal() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let alice = SigningKey::from_bytes(&[2u8; 32]);
-        let owner_id = MemberId::from(&owner.verifying_key());
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let alice = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let owner_id = owner.member_id();
         let section = MessageId::from_bytes([0x44u8; 32]);
         let params = SectionParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             section,
             page: 1,
         };
         let params_bytes = Parameters::from(cbor(&params));
 
         let init = SectionPageStateV1 {
+            owner_keys: Some(owner.verifying_key()),
             header: Some(AuthorizedSectionPageHeaderV1::new(
                 SectionPageHeaderV1 {
-                    board: owner.verifying_key().to_bytes(),
+                    board: owner.key_set_id(),
                     section,
                     section_chain: vec![section],
                     page: 1,
@@ -308,7 +309,7 @@ mod tests {
                 topic_id: MessageId::from_bytes([0x10u8; 32]),
                 part: 0,
                 protocol_version: 1,
-                author: MemberId::from(&alice.verifying_key()),
+                author: alice.member_id(),
                 section: Some(section),
                 section_chain: vec![section],
                 title: SealedBytes::public(b"Hello".to_vec()),
@@ -400,25 +401,26 @@ mod tests {
 
     #[test]
     fn page_zero_manifest_round_trip_with_topic_pages_and_flags() {
-        let owner = SigningKey::from_bytes(&[1u8; 32]);
-        let alice = SigningKey::from_bytes(&[2u8; 32]);
-        let owner_id = MemberId::from(&owner.verifying_key());
+        let owner = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let alice = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let owner_id = owner.member_id();
         let section = MessageId::from_bytes([0x44u8; 32]);
         let params = SectionParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             section,
             page: 0,
         };
         let params_bytes = Parameters::from(cbor(&params));
 
         let init = SectionPageStateV1 {
+            owner_keys: Some(owner.verifying_key()),
             header: Some(AuthorizedSectionPageHeaderV1::new(
                 SectionPageHeaderV1 {
-                    board: owner.verifying_key().to_bytes(),
+                    board: owner.key_set_id(),
                     section,
                     section_chain: vec![section],
                     page: 0,
-                    page_size: 200,
+                    page_size: 150,
                     allowed_roles: Vec::new(),
                     created_at: 1_000,
                 },
@@ -427,7 +429,7 @@ mod tests {
             topic_pages: TopicPageListV1(Some(AuthorizedTopicPageListV1::new(
                 section,
                 Vec::new(),
-                200,
+                150,
                 &owner,
                 1_000,
             ))),
@@ -460,7 +462,7 @@ mod tests {
                 topic_id,
                 part: 0,
                 protocol_version: 1,
-                author: MemberId::from(&alice.verifying_key()),
+                author: alice.member_id(),
                 section: Some(section),
                 section_chain: vec![section],
                 title: SealedBytes::public(b"First topic".to_vec()),
@@ -492,7 +494,7 @@ mod tests {
             authority: None,
             proof: None,
         };
-        let pages_v2 = AuthorizedTopicPageListV1::new(section, vec![1], 200, &owner, 3_000);
+        let pages_v2 = AuthorizedTopicPageListV1::new(section, vec![1], 150, &owner, 3_000);
         let delta = SectionPageDeltaV1 {
             authors: vec![alice_member],
             entries: vec![topic1],

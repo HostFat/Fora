@@ -94,16 +94,8 @@ pub async fn ban_member(member_to_ban: MemberId, duration_days: Option<i64>) -> 
         banned_viso_pk,
     };
 
-    let mut ban_bytes = Vec::new();
-    ciborium::ser::into_writer(&ban, &mut ban_bytes)
-        .map_err(|e| format!("Failed to serialize ban for signing: {:?}", e))?;
-
-    // Sign locally: the delegate round trip can stall the ban, and the client
-    // already holds the same signing key.
-    use ed25519_dalek::Signer;
-    let signature = signing_key.sign(&ban_bytes);
-    let authorized_ban = AuthorizedUserBan::with_signature(ban, banned_by, signature)
-        .with_signer_key(signing_key.verifying_key())
+    // Sign locally with hybrid PQ (`AuthorizedUserBan::new` attaches signer_key).
+    let authorized_ban = AuthorizedUserBan::new(ban, banned_by, &signing_key)
         .with_optional_authority(fora_core::board_state::roles::admin_authority_proof(
             &board_state_clone,
             &banned_by,

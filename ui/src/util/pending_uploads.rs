@@ -10,10 +10,10 @@ use crate::components::app::chat_delegate::{send_delegate_request, PENDING_UPLOA
 use crate::components::app::{BOARDS, BOARDS_LOADED};
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use fora_core::chat_delegate::{
     ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg,
 };
+use fora_core::crypto::KeySetId;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,20 +27,20 @@ use std::sync::{LazyLock, Mutex};
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct PendingUploadsStoreV1 {
     #[serde(default)]
-    pub queues: HashMap<VerifyingKey, Vec<PendingUpload>>,
+    pub queues: HashMap<KeySetId, Vec<PendingUpload>>,
     #[serde(default)]
-    pub removed: HashMap<VerifyingKey, Vec<String>>,
+    pub removed: HashMap<KeySetId, Vec<String>>,
 }
 
 /// Deleted ids, in memory, until they are written with the rest of the store.
-static REMOVED: LazyLock<Mutex<HashMap<VerifyingKey, HashSet<String>>>> =
+static REMOVED: LazyLock<Mutex<HashMap<KeySetId, HashSet<String>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn lock_removed() -> std::sync::MutexGuard<'static, HashMap<VerifyingKey, HashSet<String>>> {
+fn lock_removed() -> std::sync::MutexGuard<'static, HashMap<KeySetId, HashSet<String>>> {
     REMOVED.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn is_removed(board: &VerifyingKey, id: &str) -> bool {
+fn is_removed(board: &KeySetId, id: &str) -> bool {
     lock_removed()
         .get(board)
         .is_some_and(|ids| ids.contains(id))
@@ -52,9 +52,7 @@ fn is_removed(board: &VerifyingKey, id: &str) -> bool {
 /// missing because both fields default, so the envelope would silently swallow
 /// an old value.
 pub fn decode_store(bytes: &[u8]) -> Option<PendingUploadsStoreV1> {
-    if let Ok(queues) =
-        ciborium::from_reader::<HashMap<VerifyingKey, Vec<PendingUpload>>, _>(bytes)
-    {
+    if let Ok(queues) = ciborium::from_reader::<HashMap<KeySetId, Vec<PendingUpload>>, _>(bytes) {
         return Some(PendingUploadsStoreV1 {
             queues,
             removed: HashMap::new(),
@@ -92,7 +90,7 @@ fn persist_async() {
 }
 
 /// Return queued pending uploads for `board`.
-pub fn list_for(board: VerifyingKey) -> Vec<PendingUpload> {
+pub fn list_for(board: KeySetId) -> Vec<PendingUpload> {
     BOARDS
         .read()
         .map
@@ -102,7 +100,7 @@ pub fn list_for(board: VerifyingKey) -> Vec<PendingUpload> {
 }
 
 /// Insert or update a pending upload record for `board` and persist it.
-pub fn upsert(board: VerifyingKey, record: PendingUpload) {
+pub fn upsert(board: KeySetId, record: PendingUpload) {
     {
         let mut removed = lock_removed();
         if let Some(set) = removed.get_mut(&board) {
@@ -126,7 +124,7 @@ pub fn upsert(board: VerifyingKey, record: PendingUpload) {
 
 /// Record the completed `ImageRef` on a queued upload so it survives reloads
 /// until the message is sent.
-pub fn mark_uploaded(board: VerifyingKey, id: &str, image: fora_core::board_state::images::ImageRef) {
+pub fn mark_uploaded(board: KeySetId, id: &str, image: fora_core::board_state::images::ImageRef) {
     BOARDS.with_mut(|boards| {
         if let Some(b) = boards.map.get_mut(&board) {
             if let Some(slot) = b.pending_uploads.iter_mut().find(|p| p.id == id) {
@@ -139,7 +137,7 @@ pub fn mark_uploaded(board: VerifyingKey, id: &str, image: fora_core::board_stat
 
 /// Remove a single queued upload and record its tombstone so cross-tab merges
 /// do not resurrect it.
-pub fn remove(board: VerifyingKey, id: &str) {
+pub fn remove(board: KeySetId, id: &str) {
     {
         let mut removed = lock_removed();
         removed.entry(board).or_default().insert(id.to_string());
@@ -153,7 +151,7 @@ pub fn remove(board: VerifyingKey, id: &str) {
 }
 
 /// Remove multiple queued uploads (e.g. after sending a topic or reply).
-pub fn remove_many(board: VerifyingKey, ids: &[String]) {
+pub fn remove_many(board: KeySetId, ids: &[String]) {
     if ids.is_empty() {
         return;
     }
@@ -264,11 +262,11 @@ pub async fn save_if_dirty() -> Result<(), String> {
     }
 
     let value = {
-        let removed: HashMap<VerifyingKey, Vec<String>> = lock_removed()
+        let removed: HashMap<KeySetId, Vec<String>> = lock_removed()
             .iter()
             .map(|(key, ids)| (*key, ids.iter().cloned().collect()))
             .collect();
-        let queues: HashMap<VerifyingKey, Vec<PendingUpload>> = BOARDS
+        let queues: HashMap<KeySetId, Vec<PendingUpload>> = BOARDS
             .read()
             .map
             .iter()
@@ -320,7 +318,7 @@ pub async fn save_if_dirty() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
+    use fora_core::crypto::ForaSigningKey;
 
     fn entry(id: &str) -> PendingUpload {
         PendingUpload {
@@ -340,7 +338,7 @@ mod tests {
 
     #[test]
     fn decode_reads_the_envelope_and_the_old_map() {
-        let board = SigningKey::generate(&mut rand::thread_rng()).verifying_key();
+        let board = ForaSigningKey::from_bytes(&[7u8; 32]).key_set_id();
         let envelope = PendingUploadsStoreV1 {
             queues: HashMap::from([(board, vec![entry("queued")])]),
             removed: HashMap::from([(board, vec!["gone".to_string()])]),
@@ -352,7 +350,7 @@ mod tests {
         assert_eq!(decoded.removed[&board], vec!["gone".to_string()]);
 
         // Before tombstones the value was a raw board -> queue map.
-        let raw: HashMap<VerifyingKey, Vec<PendingUpload>> =
+        let raw: HashMap<KeySetId, Vec<PendingUpload>> =
             HashMap::from([(board, vec![entry("old")])]);
         let mut raw_buffer = Vec::new();
         ciborium::ser::into_writer(&raw, &mut raw_buffer).unwrap();

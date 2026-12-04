@@ -3,12 +3,12 @@ use crate::i18n::{t, tf};
 use crate::util::pow_miner::{IDENTITY_POW_PRESETS, POST_POW_PRESETS};
 use dioxus::logger::tracing::*;
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
 use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 use fora_core::board_state::identity_proof::{MAX_IDENTITY_POW_BITS, MAX_POST_POW_BITS};
 use fora_core::board_state::privacy::PrivacyMode;
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::crypto::KeySetId;
 use wasm_bindgen_futures::spawn_local;
 
 /// Concise human-readable entry policy summary for non-owner read-only settings.
@@ -60,7 +60,7 @@ pub fn entry_policy_summary(config: &Configuration) -> String {
 }
 
 fn apply_config_change(
-    board_vk: VerifyingKey,
+    board_vk: KeySetId,
     config: Configuration,
     is_owner: bool,
     mut busy: Signal<bool>,
@@ -127,7 +127,7 @@ fn apply_config_change(
 /// Shared GhostKey minimum USD threshold preset buttons + custom input.
 #[component]
 fn GhostKeyMinUsdSelector(
-    board_vk: VerifyingKey,
+    board_vk: KeySetId,
     config: Configuration,
     is_owner: bool,
     busy: Signal<bool>,
@@ -214,7 +214,7 @@ fn GhostKeyMinUsdSelector(
 /// Owner switches for reactions, auto-moderated topics, and personal 1-to-1 invites.
 #[component]
 pub fn BoardFeatureSwitchesField(
-    board_vk: VerifyingKey,
+    board_vk: KeySetId,
     config: Configuration,
     is_owner: bool,
 ) -> Element {
@@ -293,7 +293,7 @@ pub fn BoardFeatureSwitchesField(
 /// Owner settings for Entry Policy, Identity PoW / GhostKey bypass, and Posting PoW.
 #[component]
 pub fn BoardEntryPolicyField(
-    board_vk: VerifyingKey,
+    board_vk: KeySetId,
     config: Configuration,
     is_owner: bool,
 ) -> Element {

@@ -10,11 +10,13 @@
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use data_encoding::{HEXLOWER, HEXLOWER_PERMISSIVE};
-use ed25519_dalek::{Signature, SigningKey, Verifier, VerifyingKey};
-use freenet_stdlib::prelude::{ContractKey, Parameters};
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use fora_core::board_state::identity_proof::{
     viso_connect_message, VisoAnteProofV1, VisoDelegationCertV1, VisoIdentityProofV1,
 };
+use fora_core::board_state::member::MemberId;
+use fora_core::crypto::ForaSigningKey;
+use freenet_stdlib::prelude::{ContractKey, Parameters};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -150,11 +152,11 @@ pub fn decrypt_viso_esk(
         .map_err(|_| "Decrypted Viso app secret was not 32 bytes".to_string())
 }
 
-/// Deterministically derive a Fora Ed25519 `SigningKey` from Viso's
+/// Deterministically derive a Fora hybrid [`ForaSigningKey`] from Viso's
 /// 32-byte per-app secret.
-pub fn signing_key_from_viso_app_secret(app_secret: &[u8; 32]) -> SigningKey {
+pub fn signing_key_from_viso_app_secret(app_secret: &[u8; 32]) -> ForaSigningKey {
     let derived = blake3::derive_key("fora-viso-profile-v1", app_secret);
-    SigningKey::from_bytes(&derived)
+    ForaSigningKey::from_bytes(&derived)
 }
 
 /// Build the Viso Connect URL and pending state for generating/restoring a
@@ -191,8 +193,8 @@ pub fn prepare_viso_identity_connect(
     (url, pending)
 }
 
-/// Build the Viso Connect URL and pending state for binding `viso_pk -> member_vk`
-/// (`wd1.<member_vk_hex>.<nonce>`) for on-chain `VisoIdentityProofV1` verification.
+/// Build the Viso Connect URL and pending state for binding `viso_pk -> member_id`
+/// (`wd1.<member_id_hex>.<nonce>`) for on-chain `VisoIdentityProofV1` verification.
 pub fn prepare_viso_delegation_connect(
     viso_site_contract_id: &str,
     origin_host: &str,
@@ -200,20 +202,20 @@ pub fn prepare_viso_delegation_connect(
     return_base: &str,
     canonical_base: &str,
     profile_id: String,
-    member_vk: &VerifyingKey,
+    member_id: &MemberId,
     now_ms: u64,
 ) -> (String, PendingVisoConnect) {
     let mut nonce_bytes = [0u8; 16];
     rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut nonce_bytes);
     let challenge = format!(
         "wd1.{}.{}",
-        HEXLOWER.encode(member_vk.as_bytes()),
+        HEXLOWER.encode(member_id.as_bytes()),
         HEXLOWER.encode(&nonce_bytes)
     );
     let pending = PendingVisoConnect {
         mode: VisoConnectMode::BindDelegation {
             profile_id,
-            member_vk_bytes: member_vk.to_bytes(),
+            member_vk_bytes: *member_id.as_bytes(),
         },
         challenge: challenge.clone(),
         epk_secret: None,
@@ -623,7 +625,7 @@ mod tests {
 
     #[test]
     fn viso_persona_contract_key_derives_offline() {
-        let pk = SigningKey::from_bytes(&[42u8; 32]).verifying_key();
+        let pk = ed25519_dalek::SigningKey::from_bytes(&[42u8; 32]).verifying_key();
         let key = viso_persona_contract_key(&pk).expect("valid Viso contract key");
         assert!(!key.id().to_string().is_empty());
     }

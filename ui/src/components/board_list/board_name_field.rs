@@ -4,15 +4,15 @@ use crate::util::ecies::{seal_bytes, unseal_bytes_with_secrets};
 use dioxus::logger::tracing::*;
 use dioxus::prelude::*;
 use dioxus_core::Event;
-use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
 use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 use fora_core::board_state::privacy::{BoardDisplayMetadata, SealedBytes};
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::crypto::KeySetId;
 use wasm_bindgen_futures::spawn_local;
 
 #[component]
-pub fn BoardNameField(board_vk: VerifyingKey, config: Configuration, is_owner: bool) -> Element {
+pub fn BoardNameField(board_vk: KeySetId, config: Configuration, is_owner: bool) -> Element {
     // Extract and decrypt the board name using version-aware decryption
     let initial_name = {
         let boards = BOARDS.read();

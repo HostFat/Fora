@@ -32,6 +32,7 @@ use dioxus_free_icons::icons::ld_icons::{
     LdPanelLeft, LdPencil, LdPlus, LdSearch, LdSettings, LdTrash2, LdUsers, LdX,
 };
 use fora_core::board_state::member::MemberId;
+use fora_core::crypto::KeySetId;
 use web_sys::window;
 
 /// Deterministic palette for per-board monogram badges so even identically
@@ -53,7 +54,7 @@ const BOARD_BADGE_PALETTE: &[&str] = &[
 
 #[derive(Clone, PartialEq)]
 pub(super) struct BoardListEntry {
-    pub board_key: ed25519_dalek::VerifyingKey,
+    pub board_key: KeySetId,
     pub board_id: String,
     pub short_id: String,
     pub original_name: String,
@@ -70,7 +71,7 @@ pub(super) struct BoardListEntry {
     pub unread_count: usize,
 }
 
-fn board_badge_style(board_key: &ed25519_dalek::VerifyingKey) -> &'static str {
+fn board_badge_style(board_key: &KeySetId) -> &'static str {
     let bytes = board_key.as_bytes();
     let hash = (bytes[0] as usize)
         .wrapping_mul(31)
@@ -225,7 +226,7 @@ pub(super) fn filter_board_entries(items: &[BoardListEntry], query: &str) -> Fil
     }
 }
 
-pub(super) fn set_board_archived(board_key: ed25519_dalek::VerifyingKey, archived: bool) {
+pub(super) fn set_board_archived(board_key: KeySetId, archived: bool) {
     BOARDS.with_mut(|boards| boards.set_archived(board_key, archived));
     spawn(async move {
         let _ = save_boards_to_delegate().await;
@@ -260,9 +261,9 @@ pub(super) fn BoardRowMeta(entry: BoardListEntry, compact: bool) -> Element {
 
 #[component]
 pub(super) fn BoardAliasEditor(
-    board_key: ed25519_dalek::VerifyingKey,
+    board_key: KeySetId,
     mut alias_draft: Signal<String>,
-    mut editing_alias_board: Signal<Option<ed25519_dalek::VerifyingKey>>,
+    mut editing_alias_board: Signal<Option<KeySetId>>,
     compact: bool,
 ) -> Element {
     let wrapper_class = if compact {
@@ -396,7 +397,7 @@ pub(super) fn matches_board_query(entry: &BoardListEntry, query: &str) -> bool {
         || entry.board_id.to_lowercase().contains(&q)
 }
 
-pub(super) fn navigate_to_board(board_key: ed25519_dalek::VerifyingKey) {
+pub(super) fn navigate_to_board(board_key: KeySetId) {
     crate::components::device_drawer::close();
     let board_id = bs58::encode(board_key.as_bytes()).into_string();
     if let Some(win) = window() {
@@ -435,7 +436,7 @@ pub(super) fn BoardMonogram(
 
 /// Drop the local copy of a board and its tombstones. The board itself, the
 /// membership and the contract state are untouched.
-fn remove_board_from_device(board_key: ed25519_dalek::VerifyingKey) {
+fn remove_board_from_device(board_key: KeySetId) {
     BOARDS.with_mut(|boards| {
         boards.map.remove(&board_key);
         if !boards.removed.contains(&board_key) {
@@ -510,7 +511,7 @@ pub(super) fn bump_signal_u64(mut sig: Signal<u64>) -> u64 {
 
 pub(super) fn finish_board_drag(
     hold_seq: Signal<u64>,
-    mut dragging_key: Signal<Option<ed25519_dalek::VerifyingKey>>,
+    mut dragging_key: Signal<Option<KeySetId>>,
     mut drag_over_index: Signal<Option<usize>>,
     mut drag_origin_index: Signal<Option<usize>>,
 ) {
@@ -561,11 +562,11 @@ pub fn BoardList() -> Element {
     let mut user_menu_open = use_signal(|| false);
     let mut show_archived = use_signal(|| false);
     let mut search_query = use_signal(String::new);
-    let mut menu_board = use_signal(|| None::<ed25519_dalek::VerifyingKey>);
-    let mut editing_alias_board = use_signal(|| None::<ed25519_dalek::VerifyingKey>);
+    let mut menu_board = use_signal(|| None::<KeySetId>);
+    let mut editing_alias_board = use_signal(|| None::<KeySetId>);
     let mut alias_draft = use_signal(String::new);
     let mut remove_confirm_input = use_signal(String::new);
-    let mut dragging_key = use_signal(|| None::<ed25519_dalek::VerifyingKey>);
+    let mut dragging_key = use_signal(|| None::<KeySetId>);
     let mut drag_over_index = use_signal(|| None::<usize>);
     let mut drag_origin_index = use_signal(|| None::<usize>);
     let mut suppress_next_click = use_signal(|| false);

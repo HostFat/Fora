@@ -13,21 +13,19 @@ use crate::board_state::admin::AuthorizedAdmin;
 use crate::board_state::category_secrets::CategorySecretSet;
 use crate::board_state::member::MemberId;
 use crate::board_state::member_shards::{
-    member_shard_bucket, verify_distributor_proof_standalone_at, verify_member_proof,
-    verify_ownership_epochs, MemberProofV1, MEMBER_SHARD_COUNT,
+    member_shard_bucket, merge_owner_keys, verify_distributor_proof_standalone_at,
+    verify_member_proof, verify_owner_keys_binding, verify_ownership_epochs, MemberProofV1,
+    MEMBER_SHARD_COUNT,
 };
 use crate::board_state::message::MessageId;
 use crate::board_state::ownership::{AuthorizedOwnerTransfer, MAX_OWNER_TRANSFERS};
-use crate::board_state::pq_secrets::{
-    AuthorizedPqMemberKey, AuthorizedPqSecretSet, PqScope, PQ_KEM_CT_LEN, PQ_KEM_EK_LEN,
-    PQ_MAX_SEALED_LEN, PQ_MIN_SEALED_LEN,
-};
+use crate::board_state::pq_secrets::{AuthorizedPqMemberKey, AuthorizedPqSecretSet, PqScope};
 use crate::board_state::privacy::SecretVersion;
 use crate::board_state::secret::{
     AuthorizedEncryptedSecretForMember, AuthorizedSecretVersionRecord,
 };
+use crate::crypto::{sig_tie_hash, sig_tie_u64, KeySetId, SignatureSet, VerifyingKeySet};
 use crate::ChatBoardStateV1;
-use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -42,9 +40,9 @@ pub const MAX_CATEGORY_SETS_PER_SHARD: usize = 256;
 /// Maximum encrypted blobs per restricted category in a single shard.
 pub const MAX_CATEGORY_SECRETS_PER_SHARD: usize = 4_096;
 /// Maximum PQ member KEM keys in a single shard.
-pub const MAX_PQ_KEYS_PER_SHARD: usize = 2_000;
+pub const MAX_PQ_KEYS_PER_SHARD: usize = 250;
 /// Maximum PQ sealed sets retained in a single shard.
-pub const MAX_PQ_SETS_PER_SHARD: usize = 256;
+pub const MAX_PQ_SETS_PER_SHARD: usize = 64;
 /// Maximum admin records carried inside an ownership transfer proof snapshot.
 const MAX_TRANSFER_ADMINS: usize = 128;
 
@@ -56,7 +54,7 @@ pub fn secret_shard_bucket(member_id: &MemberId) -> u16 {
 /// Contract parameters for one secret shard of a board.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct SecretShardParametersV1 {
-    pub owner: VerifyingKey,
+    pub owner: KeySetId,
     pub bucket: u16,
 }
 
@@ -77,7 +75,7 @@ impl SecretShardParametersV1 {
     }
 }
 
-/// One member's ML-KEM-768 encapsulation key plus membership proof so the shard
+/// One member's hybrid KEM encapsulation key plus membership proof so the shard
 /// contract verifies uploads standalone without fetching the parent board.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct SecretShardPqKeyEntryV1 {
@@ -91,7 +89,11 @@ impl SecretShardPqKeyEntryV1 {
         self.entry.key.member_id
     }
 
-    pub fn verify(&self, params: &SecretShardParametersV1) -> Result<(), String> {
+    pub fn verify(
+        &self,
+        params: &SecretShardParametersV1,
+        owner_keys: &VerifyingKeySet,
+    ) -> Result<(), String> {
         params.verify()?;
         let member_id = self.entry.key.member_id;
         if secret_shard_bucket(&member_id) != params.bucket {
@@ -102,30 +104,32 @@ impl SecretShardPqKeyEntryV1 {
                 params.bucket
             ));
         }
-        if self.entry.key.ek.len() != PQ_KEM_EK_LEN {
-            return Err("invalid ML-KEM-768 encapsulation key length".to_string());
-        }
+        self.entry.key.validate_kem_key()?;
         let signer = self.entry.signer.unwrap_or(member_id);
         if signer != member_id {
             return Err("PQ member key must be signed by its owner".to_string());
         }
         let signer_key = if member_id == params.owner_id() {
-            params.owner
+            owner_keys.clone()
         } else {
             self.entry
                 .signer_key
+                .clone()
                 .ok_or_else(|| "PQ member key is missing signer_key".to_string())?
         };
         if MemberId::from(&signer_key) != member_id {
             return Err("PQ member key signer_key does not match member_id".to_string());
         }
         self.entry.verify_signature_with(&signer_key)?;
-        verify_member_proof(&params.owner, &member_id, &signer_key, self.proof.as_deref())
+        verify_member_proof(owner_keys, &member_id, &signer_key, self.proof.as_deref())
     }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct SecretShardStateV1 {
+    /// Founding owner's verifying key set, bound to `params.owner`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_keys: Option<VerifyingKeySet>,
     /// Founding-to-current ownership transfers so post-transfer owners/admins verify standalone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ownership_transfers: Vec<AuthorizedOwnerTransfer>,
@@ -135,13 +139,13 @@ pub struct SecretShardStateV1 {
     /// Private board secret version metadata records (newest `MAX_RETAINED_SECRET_VERSIONS`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub board_versions: Vec<AuthorizedSecretVersionRecord>,
-    /// Private board ECIES encrypted blobs strictly for members in `params.bucket`.
+    /// Private board encrypted blobs strictly for members in `params.bucket`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub board_secrets: Vec<AuthorizedEncryptedSecretForMember>,
     /// Per-category secret sets containing blobs strictly for members in `params.bucket`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub category_secrets: Vec<CategorySecretSet>,
-    /// ML-KEM-768 public keys strictly for members in `params.bucket`.
+    /// Hybrid KEM public keys strictly for members in `params.bucket`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pq_member_keys: Vec<SecretShardPqKeyEntryV1>,
     /// PQ sealed secret sets whose `secrets` contain strictly recipients in `params.bucket`.
@@ -151,6 +155,8 @@ pub struct SecretShardStateV1 {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct SecretShardDeltaV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_keys: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ownership_transfers: Vec<AuthorizedOwnerTransfer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -169,7 +175,8 @@ pub struct SecretShardDeltaV1 {
 
 impl SecretShardDeltaV1 {
     pub fn is_empty(&self) -> bool {
-        self.ownership_transfers.is_empty()
+        self.owner_keys.is_none()
+            && self.ownership_transfers.is_empty()
             && self.transfer_admins.is_empty()
             && self.board_versions.is_empty()
             && self.board_secrets.is_empty()
@@ -181,6 +188,8 @@ impl SecretShardDeltaV1 {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct SecretShardSummaryV1 {
+    #[serde(default)]
+    pub has_owner_keys: bool,
     #[serde(default)]
     pub ownership_transfer_gens: BTreeSet<u64>,
     #[serde(default)]
@@ -197,16 +206,13 @@ pub struct SecretShardSummaryV1 {
     pub pq_sets: BTreeMap<PqScope, (u32, u64)>,
 }
 
-fn sig_tie(signature: &Signature) -> u64 {
-    let bytes = signature.to_bytes();
-    u64::from_be_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ])
+fn sig_tie(signature: &SignatureSet) -> u64 {
+    sig_tie_u64(signature)
 }
 
 fn verify_owner_version_record(
     record: &AuthorizedSecretVersionRecord,
-    owner_keys: &[VerifyingKey],
+    owner_keys: &[VerifyingKeySet],
 ) -> Result<(), String> {
     for key in owner_keys {
         if record.verify_signature(key).is_ok() {
@@ -219,7 +225,8 @@ fn verify_owner_version_record(
 fn verify_encrypted_blob_standalone(
     blob: &AuthorizedEncryptedSecretForMember,
     params: &SecretShardParametersV1,
-    owner_keys: &[VerifyingKey],
+    founding_owner_keys: &VerifyingKeySet,
+    owner_keys: &[VerifyingKeySet],
     ownership_transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
     expected_category: Option<MessageId>,
@@ -255,12 +262,13 @@ fn verify_encrypted_blob_standalone(
     });
     let signer_key = blob
         .signer_key
+        .as_ref()
         .ok_or_else(|| "non-owner secret blob is missing signer_key".to_string())?;
-    blob.verify_signature_with(&signer_key)?;
+    blob.verify_signature_with(signer_key)?;
     verify_distributor_proof_standalone_at(
-        &params.owner,
+        founding_owner_keys,
         &signer,
-        &signer_key,
+        signer_key,
         blob.authority.as_deref(),
         ownership_transfers,
         transfer_admins,
@@ -271,7 +279,8 @@ fn verify_encrypted_blob_standalone(
 fn verify_pq_set_standalone(
     entry: &AuthorizedPqSecretSet,
     params: &SecretShardParametersV1,
-    owner_keys: &[VerifyingKey],
+    founding_owner_keys: &VerifyingKeySet,
+    owner_keys: &[VerifyingKeySet],
     ownership_transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
 ) -> Result<(), String> {
@@ -288,12 +297,7 @@ fn verify_pq_set_standalone(
         if !seen_members.insert(secret.member_id) {
             return Err("duplicate member in PQ secret set".to_string());
         }
-        if secret.kem_ciphertext.len() != PQ_KEM_CT_LEN {
-            return Err("invalid ML-KEM-768 ciphertext length".to_string());
-        }
-        if secret.sealed.len() < PQ_MIN_SEALED_LEN || secret.sealed.len() > PQ_MAX_SEALED_LEN {
-            return Err("invalid PQ sealed payload length".to_string());
-        }
+        secret.validate_ciphertext()?;
     }
     for key in owner_keys {
         if entry.verify_signature_with(key).is_ok() {
@@ -305,13 +309,14 @@ fn verify_pq_set_standalone(
     });
     let signer_key = entry
         .signer_key
+        .as_ref()
         .ok_or_else(|| "non-owner PQ secret set is missing signer_key".to_string())?;
-    entry.verify_signature_with(&signer_key)?;
+    entry.verify_signature_with(signer_key)?;
     let at_ms = (entry.set.signed_at > 0).then_some(entry.set.signed_at);
     verify_distributor_proof_standalone_at(
-        &params.owner,
+        founding_owner_keys,
         &signer,
-        &signer_key,
+        signer_key,
         entry.authority.as_deref(),
         ownership_transfers,
         transfer_admins,
@@ -329,7 +334,7 @@ fn merge_ownership_transfers(
             .find(|t| t.transfer.generation == transfer.transfer.generation)
         {
             Some(existing) => {
-                if transfer.signature.to_bytes() < existing.signature.to_bytes() {
+                if sig_tie_hash(&transfer.signature) < sig_tie_hash(&existing.signature) {
                     *existing = transfer.clone();
                 }
             }
@@ -347,7 +352,7 @@ fn merge_transfer_admins(target: &mut Vec<AuthorizedAdmin>, incoming: &[Authoriz
             .find(|a| a.admin.id() == admin.admin.id())
         {
             Some(existing) => {
-                if admin.signature.to_bytes() < existing.signature.to_bytes() {
+                if sig_tie_hash(&admin.signature) < sig_tie_hash(&existing.signature) {
                     *existing = admin.clone();
                 }
             }
@@ -394,13 +399,6 @@ impl SecretShardStateV1 {
         if self.transfer_admins.len() > MAX_TRANSFER_ADMINS {
             return Err("too many transfer admins in secret shard".to_string());
         }
-        let owner_epochs = verify_ownership_epochs(
-            &params.owner,
-            &self.ownership_transfers,
-            &self.transfer_admins,
-        )?;
-        let owner_keys: Vec<VerifyingKey> = owner_epochs.iter().map(|e| e.key).collect();
-
         if self.board_versions.len() > MAX_RETAINED_SECRET_VERSIONS {
             return Err("too many board secret versions in shard".to_string());
         }
@@ -416,6 +414,29 @@ impl SecretShardStateV1 {
         if self.pq_secrets.len() > MAX_PQ_SETS_PER_SHARD {
             return Err("too many PQ secret sets in shard".to_string());
         }
+        if let Some(keys) = &self.owner_keys {
+            verify_owner_keys_binding(keys, &params.owner)?;
+        }
+        let has_records = !self.ownership_transfers.is_empty()
+            || !self.transfer_admins.is_empty()
+            || !self.board_versions.is_empty()
+            || !self.board_secrets.is_empty()
+            || !self.category_secrets.is_empty()
+            || !self.pq_member_keys.is_empty()
+            || !self.pq_secrets.is_empty();
+        if !has_records {
+            return Ok(());
+        }
+        let founding_owner_keys = self
+            .owner_keys
+            .as_ref()
+            .ok_or_else(|| "secret shard is missing owner_keys".to_string())?;
+        let owner_epochs = verify_ownership_epochs(
+            founding_owner_keys,
+            &self.ownership_transfers,
+            &self.transfer_admins,
+        )?;
+        let owner_keys: Vec<VerifyingKeySet> = owner_epochs.into_iter().map(|e| e.key).collect();
 
         let mut seen_bv = HashSet::new();
         for v in &self.board_versions {
@@ -429,6 +450,7 @@ impl SecretShardStateV1 {
             verify_encrypted_blob_standalone(
                 blob,
                 params,
+                founding_owner_keys,
                 &owner_keys,
                 &self.ownership_transfers,
                 &self.transfer_admins,
@@ -462,6 +484,7 @@ impl SecretShardStateV1 {
                 verify_encrypted_blob_standalone(
                     blob,
                     params,
+                    founding_owner_keys,
                     &owner_keys,
                     &self.ownership_transfers,
                     &self.transfer_admins,
@@ -475,7 +498,7 @@ impl SecretShardStateV1 {
 
         let mut seen_pq_keys = HashSet::new();
         for entry in &self.pq_member_keys {
-            entry.verify(params)?;
+            entry.verify(params, founding_owner_keys)?;
             if !seen_pq_keys.insert(entry.member_id()) {
                 return Err("duplicate PQ member key in shard".to_string());
             }
@@ -486,6 +509,7 @@ impl SecretShardStateV1 {
             verify_pq_set_standalone(
                 set,
                 params,
+                founding_owner_keys,
                 &owner_keys,
                 &self.ownership_transfers,
                 &self.transfer_admins,
@@ -505,14 +529,30 @@ impl SecretShardStateV1 {
     ) -> Result<(), String> {
         params.verify()?;
         let mut next = self.clone();
+        merge_owner_keys(&mut next.owner_keys, &delta.owner_keys, &params.owner)?;
+        let delta_has_records = !delta.ownership_transfers.is_empty()
+            || !delta.transfer_admins.is_empty()
+            || !delta.board_versions.is_empty()
+            || !delta.board_secrets.is_empty()
+            || !delta.category_secrets.is_empty()
+            || !delta.pq_member_keys.is_empty()
+            || !delta.pq_secrets.is_empty();
+        if !delta_has_records {
+            *self = next;
+            return Ok(());
+        }
+        let founding_owner_keys = next
+            .owner_keys
+            .clone()
+            .ok_or_else(|| "secret shard delta is missing owner_keys".to_string())?;
         merge_ownership_transfers(&mut next.ownership_transfers, &delta.ownership_transfers);
         merge_transfer_admins(&mut next.transfer_admins, &delta.transfer_admins);
         let owner_epochs = verify_ownership_epochs(
-            &params.owner,
+            &founding_owner_keys,
             &next.ownership_transfers,
             &next.transfer_admins,
         )?;
-        let owner_keys: Vec<VerifyingKey> = owner_epochs.iter().map(|e| e.key).collect();
+        let owner_keys: Vec<VerifyingKeySet> = owner_epochs.into_iter().map(|e| e.key).collect();
 
         // Board versions
         for v in &delta.board_versions {
@@ -523,7 +563,7 @@ impl SecretShardStateV1 {
                 .find(|e| e.record.version == v.record.version)
             {
                 Some(existing) => {
-                    if v.owner_signature.to_bytes() < existing.owner_signature.to_bytes() {
+                    if sig_tie_hash(&v.owner_signature) < sig_tie_hash(&existing.owner_signature) {
                         *existing = v.clone();
                     }
                 }
@@ -536,6 +576,7 @@ impl SecretShardStateV1 {
             verify_encrypted_blob_standalone(
                 blob,
                 params,
+                &founding_owner_keys,
                 &owner_keys,
                 &next.ownership_transfers,
                 &next.transfer_admins,
@@ -546,7 +587,9 @@ impl SecretShardStateV1 {
                     && e.secret.member_id == blob.secret.member_id
             }) {
                 Some(existing) => {
-                    if blob.owner_signature.to_bytes() < existing.owner_signature.to_bytes() {
+                    if sig_tie_hash(&blob.owner_signature)
+                        < sig_tie_hash(&existing.owner_signature)
+                    {
                         *existing = blob.clone();
                     }
                 }
@@ -568,6 +611,7 @@ impl SecretShardStateV1 {
                 verify_encrypted_blob_standalone(
                     blob,
                     params,
+                    &founding_owner_keys,
                     &owner_keys,
                     &next.ownership_transfers,
                     &next.transfer_admins,
@@ -597,7 +641,9 @@ impl SecretShardStateV1 {
                     .find(|e| e.record.version == v.record.version)
                 {
                     Some(existing) => {
-                        if v.owner_signature.to_bytes() < existing.owner_signature.to_bytes() {
+                        if sig_tie_hash(&v.owner_signature)
+                            < sig_tie_hash(&existing.owner_signature)
+                        {
                             *existing = v.clone();
                         }
                     }
@@ -610,7 +656,9 @@ impl SecretShardStateV1 {
                         && e.secret.member_id == blob.secret.member_id
                 }) {
                     Some(existing) => {
-                        if blob.owner_signature.to_bytes() < existing.owner_signature.to_bytes() {
+                        if sig_tie_hash(&blob.owner_signature)
+                            < sig_tie_hash(&existing.owner_signature)
+                        {
                             *existing = blob.clone();
                         }
                     }
@@ -639,14 +687,14 @@ impl SecretShardStateV1 {
             .map(|e| (e.member_id(), e))
             .collect();
         for entry in &delta.pq_member_keys {
-            entry.verify(params)?;
+            entry.verify(params, &founding_owner_keys)?;
             let mid = entry.member_id();
             match by_member.get_mut(&mid) {
                 Some(existing) => {
                     let take = entry.entry.key.version > existing.entry.key.version
                         || (entry.entry.key.version == existing.entry.key.version
-                            && entry.entry.signature.to_bytes()
-                                < existing.entry.signature.to_bytes());
+                            && sig_tie_hash(&entry.entry.signature)
+                                < sig_tie_hash(&existing.entry.signature));
                     if take {
                         *existing = entry.clone();
                     }
@@ -666,6 +714,7 @@ impl SecretShardStateV1 {
             verify_pq_set_standalone(
                 set,
                 params,
+                &founding_owner_keys,
                 &owner_keys,
                 &next.ownership_transfers,
                 &next.transfer_admins,
@@ -678,7 +727,7 @@ impl SecretShardStateV1 {
                 Some(existing) => {
                     let take = set.set.version > existing.set.version
                         || (set.set.version == existing.set.version
-                            && set.signature.to_bytes() < existing.signature.to_bytes());
+                            && sig_tie_hash(&set.signature) < sig_tie_hash(&existing.signature));
                     if take {
                         *existing = set.clone();
                     }
@@ -695,6 +744,7 @@ impl SecretShardStateV1 {
 
     pub fn summarize(&self) -> SecretShardSummaryV1 {
         SecretShardSummaryV1 {
+            has_owner_keys: self.owner_keys.is_some(),
             ownership_transfer_gens: self
                 .ownership_transfers
                 .iter()
@@ -747,6 +797,11 @@ impl SecretShardStateV1 {
     }
 
     pub fn delta(&self, summary: &SecretShardSummaryV1) -> Option<SecretShardDeltaV1> {
+        let owner_keys = if !summary.has_owner_keys {
+            self.owner_keys.clone()
+        } else {
+            None
+        };
         let missing_transfers: Vec<AuthorizedOwnerTransfer> = self
             .ownership_transfers
             .iter()
@@ -831,6 +886,7 @@ impl SecretShardStateV1 {
             .collect();
 
         let delta = SecretShardDeltaV1 {
+            owner_keys,
             ownership_transfers: missing_transfers,
             transfer_admins,
             board_versions,
@@ -960,21 +1016,39 @@ mod tests {
     use super::*;
     use crate::board_state::privacy::BoardCipherSpec;
     use crate::board_state::secret::{EncryptedSecretForMemberV1, SecretVersionRecordV1};
-    use ed25519_dalek::SigningKey;
+    use crate::crypto::ForaSigningKey;
     use std::time::SystemTime;
 
-    fn owner_sk() -> SigningKey {
-        SigningKey::from_bytes(&[77u8; 32])
+    fn owner_sk() -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[77u8; 32])
     }
 
-    fn key_for_bucket(target_bucket: u16, start_seed: u64) -> (SigningKey, u64) {
+    fn key_with_seed(seed: u64) -> ForaSigningKey {
+        let mut bytes = [0u8; 32];
+        bytes[..8].copy_from_slice(&seed.to_le_bytes());
+        ForaSigningKey::from_bytes(&bytes)
+    }
+
+    fn two_keys_same_bucket(start_seed: u64) -> (u16, ForaSigningKey, ForaSigningKey, u64) {
+        let mut by_bucket: HashMap<u16, ForaSigningKey> = HashMap::new();
         let mut seed = start_seed;
         loop {
-            let mut bytes = [0u8; 32];
-            bytes[..8].copy_from_slice(&seed.to_le_bytes());
-            let sk = SigningKey::from_bytes(&bytes);
-            if secret_shard_bucket(&MemberId::from(&sk.verifying_key())) == target_bucket {
-                return (sk, seed + 1);
+            let sk = key_with_seed(seed);
+            let bucket = secret_shard_bucket(&sk.member_id());
+            if let Some(first) = by_bucket.remove(&bucket) {
+                return (bucket, first, sk, seed + 1);
+            }
+            by_bucket.insert(bucket, sk);
+            seed += 1;
+        }
+    }
+
+    fn key_not_in_bucket(excluded_bucket: u16, start_seed: u64) -> ForaSigningKey {
+        let mut seed = start_seed;
+        loop {
+            let sk = key_with_seed(seed);
+            if secret_shard_bucket(&sk.member_id()) != excluded_bucket {
+                return sk;
             }
             seed += 1;
         }
@@ -984,14 +1058,13 @@ mod tests {
     fn secret_shard_verifies_merges_commutatively_and_rejects_wrong_bucket() {
         let owner = owner_sk();
         let owner_vk = owner.verifying_key();
-        let owner_id = MemberId::from(&owner_vk);
-        let (m1, next) = key_for_bucket(3, 1);
-        let (m2, _) = key_for_bucket(3, next);
-        let (wrong_bucket_member, _) = key_for_bucket(4, 1);
+        let owner_id = owner.member_id();
+        let (bucket, m1, m2, next_seed) = two_keys_same_bucket(1);
+        let wrong_bucket_member = key_not_in_bucket(bucket, next_seed);
 
         let params = SecretShardParametersV1 {
-            owner: owner_vk,
-            bucket: 3,
+            owner: owner.key_set_id(),
+            bucket,
         };
         let ver1 = AuthorizedSecretVersionRecord::new(
             SecretVersionRecordV1 {
@@ -1004,7 +1077,7 @@ mod tests {
         );
         let blob1 = AuthorizedEncryptedSecretForMember::new(
             EncryptedSecretForMemberV1 {
-                member_id: MemberId::from(&m1.verifying_key()),
+                member_id: m1.member_id(),
                 secret_version: 1,
                 ciphertext: vec![1, 2, 3, 4],
                 nonce: [5u8; 12],
@@ -1016,7 +1089,7 @@ mod tests {
         );
         let blob2 = AuthorizedEncryptedSecretForMember::new(
             EncryptedSecretForMemberV1 {
-                member_id: MemberId::from(&m2.verifying_key()),
+                member_id: m2.member_id(),
                 secret_version: 1,
                 ciphertext: vec![7, 8, 9, 10],
                 nonce: [11u8; 12],
@@ -1028,11 +1101,13 @@ mod tests {
         );
 
         let d1 = SecretShardDeltaV1 {
+            owner_keys: Some(owner_vk.clone()),
             board_versions: vec![ver1.clone()],
             board_secrets: vec![blob1.clone()],
             ..Default::default()
         };
         let d2 = SecretShardDeltaV1 {
+            owner_keys: Some(owner_vk),
             board_versions: vec![ver1],
             board_secrets: vec![blob2],
             ..Default::default()
@@ -1055,15 +1130,12 @@ mod tests {
         let diff = a.delta(&only_d1.summarize()).expect("missing blob2");
         assert!(diff.board_versions.is_empty());
         assert_eq!(diff.board_secrets.len(), 1);
-        assert_eq!(
-            diff.board_secrets[0].secret.member_id,
-            MemberId::from(&m2.verifying_key())
-        );
+        assert_eq!(diff.board_secrets[0].secret.member_id, m2.member_id());
 
         // Wrong bucket blob is rejected.
         let bad_blob = AuthorizedEncryptedSecretForMember::new(
             EncryptedSecretForMemberV1 {
-                member_id: MemberId::from(&wrong_bucket_member.verifying_key()),
+                member_id: wrong_bucket_member.member_id(),
                 secret_version: 1,
                 ciphertext: vec![1, 2, 3],
                 nonce: [0u8; 12],

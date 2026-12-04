@@ -22,7 +22,6 @@ pub use pages::{
     load_section_pages,
 };
 use dioxus::prelude::*;
-use ed25519_dalek::{SigningKey, VerifyingKey};
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
@@ -44,7 +43,8 @@ use fora_core::board_state::section_pages::{
 };
 use fora_core::board_state::sections::{AuthorizedSectionV1, SectionId, SectionParametersV1};
 use fora_core::board_state::topics::TopicIndexV1;
-use fora_core::board_state::{ChatBoardStateV1, ChatBoardStateV1Delta};
+use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta};
+use fora_core::crypto::{ForaSigningKey, KeySetId};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,7 +57,7 @@ use fora_core::chat_delegate::{ChatDelegateKey, ChatDelegateRequestMsg, ChatDele
 
 #[derive(Serialize, Deserialize)]
 struct PersistedSectionBoard {
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: SectionId,
     #[serde(default)]
     page: u32,
@@ -322,7 +322,7 @@ pub static SECTION_BOARDS: GlobalSignal<HashMap<ContractInstanceId, SectionBoard
 /// static `example-data` build.
 #[cfg(feature = "example-data")]
 pub fn seed_section_manifest(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: SectionId,
     state: SectionPageStateV1,
 ) {
@@ -349,11 +349,11 @@ pub fn seed_section_manifest(
     });
 }
 
-pub fn section_key(owner: VerifyingKey, section: SectionId) -> ContractKey {
+pub fn section_key(owner: KeySetId, section: SectionId) -> ContractKey {
     section_page_key(owner, section, 0)
 }
 
-pub fn section_page_key(owner: VerifyingKey, section: SectionId, page: u32) -> ContractKey {
+pub fn section_page_key(owner: KeySetId, section: SectionId, page: u32) -> ContractKey {
     let params = SectionParametersV1 {
         owner,
         section,
@@ -369,7 +369,7 @@ pub fn is_known_section_board(key: &ContractInstanceId) -> bool {
 
 /// Topic index slice held by a loaded section page (`page == 0` includes flags).
 pub fn section_page_index(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: SectionId,
     page: u32,
 ) -> Option<TopicIndexV1> {
@@ -381,7 +381,7 @@ pub fn section_page_index(
 }
 
 /// Page 0 plus the owner/admin-signed extra pages of a section.
-pub fn pages_for(owner: VerifyingKey, section: SectionId) -> Vec<u32> {
+pub fn pages_for(owner: KeySetId, section: SectionId) -> Vec<u32> {
     let key = section_page_key(owner, section, 0);
     SECTION_BOARDS
         .read()
@@ -391,7 +391,7 @@ pub fn pages_for(owner: VerifyingKey, section: SectionId) -> Vec<u32> {
 }
 
 /// Page size signed in the section manifest (page 0).
-pub fn page_size_for(owner: VerifyingKey, section: SectionId) -> Option<u32> {
+pub fn page_size_for(owner: KeySetId, section: SectionId) -> Option<u32> {
     let key = section_page_key(owner, section, 0);
     SECTION_BOARDS
         .read()
@@ -408,7 +408,7 @@ pub fn page_size_for(owner: VerifyingKey, section: SectionId) -> Option<u32> {
 
 /// Merge the parent index with every loaded section page of this owner.
 /// The UI reads the union as one index.
-pub fn merged_index(owner: VerifyingKey, parent: &TopicIndexV1) -> TopicIndexV1 {
+pub fn merged_index(owner: KeySetId, parent: &TopicIndexV1) -> TopicIndexV1 {
     let mut merged = parent.clone();
     let boards = SECTION_BOARDS.read();
     for board in boards.values().filter(|board| board.params.owner == owner) {
@@ -471,7 +471,7 @@ fn merge_flags(
 /// Apply a delta to a section page (`page == 0` or `page > 0`) and publish it
 /// as a compact [`SectionPageDeltaV1`].
 pub async fn apply_section_delta(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: SectionId,
     page: u32,
     delta: ChatBoardStateV1Delta,
@@ -595,11 +595,11 @@ pub fn is_section_contract_response(response: &ContractResponse) -> bool {
 
 /// Build a compact section manifest (`page == 0`) and publish it.
 pub async fn create_section_board(
-    owner: VerifyingKey,
+    owner: KeySetId,
     section: &AuthorizedSectionV1,
     parent: &ChatBoardStateV1,
     topic_pages: Option<AuthorizedTopicPageListV1>,
-    signer_sk: &SigningKey,
+    signer_sk: &ForaSigningKey,
     authority: Option<AuthorityProof>,
 ) -> Result<ContractKey, String> {
     let section_id = section.section.id;

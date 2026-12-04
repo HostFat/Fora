@@ -4,13 +4,13 @@
 //! and local preferences live only in the delegate store. This backup captures
 //! them; it does not include the raw image bytes or composer upload queues.
 
-use crate::board_data::Boards;
+use crate::board_data::{Boards, IdentityProfile};
 use crate::components::app::BOARDS;
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use dioxus::prelude::ReadableExt;
-use ed25519_dalek::VerifyingKey;
+use fora_core::crypto::{ForaSigningKey, KeySetId};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,7 @@ const BACKUP_MAGIC: &[u8] = b"FORABK01";
 const MIN_PASSPHRASE: usize = 8;
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
+const CURRENT_BACKUP_FORMAT: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 pub struct BackupV1 {
@@ -29,12 +30,77 @@ pub struct BackupV1 {
     created_at: i64,
     boards: Boards,
     /// `BoardData.secrets` is skipped by serde, so it travels separately.
-    secrets: HashMap<VerifyingKey, HashMap<u32, [u8; 32]>>,
-    current_secret_versions: HashMap<VerifyingKey, u32>,
+    secrets: HashMap<KeySetId, HashMap<u32, [u8; 32]>>,
+    current_secret_versions: HashMap<KeySetId, u32>,
     /// `DmBackupV1` bytes exported by the DM delegate. Optional so format 1
     /// backups still import.
     #[serde(default)]
     dm: Option<Vec<u8>>,
+}
+
+/// Legacy pre-PQ (format 1 or 2) profile record used to rescue 32-byte signing
+/// seeds on cutover to hybrid post-quantum identities.
+#[derive(Deserialize)]
+struct LegacyBackupProfile {
+    name: String,
+    signing_key: ed25519_dalek::SigningKey,
+    #[serde(default)]
+    mail_address: Option<String>,
+    #[serde(default)]
+    updated_at: u64,
+    #[serde(default)]
+    viso_pk: Option<ed25519_dalek::VerifyingKey>,
+}
+
+#[derive(Deserialize)]
+struct LegacyBackupBoards {
+    #[serde(default)]
+    profiles: Vec<LegacyBackupProfile>,
+    #[serde(default)]
+    blocked_image_hashes: Vec<[u8; 32]>,
+    #[serde(default)]
+    auto_renew_images: bool,
+    #[serde(default)]
+    last_auto_renew_at: i64,
+}
+
+#[derive(Deserialize)]
+struct LegacyBackupV2 {
+    format: u32,
+    #[serde(default)]
+    boards: Option<LegacyBackupBoards>,
+    #[serde(default)]
+    dm: Option<Vec<u8>>,
+}
+
+enum DecodedBackup {
+    Current(BackupV1),
+    Legacy(LegacyBackupV2),
+}
+
+fn decode_backup_payload(plain: &[u8]) -> Result<DecodedBackup, String> {
+    if let Ok(backup) = ciborium::from_reader::<BackupV1, _>(plain) {
+        if backup.format == CURRENT_BACKUP_FORMAT {
+            return Ok(DecodedBackup::Current(backup));
+        }
+        if backup.format == 0 || backup.format > CURRENT_BACKUP_FORMAT {
+            return Err(format!("Unsupported backup format {}", backup.format));
+        }
+        // Format 1 or 2 with empty map/profiles can accidentally deserialize into BackupV1;
+        // re-parse via LegacyBackupV2 so legacy handling runs uniformly.
+    }
+    let legacy = ciborium::from_reader::<LegacyBackupV2, _>(plain)
+        .map_err(|error| format!("This is not a Fora backup: {error}"))?;
+    if legacy.format == 1 || legacy.format == 2 {
+        Ok(DecodedBackup::Legacy(legacy))
+    } else if legacy.format == CURRENT_BACKUP_FORMAT {
+        // Re-run BackupV1 decode to surface the exact deserialization error.
+        ciborium::from_reader::<BackupV1, _>(plain)
+            .map(DecodedBackup::Current)
+            .map_err(|error| format!("This is not a Fora backup: {error}"))
+    } else {
+        Err(format!("Unsupported backup format {}", legacy.format))
+    }
 }
 
 pub async fn export_bytes() -> Result<Vec<u8>, String> {
@@ -91,7 +157,7 @@ pub async fn export_bytes() -> Result<Vec<u8>, String> {
         }
     }
     let backup = BackupV1 {
-        format: 2,
+        format: CURRENT_BACKUP_FORMAT,
         created_at: chrono::Utc::now().timestamp_millis(),
         boards: boards.clone(),
         secrets,
@@ -104,22 +170,48 @@ pub async fn export_bytes() -> Result<Vec<u8>, String> {
     Ok(buffer)
 }
 
+async fn import_dm_backup(dm_bytes: Vec<u8>) -> Result<(), String> {
+    if let Ok(parsed) = ciborium::from_reader::<fora_dm_core::delegate::DmBackupV1, _>(
+        dm_bytes.as_slice(),
+    ) {
+        dioxus::logger::tracing::info!(
+            "DM backup import: {} identities, {} conversation keys",
+            parsed.identities.len(),
+            parsed
+                .identities
+                .iter()
+                .map(|identity| identity.keys.len())
+                .sum::<usize>()
+        );
+    }
+    match crate::components::app::dm_delegate::send_request(
+        fora_dm_core::delegate::DmDelegateRequestMsg::ImportBackup { bytes: dm_bytes },
+    )
+    .await?
+    {
+        fora_dm_core::delegate::DmDelegateResponseMsg::Ok => {}
+        fora_dm_core::delegate::DmDelegateResponseMsg::Error { message } => {
+            return Err(format!(
+                "Forums restored, but the DM backup failed: {message}"
+            ));
+        }
+        other => {
+            return Err(format!(
+                "Forums restored, but the DM import returned: {other:?}"
+            ));
+        }
+    }
+    let _ = crate::components::app::dm_contract::load_conversations().await;
+    Ok(())
+}
+
 /// Merge a backup into the current store. Boards in the file win; local-only
 /// preferences from this device are kept when the file has none.
 pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, String> {
     let mut plain = open_backup(bytes, passphrase)?;
-    let decoded = ciborium::from_reader::<BackupV1, _>(plain.as_slice())
-        .map_err(|error| format!("This is not a Fora backup: {error}"));
+    let decoded = decode_backup_payload(plain.as_slice());
     plain.zeroize();
-    let backup = decoded?;
-    if backup.format == 0 || backup.format > 2 {
-        return Err(format!("Unsupported backup format {}", backup.format));
-    }
-    dioxus::logger::tracing::info!(
-        "Backup decoded: {} forums, boards_loaded={}",
-        backup.boards.map.len(),
-        *crate::components::app::BOARDS_LOADED.read()
-    );
+    let decoded = decoded?;
 
     // The initial delegate load replaces BOARDS when it finishes. Importing
     // before that point would be wiped by the load; wait briefly for it.
@@ -129,103 +221,124 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
     {
         crate::util::sleep(std::time::Duration::from_millis(50)).await;
     }
-    let imported_keys: Vec<VerifyingKey> = backup.boards.map.keys().copied().collect();
-    let mut imported = 0usize;
-    BOARDS.with_mut(|boards| {
-        for (key, mut board) in backup.boards.map {
-            if let Some(versions) = backup.secrets.get(&key) {
-                board.secrets = versions.clone();
-            }
-            if let Some(version) = backup.current_secret_versions.get(&key) {
-                board.current_secret_version = Some(*version);
-            }
-            boards.map.insert(key, board);
-            imported += 1;
-        }
-        // Merge identity profiles (deduplicating by id or root verifying key
-        // and preserving/upgrading PoW, Viso, and GhostKey proofs from the backup).
-        for profile in backup.boards.profiles {
-            boards.remember_profile(profile);
-        }
-        for key in backup.boards.board_order {
-            if !boards.board_order.contains(&key) {
-                boards.board_order.push(key);
-            }
-        }
-        for key in backup.boards.archived {
-            if !boards.archived.contains(&key) {
-                boards.archived.push(key);
-            }
-        }
-        // An imported board must not stay tombstoned from an earlier removal:
-        // the next load would drop the copy the backup just restored.
-        boards.removed.retain(|key| !imported_keys.contains(key));
-        boards.auto_renew_images = backup.boards.auto_renew_images;
-        boards.last_auto_renew_at = backup.boards.last_auto_renew_at;
-        for hash in backup.boards.blocked_image_hashes {
-            if !boards.blocked_image_hashes.contains(&hash) {
-                boards.blocked_image_hashes.push(hash);
-            }
-        }
-        if backup.boards.current_board_key.is_some() {
-            boards.current_board_key = backup.boards.current_board_key;
-        }
-    });
-    if imported > 0 {
-        // The store is no longer empty; an empty-map guard must not block this
-        // save if a concurrent load produced no boards.
-        *crate::components::app::DELEGATE_HAD_BOARDS.write() = true;
-    }
-    dioxus::logger::tracing::info!("Backup imported {imported} boards; saving");
-    let save_result = crate::components::app::chat_delegate::save_boards_direct().await;
-    save_result?;
-    let persisted =
-        crate::components::app::chat_delegate::stored_boards_contain(&imported_keys).await?;
-    if !persisted {
-        return Err(
-            "The backup was written but the delegate does not contain every forum".to_string(),
-        );
-    }
-    dioxus::logger::tracing::info!(
-        "Backup saved; FORUMS has {} forums",
-        BOARDS.read().map.len()
-    );
 
-    if let Some(dm_bytes) = backup.dm {
-        if let Ok(parsed) = ciborium::from_reader::<fora_dm_core::delegate::DmBackupV1, _>(
-            dm_bytes.as_slice(),
-        ) {
+    match decoded {
+        DecodedBackup::Current(backup) => {
             dioxus::logger::tracing::info!(
-                "DM backup import: {} identities, {} conversation keys",
-                parsed.identities.len(),
-                parsed
-                    .identities
-                    .iter()
-                    .map(|identity| identity.keys.len())
-                    .sum::<usize>()
+                "Backup (v{}) decoded: {} forums, boards_loaded={}",
+                backup.format,
+                backup.boards.map.len(),
+                *crate::components::app::BOARDS_LOADED.read()
             );
-        }
-        match crate::components::app::dm_delegate::send_request(
-            fora_dm_core::delegate::DmDelegateRequestMsg::ImportBackup { bytes: dm_bytes },
-        )
-        .await?
-        {
-            fora_dm_core::delegate::DmDelegateResponseMsg::Ok => {}
-            fora_dm_core::delegate::DmDelegateResponseMsg::Error { message } => {
-                return Err(format!(
-                    "Forums restored, but the DM backup failed: {message}"
-                ));
-            }
-            other => {
-                return Err(format!(
-                    "Forums restored, but the DM import returned: {other:?}"
-                ));
-            }
-        }
-        let _ = crate::components::app::dm_contract::load_conversations().await;
-    }
 
-    Ok(imported)
+            let imported_keys: Vec<KeySetId> = backup.boards.map.keys().copied().collect();
+            let mut imported = 0usize;
+            BOARDS.with_mut(|boards| {
+                for (key, mut board) in backup.boards.map {
+                    if let Some(versions) = backup.secrets.get(&key) {
+                        board.secrets = versions.clone();
+                    }
+                    if let Some(version) = backup.current_secret_versions.get(&key) {
+                        board.current_secret_version = Some(*version);
+                    }
+                    boards.map.insert(key, board);
+                    imported += 1;
+                }
+                // Merge identity profiles (deduplicating by id or root verifying key
+                // and preserving/upgrading PoW, Viso, and GhostKey proofs from the backup).
+                for profile in backup.boards.profiles {
+                    boards.remember_profile(profile);
+                }
+                for key in backup.boards.board_order {
+                    if !boards.board_order.contains(&key) {
+                        boards.board_order.push(key);
+                    }
+                }
+                for key in backup.boards.archived {
+                    if !boards.archived.contains(&key) {
+                        boards.archived.push(key);
+                    }
+                }
+                // An imported board must not stay tombstoned from an earlier removal:
+                // the next load would drop the copy the backup just restored.
+                boards.removed.retain(|key| !imported_keys.contains(key));
+                boards.auto_renew_images = backup.boards.auto_renew_images;
+                boards.last_auto_renew_at = backup.boards.last_auto_renew_at;
+                for hash in backup.boards.blocked_image_hashes {
+                    if !boards.blocked_image_hashes.contains(&hash) {
+                        boards.blocked_image_hashes.push(hash);
+                    }
+                }
+                if backup.boards.current_board_key.is_some() {
+                    boards.current_board_key = backup.boards.current_board_key;
+                }
+            });
+            if imported > 0 {
+                // The store is no longer empty; an empty-map guard must not block this
+                // save if a concurrent load produced no boards.
+                *crate::components::app::DELEGATE_HAD_BOARDS.write() = true;
+            }
+            dioxus::logger::tracing::info!("Backup imported {imported} boards; saving");
+            crate::components::app::chat_delegate::save_boards_direct().await?;
+            let persisted =
+                crate::components::app::chat_delegate::stored_boards_contain(&imported_keys)
+                    .await?;
+            if !persisted {
+                return Err(
+                    "The backup was written but the delegate does not contain every forum"
+                        .to_string(),
+                );
+            }
+            dioxus::logger::tracing::info!(
+                "Backup saved; FORUMS has {} forums",
+                BOARDS.read().map.len()
+            );
+
+            if let Some(dm_bytes) = backup.dm {
+                import_dm_backup(dm_bytes).await?;
+            }
+
+            Ok(imported)
+        }
+        DecodedBackup::Legacy(legacy) => {
+            let mut rescued_profiles = 0usize;
+            if let Some(legacy_boards) = legacy.boards {
+                BOARDS.with_mut(|boards| {
+                    for lp in legacy_boards.profiles {
+                        let seed = lp.signing_key.to_bytes();
+                        if seed == [0u8; 32] {
+                            continue;
+                        }
+                        let sk = ForaSigningKey::from_bytes(&seed);
+                        let mut profile = IdentityProfile::new(lp.name, sk);
+                        profile.mail_address = lp.mail_address;
+                        profile.updated_at = lp.updated_at;
+                        profile.viso_pk = lp.viso_pk;
+                        boards.remember_profile(profile);
+                        rescued_profiles += 1;
+                    }
+                    boards.auto_renew_images = legacy_boards.auto_renew_images;
+                    boards.last_auto_renew_at = legacy_boards.last_auto_renew_at;
+                    for hash in legacy_boards.blocked_image_hashes {
+                        if !boards.blocked_image_hashes.contains(&hash) {
+                            boards.blocked_image_hashes.push(hash);
+                        }
+                    }
+                });
+            }
+            dioxus::logger::tracing::info!(
+                "Legacy v{} backup rescued {} identity profile(s) to hybrid PQ keys",
+                legacy.format,
+                rescued_profiles
+            );
+            crate::components::app::chat_delegate::save_boards_direct().await?;
+            if let Some(dm_bytes) = legacy.dm {
+                // dm-delegate auto-migrates legacy v2 DM backups into v3 PQ format.
+                import_dm_backup(dm_bytes).await?;
+            }
+            Ok(rescued_profiles)
+        }
+    }
 }
 
 /// Wrap the cleartext CBOR backup. The file starts with `FORABK01`, then a
@@ -433,5 +546,62 @@ mod tests {
         let wrapped = format!("  {}\n  {} ", &encoded[..16], &encoded[16..]);
         let decoded = decode_backup_text(&wrapped).unwrap();
         assert_eq!(open_backup(&decoded, "correct horse").unwrap(), b"board-keys");
+    }
+
+    #[test]
+    fn legacy_v2_backup_rescues_profiles_and_dm_bytes() {
+        #[derive(Serialize)]
+        struct OldProfile {
+            id: String,
+            name: String,
+            signing_key: ed25519_dalek::SigningKey,
+            updated_at: u64,
+        }
+        #[derive(Serialize)]
+        struct OldBoards {
+            map: HashMap<ed25519_dalek::VerifyingKey, String>,
+            profiles: Vec<OldProfile>,
+        }
+        #[derive(Serialize)]
+        struct OldBackup {
+            format: u32,
+            created_at: i64,
+            boards: OldBoards,
+            dm: Option<Vec<u8>>,
+        }
+
+        let seed = [0x42u8; 32];
+        let old_sk = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let old_vk = old_sk.verifying_key();
+        let mut old_map = HashMap::new();
+        old_map.insert(old_vk, "legacy-board-state".to_string());
+        let old_backup = OldBackup {
+            format: 2,
+            created_at: 1_700_000_000_000,
+            boards: OldBoards {
+                map: old_map,
+                profiles: vec![OldProfile {
+                    id: bs58::encode(old_vk.as_bytes()).into_string(),
+                    name: "Alice".to_string(),
+                    signing_key: old_sk,
+                    updated_at: 123,
+                }],
+            },
+            dm: Some(vec![1, 2, 3, 4]),
+        };
+        let mut buf = Vec::new();
+        ciborium::ser::into_writer(&old_backup, &mut buf).unwrap();
+
+        match decode_backup_payload(&buf).expect("legacy v2 backup decodes") {
+            DecodedBackup::Legacy(legacy) => {
+                assert_eq!(legacy.format, 2);
+                assert_eq!(legacy.dm, Some(vec![1, 2, 3, 4]));
+                let boards = legacy.boards.expect("legacy boards present");
+                assert_eq!(boards.profiles.len(), 1);
+                assert_eq!(boards.profiles[0].name, "Alice");
+                assert_eq!(boards.profiles[0].signing_key.to_bytes(), seed);
+            }
+            DecodedBackup::Current(_) => panic!("expected legacy decode"),
+        }
     }
 }

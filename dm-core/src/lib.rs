@@ -1,13 +1,19 @@
-//! Skeleton of the `plaza-dm` conversation contract.
+//! Core types and validation for the `plaza-dm` conversation contract.
 //!
 //! The types and validation here are the contract boundary: state, deltas,
 //! membership, invites, sealed keys, messages, read state and generations.
 //! Encryption and delegate storage live outside this crate; this layer only
-//! verifies signatures, authorization, sizes and monotonic versions.
+//! verifies hybrid post-quantum signatures, authorization, sizes and monotonic
+//! versions.
 
 pub mod delegate;
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+pub use freenet_crypto::{
+    contains_post_quantum, encapsulate, key_set_id, signed_message, AlgId, Error as CryptoError,
+    KemCiphertext, KemPublicKey, KemSecretKey, SharedKey, Signature as TaggedSignature,
+    SignatureSet, SigningKeySet, VerifyingKey as TaggedVerifyingKey, VerifyingKeySet,
+    ENCAPS_COINS_LEN, HYBRID_DEFAULT,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -16,22 +22,31 @@ pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_MEMBERS: usize = 2;
 pub const MAX_DEVICES_PER_MEMBER: usize = 8;
 pub const MAX_INVITES: usize = 8;
-pub const MAX_MESSAGES: usize = 500;
-pub const MAX_KEYS: usize = 256;
+pub const MAX_MESSAGES: usize = 120;
+pub const MAX_KEYS: usize = 96;
 pub const MAX_MESSAGE_BYTES: usize = 8192;
 /// XChaCha20-Poly1305 appends a 16-byte authentication tag to the plaintext.
 pub const AEAD_TAG_BYTES: usize = 16;
 pub const MAX_MESSAGE_CIPHERTEXT_BYTES: usize = MAX_MESSAGE_BYTES + AEAD_TAG_BYTES;
 pub const MAX_KEY_CIPHERTEXT_BYTES: usize = 4096;
-pub const MAX_KEM_CIPHERTEXT_BYTES: usize = 2048;
-pub const MAX_KEM_EK_BYTES: usize = 2048;
 pub const MAX_STATE_BYTES: usize = 1_048_576;
 pub const MAX_NAME_BYTES: usize = 256;
 /// Maximum continuation part index for a long DM conversation (`part = 0..=MAX_DM_PARTS`).
 pub const MAX_DM_PARTS: u32 = 1024;
 
-const DM_SIGN_DOMAIN: &[u8] = b"fora-dm-sig-v2\0";
-const DM_META_SIGN_DOMAIN: &[u8] = b"fora-dm-meta-v1\0";
+/// Domain for deriving a 32-byte DM identity ID via [`freenet_crypto::key_set_id`].
+pub const DM_IDENTITY_KEY_DOMAIN: &[u8] = b"fora-v2-dm-identity";
+/// Domain for deriving a 32-byte DM device ID via [`freenet_crypto::key_set_id`].
+pub const DM_DEVICE_KEY_DOMAIN: &[u8] = b"fora-v2-dm-device";
+/// Signing domain for DM records (devices, members, invites, sealed keys, messages, read cursors, generations).
+pub const DM_SIGN_DOMAIN: &[u8] = b"fora-v2-dm-sig";
+/// Signing domain for DM conversation metadata (`meta_signature`).
+pub const DM_META_SIGN_DOMAIN: &[u8] = b"fora-v2-dm-meta";
+/// Hybrid KEM combiner context for sealing conversation keys.
+pub const DM_KEM_CONTEXT: &[u8] = b"fora-v2-dm-key-kem";
+/// Content-hash domain for deriving deterministic [`DmMessageId`]s.
+pub const DM_MSG_ID_DOMAIN: &[u8] = b"fora-v2-dm-msg-id";
+
 /// Domain-separated derivation for deterministic continuation part secrets (`part > 0`).
 pub const DM_PART_SECRET_CONTEXT: &str = "fora-dm-part-secret-v1";
 
@@ -45,12 +60,25 @@ pub const CONTENT_TYPE_ATTACHMENT: u16 = 3;
 
 pub const KEY_SUITE_X25519_MLKEM768_XCHACHA20: u16 = 1;
 
-/// Domain-separated derivation of the DM identity from the profile root seed.
+/// Domain-separated derivation of the DM identity seed from the profile root seed.
 pub const DM_IDENTITY_CONTEXT: &str = "fora-dm-identity-v1";
 
-pub fn derive_identity_signing_key(profile_seed: &[u8; 32]) -> SigningKey {
-    let seed = blake3::derive_key(DM_IDENTITY_CONTEXT, profile_seed);
-    SigningKey::from_bytes(&seed)
+pub fn derive_identity_seed(profile_seed: &[u8; 32]) -> [u8; 32] {
+    blake3::derive_key(DM_IDENTITY_CONTEXT, profile_seed)
+}
+
+pub fn signing_key_set_from_seed(seed: &[u8; 32]) -> SigningKeySet {
+    SigningKeySet::from_seed(seed, HYBRID_DEFAULT).expect("HYBRID_DEFAULT is always supported")
+}
+
+pub fn derive_identity_signing_key(profile_seed: &[u8; 32]) -> SigningKeySet {
+    let seed = derive_identity_seed(profile_seed);
+    signing_key_set_from_seed(&seed)
+}
+
+pub fn kem_secret_from_seed(seed: &[u8; 32]) -> KemSecretKey {
+    KemSecretKey::from_seed(AlgId::X25519_ML_KEM_768, seed)
+        .expect("X25519_ML_KEM_768 is always supported")
 }
 
 pub type DmIdentityId = [u8; 32];
@@ -58,64 +86,77 @@ pub type DmDeviceId = [u8; 32];
 pub type DmMessageId = [u8; 32];
 pub type DmContractId = [u8; 32];
 
-fn zero_signature() -> Signature {
-    Signature::from_bytes(&[0u8; 64])
+fn check_hybrid_vks(vks: &VerifyingKeySet) -> Result<(), String> {
+    for &alg in HYBRID_DEFAULT {
+        if vks.get(alg).is_none() {
+            return Err(format!(
+                "verifying key set missing required algorithm {alg}"
+            ));
+        }
+    }
+    Ok(())
 }
 
-fn sign_value<T: Serialize>(value: &T, signing_key: &SigningKey) -> Signature {
-    let mut bytes = DM_SIGN_DOMAIN.to_vec();
-    let _ = ciborium::ser::into_writer(value, &mut bytes);
-    signing_key.sign(&bytes)
+fn sign_value<T: Serialize>(value: &T, signing_key: &SigningKeySet) -> SignatureSet {
+    let payload = encode(value).expect("CBOR serialization should not fail");
+    signing_key
+        .sign(DM_SIGN_DOMAIN, &payload)
+        .expect("signing with valid SigningKeySet should not fail")
 }
 
 fn verify_value<T: Serialize>(
     value: &T,
-    signature: &Signature,
-    verifying_key: &VerifyingKey,
+    signature: &SignatureSet,
+    verifying_keys: &VerifyingKeySet,
 ) -> Result<(), String> {
-    let mut bytes = DM_SIGN_DOMAIN.to_vec();
-    ciborium::ser::into_writer(value, &mut bytes)
-        .map_err(|error| format!("serialization failed: {error}"))?;
-    verifying_key
-        .verify(&bytes, signature)
+    let payload = encode(value)?;
+    verifying_keys
+        .verify_exact(HYBRID_DEFAULT, DM_SIGN_DOMAIN, &payload, signature)
         .map_err(|error| format!("invalid signature: {error}"))
 }
 
-fn sig_digest(signature: &Signature) -> [u8; 32] {
+/// Deterministic 32-byte digest of a verified [`SignatureSet`] for CRDT tie-breaking
+/// and compact summaries. Never use as a primary record ID.
+pub fn sig_digest(signature: &SignatureSet) -> [u8; 32] {
     *blake3::hash(&signature.to_bytes()).as_bytes()
 }
 
-/// Domain-separated canonical bytes covered by the creator's `meta_signature`.
-/// Intentionally excludes the derived `state_version`.
+/// Canonical CBOR payload covered by the creator's `meta_signature` under
+/// [`DM_META_SIGN_DOMAIN`]. Intentionally excludes the derived `state_version`.
 pub fn meta_sign_bytes(meta: &DmMetaV1) -> Vec<u8> {
-    let mut bytes = DM_META_SIGN_DOMAIN.to_vec();
     let payload = (meta.conversation_id, meta.created_at, &meta.name);
-    let _ = ciborium::ser::into_writer(&payload, &mut bytes);
-    bytes
+    encode(&payload).expect("CBOR serialization should not fail")
 }
 
-pub fn sign_meta(meta: &DmMetaV1, creator_identity: &SigningKey) -> Signature {
-    creator_identity.sign(&meta_sign_bytes(meta))
+pub fn sign_meta(meta: &DmMetaV1, creator_identity: &SigningKeySet) -> SignatureSet {
+    creator_identity
+        .sign(DM_META_SIGN_DOMAIN, &meta_sign_bytes(meta))
+        .expect("signing with valid SigningKeySet should not fail")
 }
 
 pub fn verify_meta_signature(
     meta: &DmMetaV1,
-    signature: &Signature,
-    creator_vk: &VerifyingKey,
+    signature: &SignatureSet,
+    creator_vks: &VerifyingKeySet,
 ) -> Result<(), String> {
-    creator_vk
-        .verify(&meta_sign_bytes(meta), signature)
+    creator_vks
+        .verify_exact(
+            HYBRID_DEFAULT,
+            DM_META_SIGN_DOMAIN,
+            &meta_sign_bytes(meta),
+            signature,
+        )
         .map_err(|error| format!("invalid meta signature: {error}"))
 }
 
 fn sealed_key_digest(key: &AuthorizedSealedDmKey) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"fora-dm-key-digest-v1\0");
+    hasher.update(b"fora-dm-key-digest-v2\0");
     hasher.update(&key.record.key_version.to_le_bytes());
     hasher.update(&key.record.member);
     hasher.update(&key.record.device);
     hasher.update(&key.record.sealed_at.to_le_bytes());
-    hasher.update(&key.signature.to_bytes());
+    hasher.update(&sig_digest(&key.signature));
     *hasher.finalize().as_bytes()
 }
 
@@ -155,16 +196,28 @@ pub fn decode_summary(bytes: &[u8]) -> Result<DmStateSummaryV1, String> {
     decode(bytes)
 }
 
-pub fn vk_from_bytes(bytes: &[u8; 32]) -> Result<VerifyingKey, String> {
-    VerifyingKey::from_bytes(bytes).map_err(|error| format!("invalid verifying key: {error}"))
+pub fn identity_id_from_vks(vks: &VerifyingKeySet) -> DmIdentityId {
+    key_set_id(DM_IDENTITY_KEY_DOMAIN, vks).expect("non-empty static domain")
 }
 
-pub fn identity_id(signing_key: &SigningKey) -> DmIdentityId {
-    signing_key.verifying_key().to_bytes()
+pub fn device_id_from_vks(vks: &VerifyingKeySet) -> DmDeviceId {
+    key_set_id(DM_DEVICE_KEY_DOMAIN, vks).expect("non-empty static domain")
 }
 
-pub fn device_id(signing_key: &SigningKey) -> DmDeviceId {
-    signing_key.verifying_key().to_bytes()
+pub fn identity_id(signing_key: &SigningKeySet) -> DmIdentityId {
+    identity_id_from_vks(&signing_key.verifying_keys())
+}
+
+pub fn device_id(signing_key: &SigningKeySet) -> DmDeviceId {
+    device_id_from_vks(&signing_key.verifying_keys())
+}
+
+pub fn identity_id_from_seed(identity_seed: &[u8; 32]) -> DmIdentityId {
+    identity_id(&signing_key_set_from_seed(identity_seed))
+}
+
+pub fn device_id_from_seed(signing_seed: &[u8; 32]) -> DmDeviceId {
+    device_id(&signing_key_set_from_seed(signing_seed))
 }
 
 pub fn token_hash(token: &[u8; 32]) -> [u8; 32] {
@@ -237,40 +290,50 @@ impl Default for DmMetaV1 {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmDevice {
     pub device_id: DmDeviceId,
-    pub signing_key: [u8; 32],
-    /// X25519 public key used for the classical half of the hybrid seal.
-    pub x25519_pk: [u8; 32],
-    pub kem_ek: Vec<u8>,
+    /// Algorithm-tagged hybrid verifying keys bound to `device_id` via `key_set_id`.
+    pub verifying_keys: VerifyingKeySet,
+    /// Algorithm-tagged hybrid KEM public key (`AlgId::X25519_ML_KEM_768`).
+    pub kem_pk: KemPublicKey,
     pub created_at: i64,
     pub revoked_at: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthorizedDmDevice {
     pub device: DmDevice,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedDmDevice {
-    pub fn new(device: DmDevice, identity_signing_key: &SigningKey) -> Self {
+    pub fn new(device: DmDevice, identity_signing_key: &SigningKeySet) -> Self {
         let signature = sign_value(&device, identity_signing_key);
         Self { device, signature }
     }
 
-    pub fn verify_with_identity(&self, identity: &DmIdentityId) -> Result<(), String> {
-        if self.device.device_id != self.device.signing_key {
-            return Err("device id does not match its signing key".to_string());
+    pub fn verify_with_identity(&self, identity_vks: &VerifyingKeySet) -> Result<(), String> {
+        check_hybrid_vks(&self.device.verifying_keys)?;
+        if self.device.device_id != device_id_from_vks(&self.device.verifying_keys) {
+            return Err("device id does not match its verifying keys".to_string());
         }
-        verify_value(&self.device, &self.signature, &vk_from_bytes(identity)?)
+        if self.device.kem_pk.alg() != AlgId::X25519_ML_KEM_768 {
+            return Err("unsupported device KEM algorithm".to_string());
+        }
+        self.device
+            .kem_pk
+            .validate()
+            .map_err(|error| format!("invalid device KEM public key: {error}"))?;
+        verify_value(&self.device, &self.signature, identity_vks)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmMember {
     pub identity: DmIdentityId,
+    /// Algorithm-tagged hybrid verifying keys bound to `identity` via `key_set_id`.
+    pub verifying_keys: VerifyingKeySet,
     pub version: u32,
     pub role: DmRole,
     pub joined_at: i64,
@@ -282,33 +345,46 @@ pub struct DmMember {
     pub join_token: Option<[u8; 32]>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthorizedDmMember {
     pub member: DmMember,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedDmMember {
-    pub fn new(member: DmMember, identity_signing_key: &SigningKey) -> Self {
+    pub fn new(member: DmMember, identity_signing_key: &SigningKeySet) -> Self {
         let signature = sign_value(&member, identity_signing_key);
         Self { member, signature }
     }
 
     pub fn verify(&self) -> Result<(), String> {
-        verify_value(
-            &self.member,
-            &self.signature,
-            &vk_from_bytes(&self.member.identity)?,
-        )
+        check_hybrid_vks(&self.member.verifying_keys)?;
+        if self.member.identity != identity_id_from_vks(&self.member.verifying_keys) {
+            return Err("member identity does not match its verifying keys".to_string());
+        }
+        verify_value(&self.member, &self.signature, &self.member.verifying_keys)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DmMembersV1 {
     pub members: Vec<AuthorizedDmMember>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Unsigned invite payload signed by the creator's identity key set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmInvitePayload {
+    pub invite_id: [u8; 32],
+    pub created_by: DmIdentityId,
+    pub token_hash: [u8; 32],
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub used_at: Option<i64>,
+    pub used_by: Option<DmIdentityId>,
+    pub bound_identity: Option<DmIdentityId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmInvite {
     pub invite_id: [u8; 32],
     pub created_by: DmIdentityId,
@@ -318,19 +394,32 @@ pub struct DmInvite {
     pub used_at: Option<i64>,
     pub used_by: Option<DmIdentityId>,
     pub bound_identity: Option<DmIdentityId>,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl DmInvite {
+    pub fn unsigned_payload(&self) -> DmInvitePayload {
+        DmInvitePayload {
+            invite_id: self.invite_id,
+            created_by: self.created_by,
+            token_hash: self.token_hash,
+            created_at: self.created_at,
+            expires_at: self.expires_at,
+            used_at: self.used_at,
+            used_by: self.used_by,
+            bound_identity: self.bound_identity,
+        }
+    }
+
     pub fn new(
         invite_id: [u8; 32],
-        created_by: &SigningKey,
+        created_by: &SigningKeySet,
         token: &[u8; 32],
         created_at: i64,
         expires_at: i64,
         bound_identity: Option<DmIdentityId>,
     ) -> Self {
-        let mut invite = Self {
+        let payload = DmInvitePayload {
             invite_id,
             created_by: identity_id(created_by),
             token_hash: token_hash(token),
@@ -339,24 +428,32 @@ impl DmInvite {
             used_at: None,
             used_by: None,
             bound_identity,
-            signature: zero_signature(),
         };
-        invite.signature = sign_value(&unsigned_invite(&invite), created_by);
-        invite
+        let signature = sign_value(&payload, created_by);
+        Self {
+            invite_id: payload.invite_id,
+            created_by: payload.created_by,
+            token_hash: payload.token_hash,
+            created_at: payload.created_at,
+            expires_at: payload.expires_at,
+            used_at: payload.used_at,
+            used_by: payload.used_by,
+            bound_identity: payload.bound_identity,
+            signature,
+        }
     }
 
-    pub fn verify(&self, creator: &DmIdentityId) -> Result<(), String> {
+    pub fn verify(&self, creator_vks: &VerifyingKeySet) -> Result<(), String> {
+        if self.created_by != identity_id_from_vks(creator_vks) {
+            return Err("invite creator does not match verifying keys".to_string());
+        }
         if self.token_hash == [0u8; 32] {
             return Err("empty invite token hash".to_string());
         }
         if self.expires_at <= self.created_at {
             return Err("invite does not expire after creation".to_string());
         }
-        verify_value(
-            &unsigned_invite(self),
-            &self.signature,
-            &vk_from_bytes(creator)?,
-        )
+        verify_value(&self.unsigned_payload(), &self.signature, creator_vks)
     }
 
     /// Mark the invite as used and re-sign it with the creator's key. The
@@ -366,50 +463,42 @@ impl DmInvite {
         &mut self,
         used_by: DmIdentityId,
         used_at: i64,
-        creator_signing_key: &SigningKey,
+        creator_signing_key: &SigningKeySet,
     ) {
         self.used_at = Some(used_at);
         self.used_by = Some(used_by);
-        self.signature = sign_value(&unsigned_invite(self), creator_signing_key);
+        self.signature = sign_value(&self.unsigned_payload(), creator_signing_key);
     }
 }
 
-fn unsigned_invite(invite: &DmInvite) -> DmInvite {
-    let mut copy = invite.clone();
-    copy.signature = zero_signature();
-    copy
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DmInvitesV1 {
     pub invites: Vec<DmInvite>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SealedDmKey {
     pub key_version: u32,
     pub member: DmIdentityId,
     pub device: DmDeviceId,
     pub suite: u16,
-    /// Ephemeral X25519 key used for the ECDH half.
-    pub ephemeral_x25519_pk: [u8; 32],
-    /// ML-KEM-768 ciphertext.
-    pub kem_ciphertext: Vec<u8>,
+    /// Hybrid X25519 + ML-KEM-768 ciphertext from `freenet-crypto`.
+    pub kem_ciphertext: KemCiphertext,
     /// XChaCha20-Poly1305 ciphertext of the 32-byte conversation key.
     pub ciphertext: Vec<u8>,
     pub nonce: [u8; 24],
     pub sealed_at: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthorizedSealedDmKey {
     pub record: SealedDmKey,
     pub signer: DmDeviceId,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedSealedDmKey {
-    pub fn new(record: SealedDmKey, signer: &SigningKey) -> Self {
+    pub fn new(record: SealedDmKey, signer: &SigningKeySet) -> Self {
         let signature = sign_value(&record, signer);
         Self {
             record,
@@ -418,20 +507,48 @@ impl AuthorizedSealedDmKey {
         }
     }
 
-    pub fn verify(&self, signer_vk: &VerifyingKey) -> Result<(), String> {
-        if self.signer != signer_vk.to_bytes() {
+    pub fn verify(&self, signer_vks: &VerifyingKeySet) -> Result<(), String> {
+        if self.signer != device_id_from_vks(signer_vks) {
             return Err("sealed key signer does not match".to_string());
         }
-        verify_value(&self.record, &self.signature, signer_vk)
+        if self.record.kem_ciphertext.alg() != AlgId::X25519_ML_KEM_768 {
+            return Err("unsupported sealed key KEM algorithm".to_string());
+        }
+        verify_value(&self.record, &self.signature, signer_vks)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DmKeysV1 {
     pub keys: Vec<AuthorizedSealedDmKey>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Unsigned message payload covered by both the content-hash [`DmMessageId`] and
+/// the device's hybrid [`SignatureSet`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmMessagePayload {
+    pub author: DmIdentityId,
+    pub device: DmDeviceId,
+    pub key_version: u32,
+    pub created_at: i64,
+    pub content_type: u16,
+    pub ciphertext: Vec<u8>,
+    pub nonce: [u8; 24],
+    pub reply_to: Option<DmMessageId>,
+    pub declared_len: u32,
+}
+
+/// Derive a deterministic 32-byte message ID from canonical CBOR payload bytes.
+/// Independent of signature bytes (ML-DSA signatures may be randomized).
+pub fn dm_message_id(payload: &DmMessagePayload) -> DmMessageId {
+    let cbor = encode(payload).expect("CBOR serialization should not fail");
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(DM_MSG_ID_DOMAIN);
+    hasher.update(&cbor);
+    *hasher.finalize().as_bytes()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmMessage {
     pub id: DmMessageId,
     pub author: DmIdentityId,
@@ -445,47 +562,63 @@ pub struct DmMessage {
     pub declared_len: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl DmMessage {
+    pub fn unsigned_payload(&self) -> DmMessagePayload {
+        DmMessagePayload {
+            author: self.author,
+            device: self.device,
+            key_version: self.key_version,
+            created_at: self.created_at,
+            content_type: self.content_type,
+            ciphertext: self.ciphertext.clone(),
+            nonce: self.nonce,
+            reply_to: self.reply_to,
+            declared_len: self.declared_len,
+        }
+    }
+
+    pub fn expected_id(&self) -> DmMessageId {
+        dm_message_id(&self.unsigned_payload())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthorizedDmMessage {
     pub message: DmMessage,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedDmMessage {
-    pub fn new(mut message: DmMessage, device_signing_key: &SigningKey) -> Self {
-        if message.device != device_id(device_signing_key) {
+    pub fn new(mut message: DmMessage, device_signing_key: &SigningKeySet) -> Self {
+        let dev_id = device_id(device_signing_key);
+        if message.device != dev_id {
             // Keep the constructor honest even in tests.
-            message.device = device_id(device_signing_key);
+            message.device = dev_id;
         }
-        message.id = [0u8; 32];
-        let signature = sign_value(&message, device_signing_key);
-        message.id = *blake3::hash(&signature.to_bytes()).as_bytes();
+        let payload = message.unsigned_payload();
+        message.id = dm_message_id(&payload);
+        let signature = sign_value(&payload, device_signing_key);
         Self { message, signature }
     }
 
-    fn unsigned(&self) -> DmMessage {
-        let mut copy = self.message.clone();
-        copy.id = [0u8; 32];
-        copy
-    }
-
-    pub fn verify(&self, device_vk: &VerifyingKey) -> Result<(), String> {
-        if self.message.id != *blake3::hash(&self.signature.to_bytes()).as_bytes() {
-            return Err("message id does not match its signature".to_string());
-        }
-        if self.message.device != device_vk.to_bytes() {
+    pub fn verify(&self, device_vks: &VerifyingKeySet) -> Result<(), String> {
+        if self.message.device != device_id_from_vks(device_vks) {
             return Err("message device does not match the signing key".to_string());
         }
-        verify_value(&self.unsigned(), &self.signature, device_vk)
+        let payload = self.message.unsigned_payload();
+        if self.message.id != dm_message_id(&payload) {
+            return Err("message id does not match its content hash".to_string());
+        }
+        verify_value(&payload, &self.signature, device_vks)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DmMessagesV1 {
     pub messages: Vec<AuthorizedDmMessage>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmReadEntry {
     pub member: DmIdentityId,
     pub device: DmDeviceId,
@@ -494,97 +627,110 @@ pub struct DmReadEntry {
     pub updated_at: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthorizedDmRead {
     pub entry: DmReadEntry,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedDmRead {
-    pub fn new(entry: DmReadEntry, device_signing_key: &SigningKey) -> Self {
+    pub fn new(entry: DmReadEntry, device_signing_key: &SigningKeySet) -> Self {
         let signature = sign_value(&entry, device_signing_key);
         Self { entry, signature }
     }
 
-    pub fn verify(&self, device_vk: &VerifyingKey) -> Result<(), String> {
-        verify_value(&self.entry, &self.signature, device_vk)
+    pub fn verify(&self, device_vks: &VerifyingKeySet) -> Result<(), String> {
+        if self.entry.device != device_id_from_vks(device_vks) {
+            return Err("read entry device does not match signing key".to_string());
+        }
+        verify_value(&self.entry, &self.signature, device_vks)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DmReadV1 {
     pub entries: Vec<AuthorizedDmRead>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Unsigned generation payload signed by a member device under [`DM_SIGN_DOMAIN`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmGenerationPayload {
+    pub generation: u32,
+    pub previous_contract: Option<DmContractId>,
+    pub next_contract: Option<DmContractId>,
+    pub closed_at: Option<i64>,
+    pub signer: DmDeviceId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DmGenerationV1 {
     pub generation: u32,
     pub previous_contract: Option<DmContractId>,
     pub next_contract: Option<DmContractId>,
     pub closed_at: Option<i64>,
     pub signer: DmDeviceId,
-    pub signature: Signature,
-}
-
-impl Default for DmGenerationV1 {
-    fn default() -> Self {
-        Self {
-            generation: 0,
-            previous_contract: None,
-            next_contract: None,
-            closed_at: None,
-            signer: [0u8; 32],
-            signature: zero_signature(),
-        }
-    }
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<SignatureSet>,
 }
 
 impl DmGenerationV1 {
+    pub fn unsigned_payload(&self) -> DmGenerationPayload {
+        DmGenerationPayload {
+            generation: self.generation,
+            previous_contract: self.previous_contract,
+            next_contract: self.next_contract,
+            closed_at: self.closed_at,
+            signer: self.signer,
+        }
+    }
+
     pub fn new(
         generation: u32,
         previous_contract: Option<DmContractId>,
         next_contract: Option<DmContractId>,
         closed_at: Option<i64>,
-        signer: &SigningKey,
+        signer: &SigningKeySet,
     ) -> Self {
-        let mut value = Self {
+        let payload = DmGenerationPayload {
             generation,
             previous_contract,
             next_contract,
             closed_at,
             signer: device_id(signer),
-            signature: zero_signature(),
         };
-        value.signature = sign_value(&unsigned_generation(&value), signer);
-        value
+        let signature = Some(sign_value(&payload, signer));
+        Self {
+            generation: payload.generation,
+            previous_contract: payload.previous_contract,
+            next_contract: payload.next_contract,
+            closed_at: payload.closed_at,
+            signer: payload.signer,
+            signature,
+        }
     }
 
-    pub fn verify(&self, signer_vk: &VerifyingKey) -> Result<(), String> {
-        if self.signer != signer_vk.to_bytes() {
+    pub fn verify(&self, signer_vks: &VerifyingKeySet) -> Result<(), String> {
+        let Some(signature) = &self.signature else {
+            return Err("missing generation signature".to_string());
+        };
+        if self.signer != device_id_from_vks(signer_vks) {
             return Err("generation signer does not match".to_string());
         }
-        verify_value(&unsigned_generation(self), &self.signature, signer_vk)
+        verify_value(&self.unsigned_payload(), signature, signer_vks)
     }
 }
 
-fn unsigned_generation(value: &DmGenerationV1) -> DmGenerationV1 {
-    let mut copy = value.clone();
-    copy.signature = zero_signature();
-    copy
-}
-
-/// Domain-separated canonical bytes covered by a device's `DmGenerationV1::signature`.
-/// Allows clients to sign a generation/part pointer via `DmDelegateRequestMsg::SignDevice`.
+/// Canonical CBOR payload covered by a device's `DmGenerationV1::signature`
+/// under [`DM_SIGN_DOMAIN`]. Allows clients to sign a generation/part pointer
+/// via `DmDelegateRequestMsg::SignDevice` with `domain: DM_SIGN_DOMAIN.to_vec()`.
 pub fn generation_sign_bytes(value: &DmGenerationV1) -> Vec<u8> {
-    let mut bytes = DM_SIGN_DOMAIN.to_vec();
-    let _ = ciborium::ser::into_writer(&unsigned_generation(value), &mut bytes);
-    bytes
+    encode(&value.unsigned_payload()).expect("CBOR serialization should not fail")
 }
 
 pub type DmKeyHorizon = (u32, i64, DmIdentityId, DmDeviceId);
 pub type DmMessageHorizon = (i64, DmMessageId);
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DmStateV1 {
     pub meta: DmMetaV1,
     pub members: DmMembersV1,
@@ -593,28 +739,13 @@ pub struct DmStateV1 {
     pub messages: DmMessagesV1,
     pub read: DmReadV1,
     pub generation: DmGenerationV1,
-    /// Creator identity signature over `meta_sign_bytes(&meta)`. Required when
-    /// `meta.name.is_some()` and verified whenever present.
+    /// Creator identity signature over `meta_sign_bytes(&meta)` under [`DM_META_SIGN_DOMAIN`].
+    /// Required when `meta.name.is_some()` and verified whenever present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub meta_signature: Option<Signature>,
+    pub meta_signature: Option<SignatureSet>,
 }
 
-impl Default for DmStateV1 {
-    fn default() -> Self {
-        Self {
-            meta: DmMetaV1::default(),
-            members: DmMembersV1::default(),
-            invites: DmInvitesV1::default(),
-            keys: DmKeysV1::default(),
-            messages: DmMessagesV1::default(),
-            read: DmReadV1::default(),
-            generation: DmGenerationV1::default(),
-            meta_signature: None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DmStateDeltaV1 {
     pub meta: Option<DmMetaV1>,
     pub members: Option<Vec<AuthorizedDmMember>>,
@@ -624,7 +755,7 @@ pub struct DmStateDeltaV1 {
     pub read: Option<Vec<AuthorizedDmRead>>,
     pub generation: Option<DmGenerationV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub meta_signature: Option<Signature>,
+    pub meta_signature: Option<SignatureSet>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -670,23 +801,25 @@ pub type DmDeltaV1 = DmStateDeltaV1;
 impl DmStateV1 {
     pub fn new(
         conversation_id: [u8; 32],
-        identity: &SigningKey,
-        device: &SigningKey,
-        x25519_pk: [u8; 32],
-        kem_ek: Vec<u8>,
+        identity: &SigningKeySet,
+        device: &SigningKeySet,
+        kem_pk: KemPublicKey,
         now: i64,
     ) -> Self {
-        let identity_id = identity_id(identity);
+        let identity_vks = identity.verifying_keys();
+        let identity_id = identity_id_from_vks(&identity_vks);
+        let device_vks = device.verifying_keys();
+        let device_id = device_id_from_vks(&device_vks);
         let device = DmDevice {
-            device_id: device_id(device),
-            signing_key: device.verifying_key().to_bytes(),
-            x25519_pk,
-            kem_ek,
+            device_id,
+            verifying_keys: device_vks,
+            kem_pk,
             created_at: now,
             revoked_at: None,
         };
         let member = DmMember {
             identity: identity_id,
+            verifying_keys: identity_vks,
             version: 0,
             role: DmRole::Creator,
             joined_at: now,
@@ -720,14 +853,14 @@ impl DmStateV1 {
         meta_sign_bytes(&self.meta)
     }
 
-    pub fn sign_meta(&mut self, creator_identity: &SigningKey) {
+    pub fn sign_meta(&mut self, creator_identity: &SigningKeySet) {
         self.meta_signature = Some(sign_meta(&self.meta, creator_identity));
     }
 
     pub fn set_signed_name(
         &mut self,
         name: Option<Vec<u8>>,
-        creator_identity: &SigningKey,
+        creator_identity: &SigningKeySet,
     ) -> Result<(), String> {
         if let Some(ref bytes) = name {
             if bytes.len() > MAX_NAME_BYTES {
@@ -755,12 +888,26 @@ impl DmStateV1 {
             .map(|authorized| &authorized.device)
     }
 
-    pub fn device_vk(
+    pub fn device_any(&self, device: &DmDeviceId) -> Option<&DmDevice> {
+        for authorized in &self.members.members {
+            if let Some(dev) = authorized
+                .member
+                .devices
+                .iter()
+                .find(|candidate| &candidate.device.device_id == device)
+            {
+                return Some(&dev.device);
+            }
+        }
+        None
+    }
+
+    pub fn device_vks(
         &self,
         member: &DmIdentityId,
         device: &DmDeviceId,
         at: i64,
-    ) -> Result<VerifyingKey, String> {
+    ) -> Result<&VerifyingKeySet, String> {
         let member = self
             .member(member)
             .ok_or_else(|| "member not found".to_string())?;
@@ -782,12 +929,16 @@ impl DmStateV1 {
         {
             return Err("device was already revoked".to_string());
         }
-        vk_from_bytes(&device.device.signing_key)
+        Ok(&device.device.verifying_keys)
     }
 
     /// Any member's device can sign a key-sealing record or a generation
     /// pointer. Find the owning member first, then apply the same time rules.
-    pub fn device_vk_any(&self, device: &DmDeviceId, at: i64) -> Result<VerifyingKey, String> {
+    pub fn device_vks_any(
+        &self,
+        device: &DmDeviceId,
+        at: i64,
+    ) -> Result<&VerifyingKeySet, String> {
         for authorized in &self.members.members {
             if authorized
                 .member
@@ -795,19 +946,19 @@ impl DmStateV1 {
                 .iter()
                 .any(|candidate| &candidate.device.device_id == device)
             {
-                return self.device_vk(&authorized.member.identity, device, at);
+                return self.device_vks(&authorized.member.identity, device, at);
             }
         }
         Err("device not found".to_string())
     }
 
-    fn device_vk_for_generation(
+    fn device_vks_for_generation(
         &self,
         device: &DmDeviceId,
         closed_at: Option<i64>,
-    ) -> Result<VerifyingKey, String> {
+    ) -> Result<&VerifyingKeySet, String> {
         if let Some(at) = closed_at {
-            return self.device_vk_any(device, at);
+            return self.device_vks_any(device, at);
         }
         for authorized in &self.members.members {
             if let Some(dev) = authorized
@@ -817,7 +968,7 @@ impl DmStateV1 {
                 .find(|candidate| &candidate.device.device_id == device)
             {
                 let at = self.meta.created_at.max(dev.device.created_at);
-                return self.device_vk(&authorized.member.identity, device, at);
+                return self.device_vks(&authorized.member.identity, device, at);
             }
         }
         Err("device not found".to_string())
@@ -913,7 +1064,7 @@ impl DmStateV1 {
             messages: DmMessagesV1::default(),
             read: DmReadV1::default(),
             generation: DmGenerationV1::default(),
-            meta_signature: self.meta_signature,
+            meta_signature: self.meta_signature.clone(),
         };
         part_state.meta.state_version = part_state.derived_state_version();
         part_state
@@ -981,8 +1132,7 @@ impl DmStateV1 {
             return Err("conversation name requires creator meta signature".to_string());
         }
         if let Some(sig) = &self.meta_signature {
-            let creator_vk = vk_from_bytes(&creator.member.identity)?;
-            verify_meta_signature(&self.meta, sig, &creator_vk)?;
+            verify_meta_signature(&self.meta, sig, &creator.member.verifying_keys)?;
         }
         Ok(())
     }
@@ -1019,10 +1169,7 @@ impl DmStateV1 {
                 if !devices.insert(device.device.device_id) {
                     return Err("duplicate device id".to_string());
                 }
-                device.verify_with_identity(&member.identity)?;
-                if device.device.kem_ek.len() > MAX_KEM_EK_BYTES {
-                    return Err("device kem key is too large".to_string());
-                }
+                device.verify_with_identity(&member.verifying_keys)?;
             }
         }
         if creators != 1 {
@@ -1049,7 +1196,7 @@ impl DmStateV1 {
             if !matches!(creator.role, DmRole::Creator) {
                 return Err("only the conversation creator can issue invites".to_string());
             }
-            invite.verify(&creator.identity)?;
+            invite.verify(&creator.verifying_keys)?;
             if invite.used_at.is_some() != invite.used_by.is_some() {
                 return Err("used invite must specify both used_at and used_by".to_string());
             }
@@ -1123,13 +1270,11 @@ impl DmStateV1 {
             if record.ciphertext.len() > MAX_KEY_CIPHERTEXT_BYTES {
                 return Err("sealed key is too large".to_string());
             }
-            if record.kem_ciphertext.is_empty()
-                || record.kem_ciphertext.len() > MAX_KEM_CIPHERTEXT_BYTES
-            {
-                return Err("invalid ML-KEM ciphertext size".to_string());
+            if record.kem_ciphertext.alg() != AlgId::X25519_ML_KEM_768 {
+                return Err("unsupported sealed key KEM algorithm".to_string());
             }
-            let signer_vk = self.device_vk_any(&authorized.signer, record.sealed_at)?;
-            authorized.verify(&signer_vk)?;
+            let signer_vks = self.device_vks_any(&authorized.signer, record.sealed_at)?;
+            authorized.verify(signer_vks)?;
             if self.device(&record.member, &record.device).is_none() {
                 return Err("sealed key targets a missing device".to_string());
             }
@@ -1182,8 +1327,8 @@ impl DmStateV1 {
                     return Err("messages are not in canonical order".to_string());
                 }
             }
-            let vk = self.device_vk(&message.author, &message.device, message.created_at)?;
-            authorized.verify(&vk)?;
+            let vks = self.device_vks(&message.author, &message.device, message.created_at)?;
+            authorized.verify(vks)?;
         }
         Ok(())
     }
@@ -1211,8 +1356,8 @@ impl DmStateV1 {
                     return Err("read entries are not in canonical order".to_string());
                 }
             }
-            let vk = self.device_vk(&entry.member, &entry.device, entry.updated_at)?;
-            authorized.verify(&vk)?;
+            let vks = self.device_vks(&entry.member, &entry.device, entry.updated_at)?;
+            authorized.verify(vks)?;
             if entry.last_message != [0u8; 32] && !messages.contains(&entry.last_message) {
                 return Err("read state points to an unknown message".to_string());
             }
@@ -1225,8 +1370,8 @@ impl DmStateV1 {
         if generation == &DmGenerationV1::default() {
             return Ok(());
         }
-        let vk = self.device_vk_for_generation(&generation.signer, generation.closed_at)?;
-        generation.verify(&vk)
+        let vks = self.device_vks_for_generation(&generation.signer, generation.closed_at)?;
+        generation.verify(vks)
     }
 
     pub fn meta_digest(&self) -> [u8; 32] {
@@ -1234,7 +1379,7 @@ impl DmStateV1 {
             self.meta.conversation_id,
             self.meta.created_at,
             &self.meta.name,
-            self.meta_signature.map(|s| s.to_bytes().to_vec()),
+            self.meta_signature.as_ref().map(sig_digest),
         );
         let bytes = encode(&payload).unwrap_or_default();
         *blake3::hash(&bytes).as_bytes()
@@ -1301,10 +1446,10 @@ impl DmStateV1 {
             })
             .collect();
         let generation = if self.generation != DmGenerationV1::default() {
-            Some((
-                self.generation.generation,
-                sig_digest(&self.generation.signature),
-            ))
+            self.generation
+                .signature
+                .as_ref()
+                .map(|sig| (self.generation.generation, sig_digest(sig)))
         } else {
             None
         };
@@ -1337,7 +1482,7 @@ impl DmStateV1 {
             messages: Some(self.messages.messages.clone()),
             read: Some(self.read.entries.clone()),
             generation: Some(self.generation.clone()),
-            meta_signature: self.meta_signature,
+            meta_signature: self.meta_signature.clone(),
         }
     }
 
@@ -1464,18 +1609,22 @@ impl DmStateV1 {
             .collect();
 
         let missing_generation = if self.generation != DmGenerationV1::default() {
-            let my_sig = sig_digest(&self.generation.signature);
-            match summary.generation {
-                None => Some(self.generation.clone()),
-                Some((peer_gen, peer_sig)) => {
-                    if self.generation.generation > peer_gen
-                        || (self.generation.generation == peer_gen && my_sig != peer_sig)
-                    {
-                        Some(self.generation.clone())
-                    } else {
-                        None
+            if let Some(sig) = &self.generation.signature {
+                let my_sig = sig_digest(sig);
+                match summary.generation {
+                    None => Some(self.generation.clone()),
+                    Some((peer_gen, peer_sig)) => {
+                        if self.generation.generation > peer_gen
+                            || (self.generation.generation == peer_gen && my_sig != peer_sig)
+                        {
+                            Some(self.generation.clone())
+                        } else {
+                            None
+                        }
                     }
                 }
+            } else {
+                None
             }
         } else {
             None
@@ -1489,7 +1638,11 @@ impl DmStateV1 {
             messages: (!missing_messages.is_empty()).then_some(missing_messages),
             read: (!missing_read.is_empty()).then_some(missing_read),
             generation: missing_generation,
-            meta_signature: if need_meta { self.meta_signature } else { None },
+            meta_signature: if need_meta {
+                self.meta_signature.clone()
+            } else {
+                None
+            },
         };
 
         if delta.meta.is_none()
@@ -1552,12 +1705,12 @@ impl DmStateV1 {
                 }
             }
         }
-        if let Some(incoming_sig) = delta.meta_signature {
-            match next.meta_signature {
-                None => next.meta_signature = Some(incoming_sig),
+        if let Some(incoming_sig) = &delta.meta_signature {
+            match &next.meta_signature {
+                None => next.meta_signature = Some(incoming_sig.clone()),
                 Some(existing_sig) => {
-                    if incoming_sig.to_bytes() < existing_sig.to_bytes() {
-                        next.meta_signature = Some(incoming_sig);
+                    if sig_digest(incoming_sig) < sig_digest(existing_sig) {
+                        next.meta_signature = Some(incoming_sig.clone());
                     }
                 }
             }
@@ -1626,6 +1779,9 @@ impl DmStateV1 {
                     if authorized.member.conversation_id != existing.member.conversation_id {
                         return Err("member conversation_id is immutable".to_string());
                     }
+                    if authorized.member.verifying_keys != existing.member.verifying_keys {
+                        return Err("member verifying keys are immutable".to_string());
+                    }
                     if existing.member.left_at.is_some()
                         && authorized.member.left_at != existing.member.left_at
                     {
@@ -1640,7 +1796,8 @@ impl DmStateV1 {
                         else {
                             return Err("member update cannot drop historical devices".to_string());
                         };
-                        if new_dev.device.signing_key != old_dev.device.signing_key
+                        if new_dev.device.verifying_keys != old_dev.device.verifying_keys
+                            || new_dev.device.kem_pk != old_dev.device.kem_pk
                             || new_dev.device.created_at != old_dev.device.created_at
                         {
                             return Err("existing device identity fields are immutable".to_string());
@@ -1655,7 +1812,8 @@ impl DmStateV1 {
                     }
                     *existing = authorized.clone();
                 } else if authorized.member.version == existing.member.version
-                    && authorized.member != existing.member
+                    && (authorized.member != existing.member
+                        || authorized.signature != existing.signature)
                 {
                     if authorized.member.role != existing.member.role {
                         return Err("member role is immutable".to_string());
@@ -1666,6 +1824,9 @@ impl DmStateV1 {
                     if authorized.member.conversation_id != existing.member.conversation_id {
                         return Err("member conversation_id is immutable".to_string());
                     }
+                    if authorized.member.verifying_keys != existing.member.verifying_keys {
+                        return Err("member verifying keys are immutable".to_string());
+                    }
                     for old_dev in &existing.member.devices {
                         if let Some(new_dev) = authorized
                             .member
@@ -1673,7 +1834,8 @@ impl DmStateV1 {
                             .iter()
                             .find(|d| d.device.device_id == old_dev.device.device_id)
                         {
-                            if new_dev.device.signing_key != old_dev.device.signing_key
+                            if new_dev.device.verifying_keys != old_dev.device.verifying_keys
+                                || new_dev.device.kem_pk != old_dev.device.kem_pk
                                 || new_dev.device.created_at != old_dev.device.created_at
                             {
                                 return Err(
@@ -1704,7 +1866,7 @@ impl DmStateV1 {
                             revoked.len(),
                             revoked,
                             m.member.devices.len(),
-                            std::cmp::Reverse(m.signature.to_bytes()),
+                            std::cmp::Reverse(sig_digest(&m.signature)),
                         )
                     };
                     if rank(authorized) > rank(existing) {
@@ -1729,7 +1891,7 @@ impl DmStateV1 {
             if !matches!(creator.role, DmRole::Creator) {
                 return Err("only the conversation creator can issue invites".to_string());
             }
-            invite.verify(&creator.identity)?;
+            invite.verify(&creator.verifying_keys)?;
             if let Some(existing) = self
                 .invites
                 .invites
@@ -1741,11 +1903,11 @@ impl DmStateV1 {
                         let incoming_wins = (
                             incoming_at,
                             invite.used_by,
-                            invite.signature.to_bytes(),
+                            sig_digest(&invite.signature),
                         ) < (
                             existing_at,
                             existing.used_by,
-                            existing.signature.to_bytes(),
+                            sig_digest(&existing.signature),
                         );
                         if incoming_wins {
                             *existing = invite.clone();
@@ -1756,7 +1918,7 @@ impl DmStateV1 {
                         *existing = invite.clone();
                     }
                     (None, None) => {
-                        if invite.signature.to_bytes() < existing.signature.to_bytes() {
+                        if sig_digest(&invite.signature) < sig_digest(&existing.signature) {
                             *existing = invite.clone();
                         }
                     }
@@ -1778,13 +1940,11 @@ impl DmStateV1 {
             if record.ciphertext.len() > MAX_KEY_CIPHERTEXT_BYTES {
                 return Err("sealed key is too large".to_string());
             }
-            if record.kem_ciphertext.is_empty()
-                || record.kem_ciphertext.len() > MAX_KEM_CIPHERTEXT_BYTES
-            {
-                return Err("invalid ML-KEM ciphertext size".to_string());
+            if record.kem_ciphertext.alg() != AlgId::X25519_ML_KEM_768 {
+                return Err("unsupported sealed key KEM algorithm".to_string());
             }
-            let signer_vk = self.device_vk_any(&authorized.signer, record.sealed_at)?;
-            authorized.verify(&signer_vk)?;
+            let signer_vks = self.device_vks_any(&authorized.signer, record.sealed_at)?;
+            authorized.verify(signer_vks)?;
             if self.device(&record.member, &record.device).is_none() {
                 return Err("sealed key targets a missing device".to_string());
             }
@@ -1795,7 +1955,7 @@ impl DmStateV1 {
             }) {
                 let take = record.sealed_at > existing.record.sealed_at
                     || (record.sealed_at == existing.record.sealed_at
-                        && authorized.signature.to_bytes() < existing.signature.to_bytes());
+                        && sig_digest(&authorized.signature) < sig_digest(&existing.signature));
                 if take {
                     *existing = authorized.clone();
                 }
@@ -1823,12 +1983,23 @@ impl DmStateV1 {
             return Err("message cap reached; create a new generation".to_string());
         }
         for authorized in incoming {
-            if self
+            if let Some(existing_idx) = self
                 .messages
                 .messages
                 .iter()
-                .any(|existing| existing.message.id == authorized.message.id)
+                .position(|existing| existing.message.id == authorized.message.id)
             {
+                if self.messages.messages[existing_idx].signature == authorized.signature {
+                    continue;
+                }
+                let message = &authorized.message;
+                let vks = self.device_vks(&message.author, &message.device, message.created_at)?;
+                authorized.verify(vks)?;
+                if sig_digest(&authorized.signature)
+                    < sig_digest(&self.messages.messages[existing_idx].signature)
+                {
+                    self.messages.messages[existing_idx] = authorized.clone();
+                }
                 continue;
             }
             let message = &authorized.message;
@@ -1843,8 +2014,8 @@ impl DmStateV1 {
             if message.reply_to == Some(message.id) {
                 return Err("message cannot reply to itself".to_string());
             }
-            let vk = self.device_vk(&message.author, &message.device, message.created_at)?;
-            authorized.verify(&vk)?;
+            let vks = self.device_vks(&message.author, &message.device, message.created_at)?;
+            authorized.verify(vks)?;
             self.messages.messages.push(authorized.clone());
         }
         // Keep the newest MAX_MESSAGES by (created_at, id) descending, then
@@ -1860,8 +2031,8 @@ impl DmStateV1 {
     fn merge_read(&mut self, incoming: &[AuthorizedDmRead]) -> Result<(), String> {
         for authorized in incoming {
             let entry = &authorized.entry;
-            let vk = self.device_vk(&entry.member, &entry.device, entry.updated_at)?;
-            authorized.verify(&vk)?;
+            let vks = self.device_vks(&entry.member, &entry.device, entry.updated_at)?;
+            authorized.verify(vks)?;
             if let Some(existing) = self.read.entries.iter_mut().find(|existing| {
                 existing.entry.member == entry.member && existing.entry.device == entry.device
             }) {
@@ -1869,8 +2040,8 @@ impl DmStateV1 {
                     || (entry.version == existing.entry.version
                         && (entry.updated_at > existing.entry.updated_at
                             || (entry.updated_at == existing.entry.updated_at
-                                && authorized.signature.to_bytes()
-                                    < existing.signature.to_bytes())));
+                                && sig_digest(&authorized.signature)
+                                    < sig_digest(&existing.signature))));
                 if take {
                     *existing = authorized.clone();
                 }
@@ -1888,12 +2059,25 @@ impl DmStateV1 {
         if incoming == &DmGenerationV1::default() {
             return Ok(());
         }
-        let vk = self.device_vk_for_generation(&incoming.signer, incoming.closed_at)?;
-        incoming.verify(&vk)?;
-        if incoming.generation > self.generation.generation
-            || (incoming.generation == self.generation.generation
-                && incoming.signature.to_bytes() < self.generation.signature.to_bytes())
+        let vks = self.device_vks_for_generation(&incoming.signer, incoming.closed_at)?;
+        incoming.verify(vks)?;
+        let incoming_sig = incoming
+            .signature
+            .as_ref()
+            .ok_or_else(|| "missing generation signature".to_string())?;
+        let replace = if self.generation == DmGenerationV1::default()
+            || incoming.generation > self.generation.generation
         {
+            true
+        } else if incoming.generation == self.generation.generation {
+            match &self.generation.signature {
+                None => true,
+                Some(existing_sig) => sig_digest(incoming_sig) < sig_digest(existing_sig),
+            }
+        } else {
+            false
+        };
+        if replace {
             self.generation = incoming.clone();
         }
         Ok(())

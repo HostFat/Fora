@@ -15,12 +15,18 @@
 //!
 //!   Yielding at most 100 boards and a guaranteed mathematical fixpoint under merge.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+pub use freenet_crypto::{
+    key_set_id, AlgId, Error as CryptoError, SignatureSet, SigningKeySet, VerifyingKeySet,
+    HYBRID_DEFAULT,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Default Freenet directory namespace for FreeTalk Plaza public boards.
 pub const DEFAULT_DIRECTORY_NAMESPACE: &str = "fora:public-directory:v1";
+
+/// Domain for deriving a board owner's 32-byte KeySetId (matches `common::crypto::IDENTITY_KEY_DOMAIN`).
+pub const BOARD_OWNER_KEY_DOMAIN: &[u8] = b"fora-v2-identity";
 
 pub const MAX_NAMESPACE_BYTES: usize = 128;
 pub const MAX_BOARD_NAME_BYTES: usize = 100;
@@ -36,10 +42,10 @@ pub const MAX_DIRECTORY_BOARDS: usize = MAX_ACTIVE_BUCKET + MAX_TOP_BUCKET;
 /// Maximum retained activity pings per board (rolling 30-day window).
 pub const MAX_PINGS_PER_BOARD: usize = 64;
 /// Maximum signed delist tombstones retained to prevent stale listing resurrection.
-pub const MAX_DELISTED_TOMBSTONES: usize = 128;
+pub const MAX_DELISTED_TOMBSTONES: usize = 64;
 
-/// Hard serialized CBOR byte cap on directory contract state, summaries, and deltas.
-pub const MAX_DIRECTORY_STATE_BYTES: usize = 256 * 1024;
+/// Hard serialized CBOR byte cap on directory contract state, summaries, and deltas (1 MiB).
+pub const MAX_DIRECTORY_STATE_BYTES: usize = 1024 * 1024;
 
 /// Rolling activity retention window in UTC days.
 pub const ACTIVITY_WINDOW_DAYS: u32 = 30;
@@ -56,10 +62,16 @@ pub const MS_PER_DAY: i64 = 86_400_000;
 /// Upper sanity bound on timestamps (year 3000 UTC in ms).
 pub const MAX_TIMESTAMP_MS: i64 = 32_503_680_000_000;
 
-const LISTING_SIG_DOMAIN: &[u8] = b"fora-dir-listing-v1";
+/// Signing domain for owner-signed directory listings and delist tombstones.
+pub const LISTING_SIG_DOMAIN: &[u8] = b"fora-dir-listing-v2";
 const LISTING_POW_DOMAIN: &[u8] = b"fora-dir-listing-pow-v1";
 const PING_POW_DOMAIN: &[u8] = b"fora-dir-ping-pow-v1";
 const AUTHOR_TAG_DOMAIN: &[u8] = b"fora-dir-author-v1";
+
+/// Derive the 32-byte KeySetId for a board owner's [`VerifyingKeySet`] under [`BOARD_OWNER_KEY_DOMAIN`].
+pub fn board_owner_key_set_id(keys: &VerifyingKeySet) -> [u8; 32] {
+    key_set_id(BOARD_OWNER_KEY_DOMAIN, keys).expect("non-empty static domain")
+}
 
 /// Parameters defining a public board directory contract instance.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -120,19 +132,19 @@ pub fn utc_day_from_ms(timestamp_ms: i64) -> Result<u32, String> {
 
 /// Derive a privacy-preserving, unlinkable daily author tag for `(board, author, day)`.
 ///
-/// The tag is deterministic for the same `(board_owner, author_vk, day)` so
+/// The tag is deterministic for the same `(board_owner, author_id, day)` so
 /// multiple posts by the same user on the same board in one UTC day deduplicate
 /// to a single ping, while rotating every day and differing across boards so
 /// activity cannot be correlated across boards or across days.
 pub fn derive_daily_author_tag(
     board_owner: &[u8; 32],
-    author_vk: &VerifyingKey,
+    author_id: &[u8; 32],
     day: u32,
 ) -> [u8; 16] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(AUTHOR_TAG_DOMAIN);
     hasher.update(board_owner);
-    hasher.update(author_vk.as_bytes());
+    hasher.update(author_id);
     hasher.update(&day.to_le_bytes());
     let digest = hasher.finalize();
     let mut tag = [0u8; 16];
@@ -143,7 +155,10 @@ pub fn derive_daily_author_tag(
 /// Owner-signed public board listing (or delist tombstone).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DirectoryListingV1 {
+    /// 32-byte `KeySetId` derived via `key_set_id(b"fora-v2-board-owner", &board_owner_keys)`.
     pub board_owner: [u8; 32],
+    /// Full board owner [`VerifyingKeySet`] (typically `[ED25519, ML_DSA_65, SLH_DSA_SHA2_128S]`).
+    pub board_owner_keys: VerifyingKeySet,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -155,49 +170,99 @@ pub struct DirectoryListingV1 {
     #[serde(default)]
     pub delisted: bool,
     pub pow_nonce: u64,
-    pub signature: Vec<u8>,
+    /// Hybrid signature (`HYBRID_DEFAULT`) verified with `verify_exact`.
+    pub signature: SignatureSet,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn listing_sig_bytes(
+    namespace: &str,
+    board_owner: &[u8; 32],
+    name: &str,
+    description: &str,
+    tag: &str,
+    first_listed_at: i64,
+    updated_at: i64,
+    generation: u64,
+    delisted: bool,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(256);
+    out.extend_from_slice(LISTING_SIG_DOMAIN);
+    out.extend_from_slice(&(namespace.len() as u32).to_le_bytes());
+    out.extend_from_slice(namespace.as_bytes());
+    out.extend_from_slice(board_owner);
+    out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&(description.len() as u32).to_le_bytes());
+    out.extend_from_slice(description.as_bytes());
+    out.extend_from_slice(&(tag.len() as u32).to_le_bytes());
+    out.extend_from_slice(tag.as_bytes());
+    out.extend_from_slice(&first_listed_at.to_le_bytes());
+    out.extend_from_slice(&updated_at.to_le_bytes());
+    out.extend_from_slice(&generation.to_le_bytes());
+    out.push(u8::from(delisted));
+    out
+}
+
+fn listing_pow_hash(
+    namespace: &str,
+    board_owner: &[u8; 32],
+    generation: u64,
+    updated_at: i64,
+    delisted: bool,
+    nonce: u64,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(LISTING_POW_DOMAIN);
+    hasher.update(&(namespace.len() as u32).to_le_bytes());
+    hasher.update(namespace.as_bytes());
+    hasher.update(board_owner);
+    hasher.update(&generation.to_le_bytes());
+    hasher.update(&updated_at.to_le_bytes());
+    hasher.update(&[u8::from(delisted)]);
+    hasher.update(&nonce.to_le_bytes());
+    *hasher.finalize().as_bytes()
 }
 
 impl DirectoryListingV1 {
     fn sig_bytes(&self, namespace: &str) -> Vec<u8> {
-        let mut out = Vec::with_capacity(256);
-        out.extend_from_slice(LISTING_SIG_DOMAIN);
-        out.extend_from_slice(&(namespace.len() as u32).to_le_bytes());
-        out.extend_from_slice(namespace.as_bytes());
-        out.extend_from_slice(&self.board_owner);
-        out.extend_from_slice(&(self.name.len() as u32).to_le_bytes());
-        out.extend_from_slice(self.name.as_bytes());
-        out.extend_from_slice(&(self.description.len() as u32).to_le_bytes());
-        out.extend_from_slice(self.description.as_bytes());
-        out.extend_from_slice(&(self.tag.len() as u32).to_le_bytes());
-        out.extend_from_slice(self.tag.as_bytes());
-        out.extend_from_slice(&self.first_listed_at.to_le_bytes());
-        out.extend_from_slice(&self.updated_at.to_le_bytes());
-        out.extend_from_slice(&self.generation.to_le_bytes());
-        out.push(u8::from(self.delisted));
-        out
+        listing_sig_bytes(
+            namespace,
+            &self.board_owner,
+            &self.name,
+            &self.description,
+            &self.tag,
+            self.first_listed_at,
+            self.updated_at,
+            self.generation,
+            self.delisted,
+        )
     }
 
     fn pow_hash(&self, namespace: &str, nonce: u64) -> [u8; 32] {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(LISTING_POW_DOMAIN);
-        hasher.update(&(namespace.len() as u32).to_le_bytes());
-        hasher.update(namespace.as_bytes());
-        hasher.update(&self.board_owner);
-        hasher.update(&self.generation.to_le_bytes());
-        hasher.update(&self.updated_at.to_le_bytes());
-        hasher.update(&[u8::from(self.delisted)]);
-        hasher.update(&nonce.to_le_bytes());
-        *hasher.finalize().as_bytes()
+        listing_pow_hash(
+            namespace,
+            &self.board_owner,
+            self.generation,
+            self.updated_at,
+            self.delisted,
+            nonce,
+        )
     }
 
     /// Create, mine PoW (for active listings), and sign a `DirectoryListingV1`.
     /// Delist tombstones (`delisted = true`) require 0-bit PoW so owners can
     /// remove their board instantaneously.
+    ///
+    /// `owner_keys` is the board owner's full [`VerifyingKeySet`] (typically
+    /// `[ED25519, ML_DSA_65, SLH_DSA_SHA2_128S]`), while `owner_sk` must be the
+    /// matching [`HYBRID_DEFAULT`] [`SigningKeySet`] so the produced signature
+    /// passes `verify_exact(HYBRID_DEFAULT, ...)`.
     #[allow(clippy::too_many_arguments)]
     pub fn new_signed(
         params: &DirectoryParametersV1,
-        owner_sk: &SigningKey,
+        owner_keys: VerifyingKeySet,
+        owner_sk: &SigningKeySet,
         name: String,
         description: String,
         tag: String,
@@ -206,32 +271,56 @@ impl DirectoryListingV1 {
         generation: u64,
         delisted: bool,
     ) -> Result<Self, String> {
-        let mut listing = Self {
-            board_owner: owner_sk.verifying_key().to_bytes(),
-            name: name.trim().to_string(),
-            description: description.trim().to_string(),
-            tag: tag.trim().to_string(),
-            first_listed_at,
-            updated_at,
-            generation,
-            delisted,
-            pow_nonce: 0,
-            signature: Vec::new(),
-        };
+        let board_owner = board_owner_key_set_id(&owner_keys);
+        let name = name.trim().to_string();
+        let description = description.trim().to_string();
+        let tag = tag.trim().to_string();
+        let mut pow_nonce = 0u64;
         if !delisted {
             let mut nonce = 0u64;
             loop {
-                let digest = listing.pow_hash(&params.namespace, nonce);
+                let digest = listing_pow_hash(
+                    &params.namespace,
+                    &board_owner,
+                    generation,
+                    updated_at,
+                    delisted,
+                    nonce,
+                );
                 if leading_zero_bits(&digest) >= LISTING_POW_BITS {
-                    listing.pow_nonce = nonce;
+                    pow_nonce = nonce;
                     break;
                 }
                 nonce = nonce.wrapping_add(1);
             }
         }
-        let payload = listing.sig_bytes(&params.namespace);
-        let sig: Signature = owner_sk.sign(&payload);
-        listing.signature = sig.to_bytes().to_vec();
+        let payload = listing_sig_bytes(
+            &params.namespace,
+            &board_owner,
+            &name,
+            &description,
+            &tag,
+            first_listed_at,
+            updated_at,
+            generation,
+            delisted,
+        );
+        let signature = owner_sk
+            .sign(LISTING_SIG_DOMAIN, &payload)
+            .map_err(|e| format!("failed to sign directory listing: {e}"))?;
+        let listing = Self {
+            board_owner,
+            board_owner_keys: owner_keys,
+            name,
+            description,
+            tag,
+            first_listed_at,
+            updated_at,
+            generation,
+            delisted,
+            pow_nonce,
+            signature,
+        };
         listing.verify(params)?;
         Ok(listing)
     }
@@ -270,35 +359,37 @@ impl DirectoryListingV1 {
                 return Err("listing PoW does not meet difficulty".into());
             }
         }
-        let vk = VerifyingKey::from_bytes(&self.board_owner)
-            .map_err(|_| "invalid board_owner verifying key".to_string())?;
-        let sig_bytes: [u8; 64] = self
-            .signature
-            .as_slice()
-            .try_into()
-            .map_err(|_| "listing signature must be 64 bytes".to_string())?;
-        let sig = Signature::from_bytes(&sig_bytes);
+        if board_owner_key_set_id(&self.board_owner_keys) != self.board_owner {
+            return Err("listing board_owner_keys does not match board_owner key set id".into());
+        }
         let payload = self.sig_bytes(&params.namespace);
-        vk.verify(&payload, &sig)
-            .map_err(|_| "listing signature verification failed".to_string())
+        self.board_owner_keys
+            .verify_exact(HYBRID_DEFAULT, LISTING_SIG_DOMAIN, &payload, &self.signature)
+            .map_err(|e| format!("listing signature verification failed: {e}"))
+    }
+
+    /// Full 32-byte BLAKE3 digest of the canonical `SignatureSet` bytes
+    /// (safe for tie-breaking post-`verify_exact`).
+    pub fn sig_digest(&self) -> [u8; 32] {
+        *blake3::hash(&self.signature.to_bytes()).as_bytes()
     }
 
     /// Compact 8-byte BLAKE3 prefix of the signature for deterministic summary tie-breaking.
     pub fn sig_hash(&self) -> [u8; 8] {
-        let digest = blake3::hash(&self.signature);
+        let digest = self.sig_digest();
         let mut out = [0u8; 8];
-        out.copy_from_slice(&digest.as_bytes()[..8]);
+        out.copy_from_slice(&digest[..8]);
         out
     }
 
     /// Strict total ordering for choosing the winning listing for the same board.
-    fn version_key(&self) -> (u64, i64, bool, [u8; 8], &[u8]) {
+    fn version_key(&self) -> (u64, i64, bool, [u8; 8], [u8; 32]) {
         (
             self.generation,
             self.updated_at,
             self.delisted,
             self.sig_hash(),
-            self.signature.as_slice(),
+            self.sig_digest(),
         )
     }
 }
@@ -327,15 +418,15 @@ impl DirectoryActivityPingV1 {
         *hasher.finalize().as_bytes()
     }
 
-    /// Mine a 16-bit BLAKE3 PoW activity ping for `(board_owner, author_vk, timestamp_ms)`.
+    /// Mine a 16-bit BLAKE3 PoW activity ping for `(board_owner, author_id, timestamp_ms)`.
     pub fn mine(
         params: &DirectoryParametersV1,
         board_owner: [u8; 32],
-        author_vk: &VerifyingKey,
+        author_id: &[u8; 32],
         timestamp_ms: i64,
     ) -> Result<Self, String> {
         let day = utc_day_from_ms(timestamp_ms)?;
-        let author_tag = derive_daily_author_tag(&board_owner, author_vk, day);
+        let author_tag = derive_daily_author_tag(&board_owner, author_id, day);
         let mut ping = Self {
             board_owner,
             day,
@@ -361,8 +452,9 @@ impl DirectoryActivityPingV1 {
         if self.day != expected_day {
             return Err("ping day does not match timestamp_ms".into());
         }
-        VerifyingKey::from_bytes(&self.board_owner)
-            .map_err(|_| "invalid ping board_owner key".to_string())?;
+        if self.board_owner == [0u8; 32] {
+            return Err("invalid ping board_owner key set id".into());
+        }
         let digest = self.pow_hash(&params.namespace, self.pow_nonce);
         if leading_zero_bits(&digest) < PING_POW_BITS {
             return Err("ping PoW does not meet difficulty".into());
@@ -887,28 +979,63 @@ impl DirectoryStateV1 {
 mod tests {
     use super::*;
 
-    fn key_from_seed(seed: u8) -> SigningKey {
-        SigningKey::from_bytes(&[seed; 32])
+    const OWNER_ALGS: &[AlgId] = &[
+        AlgId::ED25519,
+        AlgId::ML_DSA_65,
+        AlgId::SLH_DSA_SHA2_128S,
+    ];
+
+    struct OwnerIdentity {
+        seed: [u8; 32],
+        vks: VerifyingKeySet,
+        hybrid_sk: SigningKeySet,
     }
 
-    fn key_from_u16(n: u16) -> SigningKey {
+    fn owner_from_seed(seed_byte: u8) -> OwnerIdentity {
+        let seed = [seed_byte; 32];
+        let vks = SigningKeySet::from_seed(&seed, OWNER_ALGS)
+            .expect("owner full sk")
+            .verifying_keys();
+        let hybrid_sk = SigningKeySet::from_seed(&seed, HYBRID_DEFAULT).expect("owner hybrid sk");
+        OwnerIdentity {
+            seed,
+            vks,
+            hybrid_sk,
+        }
+    }
+
+    fn author_id_from_seed(seed_byte: u8) -> [u8; 32] {
+        let vks = SigningKeySet::from_seed(&[seed_byte; 32], HYBRID_DEFAULT)
+            .expect("member sk")
+            .verifying_keys();
+        key_set_id(b"fora-v2-member", &vks).expect("member id")
+    }
+
+    fn synthetic_owner_id(n: u16) -> [u8; 32] {
         let mut bytes = [0u8; 32];
         bytes[0..2].copy_from_slice(&n.to_le_bytes());
         bytes[2] = 0x5A;
-        SigningKey::from_bytes(&bytes)
+        bytes
+    }
+
+    fn dummy_keys_and_sig() -> (VerifyingKeySet, SignatureSet) {
+        let sk = SigningKeySet::from_seed(&[0xEE; 32], HYBRID_DEFAULT).expect("dummy sk");
+        let sig = sk.sign(LISTING_SIG_DOMAIN, b"dummy").expect("dummy sig");
+        (sk.verifying_keys(), sig)
     }
 
     #[test]
     fn listing_and_ping_sign_verify_and_dedupe_per_day() {
         let params = DirectoryParametersV1::default();
-        let owner_sk = key_from_seed(1);
-        let author_a = key_from_seed(2);
-        let author_b = key_from_seed(3);
+        let owner = owner_from_seed(1);
+        let author_a = author_id_from_seed(2);
+        let author_b = author_id_from_seed(3);
 
         let day_100 = 100 * MS_PER_DAY;
         let listing = DirectoryListingV1::new_signed(
             &params,
-            &owner_sk,
+            owner.vks.clone(),
+            &owner.hybrid_sk,
             "Rust Plaza".into(),
             "Decentralized forum".into(),
             "tech".into(),
@@ -922,21 +1049,21 @@ mod tests {
         let p1 = DirectoryActivityPingV1::mine(
             &params,
             listing.board_owner,
-            &author_a.verifying_key(),
+            &author_a,
             day_100 + 1_000,
         )
         .expect("ping 1");
         let p2 = DirectoryActivityPingV1::mine(
             &params,
             listing.board_owner,
-            &author_a.verifying_key(),
+            &author_a,
             day_100 + 5_000,
         )
         .expect("ping 2 same author same day");
         let p3 = DirectoryActivityPingV1::mine(
             &params,
             listing.board_owner,
-            &author_b.verifying_key(),
+            &author_b,
             day_100 + 6_000,
         )
         .expect("ping 3 different author");
@@ -961,14 +1088,72 @@ mod tests {
     }
 
     #[test]
-    fn delist_tombstone_removes_board_and_blocks_stale_resurrection() {
+    fn listing_verify_enforces_key_set_id_and_verify_exact() {
         let params = DirectoryParametersV1::default();
-        let owner_sk = key_from_seed(7);
+        let owner = owner_from_seed(77);
+        let other = owner_from_seed(78);
+        let ts = 150 * MS_PER_DAY;
+
+        let listing = DirectoryListingV1::new_signed(
+            &params,
+            owner.vks.clone(),
+            &owner.hybrid_sk,
+            "Verified Board".into(),
+            "PQ verified".into(),
+            "en".into(),
+            ts,
+            ts,
+            1,
+            false,
+        )
+        .expect("valid listing");
+        listing.verify(&params).expect("passes");
+
+        // Swapping board_owner ID fails key_set_id binding check.
+        let mut wrong_id = listing.clone();
+        wrong_id.board_owner = board_owner_key_set_id(&other.vks);
+        assert!(wrong_id.verify(&params).is_err());
+
+        // Swapping board_owner_keys fails key_set_id binding check.
+        let mut wrong_keys = listing.clone();
+        wrong_keys.board_owner_keys = other.vks.clone();
+        assert!(wrong_keys.verify(&params).is_err());
+
+        // Ed25519-only signature is rejected (missing ML-DSA-65).
+        let ed_only_sk =
+            SigningKeySet::from_seed(&owner.seed, &[AlgId::ED25519]).expect("ed only");
+        let payload = listing.sig_bytes(&params.namespace);
+        let mut ed_only = listing.clone();
+        ed_only.signature = ed_only_sk.sign(LISTING_SIG_DOMAIN, &payload).unwrap();
+        assert!(ed_only.verify(&params).is_err());
+
+        // 3-algorithm signature with extra SLH-DSA is rejected by verify_exact(HYBRID_DEFAULT).
+        let full_sk = SigningKeySet::from_seed(&owner.seed, OWNER_ALGS).expect("full sk");
+        let mut extra_alg = listing.clone();
+        extra_alg.signature = full_sk.sign(LISTING_SIG_DOMAIN, &payload).unwrap();
+        assert!(extra_alg.verify(&params).is_err());
+
+        // Zero board_owner on a ping is rejected.
+        let zero_ping = DirectoryActivityPingV1 {
+            board_owner: [0u8; 32],
+            day: 150,
+            author_tag: [1u8; 16],
+            timestamp_ms: ts,
+            pow_nonce: 0,
+        };
+        assert!(zero_ping.verify(&params).is_err());
+    }
+
+    #[test]
+    fn delist_tombstone_removes_board_blocks_resurrection_and_caps_at_64() {
+        let params = DirectoryParametersV1::default();
+        let owner = owner_from_seed(7);
         let ts = 200 * MS_PER_DAY;
 
         let listing_v1 = DirectoryListingV1::new_signed(
             &params,
-            &owner_sk,
+            owner.vks.clone(),
+            &owner.hybrid_sk,
             "Board One".into(),
             String::new(),
             "en".into(),
@@ -980,7 +1165,8 @@ mod tests {
         .unwrap();
         let delist_v2 = DirectoryListingV1::new_signed(
             &params,
-            &owner_sk,
+            owner.vks.clone(),
+            &owner.hybrid_sk,
             String::new(),
             String::new(),
             String::new(),
@@ -1027,6 +1213,28 @@ mod tests {
             )
             .unwrap();
         assert!(state.entries.is_empty());
+
+        // Delist tombstone cap is enforced at MAX_DELISTED_TOMBSTONES (64).
+        assert_eq!(MAX_DELISTED_TOMBSTONES, 64);
+        let (dummy_vks, dummy_sig) = dummy_keys_and_sig();
+        let mut cap_state = DirectoryStateV1::default();
+        for i in 0..80u16 {
+            cap_state.delisted.push(DirectoryListingV1 {
+                board_owner: synthetic_owner_id(1000 + i),
+                board_owner_keys: dummy_vks.clone(),
+                name: String::new(),
+                description: String::new(),
+                tag: String::new(),
+                first_listed_at: ts,
+                updated_at: ts + i as i64,
+                generation: 2,
+                delisted: true,
+                pow_nonce: 0,
+                signature: dummy_sig.clone(),
+            });
+        }
+        cap_state.compact();
+        assert_eq!(cap_state.delisted.len(), MAX_DELISTED_TOMBSTONES);
     }
 
     #[test]
@@ -1034,6 +1242,7 @@ mod tests {
         let params = DirectoryParametersV1::default();
         let base_day = 500i64;
         let base_ms = base_day * MS_PER_DAY;
+        let (dummy_vks, dummy_sig) = dummy_keys_and_sig();
 
         // Build 115 boards directly (bypassing PoW mining 115 times by testing compact directly
         // on synthetic entries, while keeping full PoW verification tested in the other tests).
@@ -1042,8 +1251,7 @@ mod tests {
         // 50 "Top" boards: older activity (day 495), but 10 unique authors each.
         let mut top_owners = HashSet::new();
         for i in 0..50u16 {
-            let sk = key_from_u16(i + 1);
-            let owner = sk.verifying_key().to_bytes();
+            let owner = synthetic_owner_id(i + 1);
             top_owners.insert(owner);
             let mut pings = Vec::new();
             for a in 0..10u8 {
@@ -1061,6 +1269,7 @@ mod tests {
             state.entries.push(DirectoryBoardEntryV1 {
                 listing: DirectoryListingV1 {
                     board_owner: owner,
+                    board_owner_keys: dummy_vks.clone(),
                     name: format!("Top {i}"),
                     description: String::new(),
                     tag: "en".into(),
@@ -1069,7 +1278,7 @@ mod tests {
                     generation: 1,
                     delisted: false,
                     pow_nonce: 0,
-                    signature: vec![0u8; 64],
+                    signature: dummy_sig.clone(),
                 },
                 recent_pings: pings,
             });
@@ -1078,12 +1287,12 @@ mod tests {
         // 50 "Active Now" boards: newest activity (day 500), 0 pings.
         let mut active_owners = HashSet::new();
         for i in 0..50u16 {
-            let sk = key_from_u16(100 + i);
-            let owner = sk.verifying_key().to_bytes();
+            let owner = synthetic_owner_id(100 + i);
             active_owners.insert(owner);
             state.entries.push(DirectoryBoardEntryV1 {
                 listing: DirectoryListingV1 {
                     board_owner: owner,
+                    board_owner_keys: dummy_vks.clone(),
                     name: format!("Active {i}"),
                     description: String::new(),
                     tag: "it".into(),
@@ -1092,7 +1301,7 @@ mod tests {
                     generation: 1,
                     delisted: false,
                     pow_nonce: 0,
-                    signature: vec![0u8; 64],
+                    signature: dummy_sig.clone(),
                 },
                 recent_pings: vec![],
             });
@@ -1101,12 +1310,12 @@ mod tests {
         // 15 "Cold" boards: older (day 492) and 0 pings -> must be evicted!
         let mut cold_owners = HashSet::new();
         for i in 0..15u16 {
-            let sk = key_from_u16(200 + i);
-            let owner = sk.verifying_key().to_bytes();
+            let owner = synthetic_owner_id(200 + i);
             cold_owners.insert(owner);
             state.entries.push(DirectoryBoardEntryV1 {
                 listing: DirectoryListingV1 {
                     board_owner: owner,
+                    board_owner_keys: dummy_vks.clone(),
                     name: format!("Cold {i}"),
                     description: String::new(),
                     tag: String::new(),
@@ -1115,7 +1324,7 @@ mod tests {
                     generation: 1,
                     delisted: false,
                     pow_nonce: 0,
-                    signature: vec![0u8; 64],
+                    signature: dummy_sig.clone(),
                 },
                 recent_pings: vec![],
             });
@@ -1152,13 +1361,15 @@ mod tests {
     #[test]
     fn summary_and_delta_sync_converge_commutatively() {
         let params = DirectoryParametersV1::default();
-        let sk_a = key_from_seed(11);
-        let sk_b = key_from_seed(12);
+        let owner_a = owner_from_seed(11);
+        let owner_b = owner_from_seed(12);
+        let author_b = author_id_from_seed(12);
         let ts = 300 * MS_PER_DAY;
 
         let la = DirectoryListingV1::new_signed(
             &params,
-            &sk_a,
+            owner_a.vks.clone(),
+            &owner_a.hybrid_sk,
             "Board A".into(),
             "Desc A".into(),
             "en".into(),
@@ -1170,7 +1381,8 @@ mod tests {
         .unwrap();
         let lb = DirectoryListingV1::new_signed(
             &params,
-            &sk_b,
+            owner_b.vks.clone(),
+            &owner_b.hybrid_sk,
             "Board B".into(),
             "Desc B".into(),
             "it".into(),
@@ -1181,8 +1393,7 @@ mod tests {
         )
         .unwrap();
         let ping_a =
-            DirectoryActivityPingV1::mine(&params, la.board_owner, &sk_b.verifying_key(), ts + 50)
-                .unwrap();
+            DirectoryActivityPingV1::mine(&params, la.board_owner, &author_b, ts + 50).unwrap();
 
         let mut s1 = DirectoryStateV1::default();
         s1.apply_delta(
@@ -1219,15 +1430,17 @@ mod tests {
     #[test]
     fn year_3000_attacker_ping_does_not_wipe_other_boards_or_hijack_top_slot() {
         let params = DirectoryParametersV1::default();
-        let honest_sk = key_from_seed(21);
-        let attacker_sk = key_from_seed(22);
-        let user_a = key_from_seed(23);
-        let user_b = key_from_seed(24);
+        let honest = owner_from_seed(21);
+        let attacker = owner_from_seed(22);
+        let user_a = author_id_from_seed(23);
+        let user_b = author_id_from_seed(24);
+        let attacker_author = author_id_from_seed(22);
 
         let day_20000 = 20_000 * MS_PER_DAY;
         let honest_listing = DirectoryListingV1::new_signed(
             &params,
-            &honest_sk,
+            honest.vks.clone(),
+            &honest.hybrid_sk,
             "Honest Forum".into(),
             "Active community".into(),
             "tech".into(),
@@ -1242,21 +1455,21 @@ mod tests {
         let h_p1 = DirectoryActivityPingV1::mine(
             &params,
             honest_listing.board_owner,
-            &user_a.verifying_key(),
+            &user_a,
             day_20000 + 1_000,
         )
         .unwrap();
         let h_p2 = DirectoryActivityPingV1::mine(
             &params,
             honest_listing.board_owner,
-            &user_b.verifying_key(),
+            &user_b,
             day_20000 + MS_PER_DAY + 1_000,
         )
         .unwrap();
         let h_p3 = DirectoryActivityPingV1::mine(
             &params,
             honest_listing.board_owner,
-            &user_a.verifying_key(),
+            &user_a,
             day_20000 + 2 * MS_PER_DAY + 1_000,
         )
         .unwrap();
@@ -1264,7 +1477,8 @@ mod tests {
         // Attacker creates a board with a single year-3000 ping (MAX_TIMESTAMP_MS).
         let attacker_listing = DirectoryListingV1::new_signed(
             &params,
-            &attacker_sk,
+            attacker.vks.clone(),
+            &attacker.hybrid_sk,
             "Year 3000 Spam".into(),
             String::new(),
             String::new(),
@@ -1277,7 +1491,7 @@ mod tests {
         let attacker_ping = DirectoryActivityPingV1::mine(
             &params,
             attacker_listing.board_owner,
-            &attacker_sk.verifying_key(),
+            &attacker_author,
             MAX_TIMESTAMP_MS,
         )
         .unwrap();
@@ -1316,13 +1530,13 @@ mod tests {
         let params = DirectoryParametersV1::default();
         let base_day = 600i64;
         let base_ms = base_day * MS_PER_DAY;
+        let (dummy_vks, dummy_sig) = dummy_keys_and_sig();
 
         // Build 99 shared baseline boards (50 Top with 2 pings each on 2 days,
         // 49 Active with newer timestamps and 0 pings).
         let mut baseline = DirectoryStateV1::default();
         for i in 0..50u16 {
-            let sk = key_from_u16(300 + i);
-            let owner = sk.verifying_key().to_bytes();
+            let owner = synthetic_owner_id(300 + i);
             let mut pings = Vec::new();
             for d in 0..2u32 {
                 let mut tag = [0u8; 16];
@@ -1339,6 +1553,7 @@ mod tests {
             baseline.entries.push(DirectoryBoardEntryV1 {
                 listing: DirectoryListingV1 {
                     board_owner: owner,
+                    board_owner_keys: dummy_vks.clone(),
                     name: format!("BaseTop {i}"),
                     description: String::new(),
                     tag: "en".into(),
@@ -1347,17 +1562,17 @@ mod tests {
                     generation: 1,
                     delisted: false,
                     pow_nonce: 0,
-                    signature: vec![0u8; 64],
+                    signature: dummy_sig.clone(),
                 },
                 recent_pings: pings,
             });
         }
         for i in 0..49u16 {
-            let sk = key_from_u16(400 + i);
-            let owner = sk.verifying_key().to_bytes();
+            let owner = synthetic_owner_id(400 + i);
             baseline.entries.push(DirectoryBoardEntryV1 {
                 listing: DirectoryListingV1 {
                     board_owner: owner,
+                    board_owner_keys: dummy_vks.clone(),
                     name: format!("BaseActive {i}"),
                     description: String::new(),
                     tag: "en".into(),
@@ -1366,7 +1581,7 @@ mod tests {
                     generation: 1,
                     delisted: false,
                     pow_nonce: 0,
-                    signature: vec![0u8; 64],
+                    signature: dummy_sig.clone(),
                 },
                 recent_pings: Vec::new(),
             });
@@ -1375,10 +1590,11 @@ mod tests {
         assert_eq!(baseline.entries.len(), 99);
 
         // Board A: newer listing timestamp, 0 pings (takes slot #100 in peer A).
-        let sk_a = key_from_seed(41);
+        let owner_a = owner_from_seed(41);
         let listing_a = DirectoryListingV1::new_signed(
             &params,
-            &sk_a,
+            owner_a.vks.clone(),
+            &owner_a.hybrid_sk,
             "Board A".into(),
             String::new(),
             String::new(),
@@ -1392,10 +1608,11 @@ mod tests {
         // Board B: older listing timestamp (would be evicted if pings weren't
         // attached before compact!), but has 4 real pings across 3 days so it
         // MUST win a Top-50 slot over the 2-ping BaseTop boards!
-        let sk_b = key_from_seed(42);
+        let owner_b = owner_from_seed(42);
         let listing_b = DirectoryListingV1::new_signed(
             &params,
-            &sk_b,
+            owner_b.vks.clone(),
+            &owner_b.hybrid_sk,
             "Board B High Activity".into(),
             String::new(),
             String::new(),
@@ -1405,34 +1622,34 @@ mod tests {
             false,
         )
         .unwrap();
-        let u1 = key_from_seed(43);
-        let u2 = key_from_seed(44);
+        let u1 = author_id_from_seed(43);
+        let u2 = author_id_from_seed(44);
         let pings_b = vec![
             DirectoryActivityPingV1::mine(
                 &params,
                 listing_b.board_owner,
-                &u1.verifying_key(),
+                &u1,
                 base_ms - 19 * MS_PER_DAY,
             )
             .unwrap(),
             DirectoryActivityPingV1::mine(
                 &params,
                 listing_b.board_owner,
-                &u2.verifying_key(),
+                &u2,
                 base_ms - 19 * MS_PER_DAY + 100,
             )
             .unwrap(),
             DirectoryActivityPingV1::mine(
                 &params,
                 listing_b.board_owner,
-                &u1.verifying_key(),
+                &u1,
                 base_ms - 18 * MS_PER_DAY,
             )
             .unwrap(),
             DirectoryActivityPingV1::mine(
                 &params,
                 listing_b.board_owner,
-                &u1.verifying_key(),
+                &u1,
                 base_ms - 17 * MS_PER_DAY,
             )
             .unwrap(),
@@ -1472,14 +1689,15 @@ mod tests {
     #[test]
     fn equal_generation_and_timestamp_listings_converge_via_delta_and_skip_older() {
         let params = DirectoryParametersV1::default();
-        let owner_sk = key_from_seed(51);
+        let owner = owner_from_seed(51);
         let ts = 700 * MS_PER_DAY;
 
         // Two concurrent listings with identical (generation=1, updated_at=ts, delisted=false)
         // but different names -> different signatures and sig_hashes.
         let l1 = DirectoryListingV1::new_signed(
             &params,
-            &owner_sk,
+            owner.vks.clone(),
+            &owner.hybrid_sk,
             "Concurrent Name Alpha".into(),
             "Desc 1".into(),
             "en".into(),
@@ -1491,7 +1709,8 @@ mod tests {
         .unwrap();
         let l2 = DirectoryListingV1::new_signed(
             &params,
-            &owner_sk,
+            owner.vks.clone(),
+            &owner.hybrid_sk,
             "Concurrent Name Beta".into(),
             "Desc 2".into(),
             "en".into(),
@@ -1544,7 +1763,8 @@ mod tests {
         // Now advance s2 to generation=2 and verify s1 (strictly older gen=1) emits NO listing delta.
         let l_gen2 = DirectoryListingV1::new_signed(
             &params,
-            &owner_sk,
+            owner.vks.clone(),
+            &owner.hybrid_sk,
             "Updated Gen 2".into(),
             "Desc 3".into(),
             "en".into(),

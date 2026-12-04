@@ -6,8 +6,8 @@ use crate::i18n::{t, tf};
 use crate::invites::{PendingBoardJoin, PendingBoardStatus};
 use dioxus::logger::tracing::{error, info};
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use fora_core::board_state::member::MemberId;
+use fora_core::crypto::KeySetId;
 
 /// Main component for the invitation modal
 #[component]
@@ -120,7 +120,7 @@ fn render_subscribing_state() -> Element {
 }
 
 /// Renders the error state when board retrieval fails
-fn render_error_state(error: &str, board_key: VerifyingKey) -> Element {
+fn render_error_state(error: &str, board_key: KeySetId) -> Element {
     rsx! {
         div {
             class: "bg-red-500/10 border border-red-500/20 rounded-lg p-4",
@@ -175,20 +175,23 @@ fn render_invitation_options(inv: Invitation) -> Element {
 /// Checks the membership status of the user in the board
 fn check_membership_status(inv: &Invitation, current_boards: &Boards) -> (bool, bool) {
     if let Some(board_data) = current_boards.map.get(&inv.board) {
-        let user_vk = inv.invitee_signing_key.verifying_key();
-        let current_key_is_member = user_vk == board_data.owner_vk
+        let user_id = inv.invitee_signing_key.member_id();
+        let current_key_is_member = inv.invitee_signing_key.key_set_id() == board_data.owner_vk
             || board_data
                 .board_state
                 .members
                 .members
                 .iter()
-                .any(|m| m.member.member_vk == user_vk);
-        let invited_member_exists = board_data
-            .board_state
-            .members
-            .members
-            .iter()
-            .any(|m| m.member.member_vk == inv.invitee.member.member_vk);
+                .any(|m| m.member.id() == user_id);
+        let invited_member_exists = inv.invitee.as_ref().is_some_and(|invitee| {
+            let invitee_id = invitee.member.id();
+            board_data
+                .board_state
+                .members
+                .members
+                .iter()
+                .any(|m| m.member.id() == invitee_id)
+        });
         (current_key_is_member, invited_member_exists)
     } else {
         (false, false)
@@ -218,7 +221,11 @@ fn render_already_member() -> Element {
 /// Renders the UI for restoring access to an existing member
 fn render_restore_access_option(inv: Invitation) -> Element {
     let board = inv.board;
-    let member_vk = inv.invitee.member.member_vk;
+    let member_id = inv
+        .invitee
+        .as_ref()
+        .map(|invitee| invitee.member.id())
+        .unwrap_or_else(|| inv.invitee_signing_key.member_id());
     let invitee = inv.invitee.clone();
 
     rsx! {
@@ -237,14 +244,24 @@ fn render_restore_access_option(inv: Invitation) -> Element {
                 onclick: {
                     let invitee = invitee.clone();
                     move |_| {
-                        // Use with_mut for atomic update
-                        BOARDS.with_mut(|boards| {
-                            if let Some(board_data) = boards.map.get_mut(&board) {
-                                board_data.restore_member_access(member_vk, invitee.clone());
-                            }
-                        });
-                        // Mark board as needing sync after restoring member access (deferred)
-                        mark_needs_sync(board);
+                        if let Some(invitee) = invitee.clone() {
+                            // Use with_mut for atomic update
+                            BOARDS.with_mut(|boards| {
+                                if let Some(board_data) = boards.map.get_mut(&board) {
+                                    if let Some(member) = board_data
+                                        .board_state
+                                        .members
+                                        .members
+                                        .iter_mut()
+                                        .find(|m| m.member.id() == member_id)
+                                    {
+                                        *member = invitee;
+                                    }
+                                }
+                            });
+                            // Mark board as needing sync after restoring member access (deferred)
+                            mark_needs_sync(board);
+                        }
                         let board_id = bs58::encode(board.as_bytes()).into_string();
                         navigator().push(Route::Posts { board_id });
                     }
@@ -273,8 +290,9 @@ fn NewInvitationView(inv: Invitation) -> Element {
     let inv_for_accept = inv.clone();
     let inv_for_enter = inv.clone();
 
-    // Generate a default nickname from the member's key
-    let encoded = bs58::encode(inv.invitee.member.member_vk.as_bytes()).into_string();
+    // Generate a default nickname from the invitee's derived MemberId
+    let member_id = inv.invitee_signing_key.member_id();
+    let encoded = bs58::encode(member_id.as_bytes()).into_string();
     let shortened = encoded.chars().take(6).collect::<String>();
     let default_nickname = format!("User-{}", shortened);
 
@@ -283,6 +301,9 @@ fn NewInvitationView(inv: Invitation) -> Element {
 
     rsx! {
         p { class: "text-text mb-2", {t("You have been invited to join a new forum.")} }
+        if let Some(name) = inv.board_name.as_deref().filter(|s| !s.trim().is_empty()) {
+            p { class: "text-base font-medium text-text mb-2 break-words", "{name}" }
+        }
         p { class: "text-text-muted mb-4", {t("Choose a nickname to use in this forum:")} }
 
         div { class: "mb-4",
@@ -334,11 +355,12 @@ fn accept_invitation(inv: Invitation, nickname: String) {
     let board_owner = inv.board;
     let authorized_member = inv.invitee.clone();
     let invitee_signing_key = inv.invitee_signing_key.clone();
+    let member_id = invitee_signing_key.member_id();
 
     // Use the user-provided nickname
     let nickname = if nickname.trim().is_empty() {
         // Fallback to generated nickname if somehow empty
-        let encoded = bs58::encode(authorized_member.member.member_vk.as_bytes()).into_string();
+        let encoded = bs58::encode(member_id.as_bytes()).into_string();
         let shortened = encoded.chars().take(6).collect::<String>();
         format!("User-{}", shortened)
     } else {
@@ -369,16 +391,12 @@ fn accept_invitation(inv: Invitation, nickname: String) {
 
     info!("Requesting board state for invitation");
 
-    // Send the AcceptInvitation message directly without spawn_local
+    // Trigger board processing so the synchronizer subscribes to the board
+    // for the pending invite we just inserted.
     let result = SYNCHRONIZER
         .write()
         .get_message_sender()
-        .unbounded_send(SynchronizerMessage::AcceptInvitation {
-            owner_vk: board_owner,
-            authorized_member: Box::new(authorized_member),
-            invitee_signing_key: Box::new(invitee_signing_key),
-            nickname,
-        })
+        .unbounded_send(SynchronizerMessage::ProcessBoards)
         .map_err(|e| tf("Failed to send message: {error}", &[("error", &e.to_string())]));
 
     match result {

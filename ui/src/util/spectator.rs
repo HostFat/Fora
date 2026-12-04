@@ -9,27 +9,29 @@ use crate::components::app::sync_info::SYNC_INFO;
 use crate::components::app::{BOARDS, WEB_API};
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
-use ed25519_dalek::{SigningKey, VerifyingKey};
-use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
 use fora_core::board_state::ChatBoardStateV1;
+use fora_core::crypto::{ForaSigningKey, KeySetId};
+use freenet_stdlib::client_api::{ClientRequest, ContractRequest};
 use std::collections::HashMap;
 
 /// Fetch attempts for read-only boards: owner key -> (last attempt ms, count).
-static SPECTATOR_FETCHES: GlobalSignal<HashMap<VerifyingKey, (f64, u32)>> =
+static SPECTATOR_FETCHES: GlobalSignal<HashMap<KeySetId, (f64, u32)>> =
     Global::new(HashMap::new);
 
 /// Register the board locally (if needed), select it and let the tick fetch it.
-pub fn open_spectator_board(owner_vk: VerifyingKey) -> Result<(), String> {
+pub fn open_spectator_board(owner_vk: KeySetId) -> Result<(), String> {
     if BOARDS.read().map.contains_key(&owner_vk) {
         crate::components::app::select_board(Some(owner_vk));
         return Ok(());
     }
 
+    let mut seed = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
     let contract_key = crate::util::owner_vk_to_contract_key(&owner_vk);
     let board_data = crate::board_data::BoardData {
         owner_vk,
         board_state: ChatBoardStateV1::default(),
-        self_sk: SigningKey::generate(&mut rand::thread_rng()),
+        self_sk: ForaSigningKey::from_bytes(&seed),
         owner_sk: None,
         owner_profile_id: None,
         profile_id: None,
@@ -87,7 +89,7 @@ pub async fn fetch_pending_spectator_boards() {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis() as f64)
         .unwrap_or(0.0);
-    let pending: Vec<VerifyingKey> = {
+    let pending: Vec<KeySetId> = {
         let boards = BOARDS.read();
         let attempts = SPECTATOR_FETCHES.read();
         boards

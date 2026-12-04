@@ -6,7 +6,6 @@
 //! Run in release:
 //! `cargo test -p fora-core --test scale_multi_client --release -- --ignored --nocapture`
 
-use ed25519_dalek::SigningKey;
 use freenet_scaffold::ComposableState;
 use freenet_stdlib::prelude::ContractInstanceId;
 use fora_core::board_state::activity::{
@@ -23,6 +22,7 @@ use fora_core::board_state::member_shards::{
     MemberShardParametersV1, MemberShardStateV1, MEMBER_SHARD_COUNT,
 };
 use fora_core::board_state::message::MessageId;
+use fora_core::board_state::pages::MAX_TOPIC_PAGE_SIZE;
 use fora_core::board_state::privacy::SealedBytes;
 use fora_core::board_state::profiles::{
     profile_shard_bucket, ProfileDeltaV1, ProfileEntryV1, ProfileShardParametersV1,
@@ -44,22 +44,31 @@ use fora_core::board_state::topics::{
     TopicReportResolutionV1, TopicReportV1,
 };
 use fora_core::board_state::{
-    BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta,
+    BoardModeV1, ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta, OwnerKeysV1,
 };
+use fora_core::crypto::ForaSigningKey;
 use fora_core::util::sign_struct;
 use std::hint::black_box;
+use std::sync::OnceLock;
 use std::time::{Instant, SystemTime};
 
-fn owner() -> SigningKey {
-    SigningKey::from_bytes(&[1u8; 32])
+fn owner() -> ForaSigningKey {
+    static OWNER: OnceLock<ForaSigningKey> = OnceLock::new();
+    OWNER
+        .get_or_init(|| {
+            let sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+            let _ = sk.verifying_key();
+            sk
+        })
+        .clone()
 }
 
-fn member_key(index: usize) -> SigningKey {
+fn member_key(index: usize) -> ForaSigningKey {
     let mut seed = [0u8; 32];
     seed[..8].copy_from_slice(&(index as u64).to_le_bytes());
     seed[8] = 0x42;
     seed[9] = 0x7f;
-    SigningKey::from_bytes(&seed)
+    ForaSigningKey::from_bytes(&seed)
 }
 
 fn section_seed(index: usize) -> [u8; 32] {
@@ -107,7 +116,7 @@ fn section_value(index: usize) -> SectionV1 {
 
 fn params() -> ChatBoardParametersV1 {
     ChatBoardParametersV1 {
-        owner: owner().verifying_key(),
+        owner: owner().key_set_id(),
     }
 }
 
@@ -115,8 +124,9 @@ fn params() -> ChatBoardParametersV1 {
 /// sections with a child contract each. It keeps no topics.
 fn parent(sections: usize, members: usize) -> ChatBoardStateV1 {
     let owner = owner();
-    let owner_id = MemberId::from(&owner.verifying_key());
+    let owner_id = owner.member_id();
     let mut state = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner.verifying_key()),
         configuration: AuthorizedConfigurationV1::new(
             Configuration {
                 owner_member_id: owner_id,
@@ -165,7 +175,7 @@ fn entry(section: MessageId, index: usize, members: usize) -> AuthorizedTopicEnt
             topic_id: MessageId::from_bytes(topic_seed),
             part: 0,
             protocol_version: 1,
-            author: MemberId::from(&author.verifying_key()),
+            author: author.member_id(),
             section: Some(section),
             section_chain: vec![section],
             title: SealedBytes::public(b"Title".to_vec()),
@@ -200,12 +210,13 @@ fn activity(
     AuthorizedTopicActivityV1 {
         signature: sign_struct(&value, &author),
         activity: value,
-        signer: Some(MemberId::from(&author.verifying_key())),
+        signer: Some(author.member_id()),
         signer_key: Some(author.verifying_key()),
     }
 }
 
 fn flag(section: MessageId, index: usize) -> AuthorizedTopicFlagV1 {
+    let owner_sk = owner();
     let mut seed = [0u8; 32];
     seed[..8].copy_from_slice(&(index as u64).to_le_bytes());
     seed[8] = 0x11;
@@ -223,10 +234,10 @@ fn flag(section: MessageId, index: usize) -> AuthorizedTopicFlagV1 {
         created_at: 1,
     };
     AuthorizedTopicFlagV1 {
-        signature: sign_struct(&value, &owner()),
+        signature: sign_struct(&value, &owner_sk),
         flag: value,
-        signer: Some(MemberId::from(&owner().verifying_key())),
-        signer_key: Some(owner().verifying_key()),
+        signer: Some(owner_sk.member_id()),
+        signer_key: Some(owner_sk.verifying_key()),
         authority: None,
         proof: None,
     }
@@ -240,7 +251,7 @@ fn report(_section: MessageId, index: usize, members: usize) -> AuthorizedTopicR
     let value = TopicReportV1 {
         topic_id: MessageId::from_bytes(seed),
         post_id: Some(MessageId::from_bytes([0x55u8; 32])),
-        reporter: MemberId::from(&reporter.verifying_key()),
+        reporter: reporter.member_id(),
         reason: ReportReason::Spam,
         body: SealedBytes::public(b"Report".to_vec()),
         created_at: 3_000_000 + index as i64,
@@ -294,9 +305,9 @@ fn serialized_len_value<T: serde::Serialize>(value: &T) -> usize {
     bytes.len()
 }
 
-fn bench_member_proof(member_sk: &SigningKey) -> MemberProofV1 {
+fn bench_member_proof(member_sk: &ForaSigningKey) -> MemberProofV1 {
     let owner_sk = owner();
-    let owner_id = MemberId::from(&owner_sk.verifying_key());
+    let owner_id = owner_sk.member_id();
     MemberProofV1 {
         ownership_transfers: Vec::new(),
         transfer_admins: Vec::new(),
@@ -321,8 +332,9 @@ fn bench_member_proof(member_sk: &SigningKey) -> MemberProofV1 {
 }
 
 fn activity_contract(members: usize, section: Option<MessageId>) -> ActivityStateV1 {
+    let owner_sk = owner();
     let act_params = ActivityParametersV1 {
-        owner: owner().verifying_key(),
+        owner: owner_sk.key_set_id(),
         section,
     };
     let entries = (0..MAX_ACTIVITY_ENTRIES)
@@ -344,7 +356,7 @@ fn activity_contract(members: usize, section: Option<MessageId>) -> ActivityStat
                 activity: AuthorizedTopicActivityV1 {
                     signature: sign_struct(&value, &author),
                     activity: value,
-                    signer: Some(MemberId::from(&author.verifying_key())),
+                    signer: Some(author.member_id()),
                     signer_key: Some(author.verifying_key()),
                 },
                 proof: Some(Box::new(bench_member_proof(&author))),
@@ -353,16 +365,22 @@ fn activity_contract(members: usize, section: Option<MessageId>) -> ActivityStat
         .collect();
     let mut state = ActivityStateV1::default();
     state
-        .apply_delta(&act_params, &ActivityDeltaV1 { entries })
+        .apply_delta(
+            &act_params,
+            &ActivityDeltaV1 {
+                owner_keys: Some(owner_sk.verifying_key()),
+                entries,
+            },
+        )
         .expect("the activity state verifies");
     state
 }
 
 fn moderation_feed(section: Option<MessageId>) -> ReportFeedStateV1 {
     let owner_key = owner();
-    let owner_id = MemberId::from(&owner_key.verifying_key());
+    let owner_id = owner_key.member_id();
     let mod_params = ModerationParametersV1 {
-        owner: owner_key.verifying_key(),
+        owner: owner_key.key_set_id(),
         section,
     };
     let mut reports = Vec::new();
@@ -406,10 +424,11 @@ fn moderation_feed(section: Option<MessageId>) -> ReportFeedStateV1 {
         .apply_delta(
             &mod_params,
             &ReportFeedDeltaV1 {
+                owner_keys: Some(owner_key.verifying_key()),
                 reports,
                 resolutions,
-            ..Default::default()
-        },
+                ..Default::default()
+            },
         )
         .expect("the moderation feed verifies");
     state
@@ -536,11 +555,11 @@ fn run(sections: usize, members: usize, topics: usize, subscribers: usize) {
     let moderation_delta = ReportFeedDeltaV1 {
         reports: vec![moderation.reports[0].clone()],
         resolutions: Vec::new(),
-            ..Default::default()
-        };
+        ..Default::default()
+    };
     let moderation_delta_kib = serialized_len_value(&moderation_delta) as f64 / 1024.0;
     println!(
-        "moderation feed: {:>7.1} KiB (summary {:.1} KiB, 500 reports + 500 resolutions); new report delta {:.2} KiB, sync delta {:.2} KiB, fan-out {:.3} MiB ({subscribers} subscribers)",
+        "moderation feed: {:>7.1} KiB (summary {:.1} KiB, {MAX_REPORT_FEED} reports + {MAX_REPORT_FEED} resolutions); new report delta {:.2} KiB, sync delta {:.2} KiB, fan-out {:.3} MiB ({subscribers} subscribers)",
         moderation_kib,
         moderation_summary_kib,
         moderation_delta_kib,
@@ -614,15 +633,17 @@ fn page_scenario(members: usize, topics: usize, page_size: usize, subscribers: u
     let delta_kib = serialized_len_value(&delta) as f64 / 1024.0;
 
     // Compact extra page (`page > 0`): open vs sealed (`SectionPageStateV1`).
+    let owner_sk = owner();
     let compact_params = SectionParametersV1 {
-        owner: owner().verifying_key(),
+        owner: owner_sk.key_set_id(),
         section: section_id,
         page: 1,
     };
     let mut compact_open = SectionPageStateV1 {
+        owner_keys: Some(owner_sk.verifying_key()),
         header: Some(AuthorizedSectionPageHeaderV1::new(
             SectionPageHeaderV1 {
-                board: owner().verifying_key().to_bytes(),
+                board: owner_sk.key_set_id(),
                 section: section_id,
                 section_chain: vec![section_id],
                 page: 1,
@@ -630,11 +651,11 @@ fn page_scenario(members: usize, topics: usize, page_size: usize, subscribers: u
                 allowed_roles: Vec::new(),
                 created_at: 1_000,
             },
-            &owner(),
+            &owner_sk,
         )),
         ..Default::default()
     };
-    let owner_id = MemberId::from(&owner().verifying_key());
+    let owner_id = owner_sk.member_id();
     let mut compact_entries = Vec::with_capacity(page_size);
     let mut compact_authors = Vec::new();
     let mut seen_authors = std::collections::HashSet::new();
@@ -650,7 +671,7 @@ fn page_scenario(members: usize, topics: usize, page_size: usize, subscribers: u
                     join_proof: None,
                     open_join: None,
                 },
-                &owner(),
+                &owner_sk,
             ));
         }
         compact_entries.push(e);
@@ -672,31 +693,32 @@ fn page_scenario(members: usize, topics: usize, page_size: usize, subscribers: u
     black_box(compact_open.verify(&compact_params).unwrap());
     let compact_open_verify = start.elapsed().as_secs_f64() * 1000.0;
 
-    // Incremental 1-topic delta on an open compact page (199 -> 200).
-    let mut compact_199 = SectionPageStateV1 {
+    // Incremental 1-topic delta on an open compact page.
+    let mut compact_prev = SectionPageStateV1 {
+        owner_keys: compact_open.owner_keys.clone(),
         header: compact_open.header.clone(),
         ..Default::default()
     };
-    let mut entries_199 = compact_open.entries.clone();
-    let last_entry = entries_199.pop().unwrap();
+    let mut entries_prev = compact_open.entries.clone();
+    let last_entry = entries_prev.pop().unwrap();
     let last_author = compact_open
         .authors
         .iter()
         .find(|m| m.member.id() == last_entry.entry.author)
         .cloned()
         .unwrap();
-    let authors_199: Vec<_> = compact_open
+    let authors_prev: Vec<_> = compact_open
         .authors
         .iter()
         .filter(|m| m.member.id() != last_entry.entry.author)
         .cloned()
         .collect();
-    compact_199
+    compact_prev
         .apply_delta(
             &compact_params,
             &SectionPageDeltaV1 {
-                authors: authors_199,
-                entries: entries_199,
+                authors: authors_prev,
+                entries: entries_prev,
                 ..Default::default()
             },
         )
@@ -708,7 +730,7 @@ fn page_scenario(members: usize, topics: usize, page_size: usize, subscribers: u
     };
     let compact_delta_kib = serialized_len_value(&one_topic_delta) as f64 / 1024.0;
     let start = Instant::now();
-    compact_199
+    compact_prev
         .apply_delta(&compact_params, &one_topic_delta)
         .unwrap();
     let compact_delta_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -718,7 +740,7 @@ fn page_scenario(members: usize, topics: usize, page_size: usize, subscribers: u
     let seal = AuthorizedSectionPageSealV1::new(
         &compact_params,
         &compact_sealed.entries,
-        &owner(),
+        &owner_sk,
         9_000_000,
     )
     .unwrap();
@@ -798,10 +820,13 @@ fn sign_owner_root(state: &mut ChatBoardStateV1) {
 }
 
 fn profile_feed(members: usize) -> ProfileStateV1 {
-    let mut state = ProfileStateV1::default();
+    let mut state = ProfileStateV1 {
+        owner_keys: Some(owner().verifying_key()),
+        ..Default::default()
+    };
     for index in 0..members {
         let key = member_key(index);
-        let id = MemberId::from(&key.verifying_key());
+        let id = key.member_id();
         state.entries.push(
             ProfileEntryV1::new(
                 MemberInfo::new_public(id, 1, format!("Member {index}")),
@@ -818,7 +843,7 @@ fn membership_scenario(members: usize, sections: usize) {
     let without_nicknames = serialized_len(&board);
     for index in 0..members {
         let key = member_key(index);
-        let id = MemberId::from(&key.verifying_key());
+        let id = key.member_id();
         board.member_info.member_info.push(
             AuthorizedMemberInfo::new_with_member_key(
                 MemberInfo::new_public(id, 1, format!("Member {index}")),
@@ -840,7 +865,7 @@ fn membership_scenario(members: usize, sections: usize) {
 
     // A nickname change carries one record; only that record is verified.
     let key = member_key(0);
-    let id = MemberId::from(&key.verifying_key());
+    let id = key.member_id();
     let updated = AuthorizedMemberInfo::new_with_member_key(
         MemberInfo::new_public(id, 2, "Renamed".to_string()),
         &key,
@@ -863,8 +888,8 @@ fn membership_scenario(members: usize, sections: usize) {
     let profile_kib = serialized_len_value(&profiles) as f64 / 1024.0;
     let profile_delta = ProfileDeltaV1 {
         entries: vec![profiles.entries[0].clone()],
-            ..Default::default()
-        };
+        ..Default::default()
+    };
     let profile_delta_kib = serialized_len_value(&profile_delta) as f64 / 1024.0;
     let board_without_nicknames = size - nickname_kib;
 
@@ -872,15 +897,19 @@ fn membership_scenario(members: usize, sections: usize) {
     // `PROFILE_SHARD_COUNT` deterministic buckets and measure one bucket.
     let owner_sk = owner();
     let owner_vk = owner_sk.verifying_key();
+    let owner_key_id = owner_sk.key_set_id();
     let mut profile_shards: Vec<ProfileStateV1> = (0..PROFILE_SHARD_COUNT)
-        .map(|_| ProfileStateV1::default())
+        .map(|_| ProfileStateV1 {
+            owner_keys: Some(owner_vk.clone()),
+            ..Default::default()
+        })
         .collect();
     for entry in &profiles.entries {
         let bucket = profile_shard_bucket(&entry.member_id()) as usize;
         profile_shards[bucket].entries.push(entry.clone());
     }
     let profile_shard0_params = ProfileShardParametersV1 {
-        owner: owner_vk,
+        owner: owner_key_id,
         bucket: 0,
     };
     let profile_shard0_kib = serialized_len_value(&profile_shards[0]) as f64 / 1024.0;
@@ -896,10 +925,10 @@ fn membership_scenario(members: usize, sections: usize) {
         .expect("profile shard 0 verifies");
     let profile_shard0_verify_ms = start.elapsed().as_secs_f64() * 1000.0;
     let rename_sk = member_key(0);
-    let rename_id = MemberId::from(&rename_sk.verifying_key());
+    let rename_id = rename_sk.member_id();
     let rename_bucket = profile_shard_bucket(&rename_id);
     let rename_params = ProfileShardParametersV1 {
-        owner: owner_vk,
+        owner: owner_key_id,
         bucket: rename_bucket,
     };
     let rename_delta = ProfileDeltaV1 {
@@ -908,8 +937,8 @@ fn membership_scenario(members: usize, sections: usize) {
             &rename_sk,
         )
         .with_proof(bench_member_proof(&rename_sk))],
-            ..Default::default()
-        };
+        ..Default::default()
+    };
     let mut target_profile_shard = profile_shards[rename_bucket as usize].clone();
     let before_summary = target_profile_shard.summarize();
     let start = Instant::now();
@@ -925,7 +954,10 @@ fn membership_scenario(members: usize, sections: usize) {
     // Sharded member directory: distribute all `members` across
     // `MEMBER_SHARD_COUNT` deterministic buckets and measure one bucket.
     let mut shards: Vec<MemberShardStateV1> = (0..MEMBER_SHARD_COUNT)
-        .map(|_| MemberShardStateV1::default())
+        .map(|_| MemberShardStateV1 {
+            owner_keys: Some(owner_vk.clone()),
+            ..Default::default()
+        })
         .collect();
     for member in &board.members.members {
         let bucket = member_shard_bucket(&member.member.id()) as usize;
@@ -939,7 +971,7 @@ fn membership_scenario(members: usize, sections: usize) {
         });
     }
     let shard0_params = MemberShardParametersV1 {
-        owner: owner_vk,
+        owner: owner_key_id,
         bucket: 0,
     };
     let shard0_kib = serialized_len_value(&shards[0]) as f64 / 1024.0;
@@ -953,8 +985,8 @@ fn membership_scenario(members: usize, sections: usize) {
     let extra_sk = member_key(members + 100_000);
     let extra_member = AuthorizedMember::new(
         Member {
-            owner_member_id: MemberId::from(&owner_vk),
-            invited_by: MemberId::from(&owner_vk),
+            owner_member_id: owner_sk.member_id(),
+            invited_by: owner_sk.member_id(),
             member_vk: extra_sk.verifying_key(),
             join_proof: None,
             open_join: None,
@@ -963,6 +995,7 @@ fn membership_scenario(members: usize, sections: usize) {
     );
     let extra_bucket = member_shard_bucket(&extra_member.member.id());
     let join_delta = MemberShardDeltaV1 {
+        owner_keys: None,
         entries: vec![MemberShardEntryV1 {
             member: extra_member,
             invite_chain: Vec::new(),
@@ -975,7 +1008,7 @@ fn membership_scenario(members: usize, sections: usize) {
     let join_delta_kib = serialized_len_value(&join_delta) as f64 / 1024.0;
     let mut target_shard = shards[extra_bucket as usize].clone();
     let target_params = MemberShardParametersV1 {
-        owner: owner_vk,
+        owner: owner_key_id,
         bucket: extra_bucket,
     };
     let start = Instant::now();
@@ -1004,12 +1037,12 @@ fn membership_scenario(members: usize, sections: usize) {
 #[ignore = "scale benchmark; run in release"]
 fn scale_multi_client_benchmark() {
     for (sections, members, topics, subscribers) in [
-        (20, 1_000, 200, 50),
-        (100, 1_000, 200, 50),
+        (20, 1_000, MAX_TOPIC_PAGE_SIZE as usize, 50),
+        (100, 1_000, MAX_TOPIC_PAGE_SIZE as usize, 50),
     ] {
         run(sections, members, topics, subscribers);
     }
-    page_scenario(1_000, 2_000, 200, 50);
+    page_scenario(1_000, 2_000, MAX_TOPIC_PAGE_SIZE as usize, 50);
 }
 
 #[test]

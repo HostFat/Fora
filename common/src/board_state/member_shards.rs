@@ -20,22 +20,61 @@ use crate::board_state::ownership::{
 use crate::board_state::rate_limit::system_time_ms;
 use crate::board_state::roles::AuthorityProof;
 use crate::board_state::ChatBoardParametersV1;
+use crate::crypto::{
+    identity_key_set_id, sig_tie_hash, AlgId, KeySetId, VerifyingKeySet,
+};
 use crate::util::verify_struct;
 use crate::ChatBoardStateV1;
-use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Fixed number of deterministic member buckets per board.
-/// With 32 buckets, 10,000 members average ~312 entries (~105 KiB) per shard.
-pub const MEMBER_SHARD_COUNT: u16 = 32;
+pub const MEMBER_SHARD_COUNT: u16 = 64;
 /// Hard cap on entries in one shard, enforced by the contract.
-pub const MAX_MEMBERS_PER_SHARD: usize = 2_000;
+pub const MAX_MEMBERS_PER_SHARD: usize = 400;
 /// Maximum invite-chain depth accepted inside one shard entry.
-pub const MAX_MEMBER_INVITE_CHAIN: usize = 64;
+pub const MAX_MEMBER_INVITE_CHAIN: usize = 16;
 /// Maximum nested authority proof depth when verifying delegated invite tokens
 /// inside a standalone shard contract.
 const MAX_SHARD_AUTHORITY_DEPTH: u8 = 8;
+
+/// Verify that `keys` is a valid hybrid verifying key set bound to the
+/// 32-byte `expected_owner: KeySetId` from contract parameters.
+pub fn verify_owner_keys_binding(
+    keys: &VerifyingKeySet,
+    expected_owner: &KeySetId,
+) -> Result<(), String> {
+    if identity_key_set_id(keys) != *expected_owner {
+        return Err("owner_keys does not match contract parameter owner".to_string());
+    }
+    if keys.get(AlgId::ED25519).is_none() || keys.get(AlgId::ML_DSA_65).is_none() {
+        return Err("owner_keys must include Ed25519 and ML-DSA-65 verifying keys".to_string());
+    }
+    Ok(())
+}
+
+/// Merge an optional incoming `owner_keys` into `target`, verifying binding to
+/// `expected_owner` and enforcing immutability once set.
+pub fn merge_owner_keys(
+    target: &mut Option<VerifyingKeySet>,
+    incoming: &Option<VerifyingKeySet>,
+    expected_owner: &KeySetId,
+) -> Result<bool, String> {
+    if let Some(keys) = incoming {
+        verify_owner_keys_binding(keys, expected_owner)?;
+        match target {
+            None => {
+                *target = Some(keys.clone());
+                return Ok(true);
+            }
+            Some(existing) if existing == keys => {}
+            Some(_) => {
+                return Err("founding owner_keys are immutable once set".to_string());
+            }
+        }
+    }
+    Ok(false)
+}
 
 /// Deterministic bucket index for a member id.
 pub fn member_shard_bucket(member_id: &MemberId) -> u16 {
@@ -47,13 +86,13 @@ pub fn member_shard_bucket(member_id: &MemberId) -> u16 {
 /// Contract parameters for one member shard of a board.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct MemberShardParametersV1 {
-    pub owner: VerifyingKey,
+    pub owner: KeySetId,
     pub bucket: u16,
 }
 
 impl MemberShardParametersV1 {
     pub fn owner_id(&self) -> MemberId {
-        MemberId::from(&self.owner)
+        self.owner.to_member_id()
     }
 
     pub fn verify(&self) -> Result<(), String> {
@@ -114,21 +153,21 @@ pub struct MemberProofV1 {
 }
 
 /// One verified ownership epoch along a board's ownership transfer chain.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct OwnerEpoch {
-    pub key: VerifyingKey,
+    pub key: VerifyingKeySet,
     pub valid_from: i64,
     pub valid_until: Option<i64>,
 }
 
-/// Resolve the owner verifying key valid at `at_ms` along a verified epoch list.
-pub fn owner_key_at_epochs(epochs: &[OwnerEpoch], at_ms: i64) -> VerifyingKey {
+/// Resolve the owner verifying key set valid at `at_ms` along a verified epoch list.
+pub fn owner_key_at_epochs(epochs: &[OwnerEpoch], at_ms: i64) -> VerifyingKeySet {
     epochs
         .iter()
         .rev()
         .find(|epoch| epoch.valid_from <= at_ms)
-        .map(|epoch| epoch.key)
-        .unwrap_or(epochs[0].key)
+        .map(|epoch| epoch.key.clone())
+        .unwrap_or_else(|| epochs[0].key.clone())
 }
 
 /// Verify an owner-signed ownership transfer chain starting at `founding_owner`
@@ -138,7 +177,7 @@ pub fn owner_key_at_epochs(epochs: &[OwnerEpoch], at_ms: i64) -> VerifyingKey {
 /// commitment, so emergency admin-quorum succession transfers cannot be safely
 /// verified from caller-supplied `transfer_admins` alone and are rejected here.
 pub fn verify_ownership_epochs(
-    founding_owner: &VerifyingKey,
+    founding_owner: &VerifyingKeySet,
     transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
 ) -> Result<Vec<OwnerEpoch>, String> {
@@ -149,11 +188,11 @@ pub fn verify_ownership_epochs(
         return Err("too many transfer admin records in standalone proof".to_string());
     }
     let mut epochs: Vec<OwnerEpoch> = vec![OwnerEpoch {
-        key: *founding_owner,
+        key: founding_owner.clone(),
         valid_from: i64::MIN,
         valid_until: None,
     }];
-    let mut from_key = *founding_owner;
+    let mut from_key = founding_owner.clone();
     let mut from_id = MemberId::from(&from_key);
     let mut generation = 1u64;
     let mut last_time = 0i64;
@@ -188,10 +227,10 @@ pub fn verify_ownership_epochs(
         if let Some(prev) = epochs.last_mut() {
             prev.valid_until = Some(at);
         }
-        from_key = transfer.to_key;
+        from_key = transfer.to_key.clone();
         from_id = transfer.to;
         epochs.push(OwnerEpoch {
-            key: from_key,
+            key: from_key.clone(),
             valid_from: at,
             valid_until: None,
         });
@@ -203,12 +242,12 @@ pub fn verify_ownership_epochs(
 }
 
 /// Verify an ownership transfer chain starting at `founding_owner` and return
-/// every valid owner key along the chain (including `founding_owner`).
+/// every valid owner key set along the chain (including `founding_owner`).
 pub fn verify_ownership_chain(
-    founding_owner: &VerifyingKey,
+    founding_owner: &VerifyingKeySet,
     transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
-) -> Result<Vec<VerifyingKey>, String> {
+) -> Result<Vec<VerifyingKeySet>, String> {
     let epochs = verify_ownership_epochs(founding_owner, transfers, transfer_admins)?;
     let mut keys = Vec::with_capacity(epochs.len());
     for epoch in epochs {
@@ -222,9 +261,9 @@ pub fn verify_ownership_chain(
 /// Verify that `member_id` / `member_vk` is a valid member (or owner) of the
 /// board anchored at `board_owner`.
 pub fn verify_member_proof(
-    board_owner: &VerifyingKey,
+    board_owner: &VerifyingKeySet,
     member_id: &MemberId,
-    member_vk: &VerifyingKey,
+    member_vk: &VerifyingKeySet,
     proof: Option<&MemberProofV1>,
 ) -> Result<(), String> {
     if MemberId::from(member_vk) != *member_id {
@@ -256,9 +295,9 @@ pub fn verify_member_proof(
 /// (owner, admin, or role with `can_delete_posts` / `can_manage_trash`) on the
 /// board anchored at `board_owner`, without needing the parent board state.
 pub fn verify_moderation_proof_standalone(
-    board_owner: &VerifyingKey,
+    board_owner: &VerifyingKeySet,
     signer: &MemberId,
-    signer_key: &VerifyingKey,
+    signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
@@ -278,9 +317,9 @@ pub fn verify_moderation_proof_standalone(
 /// owner/admin authority at `at_ms` so deposed owners cannot verify
 /// post-transfer moderation actions.
 pub fn verify_moderation_proof_standalone_at(
-    board_owner: &VerifyingKey,
+    board_owner: &VerifyingKeySet,
     signer: &MemberId,
-    signer_key: &VerifyingKey,
+    signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
@@ -300,11 +339,11 @@ pub fn verify_moderation_proof_standalone_at(
 }
 
 /// Standalone verification that `signer` / `signer_key` can retire images
-/// (owner, admin, or role with `can_delete_posts`, `can_manage_trash`, or `can_ban_members`).
+/// (owner, admin, or role with `can_retire_images`).
 pub fn verify_image_retire_proof_standalone_at(
-    board_owner: &VerifyingKey,
+    board_owner: &VerifyingKeySet,
     signer: &MemberId,
-    signer_key: &VerifyingKey,
+    signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
@@ -326,9 +365,9 @@ pub fn verify_image_retire_proof_standalone_at(
 /// Standalone verification that `signer` / `signer_key` can issue member warnings
 /// or temporary suspensions (owner, admin, or role with `can_delete_posts` or `can_manage_trash`).
 pub fn verify_member_moderation_proof_standalone_at(
-    board_owner: &VerifyingKey,
+    board_owner: &VerifyingKeySet,
     signer: &MemberId,
-    signer_key: &VerifyingKey,
+    signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
@@ -351,9 +390,9 @@ pub fn verify_member_moderation_proof_standalone_at(
 /// board/category/trash secrets (owner, admin, or role with `can_distribute_keys`
 /// or `can_manage_trash`).
 pub fn verify_distributor_proof_standalone_at(
-    board_owner: &VerifyingKey,
+    board_owner: &VerifyingKeySet,
     signer: &MemberId,
-    signer_key: &VerifyingKey,
+    signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
@@ -374,9 +413,9 @@ pub fn verify_distributor_proof_standalone_at(
 
 #[allow(clippy::too_many_arguments)]
 fn verify_role_proof_standalone_at(
-    board_owner: &VerifyingKey,
+    board_owner: &VerifyingKeySet,
     signer: &MemberId,
-    signer_key: &VerifyingKey,
+    signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
@@ -392,8 +431,8 @@ fn verify_role_proof_standalone_at(
         Some(ms) => owner_key_at_epochs(&owner_epochs, ms),
         None => owner_epochs
             .last()
-            .map(|e| e.key)
-            .unwrap_or(*board_owner),
+            .map(|e| e.key.clone())
+            .unwrap_or_else(|| board_owner.clone()),
     };
     if *signer_key == valid_owner_key {
         return Ok(());
@@ -435,7 +474,9 @@ fn verify_role_proof_standalone_at(
         let key = grant
             .role
             .signer_key
-            .ok_or_else(|| "resolution role proof is missing signer key".to_string())?;
+            .as_ref()
+            .ok_or_else(|| "resolution role proof is missing signer key".to_string())?
+            .clone();
         if MemberId::from(&key) != role_signer {
             return Err("resolution role proof signer key mismatch".to_string());
         }
@@ -464,7 +505,9 @@ fn verify_role_proof_standalone_at(
         let key = grant
             .assignment
             .signer_key
-            .ok_or_else(|| "resolution assignment proof is missing signer key".to_string())?;
+            .as_ref()
+            .ok_or_else(|| "resolution assignment proof is missing signer key".to_string())?
+            .clone();
         if MemberId::from(&key) != assign_signer {
             return Err("resolution assignment proof signer key mismatch".to_string());
         }
@@ -490,8 +533,13 @@ impl MemberShardEntryV1 {
         self.member.member.id()
     }
 
-    pub fn verify(&self, params: &MemberShardParametersV1) -> Result<(), String> {
+    pub fn verify(
+        &self,
+        params: &MemberShardParametersV1,
+        owner_keys: &VerifyingKeySet,
+    ) -> Result<(), String> {
         params.verify()?;
+        verify_owner_keys_binding(owner_keys, &params.owner)?;
         let member_id = self.member.member.id();
 
         if member_shard_bucket(&member_id) != params.bucket {
@@ -503,23 +551,23 @@ impl MemberShardEntryV1 {
             ));
         }
         let owner_epochs = verify_ownership_epochs(
-            &params.owner,
+            owner_keys,
             &self.ownership_transfers,
             &self.transfer_admins,
         )?;
-        self.verify_against_epochs(&params.owner, &owner_epochs)
+        self.verify_against_epochs(owner_keys, &owner_epochs)
     }
 
     pub(crate) fn verify_against_epochs(
         &self,
-        founding_owner: &VerifyingKey,
+        founding_owner: &VerifyingKeySet,
         owner_epochs: &[OwnerEpoch],
     ) -> Result<(), String> {
         let founding_owner_id = MemberId::from(founding_owner);
         let member_id = self.member.member.id();
-        let owner_by_id: HashMap<MemberId, VerifyingKey> = owner_epochs
+        let owner_by_id: HashMap<MemberId, VerifyingKeySet> = owner_epochs
             .iter()
-            .map(|epoch| (MemberId::from(&epoch.key), epoch.key))
+            .map(|epoch| (MemberId::from(&epoch.key), epoch.key.clone()))
             .collect();
 
         if self.member.member.owner_member_id != founding_owner_id {
@@ -562,7 +610,7 @@ impl MemberShardEntryV1 {
         }
 
         if let Some(cred) = &self.member.member.open_join {
-            cred.verify_against_policy(&self.member.member.member_vk, 0, None, false)?;
+            cred.verify_against_policy(&self.member.member.id(), 0, None, false)?;
         }
 
         if let Some(inviter_owner_key) = owner_by_id.get(&self.member.member.invited_by) {
@@ -611,7 +659,7 @@ impl MemberShardEntryV1 {
                 );
             }
             if let Some(cred) = &current.member.open_join {
-                cred.verify_against_policy(&current.member.member_vk, 0, None, false)?;
+                cred.verify_against_policy(&current.member.id(), 0, None, false)?;
             }
             if let Some(inviter_owner_key) = owner_by_id.get(&current.member.invited_by) {
                 return current
@@ -644,7 +692,10 @@ impl MemberShardEntryV1 {
     ) -> Result<(), String> {
         let valid_owner = match at_ms {
             Some(ms) => owner_key_at_epochs(owner_epochs, ms),
-            None => owner_epochs.last().map(|e| e.key).unwrap_or(owner_epochs[0].key),
+            None => owner_epochs
+                .last()
+                .map(|e| e.key.clone())
+                .unwrap_or_else(|| owner_epochs[0].key.clone()),
         };
         if MemberId::from(&valid_owner) == *signer {
             return Ok(());
@@ -682,7 +733,10 @@ impl MemberShardEntryV1 {
     ) -> Result<(), String> {
         let valid_owner = match at_ms {
             Some(ms) => owner_key_at_epochs(owner_epochs, ms),
-            None => owner_epochs.last().map(|e| e.key).unwrap_or(owner_epochs[0].key),
+            None => owner_epochs
+                .last()
+                .map(|e| e.key.clone())
+                .unwrap_or_else(|| owner_epochs[0].key.clone()),
         };
         if MemberId::from(&valid_owner) == *signer {
             return Ok(());
@@ -721,7 +775,9 @@ impl MemberShardEntryV1 {
             let key = grant
                 .role
                 .signer_key
-                .ok_or_else(|| "member shard role proof is missing signer key".to_string())?;
+                .as_ref()
+                .ok_or_else(|| "member shard role proof is missing signer key".to_string())?
+                .clone();
             if MemberId::from(&key) != role_signer {
                 return Err("member shard role proof signer key mismatch".to_string());
             }
@@ -750,7 +806,9 @@ impl MemberShardEntryV1 {
             let key = grant
                 .assignment
                 .signer_key
-                .ok_or_else(|| "member shard assignment proof is missing signer key".to_string())?;
+                .as_ref()
+                .ok_or_else(|| "member shard assignment proof is missing signer key".to_string())?
+                .clone();
             if MemberId::from(&key) != assign_signer {
                 return Err("member shard assignment proof signer key mismatch".to_string());
             }
@@ -775,7 +833,7 @@ impl MemberShardEntryV1 {
         member: &AuthorizedMember,
         proof: &crate::board_state::invites::JoinProof,
         invite_token: Option<&AuthorizedInviteToken>,
-        founding_owner: &VerifyingKey,
+        founding_owner: &VerifyingKeySet,
         owner_epochs: &[OwnerEpoch],
     ) -> Result<(), String> {
         if member.member.invited_by != member.member.id() {
@@ -796,10 +854,10 @@ impl MemberShardEntryV1 {
         let token_ms = token.token.created_at.map(system_time_ms);
         let owner_at_token = owner_key_at_epochs(owner_epochs, token_ms.unwrap_or(0));
         let owner_at_token_id = MemberId::from(&owner_at_token);
-        let (signer_id, signer_key) = match (token.signer, token.signer_key) {
+        let (signer_id, signer_key) = match (token.signer, token.signer_key.as_ref()) {
             (None, _) => (owner_at_token_id, owner_at_token),
             (Some(signer), _) if signer == owner_at_token_id => (signer, owner_at_token),
-            (Some(signer), Some(key)) if MemberId::from(&key) == signer => (signer, key),
+            (Some(signer), Some(key)) if MemberId::from(key) == signer => (signer, key.clone()),
             _ => {
                 return Err("invite token signer key is missing or mismatched".to_string());
             }
@@ -816,9 +874,10 @@ impl MemberShardEntryV1 {
             )?;
         }
 
+        let founding_owner_id = identity_key_set_id(founding_owner);
         proof.verify(
             &token.token.verifying_key,
-            &join_message(founding_owner, &member.member.member_vk),
+            &join_message(&founding_owner_id, &member.member.id()),
         )
     }
 
@@ -826,7 +885,7 @@ impl MemberShardEntryV1 {
         member: &AuthorizedMember,
         cred: &crate::board_state::identity_proof::OpenJoinCredentialV1,
         board_config: Option<&AuthorizedConfigurationV1>,
-        founding_owner: &VerifyingKey,
+        founding_owner: &VerifyingKeySet,
         owner_epochs: &[OwnerEpoch],
     ) -> Result<(), String> {
         if member.member.invited_by != member.member.id() {
@@ -859,7 +918,7 @@ impl MemberShardEntryV1 {
         }
 
         cred.verify_against_policy(
-            &member.member.member_vk,
+            &member.member.id(),
             cfg.min_identity_pow_bits,
             cfg.ghostkey_bypass_min_usd,
             cfg.ghostkey_only_join,
@@ -870,18 +929,25 @@ impl MemberShardEntryV1 {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct MemberShardStateV1 {
+    /// Founding board owner's full hybrid [`VerifyingKeySet`], bound to `params.owner`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_keys: Option<VerifyingKeySet>,
     #[serde(default)]
     pub entries: Vec<MemberShardEntryV1>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct MemberShardDeltaV1 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_keys: Option<VerifyingKeySet>,
     #[serde(default)]
     pub entries: Vec<MemberShardEntryV1>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct MemberShardSummaryV1 {
+    #[serde(default)]
+    pub has_owner_keys: bool,
     #[serde(default)]
     pub member_ids: BTreeSet<MemberId>,
     /// Maximum retained `MemberId` when the shard is at `MAX_MEMBERS_PER_SHARD`.
@@ -892,6 +958,9 @@ pub struct MemberShardSummaryV1 {
 impl MemberShardStateV1 {
     pub fn verify(&self, params: &MemberShardParametersV1) -> Result<(), String> {
         params.verify()?;
+        if let Some(keys) = &self.owner_keys {
+            verify_owner_keys_binding(keys, &params.owner)?;
+        }
         if self.entries.len() > MAX_MEMBERS_PER_SHARD {
             return Err(format!(
                 "member shard exceeds cap: {} > {}",
@@ -899,12 +968,19 @@ impl MemberShardStateV1 {
                 MAX_MEMBERS_PER_SHARD
             ));
         }
+        if self.entries.is_empty() {
+            return Ok(());
+        }
+        let owner_keys = self
+            .owner_keys
+            .as_ref()
+            .ok_or_else(|| "member shard state is missing founding owner_keys".to_string())?;
         let mut seen = HashSet::with_capacity(self.entries.len());
         for entry in &self.entries {
             if !seen.insert(entry.member_id()) {
                 return Err("duplicate member in member shard".to_string());
             }
-            entry.verify(params)?;
+            entry.verify(params, owner_keys)?;
         }
         if self
             .entries
@@ -926,6 +1002,9 @@ impl MemberShardStateV1 {
         delta: &MemberShardDeltaV1,
     ) -> Result<(), String> {
         params.verify()?;
+        let mut next_owner_keys = self.owner_keys.clone();
+        merge_owner_keys(&mut next_owner_keys, &delta.owner_keys, &params.owner)?;
+
         let mut by_id: std::collections::BTreeMap<[u8; 32], MemberShardEntryV1> = self
             .entries
             .iter()
@@ -933,22 +1012,30 @@ impl MemberShardStateV1 {
             .map(|entry| (*entry.member_id().as_bytes(), entry))
             .collect();
 
-        for entry in &delta.entries {
-            let key = *entry.member_id().as_bytes();
-            if let Some(existing) = by_id.get(&key) {
-                if existing == entry {
+        if !delta.entries.is_empty() {
+            let owner_keys = next_owner_keys
+                .as_ref()
+                .ok_or_else(|| "member shard delta requires founding owner_keys".to_string())?;
+            for entry in &delta.entries {
+                let key = *entry.member_id().as_bytes();
+                if let Some(existing) = by_id.get(&key) {
+                    if existing == entry {
+                        continue;
+                    }
+                    entry.verify(params, owner_keys)?;
+                    if sig_tie_hash(&entry.member.signature)
+                        < sig_tie_hash(&existing.member.signature)
+                    {
+                        by_id.insert(key, entry.clone());
+                    }
                     continue;
                 }
-                entry.verify(params)?;
-                if entry.member.signature.to_bytes() < existing.member.signature.to_bytes() {
-                    by_id.insert(key, entry.clone());
-                }
-                continue;
+                entry.verify(params, owner_keys)?;
+                by_id.insert(key, entry.clone());
             }
-            entry.verify(params)?;
-            by_id.insert(key, entry.clone());
         }
 
+        self.owner_keys = next_owner_keys;
         self.entries = by_id.into_values().take(MAX_MEMBERS_PER_SHARD).collect();
         Ok(())
     }
@@ -963,12 +1050,16 @@ impl MemberShardStateV1 {
             None
         };
         MemberShardSummaryV1 {
+            has_owner_keys: self.owner_keys.is_some(),
             member_ids: self.entries.iter().map(MemberShardEntryV1::member_id).collect(),
             retention_floor,
         }
     }
 
     pub fn delta(&self, summary: &MemberShardSummaryV1) -> Option<MemberShardDeltaV1> {
+        let owner_keys = (!summary.has_owner_keys)
+            .then(|| self.owner_keys.clone())
+            .flatten();
         let missing: Vec<MemberShardEntryV1> = self
             .entries
             .iter()
@@ -986,10 +1077,13 @@ impl MemberShardStateV1 {
             })
             .cloned()
             .collect();
-        if missing.is_empty() {
+        if owner_keys.is_none() && missing.is_empty() {
             None
         } else {
-            Some(MemberShardDeltaV1 { entries: missing })
+            Some(MemberShardDeltaV1 {
+                owner_keys,
+                entries: missing,
+            })
         }
     }
 }
@@ -1066,7 +1160,7 @@ pub fn merge_into_members<'a>(
             if proof
                 .verify(
                     &token.verifying_key,
-                    &join_message(&params.owner, &entry.member.member.member_vk),
+                    &join_message(&params.owner, &entry.member.member.id()),
                 )
                 .is_err()
             {
@@ -1081,7 +1175,7 @@ pub fn merge_into_members<'a>(
                     .verify_signature(&entry.member.member.member_vk)
                     .is_err()
                     || open_join
-                        .verify_against_policy(&entry.member.member.member_vk, 0, None, false)
+                        .verify_against_policy(&entry.member.member.id(), 0, None, false)
                         .is_err()
                 {
                     continue;
@@ -1109,15 +1203,16 @@ mod tests {
     };
     use crate::board_state::member::Member;
     use crate::board_state::roles::{AuthorizedRole, Role};
-    use ed25519_dalek::SigningKey;
+    use crate::board_state::OwnerKeysV1;
+    use crate::crypto::ForaSigningKey;
     use std::time::SystemTime;
 
-    fn key(seed: u8) -> SigningKey {
-        SigningKey::from_bytes(&[seed; 32])
+    fn key(seed: u8) -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[seed; 32])
     }
 
-    fn owner_invited(owner: &SigningKey, member_sk: &SigningKey) -> AuthorizedMember {
-        let owner_id = MemberId::from(&owner.verifying_key());
+    fn owner_invited(owner: &ForaSigningKey, member_sk: &ForaSigningKey) -> AuthorizedMember {
+        let owner_id = owner.member_id();
         AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id,
@@ -1130,6 +1225,22 @@ mod tests {
         )
     }
 
+    fn two_keys_same_bucket(start_seed: u64) -> (u16, ForaSigningKey, ForaSigningKey) {
+        let mut seen: HashMap<u16, ForaSigningKey> = HashMap::new();
+        let mut seed = start_seed;
+        loop {
+            let mut bytes = [0u8; 32];
+            bytes[..8].copy_from_slice(&seed.to_le_bytes());
+            seed += 1;
+            let sk = ForaSigningKey::from_bytes(&bytes);
+            let b = member_shard_bucket(&sk.member_id());
+            if let Some(first) = seen.remove(&b) {
+                return (b, first, sk);
+            }
+            seen.insert(b, sk);
+        }
+    }
+
     #[test]
     fn owner_invited_member_verifies_in_its_bucket() {
         let owner = key(1);
@@ -1137,7 +1248,7 @@ mod tests {
         let member = owner_invited(&owner, &alice);
         let bucket = member_shard_bucket(&member.member.id());
         let params = MemberShardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             bucket,
         };
         let entry = MemberShardEntryV1 {
@@ -1154,6 +1265,7 @@ mod tests {
             .apply_delta(
                 &params,
                 &MemberShardDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
                     entries: vec![entry.clone()],
                 },
             )
@@ -1163,7 +1275,13 @@ mod tests {
 
         // Idempotent duplicate delta does not grow the shard.
         state
-            .apply_delta(&params, &MemberShardDeltaV1 { entries: vec![entry] })
+            .apply_delta(
+                &params,
+                &MemberShardDeltaV1 {
+                    owner_keys: None,
+                    entries: vec![entry],
+                },
+            )
             .unwrap();
         assert_eq!(state.entries.len(), 1);
     }
@@ -1175,7 +1293,7 @@ mod tests {
         let member = owner_invited(&owner, &alice);
         let wrong_bucket = (member_shard_bucket(&member.member.id()) + 1) % MEMBER_SHARD_COUNT;
         let params = MemberShardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             bucket: wrong_bucket,
         };
         let entry = MemberShardEntryV1 {
@@ -1188,7 +1306,13 @@ mod tests {
         };
         let mut state = MemberShardStateV1::default();
         assert!(state
-            .apply_delta(&params, &MemberShardDeltaV1 { entries: vec![entry] })
+            .apply_delta(
+                &params,
+                &MemberShardDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
+                    entries: vec![entry],
+                },
+            )
             .is_err());
     }
 
@@ -1197,7 +1321,7 @@ mod tests {
         let owner = key(1);
         let alice = key(2);
         let bob = key(3);
-        let owner_id = MemberId::from(&owner.verifying_key());
+        let owner_id = owner.member_id();
         let alice_member = owner_invited(&owner, &alice);
         let bob_member = AuthorizedMember::new(
             Member {
@@ -1210,7 +1334,7 @@ mod tests {
             &alice,
         );
         let params = MemberShardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             bucket: member_shard_bucket(&bob_member.member.id()),
         };
         let entry = MemberShardEntryV1 {
@@ -1223,7 +1347,13 @@ mod tests {
         };
         let mut state = MemberShardStateV1::default();
         state
-            .apply_delta(&params, &MemberShardDeltaV1 { entries: vec![entry] })
+            .apply_delta(
+                &params,
+                &MemberShardDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
+                    entries: vec![entry],
+                },
+            )
             .unwrap();
         state.verify(&params).unwrap();
     }
@@ -1233,14 +1363,14 @@ mod tests {
         let owner = key(1);
         let link_sk = key(7);
         let bob = key(8);
-        let owner_id = MemberId::from(&owner.verifying_key());
-        let bob_id = MemberId::from(&bob.verifying_key());
+        let owner_id = owner.member_id();
+        let bob_id = bob.member_id();
         let role_id = [5u8; 16];
 
         let token = AuthorizedInviteToken::new(
             InviteToken {
                 id: [9u8; 16],
-                verifying_key: link_sk.verifying_key(),
+                verifying_key: link_sk.token_verifying_key(),
                 role_id,
                 label: "Test".to_string(),
                 max_uses: None,
@@ -1255,7 +1385,7 @@ mod tests {
         let proof = JoinProof::new(
             token.token.id,
             &link_sk,
-            &join_message(&owner.verifying_key(), &bob.verifying_key()),
+            &join_message(&owner.key_set_id(), &bob_id),
         );
         let bob_member = AuthorizedMember::new(
             Member {
@@ -1269,7 +1399,7 @@ mod tests {
         );
 
         let params = MemberShardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             bucket: member_shard_bucket(&bob_id),
         };
         let entry = MemberShardEntryV1 {
@@ -1282,14 +1412,23 @@ mod tests {
         };
         let mut state = MemberShardStateV1::default();
         state
-            .apply_delta(&params, &MemberShardDeltaV1 { entries: vec![entry] })
+            .apply_delta(
+                &params,
+                &MemberShardDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
+                    entries: vec![entry],
+                },
+            )
             .unwrap();
         state.verify(&params).unwrap();
 
         let board_params = ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
         };
-        let mut board = ChatBoardStateV1::default();
+        let mut board = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
+            ..Default::default()
+        };
         board.roles.roles.push(AuthorizedRole::new(
             Role {
                 id: role_id,
@@ -1340,27 +1479,28 @@ mod tests {
     #[test]
     fn summarize_and_delta_send_only_missing_members() {
         let owner = key(1);
-        let mut bucket_entries = Vec::new();
-        for seed in 2u8..=255 {
-            let member = owner_invited(&owner, &key(seed));
-            if member_shard_bucket(&member.member.id()) == 0 {
-                bucket_entries.push(MemberShardEntryV1 {
-                    member,
-                    invite_chain: Vec::new(),
-                    invite_token: None,
-                    ownership_transfers: Vec::new(),
-                    transfer_admins: Vec::new(),
-                    board_config: None,
-                });
-                if bucket_entries.len() == 2 {
-                    break;
-                }
-            }
-        }
-        assert_eq!(bucket_entries.len(), 2);
+        let (bucket, sk1, sk2) = two_keys_same_bucket(10);
+        let bucket_entries = vec![
+            MemberShardEntryV1 {
+                member: owner_invited(&owner, &sk1),
+                invite_chain: Vec::new(),
+                invite_token: None,
+                ownership_transfers: Vec::new(),
+                transfer_admins: Vec::new(),
+                board_config: None,
+            },
+            MemberShardEntryV1 {
+                member: owner_invited(&owner, &sk2),
+                invite_chain: Vec::new(),
+                invite_token: None,
+                ownership_transfers: Vec::new(),
+                transfer_admins: Vec::new(),
+                board_config: None,
+            },
+        ];
         let params = MemberShardParametersV1 {
-            owner: owner.verifying_key(),
-            bucket: 0,
+            owner: owner.key_set_id(),
+            bucket,
         };
 
         let mut peer_a = MemberShardStateV1::default();
@@ -1368,6 +1508,7 @@ mod tests {
             .apply_delta(
                 &params,
                 &MemberShardDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
                     entries: vec![bucket_entries[0].clone()],
                 },
             )
@@ -1377,6 +1518,7 @@ mod tests {
             .apply_delta(
                 &params,
                 &MemberShardDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
                     entries: bucket_entries.clone(),
                 },
             )
@@ -1395,8 +1537,8 @@ mod tests {
     fn self_signed_non_token_member_is_rejected() {
         let owner = key(1);
         let attacker = key(99);
-        let owner_id = MemberId::from(&owner.verifying_key());
-        let attacker_id = MemberId::from(&attacker.verifying_key());
+        let owner_id = owner.member_id();
+        let attacker_id = attacker.member_id();
         let bogus = AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id,
@@ -1408,7 +1550,7 @@ mod tests {
             &attacker,
         );
         let params = MemberShardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             bucket: member_shard_bucket(&attacker_id),
         };
         let entry = MemberShardEntryV1 {
@@ -1421,7 +1563,13 @@ mod tests {
         };
         let mut state = MemberShardStateV1::default();
         assert!(state
-            .apply_delta(&params, &MemberShardDeltaV1 { entries: vec![entry] })
+            .apply_delta(
+                &params,
+                &MemberShardDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
+                    entries: vec![entry],
+                },
+            )
             .is_err());
     }
 
@@ -1431,15 +1579,15 @@ mod tests {
         let attacker = key(50);
         let link_sk = key(51);
         let bob = key(52);
-        let owner_id = MemberId::from(&owner.verifying_key());
-        let attacker_id = MemberId::from(&attacker.verifying_key());
-        let bob_id = MemberId::from(&bob.verifying_key());
+        let owner_id = owner.member_id();
+        let attacker_id = attacker.member_id();
+        let bob_id = bob.member_id();
 
         // Attacker mints their own token without any owner-signed authority.
         let forged_token = AuthorizedInviteToken::signed_by(
             InviteToken {
                 id: [42u8; 16],
-                verifying_key: link_sk.verifying_key(),
+                verifying_key: link_sk.token_verifying_key(),
                 role_id: [1u8; 16],
                 label: "Forged".to_string(),
                 max_uses: None,
@@ -1455,7 +1603,7 @@ mod tests {
         let proof = JoinProof::new(
             forged_token.token.id,
             &link_sk,
-            &join_message(&owner.verifying_key(), &bob.verifying_key()),
+            &join_message(&owner.key_set_id(), &bob_id),
         );
         let bob_member = AuthorizedMember::new(
             Member {
@@ -1468,7 +1616,7 @@ mod tests {
             &bob,
         );
         let params = MemberShardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             bucket: member_shard_bucket(&bob_id),
         };
         let entry = MemberShardEntryV1 {
@@ -1481,7 +1629,13 @@ mod tests {
         };
         let mut state = MemberShardStateV1::default();
         assert!(state
-            .apply_delta(&params, &MemberShardDeltaV1 { entries: vec![entry] })
+            .apply_delta(
+                &params,
+                &MemberShardDeltaV1 {
+                    owner_keys: Some(owner.verifying_key()),
+                    entries: vec![entry],
+                },
+            )
             .is_err());
     }
 
@@ -1493,17 +1647,18 @@ mod tests {
         };
 
         let owner = key(1);
+        let owner_vk = owner.verifying_key();
         let admin_sk = key(20);
         let manager_sk = key(21);
         let link_admin_sk = key(22);
         let link_mgr_sk = key(23);
         let bob = key(24);
         let carol = key(25);
-        let owner_id = MemberId::from(&owner.verifying_key());
-        let admin_id = MemberId::from(&admin_sk.verifying_key());
-        let manager_id = MemberId::from(&manager_sk.verifying_key());
-        let bob_id = MemberId::from(&bob.verifying_key());
-        let carol_id = MemberId::from(&carol.verifying_key());
+        let owner_id = owner.member_id();
+        let admin_id = admin_sk.member_id();
+        let manager_id = manager_sk.member_id();
+        let bob_id = bob.member_id();
+        let carol_id = carol.member_id();
 
         let admin_record = AuthorizedAdmin::new(
             Admin {
@@ -1522,7 +1677,7 @@ mod tests {
         let admin_token = AuthorizedInviteToken::signed_by(
             InviteToken {
                 id: [61u8; 16],
-                verifying_key: link_admin_sk.verifying_key(),
+                verifying_key: link_admin_sk.token_verifying_key(),
                 role_id: [2u8; 16],
                 label: "Admin link".to_string(),
                 max_uses: None,
@@ -1539,7 +1694,7 @@ mod tests {
         let bob_proof = JoinProof::new(
             admin_token.token.id,
             &link_admin_sk,
-            &join_message(&owner.verifying_key(), &bob.verifying_key()),
+            &join_message(&owner.key_set_id(), &bob_id),
         );
         let bob_member = AuthorizedMember::new(
             Member {
@@ -1560,10 +1715,12 @@ mod tests {
             board_config: None,
         };
         let bob_params = MemberShardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             bucket: member_shard_bucket(&bob_id),
         };
-        bob_entry.verify(&bob_params).expect("admin token verifies");
+        bob_entry
+            .verify(&bob_params, &owner_vk)
+            .expect("admin token verifies");
 
         // 2) Role-manager-delegated invite token verifies (role + assignment by admin).
         let role_id = [7u8; 16];
@@ -1612,7 +1769,7 @@ mod tests {
         let mgr_token = AuthorizedInviteToken::signed_by(
             InviteToken {
                 id: [62u8; 16],
-                verifying_key: link_mgr_sk.verifying_key(),
+                verifying_key: link_mgr_sk.token_verifying_key(),
                 role_id,
                 label: "Mgr link".to_string(),
                 max_uses: None,
@@ -1629,7 +1786,7 @@ mod tests {
         let carol_proof = JoinProof::new(
             mgr_token.token.id,
             &link_mgr_sk,
-            &join_message(&owner.verifying_key(), &carol.verifying_key()),
+            &join_message(&owner.key_set_id(), &carol_id),
         );
         let carol_member = AuthorizedMember::new(
             Member {
@@ -1650,11 +1807,11 @@ mod tests {
             board_config: None,
         };
         let carol_params = MemberShardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             bucket: member_shard_bucket(&carol_id),
         };
         carol_entry
-            .verify(&carol_params)
+            .verify(&carol_params, &owner_vk)
             .expect("role-manager token verifies");
     }
 
@@ -1667,15 +1824,16 @@ mod tests {
         };
 
         let founding = key(1);
+        let founding_vk = founding.verifying_key();
         let admin1 = key(2);
         let admin2 = key(3);
         let successor = key(4);
         let new_member = key(5);
-        let founding_id = MemberId::from(&founding.verifying_key());
-        let admin1_id = MemberId::from(&admin1.verifying_key());
-        let admin2_id = MemberId::from(&admin2.verifying_key());
-        let successor_id = MemberId::from(&successor.verifying_key());
-        let new_member_id = MemberId::from(&new_member.verifying_key());
+        let founding_id = founding.member_id();
+        let admin1_id = admin1.member_id();
+        let admin2_id = admin2.member_id();
+        let successor_id = successor.member_id();
+        let new_member_id = new_member.member_id();
 
         let t0 = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
         let t1 = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(200);
@@ -1704,7 +1862,7 @@ mod tests {
             &admin1,
         );
         let params = MemberShardParametersV1 {
-            owner: founding.verifying_key(),
+            owner: founding.key_set_id(),
             bucket: member_shard_bucket(&new_member_id),
         };
         let entry = MemberShardEntryV1 {
@@ -1716,7 +1874,7 @@ mod tests {
             board_config: None,
         };
         entry
-            .verify(&params)
+            .verify(&params, &founding_vk)
             .expect("member invited by post-transfer owner verifies");
 
         // 2) Emergency succession transfers cannot be verified from caller-supplied
@@ -1792,7 +1950,7 @@ mod tests {
             board_config: None,
         };
         assert!(
-            entry_succ.verify(&params).is_err(),
+            entry_succ.verify(&params, &founding_vk).is_err(),
             "standalone succession proof without full roster commitment must be rejected"
         );
 
@@ -1805,8 +1963,7 @@ mod tests {
             },
             &founding,
         );
-        let epochs =
-            verify_ownership_epochs(&founding.verifying_key(), &[direct_transfer], &[]).unwrap();
+        let epochs = verify_ownership_epochs(&founding_vk, &[direct_transfer], &[]).unwrap();
         assert!(
             MemberShardEntryV1::verify_standalone_admin_authority(
                 &epochs,
@@ -1826,28 +1983,17 @@ mod tests {
 
     #[test]
     fn member_shard_unsorted_fails_verify_and_total_merge_converges() {
-        let owner = SigningKey::from_bytes(&[31u8; 32]);
+        let owner = ForaSigningKey::from_bytes(&[31u8; 32]);
+        let (bucket, k0, k1) = two_keys_same_bucket(1);
         let params = MemberShardParametersV1 {
-            owner: owner.verifying_key(),
-            bucket: 0,
+            owner: owner.key_set_id(),
+            bucket,
         };
-        let mut keys = Vec::new();
-        let mut seed = 1u64;
-        while keys.len() < 2 {
-            let mut bytes = [0u8; 32];
-            bytes[..8].copy_from_slice(&seed.to_le_bytes());
-            seed += 1;
-            let sk = SigningKey::from_bytes(&bytes);
-            let id = MemberId::from(&sk.verifying_key());
-            if member_shard_bucket(&id) == 0 {
-                keys.push(sk);
-            }
-        }
-        let make_entry = |sk: &SigningKey| MemberShardEntryV1 {
+        let make_entry = |sk: &ForaSigningKey| MemberShardEntryV1 {
             member: AuthorizedMember::new(
                 Member {
-                    owner_member_id: MemberId::from(&owner.verifying_key()),
-                    invited_by: MemberId::from(&owner.verifying_key()),
+                    owner_member_id: owner.member_id(),
+                    invited_by: owner.member_id(),
                     member_vk: sk.verifying_key(),
                     join_proof: None,
                     open_join: None,
@@ -1865,7 +2011,8 @@ mod tests {
         a.apply_delta(
             &params,
             &MemberShardDeltaV1 {
-                entries: vec![make_entry(&keys[0])],
+                owner_keys: Some(owner.verifying_key()),
+                entries: vec![make_entry(&k0)],
             },
         )
         .unwrap();
@@ -1873,7 +2020,8 @@ mod tests {
         b.apply_delta(
             &params,
             &MemberShardDeltaV1 {
-                entries: vec![make_entry(&keys[1])],
+                owner_keys: Some(owner.verifying_key()),
+                entries: vec![make_entry(&k1)],
             },
         )
         .unwrap();
@@ -1902,16 +2050,14 @@ mod tests {
         use ed25519_dalek::Signer;
 
         let owner = key(1);
+        let owner_vk = owner.verifying_key();
         let alice = key(2);
-        let viso_sk = key(9);
-        let owner_id = MemberId::from(&owner.verifying_key());
-        let alice_id = MemberId::from(&alice.verifying_key());
+        let viso_sk = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let owner_id = owner.member_id();
+        let alice_id = alice.member_id();
 
         let base = "http://127.0.0.1:7509/v1/contract/web/TestBoard/".to_string();
-        let challenge = format!(
-            "wd1.{}.nonce1",
-            HEXLOWER.encode(alice.verifying_key().as_bytes())
-        );
+        let challenge = format!("wd1.{}.nonce1", HEXLOWER.encode(alice_id.as_bytes()));
         let ts = 1_796_000_000_000u64;
         let msg = viso_connect_message(&viso_sk.verifying_key(), &base, &challenge, ts);
         let cred = OpenJoinCredentialV1 {
@@ -1957,15 +2103,16 @@ mod tests {
             board_config: Some(auth_cfg.clone()),
         };
         let shard_params = MemberShardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
             bucket: member_shard_bucket(&alice_id),
         };
-        entry.verify(&shard_params).unwrap();
+        entry.verify(&shard_params, &owner_vk).unwrap();
 
         let board_params = ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
         };
         let mut board = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_vk),
             configuration: auth_cfg,
             ..Default::default()
         };

@@ -5,9 +5,9 @@ use crate::components::app::topic_contract::{self, NewSection};
 use crate::components::app::BOARDS;
 use crate::i18n::{t, tf};
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use fora_core::board_state::message::MessageId;
 use fora_core::board_state::roles::RoleId;
+use fora_core::crypto::KeySetId;
 
 const COLORS: &[(&str, &str)] = &[
     ("#6366f1", "Indigo"),
@@ -50,7 +50,7 @@ pub struct StructureRequest {
 }
 
 #[component]
-pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKey) -> Element {
+pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -> Element {
     let mut name = use_signal(String::new);
     let mut description = use_signal(String::new);
     let mut icon = use_signal(String::new);

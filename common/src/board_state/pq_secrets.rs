@@ -1,10 +1,9 @@
-//! Post-quantum KEM key records and sealed board/category secrets (v2 prototype).
+//! Post-quantum hybrid KEM (`X25519 + ML-KEM-768` via `freenet-crypto`) key
+//! records and sealed board/category/trash secrets.
 //!
-//! The contract treats the KEM ciphertext as opaque bytes. It verifies the
-//! member key records, the set signatures, the recipient membership and the
-//! fixed lengths. The client performs ML-KEM encapsulation/decapsulation.
-//!
-//! Enable with `--features pq-v2`; the field is absent from the default state.
+//! Contracts validate every `KemPublicKey` (FIPS 203 modulus + canonical
+//! encoding + X25519 non-low-order point check) and `KemCiphertext` algorithm
+//! tag, along with hybrid PQ signatures and recipient membership.
 
 use crate::board_state::member::MemberId;
 use crate::board_state::message::MessageId;
@@ -12,17 +11,19 @@ use crate::board_state::roles::{
     resolve_signer_key, verify_admin_authority, verify_distributor_authority, AuthorityProof,
 };
 use crate::board_state::ChatBoardParametersV1;
-use crate::util::{sign_struct, verify_struct};
+use crate::crypto::{
+    AlgId, ForaSigningKey, KemCiphertext, KemPublicKey, SignatureSet, VerifyingKeySet,
+    KEM_CONTEXT_BOARD_SECRET, KEM_CONTEXT_CATEGORY_SECRET, KEM_CONTEXT_TRASH_SECRET,
+    SIGNING_DOMAIN_BOARD,
+};
+use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
-/// FIPS 203 ML-KEM-768 encapsulation key length.
-pub const PQ_KEM_EK_LEN: usize = 1184;
-/// FIPS 203 ML-KEM-768 ciphertext length.
-pub const PQ_KEM_CT_LEN: usize = 1088;
+/// Required hybrid KEM algorithm for PQ member keys and sealed secrets.
+pub const PQ_KEM_ALG: AlgId = AlgId::X25519_ML_KEM_768;
 /// XChaCha20-Poly1305 nonce length.
 pub const PQ_NONCE_LEN: usize = 24;
 /// Smallest sealed payload: a 32-byte secret plus the 16-byte tag.
@@ -44,30 +45,59 @@ impl Default for PqScope {
     }
 }
 
+impl PqScope {
+    /// Domain-separation context passed to `freenet_crypto::encapsulate` /
+    /// `KemSecretKey::decapsulate` for this scope.
+    pub fn kem_context(&self) -> &'static [u8] {
+        match self {
+            PqScope::Board => KEM_CONTEXT_BOARD_SECRET,
+            PqScope::Category(_) => KEM_CONTEXT_CATEGORY_SECRET,
+            PqScope::Trash => KEM_CONTEXT_TRASH_SECRET,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct PqMemberKey {
     pub member_id: MemberId,
-    /// ML-KEM-768 encapsulation key, FIPS 203 encoded.
-    pub ek: Vec<u8>,
+    /// Hybrid `X25519 + ML-KEM-768` public key (`freenet-crypto`).
+    pub ek: KemPublicKey,
     pub version: u64,
+}
+
+impl PqMemberKey {
+    /// Validate that `ek` uses `AlgId::X25519_ML_KEM_768` and passes FIPS 203
+    /// canonical encoding and X25519 low-order checks.
+    pub fn validate_kem_key(&self) -> Result<(), String> {
+        if self.ek.alg() != PQ_KEM_ALG {
+            return Err(format!(
+                "PQ member key must use {} (got {})",
+                PQ_KEM_ALG,
+                self.ek.alg()
+            ));
+        }
+        self.ek
+            .validate()
+            .map_err(|e| format!("Invalid PQ member KEM public key: {e}"))
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedPqMemberKey {
     pub key: PqMemberKey,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<MemberId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
 }
 
 impl AuthorizedPqMemberKey {
-    pub fn new(key: PqMemberKey, signing_key: &SigningKey) -> Self {
+    pub fn new(key: PqMemberKey, signing_key: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&key, signing_key),
             key,
-            signer: Some(MemberId::from(&signing_key.verifying_key())),
+            signer: Some(signing_key.member_id()),
             signer_key: Some(signing_key.verifying_key()),
         }
     }
@@ -76,34 +106,62 @@ impl AuthorizedPqMemberKey {
         self.signer.unwrap_or_else(|| parameters.owner_id())
     }
 
-    pub fn verify_signature_with(&self, key: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature_with(&self, key: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.key, &self.signature, key)
             .map_err(|e| format!("Invalid PQ member key signature: {}", e))
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.key,
+            &self.signature,
+            key,
+            required,
+        )
+        .map_err(|e| format!("Invalid PQ member key signature: {}", e))
     }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum PqSuite {
-    /// ML-KEM shared secret alone (records from the first prototype).
+    /// Hybrid `X25519 + ML-KEM-768` (`freenet-crypto`).
     #[default]
-    MlKem,
-    /// X25519 ephemeral + ML-KEM shared secrets combined.
     Hybrid,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct PqSealedSecret {
     pub member_id: MemberId,
-    /// ML-KEM-768 ciphertext, FIPS 203 encoded.
-    pub kem_ciphertext: Vec<u8>,
+    /// Hybrid `X25519 + ML-KEM-768` ciphertext (`freenet-crypto`), bundling
+    /// both the X25519 ephemeral public key and ML-KEM-768 ciphertext.
+    pub kem_ciphertext: KemCiphertext,
     pub nonce: [u8; PQ_NONCE_LEN],
     /// XChaCha20-Poly1305 output.
     pub sealed: Vec<u8>,
     #[serde(default)]
     pub suite: PqSuite,
-    /// Ephemeral X25519 public key for the hybrid suite.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub x25519_public: Option<[u8; 32]>,
+}
+
+impl PqSealedSecret {
+    /// Validate ciphertext algorithm tag (`X25519_ML_KEM_768`) and AEAD payload bounds.
+    pub fn validate_ciphertext(&self) -> Result<(), String> {
+        if self.kem_ciphertext.alg() != PQ_KEM_ALG {
+            return Err(format!(
+                "PQ KEM ciphertext must use {} (got {})",
+                PQ_KEM_ALG,
+                self.kem_ciphertext.alg()
+            ));
+        }
+        if self.sealed.len() < PQ_MIN_SEALED_LEN || self.sealed.len() > PQ_MAX_SEALED_LEN {
+            return Err("PQ sealed secret has an invalid length".to_string());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -126,21 +184,21 @@ fn is_zero_i64(value: &i64) -> bool {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedPqSecretSet {
     pub set: PqSecretSet,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<MemberId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
 }
 
 impl AuthorizedPqSecretSet {
-    pub fn new(set: PqSecretSet, signing_key: &SigningKey) -> Self {
+    pub fn new(set: PqSecretSet, signing_key: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&set, signing_key),
             set,
-            signer: Some(MemberId::from(&signing_key.verifying_key())),
+            signer: Some(signing_key.member_id()),
             signer_key: Some(signing_key.verifying_key()),
             authority: None,
         }
@@ -155,9 +213,24 @@ impl AuthorizedPqSecretSet {
         self.signer.unwrap_or_else(|| parameters.owner_id())
     }
 
-    pub fn verify_signature_with(&self, key: &VerifyingKey) -> Result<(), String> {
+    pub fn verify_signature_with(&self, key: &VerifyingKeySet) -> Result<(), String> {
         verify_struct(&self.set, &self.signature, key)
             .map_err(|e| format!("Invalid PQ secret set signature: {}", e))
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.set,
+            &self.signature,
+            key,
+            required,
+        )
+        .map_err(|e| format!("Invalid PQ secret set signature: {}", e))
     }
 }
 
@@ -224,15 +297,14 @@ fn verify_key(
     parameters: &ChatBoardParametersV1,
     entry: &AuthorizedPqMemberKey,
 ) -> Result<(), String> {
+    let required_algs = state.required_sig_algs()?;
     let signer = entry.signer_id(parameters);
     if signer != entry.key.member_id {
         return Err("A PQ member key must be signed by its member".to_string());
     }
     let verifying = resolve_signer_key(state, parameters, &signer, entry.signer_key.as_ref())?;
-    entry.verify_signature_with(&verifying)?;
-    if entry.key.ek.len() != PQ_KEM_EK_LEN {
-        return Err(format!("PQ member key must be {} bytes", PQ_KEM_EK_LEN));
-    }
+    entry.verify_signature_with_algs(&verifying, &required_algs)?;
+    entry.key.validate_kem_key()?;
     if entry.key.version == 0 {
         return Err("PQ member key version must be positive".to_string());
     }
@@ -245,9 +317,10 @@ fn verify_set(
     keys: &BTreeMap<MemberId, &AuthorizedPqMemberKey>,
     entry: &AuthorizedPqSecretSet,
 ) -> Result<(), String> {
+    let required_algs = state.required_sig_algs()?;
     let signer = entry.signer_id(parameters);
     let verifying = resolve_signer_key(state, parameters, &signer, entry.signer_key.as_ref())?;
-    entry.verify_signature_with(&verifying)?;
+    entry.verify_signature_with_algs(&verifying, &required_algs)?;
     let is_category = matches!(entry.set.scope, PqScope::Category(_));
     let is_trash = matches!(entry.set.scope, PqScope::Trash);
     let authorized = if is_category {
@@ -318,6 +391,7 @@ fn verify_set(
         }
     }
 
+    let current_owner = state.ownership.current_owner(parameters);
     let mut members = HashSet::new();
     for secret in &entry.set.secrets {
         if !members.insert(secret.member_id) {
@@ -329,21 +403,14 @@ fn verify_set(
             .iter()
             .any(|member| member.member.id() == secret.member_id)
             && secret.member_id != parameters.owner_id()
+            && secret.member_id != current_owner
         {
             return Err("PQ secret targets a member who is not on this board".to_string());
         }
         if !keys.contains_key(&secret.member_id) {
             return Err("PQ secret targets a member without a KEM key".to_string());
         }
-        if secret.kem_ciphertext.len() != PQ_KEM_CT_LEN {
-            return Err(format!("PQ KEM ciphertext must be {} bytes", PQ_KEM_CT_LEN));
-        }
-        if secret.sealed.len() < PQ_MIN_SEALED_LEN || secret.sealed.len() > PQ_MAX_SEALED_LEN {
-            return Err("PQ sealed secret has an invalid length".to_string());
-        }
-        if matches!(secret.suite, PqSuite::Hybrid) && secret.x25519_public.is_none() {
-            return Err("Hybrid PQ secret needs an X25519 ephemeral key".to_string());
-        }
+        secret.validate_ciphertext()?;
     }
     Ok(())
 }
@@ -368,8 +435,10 @@ impl PqSecretsV1 {
     }
 
     pub fn cleanup(&mut self, state: &ChatBoardStateV1, parameters: &ChatBoardParametersV1) {
+        let current_owner = state.ownership.current_owner(parameters);
         self.keys.retain(|entry| {
             (entry.key.member_id == parameters.owner_id()
+                || entry.key.member_id == current_owner
                 || state
                     .members
                     .members
@@ -566,21 +635,31 @@ mod tests {
     use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
     use crate::board_state::member::{AuthorizedMember, Member, MembersV1};
     use crate::board_state::secret::BoardSecretsV1;
+    use crate::board_state::OwnerKeysV1;
+    use crate::crypto::{encapsulate, KemSecretKey, ENCAPS_COINS_LEN};
+    use rand::RngCore;
+
+    fn random_sk() -> ForaSigningKey {
+        let mut seed = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut seed);
+        ForaSigningKey::from_bytes(&seed)
+    }
 
     fn board() -> (
         ChatBoardStateV1,
         ChatBoardParametersV1,
-        SigningKey,
-        SigningKey,
+        ForaSigningKey,
+        ForaSigningKey,
         MemberId,
     ) {
-        let owner_sk = SigningKey::generate(&mut rand::thread_rng());
-        let owner_vk = owner_sk.verifying_key();
-        let owner_id = MemberId::from(&owner_vk);
-        let parameters = ChatBoardParametersV1 { owner: owner_vk };
-        let member_sk = SigningKey::generate(&mut rand::thread_rng());
+        let owner_sk = random_sk();
+        let owner_id = owner_sk.member_id();
+        let parameters = ChatBoardParametersV1 {
+            owner: owner_sk.key_set_id(),
+        };
+        let member_sk = random_sk();
         let member_vk = member_sk.verifying_key();
-        let member_id = MemberId::from(&member_vk);
+        let member_id = member_sk.member_id();
         let member = AuthorizedMember::new(
             Member {
                 owner_member_id: owner_id,
@@ -592,6 +671,7 @@ mod tests {
             &owner_sk,
         );
         let state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner_sk),
             members: MembersV1 {
                 members: vec![member],
@@ -602,34 +682,44 @@ mod tests {
         (state, parameters, owner_sk, member_sk, member_id)
     }
 
-    fn key(member_id: MemberId, sk: &SigningKey) -> AuthorizedPqMemberKey {
+    fn key(member_id: MemberId, sk: &ForaSigningKey) -> AuthorizedPqMemberKey {
         AuthorizedPqMemberKey::new(
             PqMemberKey {
                 member_id,
-                ek: vec![7u8; PQ_KEM_EK_LEN],
+                ek: sk.kem_public_key(),
                 version: 1,
             },
             sk,
         )
     }
 
-    fn set(member_id: MemberId, sk: &SigningKey) -> AuthorizedPqSecretSet {
+    fn test_ct(recipient_sk: &ForaSigningKey, scope: &PqScope, coin: u8) -> KemCiphertext {
+        let pk = recipient_sk.kem_public_key();
+        encapsulate(&pk, &[coin; ENCAPS_COINS_LEN], scope.kem_context())
+            .expect("encapsulation succeeds")
+            .0
+    }
+
+    fn set(
+        recipient_sk: &ForaSigningKey,
+        signer_sk: &ForaSigningKey,
+    ) -> AuthorizedPqSecretSet {
+        let scope = PqScope::Board;
         AuthorizedPqSecretSet::new(
             PqSecretSet {
-                scope: PqScope::Board,
+                scope: scope.clone(),
                 version: 1,
                 secret_version: 0,
                 secrets: vec![PqSealedSecret {
-                    member_id,
-                    kem_ciphertext: vec![1u8; PQ_KEM_CT_LEN],
+                    member_id: recipient_sk.member_id(),
+                    kem_ciphertext: test_ct(recipient_sk, &scope, 1),
                     nonce: [0u8; PQ_NONCE_LEN],
                     sealed: vec![2u8; PQ_MIN_SEALED_LEN],
-                    suite: PqSuite::MlKem,
-                    x25519_public: None,
+                    suite: PqSuite::Hybrid,
                 }],
                 signed_at: 0,
             },
-            sk,
+            signer_sk,
         )
     }
 
@@ -637,7 +727,7 @@ mod tests {
     fn owner_can_seal_a_secret_to_a_member_key() {
         let (mut state, parameters, owner_sk, member_sk, member_id) = board();
         state.pq_secrets.keys.push(key(member_id, &member_sk));
-        state.pq_secrets.sets.push(set(member_id, &owner_sk));
+        state.pq_secrets.sets.push(set(&member_sk, &owner_sk));
         state
             .pq_secrets
             .verify(&state, &parameters)
@@ -648,14 +738,14 @@ mod tests {
     fn only_the_owner_or_admin_can_publish_sets() {
         let (mut state, parameters, _owner_sk, member_sk, member_id) = board();
         state.pq_secrets.keys.push(key(member_id, &member_sk));
-        state.pq_secrets.sets.push(set(member_id, &member_sk));
+        state.pq_secrets.sets.push(set(&member_sk, &member_sk));
         assert!(state.pq_secrets.verify(&state, &parameters).is_err());
     }
 
     #[test]
     fn a_secret_needs_a_member_key() {
-        let (mut state, parameters, owner_sk, _member_sk, member_id) = board();
-        state.pq_secrets.sets.push(set(member_id, &owner_sk));
+        let (mut state, parameters, owner_sk, member_sk, _member_id) = board();
+        state.pq_secrets.sets.push(set(&member_sk, &owner_sk));
         assert!(state.pq_secrets.verify(&state, &parameters).is_err());
     }
 
@@ -663,7 +753,7 @@ mod tests {
     fn cleanup_drops_keys_for_missing_members() {
         let (mut state, parameters, owner_sk, member_sk, member_id) = board();
         state.pq_secrets.keys.push(key(member_id, &member_sk));
-        state.pq_secrets.sets.push(set(member_id, &owner_sk));
+        state.pq_secrets.sets.push(set(&member_sk, &owner_sk));
         state.members = MembersV1::default();
         let mut pq = std::mem::take(&mut state.pq_secrets);
         pq.cleanup(&state, &parameters);
@@ -672,36 +762,63 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_sets_need_an_x25519_ephemeral_key() {
+    fn wrong_kem_alg_is_rejected() {
         let (mut state, parameters, owner_sk, member_sk, member_id) = board();
-        state.pq_secrets.keys.push(key(member_id, &member_sk));
-        let mut hybrid_set = set(member_id, &owner_sk).set;
-        hybrid_set.secrets[0].suite = PqSuite::Hybrid;
-        state
-            .pq_secrets
-            .sets
-            .push(AuthorizedPqSecretSet::new(hybrid_set.clone(), &owner_sk));
+        let kem1024 = KemSecretKey::from_seed(AlgId::X25519_ML_KEM_1024, &[9u8; 32]).unwrap();
+        let bad_key = AuthorizedPqMemberKey::new(
+            PqMemberKey {
+                member_id,
+                ek: kem1024.public_key().clone(),
+                version: 1,
+            },
+            &member_sk,
+        );
+        state.pq_secrets.keys.push(bad_key);
         assert!(state.pq_secrets.verify(&state, &parameters).is_err());
 
-        state.pq_secrets.sets.clear();
-        hybrid_set.version = 2;
-        hybrid_set.secrets[0].x25519_public = Some([9u8; 32]);
-        state
-            .pq_secrets
-            .sets
-            .push(AuthorizedPqSecretSet::new(hybrid_set, &owner_sk));
-        state
-            .pq_secrets
-            .verify(&state, &parameters)
-            .expect("hybrid set with an ephemeral key is valid");
+        // Valid member key, but wrong ciphertext algorithm (1024 instead of 768)
+        state.pq_secrets.keys.clear();
+        state.pq_secrets.keys.push(key(member_id, &member_sk));
+        let (ct1024, _) = encapsulate(
+            kem1024.public_key(),
+            &[3u8; ENCAPS_COINS_LEN],
+            PqScope::Board.kem_context(),
+        )
+        .unwrap();
+        state.pq_secrets.sets.push(AuthorizedPqSecretSet::new(
+            PqSecretSet {
+                scope: PqScope::Board,
+                version: 1,
+                secret_version: 0,
+                secrets: vec![PqSealedSecret {
+                    member_id,
+                    kem_ciphertext: ct1024,
+                    nonce: [0u8; PQ_NONCE_LEN],
+                    sealed: vec![2u8; PQ_MIN_SEALED_LEN],
+                    suite: PqSuite::Hybrid,
+                }],
+                signed_at: 0,
+            },
+            &owner_sk,
+        ));
+        assert!(state.pq_secrets.verify(&state, &parameters).is_err());
     }
 
     #[test]
-    fn wrong_key_length_is_rejected() {
+    fn low_order_x25519_kem_key_is_rejected() {
         let (mut state, parameters, _owner_sk, member_sk, member_id) = board();
-        let mut bad = key(member_id, &member_sk);
-        bad.key.ek = vec![0u8; 10];
-        bad.signature = sign_struct(&bad.key, &member_sk);
+        let valid_pk = member_sk.kem_public_key();
+        let mut tampered_body = valid_pk.body().to_vec();
+        tampered_body[..32].fill(0); // All-zero X25519 low-order point
+        let bad_pk = KemPublicKey::new(AlgId::X25519_ML_KEM_768, tampered_body).unwrap();
+        let bad = AuthorizedPqMemberKey::new(
+            PqMemberKey {
+                member_id,
+                ek: bad_pk,
+                version: 1,
+            },
+            &member_sk,
+        );
         state.pq_secrets.keys.push(bad);
         assert!(state.pq_secrets.verify(&state, &parameters).is_err());
     }
@@ -712,8 +829,8 @@ mod tests {
         let mut base = state.clone();
         base.pq_secrets.keys.push(key(member_id, &member_sk));
 
-        let set_a = set(member_id, &owner_sk);
-        let mut set_b_secret = set(member_id, &owner_sk);
+        let set_a = set(&member_sk, &owner_sk);
+        let mut set_b_secret = set(&member_sk, &owner_sk);
         set_b_secret.set.secrets[0].sealed = vec![3u8; PQ_MIN_SEALED_LEN];
         let set_b = AuthorizedPqSecretSet::new(set_b_secret.set.clone(), &owner_sk);
         assert_ne!(set_digest(&set_a), set_digest(&set_b));
@@ -760,10 +877,10 @@ mod tests {
         let (state, parameters, owner_sk, member_sk, member_id) = board();
         let mut local = state.clone();
         local.pq_secrets.keys.push(key(member_id, &member_sk));
-        local.pq_secrets.sets = vec![set(member_id, &owner_sk)];
+        local.pq_secrets.sets = vec![set(&member_sk, &owner_sk)];
 
         let mut remote = local.clone();
-        let mut other_secret = set(member_id, &owner_sk);
+        let mut other_secret = set(&member_sk, &owner_sk);
         other_secret.set.secrets[0].sealed = vec![3u8; PQ_MIN_SEALED_LEN];
         remote.pq_secrets.sets =
             vec![AuthorizedPqSecretSet::new(other_secret.set.clone(), &owner_sk)];
@@ -779,8 +896,8 @@ mod tests {
     fn trash_manager_state() -> (
         ChatBoardStateV1,
         ChatBoardParametersV1,
-        SigningKey,
-        SigningKey,
+        ForaSigningKey,
+        ForaSigningKey,
         MemberId,
     ) {
         use crate::board_state::roles::{
@@ -825,19 +942,22 @@ mod tests {
         (state, parameters, owner_sk, moderator_sk, moderator_id)
     }
 
-    fn trash_set(signer: &SigningKey, member_id: MemberId) -> AuthorizedPqSecretSet {
+    fn trash_set(
+        signer: &ForaSigningKey,
+        recipient_sk: &ForaSigningKey,
+    ) -> AuthorizedPqSecretSet {
+        let scope = PqScope::Trash;
         AuthorizedPqSecretSet::new(
             PqSecretSet {
-                scope: PqScope::Trash,
+                scope: scope.clone(),
                 version: 1,
                 secret_version: 1,
                 secrets: vec![PqSealedSecret {
-                    member_id,
-                    kem_ciphertext: vec![1u8; PQ_KEM_CT_LEN],
+                    member_id: recipient_sk.member_id(),
+                    kem_ciphertext: test_ct(recipient_sk, &scope, 2),
                     nonce: [0u8; PQ_NONCE_LEN],
                     sealed: vec![2u8; PQ_MIN_SEALED_LEN],
-                    suite: PqSuite::MlKem,
-                    x25519_public: None,
+                    suite: PqSuite::Hybrid,
                 }],
                 signed_at: 100_000,
             },
@@ -845,7 +965,7 @@ mod tests {
         )
     }
 
-    fn revoke_assignment(state: &mut ChatBoardStateV1, owner_sk: &SigningKey) {
+    fn revoke_assignment(state: &mut ChatBoardStateV1, owner_sk: &ForaSigningKey) {
         use crate::board_state::roles::{AuthorizedRoleAssignment, RoleAssignment};
         let assignment = state.roles.assignments[0].assignment.clone();
         state.roles.assignments[0] = AuthorizedRoleAssignment::new(
@@ -865,20 +985,20 @@ mod tests {
         let owner_id = parameters.owner_id();
         state.pq_secrets.keys.push(key(owner_id, &owner_sk));
         state.pq_secrets.keys.push(key(moderator_id, &moderator_sk));
-        let sealed = |member_id: MemberId| PqSealedSecret {
-            member_id,
-            kem_ciphertext: vec![1u8; PQ_KEM_CT_LEN],
+        let scope = PqScope::Trash;
+        let sealed = |sk: &ForaSigningKey| PqSealedSecret {
+            member_id: sk.member_id(),
+            kem_ciphertext: test_ct(sk, &scope, 4),
             nonce: [0u8; PQ_NONCE_LEN],
             sealed: vec![2u8; PQ_MIN_SEALED_LEN],
-            suite: PqSuite::MlKem,
-            x25519_public: None,
+            suite: PqSuite::Hybrid,
         };
         state.pq_secrets.sets.push(AuthorizedPqSecretSet::new(
             PqSecretSet {
-                scope: PqScope::Trash,
+                scope: scope.clone(),
                 version: 1,
                 secret_version: 1,
-                secrets: vec![sealed(owner_id), sealed(moderator_id)],
+                secrets: vec![sealed(&owner_sk), sealed(&moderator_sk)],
                 signed_at: 0,
             },
             &owner_sk,
@@ -899,10 +1019,10 @@ mod tests {
         // The owner still holds the key and publishes it again for itself.
         pq.sets.push(AuthorizedPqSecretSet::new(
             PqSecretSet {
-                scope: PqScope::Trash,
+                scope: scope.clone(),
                 version: 2,
                 secret_version: 1,
-                secrets: vec![sealed(owner_id)],
+                secrets: vec![sealed(&owner_sk)],
                 signed_at: 0,
             },
             &owner_sk,
@@ -918,7 +1038,7 @@ mod tests {
         use crate::board_state::roles::{trash_authority_proof, AuthorizedRole, Role};
         let (mut state, parameters, owner_sk, moderator_sk, moderator_id) = trash_manager_state();
         state.pq_secrets.keys.push(key(moderator_id, &moderator_sk));
-        let set = trash_set(&moderator_sk, moderator_id)
+        let set = trash_set(&moderator_sk, &moderator_sk)
             .with_optional_authority(trash_authority_proof(&state, &moderator_id));
         state.pq_secrets.sets.push(set);
         state
@@ -960,7 +1080,7 @@ mod tests {
         state
             .pq_secrets
             .sets
-            .push(trash_set(&moderator_sk, moderator_id));
+            .push(trash_set(&moderator_sk, &moderator_sk));
         state
             .pq_secrets
             .verify(&state, &parameters)

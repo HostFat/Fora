@@ -11,6 +11,7 @@ license = "LGPL-3.0"
 ciborium = "0.2.2"
 serde = { version = "1.0.130", features = ["derive"] }
 freenet-stdlib = { version = "0.12.1", features = ["contract"] }
+freenet-crypto = { version = "0.1.1", default-features = false, features = ["serde", "slh-dsa"] }
 fora-blob-core = { path = "../fora-blob-core" }
 
 [lib]
@@ -23,8 +24,13 @@ freenet-main-contract = []
 contract = ["freenet-stdlib/contract"]
 
 [dev-dependencies]
-ed25519-dalek = { version = "2.1.1", default-features = false, features = ["alloc", "serde"] }
 serde = { version = "1.0.130", features = ["derive"] }
+
+[profile.test.package.slh-dsa]
+opt-level = 2
+
+[profile.test.package.ml-dsa]
+opt-level = 2
 
 [profile.release]
 opt-level = 'z'

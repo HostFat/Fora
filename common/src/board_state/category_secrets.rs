@@ -55,9 +55,10 @@ fn verify_blob(
     current_version: u32,
     category_id: MessageId,
 ) -> Result<(), String> {
+    let required_algs = state.required_sig_algs()?;
     let signer = blob.signer_id(parameters);
     let signing_key = resolve_signer_key(state, parameters, &signer, blob.signer_key.as_ref())?;
-    blob.verify_signature_with(&signing_key)?;
+    blob.verify_signature_with_algs(&signing_key, &required_algs)?;
     verify_distributor_authority(
         state,
         parameters,
@@ -112,24 +113,21 @@ impl ComposableState for CategorySecretsV1 {
         parent_state: &Self::ParentState,
         parameters: &Self::Parameters,
     ) -> Result<(), String> {
+        if self.categories.is_empty() {
+            return Ok(());
+        }
+        let required_algs = parent_state.required_sig_algs()?;
         let mut seen = std::collections::HashSet::new();
         for set in &self.categories {
             if !seen.insert(set.category_id.clone()) {
                 return Err("Duplicate category secret set".to_string());
             }
             for record in &set.versions {
-                let current_key = parent_state.ownership.current_owner_key(parameters);
-                let signed_by_owner = record.verify_signature(&current_key).is_ok()
-                    || (current_key != parameters.owner
-                        && record.verify_signature(&parameters.owner).is_ok())
-                    || parent_state
-                        .ownership
-                        .transfers
-                        .iter()
-                        .any(|t| record.verify_signature(&t.transfer.to_key).is_ok());
-                if !signed_by_owner {
-                    record.verify_signature(&current_key)?;
-                }
+                crate::board_state::secret::verify_owner_signature_any_epoch(
+                    parent_state,
+                    parameters,
+                    |key| record.verify_signature_with_algs(key, &required_algs),
+                )?;
                 if let Some(bound_category) = record.record.category_id {
                     if bound_category != set.category_id {
                         return Err(
@@ -243,20 +241,14 @@ impl ComposableState for CategorySecretsV1 {
         delta: &Option<Self::Delta>,
     ) -> Result<(), String> {
         if let Some(delta) = delta {
-            let current_owner_key = parent_state.ownership.current_owner_key(parameters);
+            let required_algs = parent_state.required_sig_algs()?;
             for incoming in &delta.sets {
                 for record in &incoming.versions {
-                    let signed_by_owner = record.verify_signature(&current_owner_key).is_ok()
-                        || (current_owner_key != parameters.owner
-                            && record.verify_signature(&parameters.owner).is_ok())
-                        || parent_state
-                            .ownership
-                            .transfers
-                            .iter()
-                            .any(|t| record.verify_signature(&t.transfer.to_key).is_ok());
-                    if !signed_by_owner {
-                        record.verify_signature(&current_owner_key)?;
-                    }
+                    crate::board_state::secret::verify_owner_signature_any_epoch(
+                        parent_state,
+                        parameters,
+                        |key| record.verify_signature_with_algs(key, &required_algs),
+                    )?;
                     if let Some(bound_category) = record.record.category_id {
                         if bound_category != incoming.category_id {
                             return Err(
@@ -419,27 +411,30 @@ mod tests {
     use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
     use crate::board_state::privacy::BoardCipherSpec;
     use crate::board_state::secret::{EncryptedSecretForMemberV1, SecretVersionRecordV1};
+    use crate::board_state::OwnerKeysV1;
+    use crate::crypto::ForaSigningKey;
     use freenet_scaffold::ComposableState;
     use std::time::SystemTime;
 
-    fn owner() -> ed25519_dalek::SigningKey {
-        ed25519_dalek::SigningKey::from_bytes(&[1u8; 32])
+    fn owner() -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[1u8; 32])
     }
 
-    fn params(owner: &ed25519_dalek::SigningKey) -> ChatBoardParametersV1 {
+    fn params(owner: &ForaSigningKey) -> ChatBoardParametersV1 {
         ChatBoardParametersV1 {
-            owner: owner.verifying_key(),
+            owner: owner.key_set_id(),
         }
     }
 
     fn state_with_category(
-        owner: &ed25519_dalek::SigningKey,
+        owner: &ForaSigningKey,
     ) -> (ChatBoardStateV1, MessageId, MemberId) {
         use crate::board_state::member::{AuthorizedMember, Member};
 
         let category_id = MessageId::from_bytes([7u8; 32]);
-        let member_key = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
-        let member = MemberId::from(&member_key.verifying_key());
+        let member_key = ForaSigningKey::from_bytes(&[9u8; 32]);
+        let member = member_key.member_id();
+        let owner_id = owner.member_id();
         let version = SecretVersionRecordV1 {
             version: 1,
             cipher_spec: BoardCipherSpec::Aes256Gcm,
@@ -452,18 +447,19 @@ mod tests {
             ciphertext: vec![1, 2, 3],
             nonce: [0u8; 12],
             sender_ephemeral_public_key: [0u8; 32],
-            provider: MemberId::from(&owner.verifying_key()),
+            provider: owner_id,
             category_id: None,
         };
 
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), owner),
             ..Default::default()
         };
         state.members.members.push(AuthorizedMember::new(
             Member {
-                owner_member_id: MemberId::from(&owner.verifying_key()),
-                invited_by: MemberId::from(&owner.verifying_key()),
+                owner_member_id: owner_id,
+                invited_by: owner_id,
                 member_vk: member_key.verifying_key(),
                 join_proof: None,
                 open_join: None,
@@ -543,31 +539,29 @@ mod tests {
 
         let owner = owner();
         let params = params(&owner);
-        let distributor_sk = ed25519_dalek::SigningKey::from_bytes(&[2u8; 32]);
-        let recipient_sk = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
-        let distributor = MemberId::from(&distributor_sk.verifying_key());
-        let recipient = MemberId::from(&recipient_sk.verifying_key());
+        let owner_id = owner.member_id();
+        let distributor_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let recipient_sk = ForaSigningKey::from_bytes(&[3u8; 32]);
+        let distributor = distributor_sk.member_id();
+        let recipient = recipient_sk.member_id();
         let role_id = [4u8; 16];
 
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner),
             ..Default::default()
         };
-        for (sk, id) in [
-            (distributor_sk.clone(), distributor),
-            (recipient_sk.clone(), recipient),
-        ] {
+        for sk in [&distributor_sk, &recipient_sk] {
             state.members.members.push(AuthorizedMember::new(
                 Member {
-                    owner_member_id: owner.verifying_key().into(),
-                    invited_by: owner.verifying_key().into(),
+                    owner_member_id: owner_id,
+                    invited_by: owner_id,
                     member_vk: sk.verifying_key(),
                     join_proof: None,
                     open_join: None,
                 },
                 &owner,
             ));
-            let _ = id;
         }
         state.roles.roles.push(AuthorizedRole::new(
             Role {
@@ -642,23 +636,22 @@ mod tests {
 
         let owner = owner();
         let params = params(&owner);
-        let signer_sk = ed25519_dalek::SigningKey::from_bytes(&[5u8; 32]);
-        let signer = MemberId::from(&signer_sk.verifying_key());
-        let recipient =
-            MemberId::from(&ed25519_dalek::SigningKey::from_bytes(&[6u8; 32]).verifying_key());
+        let owner_id = owner.member_id();
+        let signer_sk = ForaSigningKey::from_bytes(&[5u8; 32]);
+        let recipient_sk = ForaSigningKey::from_bytes(&[6u8; 32]);
+        let signer = signer_sk.member_id();
+        let recipient = recipient_sk.member_id();
 
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner),
             ..Default::default()
         };
-        for sk in [
-            signer_sk.clone(),
-            ed25519_dalek::SigningKey::from_bytes(&[6u8; 32]),
-        ] {
+        for sk in [&signer_sk, &recipient_sk] {
             state.members.members.push(AuthorizedMember::new(
                 Member {
-                    owner_member_id: owner.verifying_key().into(),
-                    invited_by: owner.verifying_key().into(),
+                    owner_member_id: owner_id,
+                    invited_by: owner_id,
                     member_vk: sk.verifying_key(),
                     join_proof: None,
                     open_join: None,
@@ -734,22 +727,24 @@ mod tests {
 
         let owner = owner();
         let params = params(&owner);
-        let distributor_sk = ed25519_dalek::SigningKey::from_bytes(&[2u8; 32]);
-        let recipient_sk = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
-        let distributor = MemberId::from(&distributor_sk.verifying_key());
-        let recipient = MemberId::from(&recipient_sk.verifying_key());
+        let owner_id = owner.member_id();
+        let distributor_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let recipient_sk = ForaSigningKey::from_bytes(&[3u8; 32]);
+        let distributor = distributor_sk.member_id();
+        let recipient = recipient_sk.member_id();
         let role_id = [4u8; 16];
         let category = MessageId::from_bytes([22u8; 32]);
 
         let mut base = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner),
             ..Default::default()
         };
-        for sk in [distributor_sk.clone(), recipient_sk.clone()] {
+        for sk in [&distributor_sk, &recipient_sk] {
             base.members.members.push(AuthorizedMember::new(
                 Member {
-                    owner_member_id: owner.verifying_key().into(),
-                    invited_by: owner.verifying_key().into(),
+                    owner_member_id: owner_id,
+                    invited_by: owner_id,
                     member_vk: sk.verifying_key(),
                     join_proof: None,
                     open_join: None,
@@ -805,7 +800,7 @@ mod tests {
                 ciphertext: vec![9, 9, 9],
                 nonce: [0u8; 12],
                 sender_ephemeral_public_key: [0u8; 32],
-                provider: owner.verifying_key().into(),
+                provider: owner_id,
                 category_id: None,
             },
             &owner,

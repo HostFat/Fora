@@ -14,14 +14,17 @@
 use crate::board_state::member::MemberId;
 use crate::board_state::rate_limit::system_time_ms;
 use crate::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
-use crate::util::{sign_struct, verify_struct};
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
+use crate::crypto::{
+    sig_tie_hash, verify_cbor_exact, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet,
+    REQUIRED_GOVERNANCE, SIGNING_DOMAIN_BOARD, SIGNING_DOMAIN_GOVERNANCE,
+};
+use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
 
-pub const MAX_OWNER_TRANSFERS: usize = 256;
-pub const MAX_SUCCESSION_VOTES: usize = 256;
+pub const MAX_OWNER_TRANSFERS: usize = 32;
+pub const MAX_SUCCESSION_VOTES: usize = 64;
 
 /// Minimum admin votes required for an emergency succession transfer.
 /// Requires at least 2 active admins and a strict majority (`N / 2 + 1`), so a
@@ -41,8 +44,8 @@ pub struct OwnerTransferV1 {
     pub from: MemberId,
     /// Successor; must be a current admin.
     pub to: MemberId,
-    /// The successor's verifying key, so the chain is self-contained.
-    pub to_key: VerifyingKey,
+    /// The successor's verifying key set, so the chain is self-contained.
+    pub to_key: VerifyingKeySet,
     /// 1 for the first transfer out of the founding owner, then 2, 3, ...
     pub generation: u64,
     pub transferred_at: SystemTime,
@@ -78,14 +81,14 @@ pub struct SuccessionVoteV1 {
     pub from: MemberId,
     /// Admin proposed as the new owner.
     pub to: MemberId,
-    /// Successor verifying key, so the vote is self-contained.
-    pub to_key: VerifyingKey,
+    /// Successor verifying key set, so the vote is self-contained.
+    pub to_key: VerifyingKeySet,
     /// Target transfer generation (`transfers.len() + 1`).
     pub generation: u64,
     /// Active admin casting this vote.
     pub voter: MemberId,
-    /// Voter verifying key (verified against the board member record).
-    pub voter_key: VerifyingKey,
+    /// Voter verifying key set (verified against the board member record).
+    pub voter_key: VerifyingKeySet,
     pub signed_at: SystemTime,
 }
 
@@ -100,11 +103,11 @@ impl SuccessionVoteV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedSuccessionVoteV1 {
     pub vote: SuccessionVoteV1,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedSuccessionVoteV1 {
-    pub fn new(vote: SuccessionVoteV1, voter_sk: &SigningKey) -> Self {
+    pub fn new(vote: SuccessionVoteV1, voter_sk: &ForaSigningKey) -> Self {
         Self {
             signature: sign_struct(&vote, voter_sk),
             vote,
@@ -118,12 +121,26 @@ impl AuthorizedSuccessionVoteV1 {
         verify_struct(&self.vote, &self.signature, &self.vote.voter_key)
             .map_err(|e| format!("Invalid succession vote signature: {e}"))
     }
+
+    pub fn verify_signature_with_algs(&self, required: &[AlgId]) -> Result<(), String> {
+        if MemberId::from(&self.vote.voter_key) != self.vote.voter {
+            return Err("Succession vote key does not match voter id".to_string());
+        }
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_BOARD,
+            &self.vote,
+            &self.signature,
+            &self.vote.voter_key,
+            required,
+        )
+        .map_err(|e| format!("Invalid succession vote signature: {e}"))
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedOwnerTransfer {
     pub transfer: OwnerTransferV1,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     /// Present only for emergency admin-quorum successions; empty for normal
     /// owner-signed transfers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -131,25 +148,27 @@ pub struct AuthorizedOwnerTransfer {
 }
 
 impl AuthorizedOwnerTransfer {
-    pub fn new(transfer: OwnerTransferV1, owner_sk: &SigningKey) -> Self {
+    /// Sign an irreversible ownership transfer with `REQUIRED_GOVERNANCE`
+    /// (`Ed25519 + ML-DSA-65 + SLH-DSA-SHA2-128s`).
+    pub fn new(transfer: OwnerTransferV1, owner_sk: &ForaSigningKey) -> Self {
         Self {
-            signature: sign_struct(&transfer, owner_sk),
+            signature: owner_sk.sign_governance_cbor(SIGNING_DOMAIN_GOVERNANCE, &transfer),
             transfer,
             succession_approvals: Vec::new(),
         }
     }
 
     /// Build a succession transfer backed by a quorum of admin votes. Signed
-    /// by one of the voting admins (typically the admin whose vote completes
-    /// the quorum).
+    /// by one of the voting admins with `REQUIRED_GOVERNANCE`
+    /// (`Ed25519 + ML-DSA-65 + SLH-DSA-SHA2-128s`).
     pub fn new_by_succession(
         transfer: OwnerTransferV1,
         mut approvals: Vec<AuthorizedSuccessionVoteV1>,
-        finalizer_sk: &SigningKey,
+        finalizer_sk: &ForaSigningKey,
     ) -> Self {
         approvals.sort_by_key(|entry| (entry.vote.voter.0 .0, entry.vote.digest()));
         Self {
-            signature: sign_struct(&transfer, finalizer_sk),
+            signature: finalizer_sk.sign_governance_cbor(SIGNING_DOMAIN_GOVERNANCE, &transfer),
             transfer,
             succession_approvals: approvals,
         }
@@ -159,9 +178,23 @@ impl AuthorizedOwnerTransfer {
         !self.succession_approvals.is_empty()
     }
 
-    pub fn verify_signature(&self, owner_key: &VerifyingKey) -> Result<(), String> {
-        verify_struct(&self.transfer, &self.signature, owner_key)
-            .map_err(|e| format!("Invalid owner transfer signature: {e}"))
+    pub fn verify_signature(&self, owner_key: &VerifyingKeySet) -> Result<(), String> {
+        self.verify_signature_with_algs(owner_key, REQUIRED_GOVERNANCE)
+    }
+
+    pub fn verify_signature_with_algs(
+        &self,
+        owner_key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_cbor_exact(
+            SIGNING_DOMAIN_GOVERNANCE,
+            &self.transfer,
+            &self.signature,
+            owner_key,
+            required,
+        )
+        .map_err(|e| format!("Invalid owner transfer signature: {e}"))
     }
 }
 
@@ -170,8 +203,8 @@ impl AuthorizedOwnerTransfer {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct KeyDeactivationV1 {
     pub member: MemberId,
-    /// The key being retired; must match the member's key.
-    pub key: VerifyingKey,
+    /// The key set being retired; must match the member's key.
+    pub key: VerifyingKeySet,
     pub generation: u64,
     pub deactivated_at: SystemTime,
 }
@@ -179,22 +212,30 @@ pub struct KeyDeactivationV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct AuthorizedKeyDeactivation {
     pub deactivation: KeyDeactivationV1,
-    pub signature: Signature,
+    pub signature: SignatureSet,
 }
 
 impl AuthorizedKeyDeactivation {
-    pub fn new(deactivation: KeyDeactivationV1, signing_key: &SigningKey) -> Self {
+    /// Sign an irreversible key deactivation with `REQUIRED_GOVERNANCE`
+    /// (`Ed25519 + ML-DSA-65 + SLH-DSA-SHA2-128s`).
+    pub fn new(deactivation: KeyDeactivationV1, signing_key: &ForaSigningKey) -> Self {
         Self {
-            signature: sign_struct(&deactivation, signing_key),
+            signature: signing_key.sign_governance_cbor(SIGNING_DOMAIN_GOVERNANCE, &deactivation),
             deactivation,
         }
     }
 
     pub fn verify_signature(&self) -> Result<(), String> {
-        verify_struct(
+        self.verify_signature_with_algs(REQUIRED_GOVERNANCE)
+    }
+
+    pub fn verify_signature_with_algs(&self, required: &[AlgId]) -> Result<(), String> {
+        verify_cbor_exact(
+            SIGNING_DOMAIN_GOVERNANCE,
             &self.deactivation,
             &self.signature,
             &self.deactivation.key,
+            required,
         )
         .map_err(|e| format!("Invalid deactivation signature: {e}"))
     }
@@ -224,12 +265,17 @@ impl OwnershipV1 {
             .unwrap_or_else(|| parameters.owner_id())
     }
 
-    /// Owner key at the end of the chain.
-    pub fn current_owner_key(&self, parameters: &ChatBoardParametersV1) -> VerifyingKey {
-        self.transfers
-            .last()
-            .map(|entry| entry.transfer.to_key)
-            .unwrap_or(parameters.owner)
+    /// Owner key set at the end of the chain.
+    pub fn current_owner_key(
+        &self,
+        state: &ChatBoardStateV1,
+        parameters: &ChatBoardParametersV1,
+    ) -> Result<VerifyingKeySet, String> {
+        if let Some(entry) = self.transfers.last() {
+            Ok(entry.transfer.to_key.clone())
+        } else {
+            state.founding_owner_keys(parameters)
+        }
     }
 
     /// Owner at a signed instant. Records without a timestamp (epoch) are
@@ -246,16 +292,21 @@ impl OwnershipV1 {
 
     pub fn owner_key_at(
         &self,
+        state: &ChatBoardStateV1,
         parameters: &ChatBoardParametersV1,
         at: SystemTime,
-    ) -> VerifyingKey {
+    ) -> Result<VerifyingKeySet, String> {
         let at_ms = system_time_ms(at);
-        self.transfers
+        if let Some(entry) = self
+            .transfers
             .iter()
             .filter(|entry| system_time_ms(entry.transfer.transferred_at) <= at_ms)
             .last()
-            .map(|entry| entry.transfer.to_key)
-            .unwrap_or(parameters.owner)
+        {
+            Ok(entry.transfer.to_key.clone())
+        } else {
+            state.founding_owner_keys(parameters)
+        }
     }
 
     /// Number of ownership transfers effective at `at` (`0` = founding owner).
@@ -279,12 +330,12 @@ impl OwnershipV1 {
             .any(|entry| entry.transfer.from == *member)
     }
 
-    /// The key a member used as owner, if it ever was one.
-    pub fn owner_key_of(&self, member: &MemberId) -> Option<VerifyingKey> {
+    /// The key set a member used as owner, if it ever was one.
+    pub fn owner_key_of(&self, member: &MemberId) -> Option<VerifyingKeySet> {
         self.transfers
             .iter()
             .find(|entry| entry.transfer.to == *member)
-            .map(|entry| entry.transfer.to_key)
+            .map(|entry| entry.transfer.to_key.clone())
     }
 
     /// Latest deactivation for a member.
@@ -313,26 +364,26 @@ impl OwnershipV1 {
         self.deactivation_of(member).is_some()
     }
 
-    /// Resolve the verifying key of `member` using the founding key, known
+    /// Resolve the verifying key set of `member` using the founding key, known
     /// historical owner keys, and the board's current member list.
     fn resolve_key(
         state: &ChatBoardStateV1,
         parameters: &ChatBoardParametersV1,
-        known_owner_keys: &std::collections::HashMap<MemberId, VerifyingKey>,
+        known_owner_keys: &std::collections::HashMap<MemberId, VerifyingKeySet>,
         member_id: &MemberId,
-    ) -> Option<VerifyingKey> {
+    ) -> Option<VerifyingKeySet> {
         if *member_id == parameters.owner_id() {
-            return Some(parameters.owner);
+            return state.founding_owner_keys(parameters).ok();
         }
         if let Some(key) = known_owner_keys.get(member_id) {
-            return Some(*key);
+            return Some(key.clone());
         }
         state
             .members
             .members
             .iter()
             .find(|member| member.member.id() == *member_id)
-            .map(|member| member.member.member_vk)
+            .map(|member| member.member.member_vk.clone())
     }
 
     /// Active admins at `at` (excluding `current_owner` and deactivated keys).
@@ -410,7 +461,8 @@ impl OwnershipV1 {
         state: &ChatBoardStateV1,
         parameters: &ChatBoardParametersV1,
     ) -> Result<(), String> {
-        vote.verify_signature()?;
+        let required_algs = state.required_sig_algs()?;
+        vote.verify_signature_with_algs(&required_algs)?;
         let current_owner = self.current_owner(parameters);
         let next_generation = self.transfers.len() as u64 + 1;
         if vote.vote.generation != next_generation {
@@ -431,7 +483,7 @@ impl OwnershipV1 {
         }
         let mut known_owner_keys = std::collections::HashMap::new();
         for entry in &self.transfers {
-            known_owner_keys.insert(entry.transfer.to, entry.transfer.to_key);
+            known_owner_keys.insert(entry.transfer.to, entry.transfer.to_key.clone());
         }
         let expected_voter_key =
             Self::resolve_key(state, parameters, &known_owner_keys, &vote.vote.voter)
@@ -457,12 +509,18 @@ impl OwnershipV1 {
         state: &ChatBoardStateV1,
         parameters: &ChatBoardParametersV1,
     ) -> Result<(), String> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let required_algs = state.required_sig_algs()?;
+        let gov_algs = state.governance_sig_algs()?;
+
         let mut from = parameters.owner_id();
-        let mut from_key = parameters.owner;
+        let mut from_key = state.founding_owner_keys(parameters)?;
         let mut generation = 1u64;
         let mut last_time = 0i64;
         let mut known_owner_keys = std::collections::HashMap::new();
-        known_owner_keys.insert(from, from_key);
+        known_owner_keys.insert(from, from_key.clone());
 
         for entry in &self.transfers {
             let transfer = &entry.transfer;
@@ -481,7 +539,7 @@ impl OwnershipV1 {
             }
 
             if entry.succession_approvals.is_empty() {
-                entry.verify_signature(&from_key)?;
+                entry.verify_signature_with_algs(&from_key, &gov_algs)?;
             } else {
                 if entry.succession_approvals.len() > MAX_SUCCESSION_VOTES {
                     return Err("Too many succession approvals on transfer".to_string());
@@ -502,7 +560,7 @@ impl OwnershipV1 {
                 let mut matured_voters = 0usize;
                 let mut valid_keys = Vec::new();
                 for approval in &entry.succession_approvals {
-                    approval.verify_signature()?;
+                    approval.verify_signature_with_algs(&required_algs)?;
                     let vote = &approval.vote;
                     if vote.from != transfer.from
                         || vote.to != transfer.to
@@ -557,7 +615,7 @@ impl OwnershipV1 {
                     if at >= vote_ms.saturating_add(timelock_ms) {
                         matured_voters += 1;
                     }
-                    valid_keys.push(vote.voter_key);
+                    valid_keys.push(vote.voter_key.clone());
                 }
                 if voters.len() < quorum {
                     return Err(format!(
@@ -574,7 +632,7 @@ impl OwnershipV1 {
                 }
                 if !valid_keys
                     .iter()
-                    .any(|key| entry.verify_signature(key).is_ok())
+                    .any(|key| entry.verify_signature_with_algs(key, &gov_algs).is_ok())
                 {
                     return Err(
                         "Succession transfer must be signed by one of the approving admins"
@@ -634,8 +692,8 @@ impl OwnershipV1 {
             }
 
             from = transfer.to;
-            from_key = transfer.to_key;
-            known_owner_keys.insert(from, from_key);
+            from_key = transfer.to_key.clone();
+            known_owner_keys.insert(from, from_key.clone());
             generation += 1;
             last_time = at;
         }
@@ -643,7 +701,7 @@ impl OwnershipV1 {
         // Deactivations name their key, sign with it, and cannot retire the
         // current owner (the board would lose its only authority).
         for entry in &self.deactivations {
-            entry.verify_signature()?;
+            entry.verify_signature_with_algs(&gov_algs)?;
             if entry.deactivation.member == from {
                 return Err("The current owner cannot deactivate its key".to_string());
             }
@@ -695,7 +753,7 @@ impl OwnershipV1 {
                  .0
                 .cmp(&b.deactivation.member.0 .0)
                 .then(b.deactivation.generation.cmp(&a.deactivation.generation))
-                .then_with(|| a.signature.to_bytes().cmp(&b.signature.to_bytes()))
+                .then_with(|| sig_tie_hash(&a.signature).cmp(&sig_tie_hash(&b.signature)))
         });
         self.deactivations
             .dedup_by_key(|entry| entry.deactivation.member);
@@ -906,29 +964,29 @@ mod tests {
     use crate::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
     use crate::board_state::member::{AuthorizedMember, Member, MembersDelta};
     use crate::board_state::roles::verify_admin_authority;
-    use crate::board_state::ChatBoardStateV1Delta;
+    use crate::board_state::{ChatBoardStateV1Delta, OwnerKeysV1};
     use crate::ChatBoardStateV1;
-    use ed25519_dalek::SigningKey;
 
     struct Fixture {
         state: ChatBoardStateV1,
         parameters: ChatBoardParametersV1,
-        owner_sk: SigningKey,
+        owner_sk: ForaSigningKey,
         owner_id: MemberId,
-        admin_sk: SigningKey,
+        admin_sk: ForaSigningKey,
         admin_id: MemberId,
         now: SystemTime,
     }
 
     fn fixture() -> Fixture {
-        let owner_sk = SigningKey::from_bytes(&[1u8; 32]);
-        let admin_sk = SigningKey::from_bytes(&[2u8; 32]);
-        let owner_id = MemberId::from(&owner_sk.verifying_key());
-        let admin_id = MemberId::from(&admin_sk.verifying_key());
+        let owner_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let admin_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let owner_id = owner_sk.member_id();
+        let admin_id = admin_sk.member_id();
         let parameters = ChatBoardParametersV1 {
-            owner: owner_sk.verifying_key(),
+            owner: owner_sk.key_set_id(),
         };
         let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
             configuration: AuthorizedConfigurationV1::new(Configuration::default(), &owner_sk),
             ..Default::default()
         };
@@ -964,10 +1022,10 @@ mod tests {
     fn transfer(
         from: MemberId,
         to: MemberId,
-        to_key: VerifyingKey,
+        to_key: VerifyingKeySet,
         generation: u64,
         at: SystemTime,
-        signer: &SigningKey,
+        signer: &ForaSigningKey,
     ) -> AuthorizedOwnerTransfer {
         transfer_with_outgoing(
             from,
@@ -983,10 +1041,10 @@ mod tests {
     fn transfer_with_outgoing(
         from: MemberId,
         to: MemberId,
-        to_key: VerifyingKey,
+        to_key: VerifyingKeySet,
         generation: u64,
         at: SystemTime,
-        signer: &SigningKey,
+        signer: &ForaSigningKey,
         outgoing: OutgoingOwnerAction,
     ) -> AuthorizedOwnerTransfer {
         AuthorizedOwnerTransfer::new(
@@ -1533,9 +1591,10 @@ mod tests {
     }
 
     #[test]
-    fn the_new_owner_can_transfer_again() {        let mut fixture = fixture();
-        let second_sk = SigningKey::from_bytes(&[3u8; 32]);
-        let second_id = MemberId::from(&second_sk.verifying_key());
+    fn the_new_owner_can_transfer_again() {
+        let mut fixture = fixture();
+        let second_sk = ForaSigningKey::from_bytes(&[3u8; 32]);
+        let second_id = second_sk.member_id();
         fixture.state.members.members.push(AuthorizedMember::new(
             Member {
                 owner_member_id: fixture.owner_id,
@@ -1727,9 +1786,9 @@ mod tests {
             .is_ok());
     }
 
-    fn add_admin(fixture: &mut Fixture, seed: u8) -> (SigningKey, MemberId) {
-        let sk = SigningKey::from_bytes(&[seed; 32]);
-        let id = MemberId::from(&sk.verifying_key());
+    fn add_admin(fixture: &mut Fixture, seed: u8) -> (ForaSigningKey, MemberId) {
+        let sk = ForaSigningKey::from_bytes(&[seed; 32]);
+        let id = sk.member_id();
         fixture.state.members.members.push(AuthorizedMember::new(
             Member {
                 owner_member_id: fixture.owner_id,
@@ -1754,9 +1813,9 @@ mod tests {
     fn succession_vote(
         from: MemberId,
         to: MemberId,
-        to_key: VerifyingKey,
+        to_key: VerifyingKeySet,
         generation: u64,
-        voter_sk: &SigningKey,
+        voter_sk: &ForaSigningKey,
         signed_at: SystemTime,
     ) -> AuthorizedSuccessionVoteV1 {
         AuthorizedSuccessionVoteV1::new(
@@ -1765,7 +1824,7 @@ mod tests {
                 to,
                 to_key,
                 generation,
-                voter: MemberId::from(&voter_sk.verifying_key()),
+                voter: voter_sk.member_id(),
                 voter_key: voter_sk.verifying_key(),
                 signed_at,
             },
@@ -2060,8 +2119,8 @@ mod tests {
         let appointed_later = transferred_at + std::time::Duration::from_secs(60);
         let revoked_later = transferred_at + std::time::Duration::from_secs(120);
         for seed in [11u8, 12u8] {
-            let sk = SigningKey::from_bytes(&[seed; 32]);
-            let id = MemberId::from(&sk.verifying_key());
+            let sk = ForaSigningKey::from_bytes(&[seed; 32]);
+            let id = sk.member_id();
             let member = AuthorizedMember::new(
                 Member {
                     owner_member_id: fixture.owner_id,
@@ -2212,6 +2271,44 @@ mod tests {
             .state
             .verify(&fixture.state.clone(), &fixture.parameters)
             .expect("matured succession verifies");
+    }
+
+    #[test]
+    fn owner_transfer_and_deactivation_require_slh_dsa_governance_signature() {
+        let fixture = fixture();
+        let transfer_payload = OwnerTransferV1 {
+            from: fixture.owner_id,
+            to: fixture.admin_id,
+            to_key: fixture.admin_sk.verifying_key(),
+            generation: 1,
+            transferred_at: fixture.now,
+            outgoing: OutgoingOwnerAction::KeepAdmin,
+        };
+        // Signing with only HYBRID_DEFAULT (missing SLH-DSA) must be rejected.
+        let weak_transfer = AuthorizedOwnerTransfer {
+            signature: fixture.owner_sk.sign_cbor(SIGNING_DOMAIN_GOVERNANCE, &transfer_payload),
+            transfer: transfer_payload,
+            succession_approvals: Vec::new(),
+        };
+        let mut trial = fixture.state.ownership.clone();
+        trial.transfers.push(weak_transfer);
+        assert!(trial.verify(&fixture.state, &fixture.parameters).is_err());
+
+        let deactivation_payload = KeyDeactivationV1 {
+            member: fixture.admin_id,
+            key: fixture.admin_sk.verifying_key(),
+            generation: 1,
+            deactivated_at: fixture.now,
+        };
+        let weak_deactivation = AuthorizedKeyDeactivation {
+            signature: fixture
+                .admin_sk
+                .sign_cbor(SIGNING_DOMAIN_GOVERNANCE, &deactivation_payload),
+            deactivation: deactivation_payload,
+        };
+        let mut trial2 = fixture.state.ownership.clone();
+        trial2.deactivations.push(weak_deactivation);
+        assert!(trial2.verify(&fixture.state, &fixture.parameters).is_err());
     }
 }
 

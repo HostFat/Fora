@@ -12,14 +12,13 @@ use crate::components::app::{BOARDS, SYNC_STATUS, WEB_API};
 use crate::util::{owner_vk_to_contract_key, sleep};
 use dioxus::logger::tracing::{error, info, warn};
 use dioxus::prelude::*;
-use ed25519_dalek::SigningKey;
-use ed25519_dalek::VerifyingKey;
 use freenet_stdlib::client_api::HostResponse;
 use freenet_stdlib::prelude::OutboundDelegateMsg;
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use futures::StreamExt;
 use fora_core::board_state::member::AuthorizedMember;
 use fora_core::board_state::member::MemberId;
+use fora_core::crypto::{ForaSigningKey, KeySetId};
 use std::time::Duration;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
@@ -65,9 +64,9 @@ pub enum SynchronizerMessage {
     RefreshAllBoards,
     ApiResponse(Result<HostResponse, SynchronizerError>),
     AcceptInvitation {
-        owner_vk: VerifyingKey,
+        owner_vk: KeySetId,
         authorized_member: Box<AuthorizedMember>,
-        invitee_signing_key: Box<SigningKey>,
+        invitee_signing_key: Box<ForaSigningKey>,
         nickname: String,
     },
 }
@@ -520,7 +519,7 @@ impl FreenetSynchronizer {
 
                                         // Check if this contract ID exists in our boards
                                         // Collect board information first to avoid nested borrows
-                                        let board_matches: Vec<(VerifyingKey, String)> = {
+                                        let board_matches: Vec<(KeySetId, String)> = {
                                             let boards = BOARDS.read();
                                             boards
                                                 .map

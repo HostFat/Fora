@@ -1,10 +1,13 @@
 use crate::board_state::member::MemberId;
 use crate::board_state::rate_limit::system_time_from_ms;
 use crate::board_state::ChatBoardParametersV1;
-use crate::util::{sign_struct, truncated_base64, verify_struct};
+use crate::crypto::{
+    sig_tie_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, REQUIRED_GOVERNANCE,
+    SIGNING_DOMAIN_GOVERNANCE,
+};
+use crate::util::{sign_struct_with_algs, truncated_base64, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
 use blake3::Hash;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -15,12 +18,12 @@ pub struct OptionalUpgradeV1(pub Option<AuthorizedUpgradeV1>);
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct AuthorizedUpgradeV1 {
     pub upgrade: UpgradeV1,
-    pub signature: Signature,
+    pub signature: SignatureSet,
     /// Optional signer key for post-transfer / post-succession owners. When
     /// omitted, verification falls back to the owner key resolved from
     /// `OwnershipV1` (or the founding owner).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signer_key: Option<VerifyingKey>,
+    pub signer_key: Option<VerifyingKeySet>,
 }
 
 impl ComposableState for OptionalUpgradeV1 {
@@ -57,8 +60,6 @@ impl ComposableState for OptionalUpgradeV1 {
     ) -> Option<Self::Delta> {
         match &self.0 {
             Some(upgrade) => {
-                // If the upgrade has a higher version than the old board_state summary or of the old summary is None
-                // then return the upgrade as a delta
                 if old_state_summary.is_none_or(|old_version| upgrade.upgrade.version > old_version)
                 {
                     Some(upgrade.clone())
@@ -77,7 +78,6 @@ impl ComposableState for OptionalUpgradeV1 {
         delta: &Option<Self::Delta>,
     ) -> Result<(), String> {
         if let Some(delta) = delta {
-            // Verify the delta before applying it
             delta.verify_against(parent_state, parameters)?;
             let rank = |u: &AuthorizedUpgradeV1| {
                 let epoch = if u.upgrade.created_at > 0 {
@@ -91,7 +91,7 @@ impl ComposableState for OptionalUpgradeV1 {
                     epoch,
                     u.upgrade.version,
                     u.upgrade.created_at,
-                    u.signature.to_bytes(),
+                    sig_tie_hash(&u.signature),
                 )
             };
             if self
@@ -107,17 +107,31 @@ impl ComposableState for OptionalUpgradeV1 {
 }
 
 impl AuthorizedUpgradeV1 {
-    pub fn new(upgrade: UpgradeV1, signing_key: &SigningKey) -> Self {
+    /// Sign an upgrade pointer using the irreversible governance algorithm set
+    /// (`Ed25519 + ML-DSA-65 + SLH-DSA-SHA2-128s`).
+    pub fn new(upgrade: UpgradeV1, signing_key: &ForaSigningKey) -> Self {
+        Self::new_with_algs(upgrade, signing_key, REQUIRED_GOVERNANCE)
+    }
+
+    pub fn new_with_algs(
+        upgrade: UpgradeV1,
+        signing_key: &ForaSigningKey,
+        algs: &[AlgId],
+    ) -> Self {
         Self {
-            upgrade: upgrade.clone(),
-            signature: sign_struct(&upgrade, signing_key),
+            signature: sign_struct_with_algs(
+                SIGNING_DOMAIN_GOVERNANCE,
+                &upgrade,
+                signing_key,
+                algs,
+            ),
+            upgrade,
             signer_key: Some(signing_key.verifying_key()),
         }
     }
 
     /// Create an AuthorizedUpgradeV1 with a pre-computed signature.
-    /// Use this when signing is done externally (e.g., via delegate).
-    pub fn with_signature(upgrade: UpgradeV1, signature: Signature) -> Self {
+    pub fn with_signature(upgrade: UpgradeV1, signature: SignatureSet) -> Self {
         Self {
             upgrade,
             signature,
@@ -125,36 +139,50 @@ impl AuthorizedUpgradeV1 {
         }
     }
 
-    pub fn validate(
+    pub fn validate(&self, verifying_key: &VerifyingKeySet) -> Result<(), String> {
+        self.validate_with_algs(verifying_key, REQUIRED_GOVERNANCE)
+    }
+
+    pub fn validate_with_algs(
         &self,
-        verifying_key: &VerifyingKey,
-    ) -> Result<(), ed25519_dalek::SignatureError> {
-        verify_struct(&self.upgrade, &self.signature, verifying_key)
+        verifying_key: &VerifyingKeySet,
+        required: &[AlgId],
+    ) -> Result<(), String> {
+        verify_struct_with_algs(
+            SIGNING_DOMAIN_GOVERNANCE,
+            &self.upgrade,
+            &self.signature,
+            verifying_key,
+            required,
+        )
     }
 
     /// Verify against the board's owner at `created_at` (or current owner when
-    /// `created_at == 0`), preventing a deposed founder from hijacking upgrades.
+    /// `created_at == 0`), enforcing SLH-DSA governance signatures.
     pub fn verify_against(
         &self,
         parent_state: &ChatBoardStateV1,
         parameters: &ChatBoardParametersV1,
     ) -> Result<(), String> {
         let owner_key = if self.upgrade.created_at > 0 {
+            parent_state.ownership.owner_key_at(
+                parent_state,
+                parameters,
+                system_time_from_ms(self.upgrade.created_at),
+            )?
+        } else {
             parent_state
                 .ownership
-                .owner_key_at(parameters, system_time_from_ms(self.upgrade.created_at))
-        } else {
-            parent_state.ownership.current_owner_key(parameters)
+                .current_owner_key(parent_state, parameters)?
         };
-        if let Some(key) = self.signer_key {
-            if key != owner_key {
+        if let Some(ref key) = self.signer_key {
+            if key != &owner_key {
                 return Err("upgrade signer key does not match the board owner".to_string());
             }
         }
-        if self.validate(&owner_key).is_ok() {
-            return Ok(());
-        }
-        Err("Invalid upgrade signature".to_string())
+        let gov_algs = parent_state.governance_sig_algs()?;
+        self.validate_with_algs(&owner_key, &gov_algs)
+            .map_err(|e| format!("Invalid upgrade signature: {e}"))
     }
 }
 
@@ -164,7 +192,7 @@ impl fmt::Debug for AuthorizedUpgradeV1 {
             .field("upgrade", &self.upgrade)
             .field(
                 "signature",
-                &format_args!("{}", truncated_base64(self.signature.to_bytes())),
+                &format_args!("{}", truncated_base64(sig_tie_hash(&self.signature))),
             )
             .finish()
     }
@@ -195,8 +223,12 @@ fn is_zero_i64(value: &i64) -> bool {
 mod tests {
     use super::*;
     use crate::board_state::member::MemberId;
-    use ed25519_dalek::SigningKey;
-    use rand::rngs::OsRng;
+    use crate::board_state::OwnerKeysV1;
+    use crate::crypto::REQUIRED_DEFAULT;
+
+    fn key(byte: u8) -> ForaSigningKey {
+        ForaSigningKey::from_bytes(&[byte; 32])
+    }
 
     fn create_test_upgrade(owner_id: MemberId) -> UpgradeV1 {
         UpgradeV1 {
@@ -210,9 +242,9 @@ mod tests {
 
     #[test]
     fn test_authorized_upgrade_new_and_validate() {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = key(1);
         let verifying_key = signing_key.verifying_key();
-        let owner_id = MemberId::from_bytes([0u8; 32]);
+        let owner_id = signing_key.member_id();
 
         let upgrade = create_test_upgrade(owner_id);
         let authorized_upgrade = AuthorizedUpgradeV1::new(upgrade.clone(), &signing_key);
@@ -220,112 +252,101 @@ mod tests {
         assert_eq!(authorized_upgrade.upgrade, upgrade);
         assert!(authorized_upgrade.validate(&verifying_key).is_ok());
 
-        // Test with wrong key
-        let wrong_key = SigningKey::generate(&mut OsRng).verifying_key();
+        // Missing SLH-DSA signature must be rejected
+        let weak = AuthorizedUpgradeV1::new_with_algs(upgrade, &signing_key, REQUIRED_DEFAULT);
+        assert!(weak.validate(&verifying_key).is_err());
+
+        // Wrong key fails
+        let wrong_key = key(2).verifying_key();
         assert!(authorized_upgrade.validate(&wrong_key).is_err());
     }
 
     #[test]
     fn test_optional_upgrade_verify() {
-        let owner_signing_key = SigningKey::generate(&mut OsRng);
-        let owner_verifying_key = owner_signing_key.verifying_key();
-        let owner_id = MemberId::from(&owner_verifying_key);
+        let owner_signing_key = key(3);
+        let owner_id = owner_signing_key.member_id();
 
         let upgrade = create_test_upgrade(owner_id);
-        let authorized_upgrade = AuthorizedUpgradeV1::new(upgrade, &owner_signing_key);
-
+        let authorized_upgrade = AuthorizedUpgradeV1::new(upgrade.clone(), &owner_signing_key);
         let optional_upgrade = OptionalUpgradeV1(Some(authorized_upgrade));
 
-        let parent_state = ChatBoardStateV1::default();
+        let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_signing_key.verifying_key()),
+            ..ChatBoardStateV1::default()
+        };
         let parameters = ChatBoardParametersV1 {
-            owner: owner_verifying_key,
+            owner: owner_signing_key.key_set_id(),
         };
 
-        // Verify that a valid upgrade passes verification
         assert!(
             optional_upgrade.verify(&parent_state, &parameters).is_ok(),
             "Valid upgrade should pass verification"
         );
 
-        // Test with invalid signature
-        let mut invalid_upgrade = optional_upgrade.clone();
-        if let Some(ref mut au) = invalid_upgrade.0 {
-            au.signature = Signature::from_bytes(&[0; 64]); // Replace with an invalid signature
-        }
+        let wrong_upgrade = OptionalUpgradeV1(Some(AuthorizedUpgradeV1::new(upgrade, &key(4))));
         assert!(
-            invalid_upgrade.verify(&parent_state, &parameters).is_err(),
-            "Upgrade with invalid signature should fail verification"
+            wrong_upgrade.verify(&parent_state, &parameters).is_err(),
+            "Upgrade signed by wrong key should fail verification"
         );
 
-        // Test with None
         let none_upgrade = OptionalUpgradeV1(None);
-        assert!(
-            none_upgrade.verify(&parent_state, &parameters).is_ok(),
-            "None upgrade should pass verification"
-        );
+        assert!(none_upgrade.verify(&parent_state, &parameters).is_ok());
     }
 
     #[test]
     fn test_optional_upgrade_summarize() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let owner_id = MemberId::from_bytes([0u8; 32]);
-
-        let upgrade = create_test_upgrade(owner_id);
+        let signing_key = key(5);
+        let upgrade = create_test_upgrade(signing_key.member_id());
         let authorized_upgrade = AuthorizedUpgradeV1::new(upgrade, &signing_key);
 
         let optional_upgrade = OptionalUpgradeV1(Some(authorized_upgrade));
-
-        let parent_state = ChatBoardStateV1::default();
+        let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(signing_key.verifying_key()),
+            ..ChatBoardStateV1::default()
+        };
         let parameters = ChatBoardParametersV1 {
-            owner: signing_key.verifying_key(),
+            owner: signing_key.key_set_id(),
         };
 
-        let summary = optional_upgrade.summarize(&parent_state, &parameters);
-        assert_eq!(summary, Some(1));
-
-        let none_upgrade = OptionalUpgradeV1(None);
-        let none_summary = none_upgrade.summarize(&parent_state, &parameters);
-        assert_eq!(none_summary, None);
+        assert_eq!(optional_upgrade.summarize(&parent_state, &parameters), Some(1));
+        assert_eq!(OptionalUpgradeV1(None).summarize(&parent_state, &parameters), None);
     }
 
     #[test]
     fn test_optional_upgrade_delta() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let owner_id = MemberId::from_bytes([0u8; 32]);
-
-        let upgrade = create_test_upgrade(owner_id);
+        let signing_key = key(6);
+        let upgrade = create_test_upgrade(signing_key.member_id());
         let authorized_upgrade = AuthorizedUpgradeV1::new(upgrade, &signing_key);
 
         let optional_upgrade = OptionalUpgradeV1(Some(authorized_upgrade.clone()));
-
-        let parent_state = ChatBoardStateV1::default();
+        let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(signing_key.verifying_key()),
+            ..ChatBoardStateV1::default()
+        };
         let parameters = ChatBoardParametersV1 {
-            owner: signing_key.verifying_key(),
+            owner: signing_key.key_set_id(),
         };
 
-        let old_summary = None;
-        let delta = optional_upgrade.delta(&parent_state, &parameters, &old_summary);
-
-        assert_eq!(delta, Some(authorized_upgrade));
-
-        let none_upgrade = OptionalUpgradeV1(None);
-        let none_delta = none_upgrade.delta(&parent_state, &parameters, &old_summary);
-        assert_eq!(none_delta, None);
+        assert_eq!(
+            optional_upgrade.delta(&parent_state, &parameters, &None),
+            Some(authorized_upgrade)
+        );
+        assert_eq!(OptionalUpgradeV1(None).delta(&parent_state, &parameters, &None), None);
     }
 
     #[test]
     fn test_optional_upgrade_apply_delta() {
-        let signing_key = SigningKey::generate(&mut OsRng);
-        let owner_id = MemberId::from_bytes([0u8; 32]);
-
-        let upgrade = create_test_upgrade(owner_id);
+        let signing_key = key(7);
+        let upgrade = create_test_upgrade(signing_key.member_id());
         let authorized_upgrade = AuthorizedUpgradeV1::new(upgrade, &signing_key);
 
         let mut optional_upgrade = OptionalUpgradeV1(None);
-
-        let parent_state = ChatBoardStateV1::default();
+        let parent_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(signing_key.verifying_key()),
+            ..ChatBoardStateV1::default()
+        };
         let parameters = ChatBoardParametersV1 {
-            owner: signing_key.verifying_key(),
+            owner: signing_key.key_set_id(),
         };
 
         let delta = authorized_upgrade.clone();
@@ -342,17 +363,19 @@ mod tests {
             AuthorizedOwnerTransfer, OutgoingOwnerAction, OwnerTransferV1,
         };
 
-        let mut rng = OsRng;
-        let founder = SigningKey::generate(&mut rng);
-        let successor = SigningKey::generate(&mut rng);
+        let founder = key(8);
+        let successor = key(9);
         let params = ChatBoardParametersV1 {
-            owner: founder.verifying_key(),
+            owner: founder.key_set_id(),
         };
-        let mut parent = ChatBoardStateV1::default();
+        let mut parent = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(founder.verifying_key()),
+            ..ChatBoardStateV1::default()
+        };
         let successor_member = AuthorizedMember::new(
             Member {
-                owner_member_id: MemberId::from(&founder.verifying_key()),
-                invited_by: MemberId::from(&founder.verifying_key()),
+                owner_member_id: founder.member_id(),
+                invited_by: founder.member_id(),
                 member_vk: successor.verifying_key(),
                 join_proof: None,
                 open_join: None,
@@ -362,8 +385,8 @@ mod tests {
         parent.members.members.push(successor_member);
         parent.ownership.transfers.push(AuthorizedOwnerTransfer::new(
             OwnerTransferV1 {
-                from: MemberId::from(&founder.verifying_key()),
-                to: MemberId::from(&successor.verifying_key()),
+                from: founder.member_id(),
+                to: successor.member_id(),
                 to_key: successor.verifying_key(),
                 generation: 1,
                 transferred_at: system_time_from_ms(1_000),
@@ -373,7 +396,7 @@ mod tests {
         ));
 
         let upgrade = UpgradeV1 {
-            owner_member_id: MemberId::from(&founder.verifying_key()),
+            owner_member_id: founder.member_id(),
             version: 2,
             new_chatboard_address: blake3::hash(b"rev38_board"),
             new_revision: 38,

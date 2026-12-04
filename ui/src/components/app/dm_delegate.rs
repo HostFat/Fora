@@ -19,7 +19,8 @@ use fora_dm_core::delegate::{
     DmDelegateEnvelope, DmDelegateRequestMsg, DmDelegateResponseMsg,
 };
 use fora_dm_core::{
-    derive_identity_signing_key, AuthorizedDmMessage, AuthorizedSealedDmKey, DmDevice, DmIdentityId,
+    derive_identity_seed, identity_id_from_seed, AuthorizedDmMessage, AuthorizedSealedDmKey,
+    DmDevice, DmIdentityId, KemPublicKey, SignatureSet, VerifyingKeySet,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -204,10 +205,8 @@ pub async fn ensure_identity_and_device() -> Result<(), String> {
         return Ok(());
     }
     info!("DM identity: initializing for the active profile");
-    let identity_seed = derive_identity_signing_key(&profile_seed).to_bytes();
-    let identity = ed25519_dalek::SigningKey::from_bytes(&identity_seed)
-        .verifying_key()
-        .to_bytes();
+    let identity_seed = derive_identity_seed(&profile_seed);
+    let identity = identity_id_from_seed(&identity_seed);
     remember_active_identity(identity);
     match send_request(DmDelegateRequestMsg::InitIdentity { identity_seed }).await? {
         DmDelegateResponseMsg::Ok => {}
@@ -243,18 +242,15 @@ pub async fn ensure_device_for_identity(identity: DmIdentityId) -> Result<(), St
         return Ok(());
     }
 
-    let signing = ed25519_dalek::SigningKey::generate(&mut OsRng);
-    let signing_seed = signing.to_bytes();
-    let mut x25519_seed = [0u8; 32];
-    OsRng.fill_bytes(&mut x25519_seed);
-    let mut kem_seed = vec![0u8; 64];
+    let mut signing_seed = [0u8; 32];
+    OsRng.fill_bytes(&mut signing_seed);
+    let mut kem_seed = [0u8; 32];
     OsRng.fill_bytes(&mut kem_seed);
     let created_at = chrono::Utc::now().timestamp_millis();
     match send_request(DmDelegateRequestMsg::CreateDevice {
         identity,
         label: "This browser".to_string(),
         signing_seed,
-        x25519_seed,
         kem_seed,
         created_at,
     })
@@ -430,9 +426,16 @@ pub async fn list_devices(identity: DmIdentityId) -> Result<Vec<DmDevice>, Strin
 
 pub async fn sign_identity(
     identity: DmIdentityId,
+    domain: Vec<u8>,
     bytes: Vec<u8>,
-) -> Result<ed25519_dalek::Signature, String> {
-    match send_request(DmDelegateRequestMsg::SignIdentity { identity, bytes }).await? {
+) -> Result<SignatureSet, String> {
+    match send_request(DmDelegateRequestMsg::SignIdentity {
+        identity,
+        domain,
+        bytes,
+    })
+    .await?
+    {
         DmDelegateResponseMsg::Signature { signature } => Ok(signature),
         DmDelegateResponseMsg::Error { message } => Err(message),
         other => Err(format!("unexpected SignIdentity response: {other:?}")),
@@ -442,11 +445,13 @@ pub async fn sign_identity(
 pub async fn sign_device(
     identity: DmIdentityId,
     device_id: [u8; 32],
+    domain: Vec<u8>,
     bytes: Vec<u8>,
-) -> Result<ed25519_dalek::Signature, String> {
+) -> Result<SignatureSet, String> {
     match send_request(DmDelegateRequestMsg::SignDevice {
         identity,
         device_id,
+        domain,
         bytes,
     })
     .await?
@@ -458,11 +463,7 @@ pub async fn sign_device(
 }
 
 pub fn identity_id_for_active_profile() -> Option<DmIdentityId> {
-    active_profile_seed().map(|seed| {
-        derive_identity_signing_key(&seed)
-            .verifying_key()
-            .to_bytes()
-    })
+    active_profile_seed().map(|seed| identity_id_from_seed(&derive_identity_seed(&seed)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -473,10 +474,7 @@ pub async fn seal_conversation_key(
     key_version: u32,
     target_member: DmIdentityId,
     target_device: [u8; 32],
-    target_x25519_pk: [u8; 32],
-    target_kem_ek: Vec<u8>,
-    ephemeral_seed: [u8; 32],
-    kem_seed: [u8; 32],
+    target_kem_pk: KemPublicKey,
     nonce: [u8; 24],
     sealed_at: i64,
 ) -> Result<AuthorizedSealedDmKey, String> {
@@ -487,10 +485,7 @@ pub async fn seal_conversation_key(
         key_version,
         target_member,
         target_device,
-        target_x25519_pk,
-        target_kem_ek,
-        ephemeral_seed,
-        kem_seed,
+        target_kem_pk,
         nonce,
         sealed_at,
     })
@@ -506,12 +501,14 @@ pub async fn open_conversation_key(
     identity: DmIdentityId,
     device_id: [u8; 32],
     contract_key: [u8; 32],
+    signer_vks: VerifyingKeySet,
     record: AuthorizedSealedDmKey,
 ) -> Result<Option<[u8; 32]>, String> {
     match send_request(DmDelegateRequestMsg::OpenConversationKey {
         identity,
         device_id,
         contract_key,
+        signer_vks,
         record,
     })
     .await?
@@ -556,11 +553,13 @@ pub async fn encrypt_message(
 pub async fn decrypt_message(
     identity: DmIdentityId,
     contract_key: [u8; 32],
+    device_vks: VerifyingKeySet,
     message: AuthorizedDmMessage,
 ) -> Result<Vec<u8>, String> {
     match send_request(DmDelegateRequestMsg::DecryptMessage {
         identity,
         contract_key,
+        device_vks,
         message,
     })
     .await?

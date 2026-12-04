@@ -1,8 +1,9 @@
 //! Permissionless Public Board Directory contract for FreeTalk Plaza.
 //!
 //! Stores up to 100 public boards (union of Top-50 `Active Now` and Top-50
-//! `Top (30d)` buckets), secured by owner Ed25519 signatures, BLAKE3 PoW,
-//! daily salted author-tag deduplication, and deterministic CRDT compaction.
+//! `Top (30d)` buckets), secured by owner hybrid post-quantum signatures
+//! (`Ed25519 + ML-DSA-65`), BLAKE3 PoW, daily salted author-tag deduplication,
+//! and deterministic CRDT compaction.
 
 use ciborium::{de::from_reader, ser::into_writer};
 use freenet_stdlib::prelude::{
@@ -213,8 +214,16 @@ pub extern "C" fn directory_contract_revision() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
-    use fora_directory_core::{DirectoryActivityPingV1, DirectoryListingV1, MS_PER_DAY};
+    use fora_directory_core::{
+        key_set_id, AlgId, DirectoryActivityPingV1, DirectoryListingV1, SigningKeySet,
+        HYBRID_DEFAULT, MS_PER_DAY,
+    };
+
+    const OWNER_ALGS: &[AlgId] = &[
+        AlgId::ED25519,
+        AlgId::ML_DSA_65,
+        AlgId::SLH_DSA_SHA2_128S,
+    ];
 
     fn encode<T: serde::Serialize>(val: &T) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -228,12 +237,21 @@ mod tests {
         let params = DirectoryParametersV1::default();
         let params_bytes = encode(&params);
 
-        let owner_sk = SigningKey::from_bytes(&[9u8; 32]);
-        let author_sk = SigningKey::from_bytes(&[10u8; 32]);
+        let owner_seed = [9u8; 32];
+        let owner_vks = SigningKeySet::from_seed(&owner_seed, OWNER_ALGS)
+            .expect("owner full sk")
+            .verifying_keys();
+        let owner_sk = SigningKeySet::from_seed(&owner_seed, HYBRID_DEFAULT).expect("owner sk");
+
+        let author_vks = SigningKeySet::from_seed(&[10u8; 32], HYBRID_DEFAULT)
+            .expect("author sk")
+            .verifying_keys();
+        let author_id = key_set_id(b"fora-v2-member", &author_vks).expect("author id");
         let ts = 400 * MS_PER_DAY;
 
         let listing = DirectoryListingV1::new_signed(
             &params,
+            owner_vks,
             &owner_sk,
             "Public Forum".into(),
             "Open discussions".into(),
@@ -247,7 +265,7 @@ mod tests {
         let ping = DirectoryActivityPingV1::mine(
             &params,
             listing.board_owner,
-            &author_sk.verifying_key(),
+            &author_id,
             ts + 1234,
         )
         .unwrap();
@@ -286,7 +304,7 @@ mod tests {
         .expect("get_state_delta");
         assert!(empty_delta.as_ref().is_empty());
 
-        // Reject oversized incoming state.
+        // Reject oversized incoming state (> 1 MiB).
         let oversized = vec![0u8; MAX_DIRECTORY_STATE_BYTES + 1];
         assert!(DirectoryContract::validate_state(
             Parameters::from(params_bytes),

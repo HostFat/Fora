@@ -4,22 +4,22 @@ use crate::components::app::{mark_needs_sync, BOARDS};
 use crate::util::ecies::seal_bytes;
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
-use ed25519_dalek::{SigningKey, VerifyingKey};
-use freenet_scaffold::ComposableState;
 use fora_core::board_state::member::MemberId;
 use fora_core::board_state::privacy::SealedBytes;
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta};
 use fora_core::chat_delegate::BoardKey;
+use fora_core::crypto::{ForaSigningKey, KeySetId};
+use freenet_scaffold::ComposableState;
 
 /// Parameters needed for board-level management and profile actions.
 #[derive(Clone)]
 pub struct ActionContext {
-    pub current_board: VerifyingKey,
+    pub current_board: KeySetId,
     pub board_key: BoardKey,
-    pub self_sk: SigningKey,
+    pub self_sk: ForaSigningKey,
     pub board_state: ChatBoardStateV1,
     /// Board owner key for ownership and configuration actions.
-    pub owner_sk: SigningKey,
+    pub owner_sk: ForaSigningKey,
     pub is_private: bool,
     pub secret_opt: Option<([u8; 32], u32)>,
 }
@@ -70,8 +70,8 @@ impl ActionContext {
 
     /// Whether the key in hand is the board's current owner.
     pub fn is_current_owner(&self) -> bool {
-        self.owner_sk.verifying_key()
-            == self.board_state.ownership.current_owner_key(
+        self.owner_sk.member_id()
+            == self.board_state.ownership.current_owner(
                 &ChatBoardParametersV1 {
                     owner: self.current_board,
                 },
@@ -80,14 +80,11 @@ impl ActionContext {
 
     /// Key and signer id for management records. The owner signs as the owner;
     /// a manager signs as its profile and carries an authority proof.
-    pub fn management_signer(&self) -> (SigningKey, Option<MemberId>) {
+    pub fn management_signer(&self) -> (ForaSigningKey, Option<MemberId>) {
         if self.is_current_owner() {
             (self.owner_sk.clone(), None)
         } else {
-            (
-                self.self_sk.clone(),
-                Some(MemberId::from(&self.self_sk.verifying_key())),
-            )
+            (self.self_sk.clone(), Some(self.self_sk.member_id()))
         }
     }
 }
@@ -101,7 +98,7 @@ pub async fn set_nickname(ctx: ActionContext, member_id: MemberId, nickname: Str
         return;
     }
 
-    let self_id = MemberId::from(&ctx.self_sk.verifying_key());
+    let self_id = ctx.self_sk.member_id();
     let owner_id = MemberId::from(&ctx.current_board);
     let signing_key = if member_id == self_id {
         &ctx.self_sk
@@ -162,7 +159,7 @@ pub async fn set_mail_address(ctx: ActionContext, address: Option<String>) {
         AuthorizedMailAddress, MailAddressRecord,
     };
 
-    let member_id = MemberId::from(&ctx.self_sk.verifying_key());
+    let member_id = ctx.self_sk.member_id();
     let version = ctx
         .board_state
         .mail_addresses

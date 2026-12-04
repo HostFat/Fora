@@ -153,7 +153,7 @@ pub(super) fn ReactionBar(
     member_names: HashMap<MemberId, String>,
     reactions_enabled: bool,
     is_own_post: bool,
-    owner: ed25519_dalek::VerifyingKey,
+    owner: fora_core::crypto::KeySetId,
     topic_id: MessageId,
     part: u32,
     target: MessageId,
@@ -382,7 +382,7 @@ pub(super) fn ReactionBar(
 pub(super) fn PollBlock(
     poll: PollContentV1,
     counts: Vec<Vec<MemberId>>,
-    owner: ed25519_dalek::VerifyingKey,
+    owner: fora_core::crypto::KeySetId,
     topic_id: MessageId,
     part: u32,
     poll_id: MessageId,

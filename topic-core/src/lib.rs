@@ -19,12 +19,12 @@ pub use fora_core::board_state::authority::{
     MemberStatusV1, AUTHORITY_ROOT_VERSION,
 };
 
-use ed25519_dalek::VerifyingKey;
 use fora_core::board_state::configuration::{
     DEFAULT_MAX_ANIMATED_IMAGE_BYTES, DEFAULT_MAX_IMAGE_BYTES,
 };
 use fora_core::board_state::identity_proof::{post_pow_bits, MAX_POST_POW_BITS};
 use fora_core::board_state::member::MemberId;
+use fora_core::board_state::member_shards::{merge_owner_keys, verify_owner_keys_binding};
 use fora_core::board_state::message::MessageId;
 use fora_core::board_state::privacy::SealedBytes;
 use fora_core::board_state::rate_limit::system_time_from_ms;
@@ -32,7 +32,11 @@ use fora_core::board_state::roles::{
     resolve_signer_key, verify_moderation_authority, ModerationPower,
 };
 use fora_core::board_state::ChatBoardParametersV1;
-use fora_core::util::verify_struct;
+use fora_core::crypto::{
+    sig_tie_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, REQUIRED_DEFAULT,
+    SIGNING_DOMAIN_TOPIC,
+};
+use fora_core::util::verify_struct_with_algs;
 use fora_core::ChatBoardStateV1;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -41,8 +45,8 @@ pub const PROTOCOL_VERSION: u16 = 1;
 /// The contract returns the full state on every update and subscribers receive
 /// it, so a part must stay small enough to broadcast. Clients continue a topic
 /// at 7/8 of this budget.
-pub const MAX_TOPIC_STATE_BYTES: usize = 512 * 1024;
-pub const MAX_POSTS: usize = 200;
+pub const MAX_TOPIC_STATE_BYTES: usize = 1024 * 1024;
+pub const MAX_POSTS: usize = 60;
 pub const MAX_PARTICIPANTS: usize = 512;
 pub const MAX_POST_BYTES: usize = 16 * 1024;
 pub const MAX_PARTS: u32 = 64;
@@ -50,12 +54,49 @@ pub const MAX_TITLE_BYTES: usize = 512;
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_REACTION_PAYLOAD_BYTES: usize = 1024;
 pub const MAX_IMAGES_PER_POST: usize = 4;
-pub const MAX_ACTIONS: usize = 2_000;
-pub const MAX_APPROVALS: usize = 2_000;
+pub const MAX_ACTIONS: usize = 150;
+pub const MAX_APPROVALS: usize = 150;
 pub const MAX_JOIN_DEPTH: usize = 64;
 
 pub type TopicId = MessageId;
 pub type SectionId = MessageId;
+
+/// Sign a CBOR-serializable topic payload under [`SIGNING_DOMAIN_TOPIC`] with
+/// `HYBRID_DEFAULT` (`Ed25519 + ML-DSA-65`).
+pub fn sign_topic_struct<T: Serialize>(value: &T, signing_key: &ForaSigningKey) -> SignatureSet {
+    signing_key.sign_cbor(SIGNING_DOMAIN_TOPIC, value)
+}
+
+/// Sign a CBOR-serializable topic payload under [`SIGNING_DOMAIN_TOPIC`] with an
+/// explicit algorithm list.
+pub fn sign_topic_struct_with_algs<T: Serialize>(
+    value: &T,
+    signing_key: &ForaSigningKey,
+    algs: &[AlgId],
+) -> SignatureSet {
+    signing_key.sign_cbor_with_algs(SIGNING_DOMAIN_TOPIC, value, algs)
+}
+
+/// Verify a hybrid signature set over a topic payload under [`SIGNING_DOMAIN_TOPIC`]
+/// using [`REQUIRED_DEFAULT`] (`Ed25519 + ML-DSA-65`).
+pub fn verify_topic_struct<T: Serialize>(
+    value: &T,
+    signature: &SignatureSet,
+    verifying_key: &VerifyingKeySet,
+) -> Result<(), String> {
+    verify_topic_struct_with_algs(value, signature, verifying_key, REQUIRED_DEFAULT)
+}
+
+/// Verify a hybrid signature set over a topic payload under [`SIGNING_DOMAIN_TOPIC`]
+/// with an explicit required algorithm list (`verify_exact`).
+pub fn verify_topic_struct_with_algs<T: Serialize>(
+    value: &T,
+    signature: &SignatureSet,
+    verifying_key: &VerifyingKeySet,
+    required: &[AlgId],
+) -> Result<(), String> {
+    verify_struct_with_algs(SIGNING_DOMAIN_TOPIC, value, signature, verifying_key, required)
+}
 
 
 impl TopicStateV1 {
@@ -152,8 +193,8 @@ impl TopicStateV1 {
             return Ok(());
         }
         let board_params = params.board_parameters();
-        self.verify_participants(params, &board_params)?;
         let view = self.board_view(params);
+        self.verify_participants(&view, params, &board_params)?;
 
         let mut gk_cache = HashMap::new();
         self.verify_authority(&view, &board_params)?;
@@ -201,6 +242,13 @@ impl TopicStateV1 {
             .ownership
             .owner_at(board_params, system_time_from_ms(at_ms));
         if author == owner_at {
+            let owner_key = self
+                .authority
+                .ownership
+                .owner_key_at(view, board_params, system_time_from_ms(at_ms))?;
+            if header.header.author_key != owner_key {
+                return Err("the topic author key does not match the board owner".to_string());
+            }
             return Ok(());
         }
         if self.is_banned(author, at_ms) {
@@ -369,7 +417,8 @@ impl TopicStateV1 {
                 .close_proof
                 .as_ref()
                 .ok_or("unsealed topic close requires a signed close_proof")?;
-            proof.verify_signature()?;
+            let required = self.authority.required_sig_algs()?;
+            proof.verify_signature_with_algs(&required)?;
             if proof.close.topic_id != params.topic_id || proof.close.part != params.part {
                 return Err("topic close proof does not match parameters".to_string());
             }
@@ -403,7 +452,8 @@ impl TopicStateV1 {
         }
 
         let Some(header) = &self.header else {
-            if self.section.is_some()
+            if self.board_owner_keys.is_some()
+                || self.section.is_some()
                 || !self.participants.is_empty()
                 || !self.trust.is_empty()
                 || !self.posts.is_empty()
@@ -415,13 +465,19 @@ impl TopicStateV1 {
             }
             return Ok(false);
         };
+        let owner_keys = self
+            .board_owner_keys
+            .as_ref()
+            .ok_or("topic state is missing board_owner_keys")?;
+        verify_owner_keys_binding(owner_keys, &params.board_owner)?;
+        let required = self.authority.required_sig_algs()?;
         if self.is_purged(header.header.id()) {
             header.header.verify(params)?;
             if !header.is_erased() {
                 return Err("purged topic header content must be erased".to_string());
             }
         } else {
-            header.verify(params)?;
+            header.verify_with_algs(params, &required)?;
         }
         let header_owner = self.authority.ownership.owner_at(
             &params.board_parameters(),
@@ -477,11 +533,11 @@ impl TopicStateV1 {
             return Err("too many trust records".to_string());
         }
         // Fixpoint check: collections must be canonically sorted and unique.
-        if self.participants.windows(2).any(|pair| {
-            (pair[0].record.member_id.0 .0, *pair[0].record.member_vk.as_bytes())
-                >= (pair[1].record.member_id.0 .0, *pair[1].record.member_vk.as_bytes())
-                || pair[0].record.member_id == pair[1].record.member_id
-        }) {
+        if self
+            .participants
+            .windows(2)
+            .any(|pair| pair[0].record.member_id.0 .0 >= pair[1].record.member_id.0 .0)
+        {
             return Err("participants are not in canonical normalized order".to_string());
         }
         if self.trust.windows(2).any(|pair| {
@@ -528,7 +584,7 @@ impl TopicStateV1 {
             self.verify_authority(&view, &board_params)?;
         }
         if !delta.participants.is_empty() {
-            self.verify_participants(params, &board_params)?;
+            self.verify_participants(&view, params, &board_params)?;
         }
         if delta.header.is_some() {
             self.verify_header_author(&view, &board_params, params, &mut gk_cache)?;
@@ -593,10 +649,11 @@ impl TopicStateV1 {
 
     fn verify_participants(
         &self,
+        view: &ChatBoardStateV1,
         params: &TopicParamsV1,
         board_params: &ChatBoardParametersV1,
     ) -> Result<(), String> {
-        verify_participants_list(&self.authority, &self.participants, params, board_params)
+        verify_participants_list(&self.authority, &self.participants, view, params, board_params)
     }
 
     fn verify_authority(
@@ -646,8 +703,14 @@ impl TopicStateV1 {
                     &signer,
                     snapshot.signer_key.as_ref(),
                 )?;
-                verify_struct(&snapshot.snapshot, &snapshot.signature, &key)
-                    .map_err(|error| format!("invalid section snapshot signature: {error}"))?;
+                let required = view.required_sig_algs()?;
+                verify_topic_struct_with_algs(
+                    &snapshot.snapshot,
+                    &snapshot.signature,
+                    &key,
+                    &required,
+                )
+                .map_err(|error| format!("invalid section snapshot signature: {error}"))?;
                 verify_owner_or_admin(
                     view,
                     board_params,
@@ -679,7 +742,8 @@ impl TopicStateV1 {
             }
             let signer = entry.trust.signed_by;
             let key = resolve_signer_key(view, board_params, &signer, entry.signer_key.as_ref())?;
-            verify_struct(&entry.trust, &entry.signature, &key)
+            let required = view.required_sig_algs()?;
+            verify_topic_struct_with_algs(&entry.trust, &entry.signature, &key, &required)
                 .map_err(|error| format!("invalid trust signature: {error}"))?;
             let chain = self.section_chain();
             verify_moderation_authority(
@@ -798,7 +862,8 @@ impl TopicStateV1 {
         }
 
         let author_key = self.author_key(post.author, view, board_params, post.created_at, params)?;
-        verify_struct(post, &entry.signature, &author_key)
+        let required = view.required_sig_algs()?;
+        verify_topic_struct_with_algs(post, &entry.signature, &author_key, &required)
             .map_err(|error| format!("invalid post signature: {error}"))?;
 
         let owner_at = self
@@ -916,7 +981,8 @@ impl TopicStateV1 {
 
         let signer = action.signer;
         let key = resolve_signer_key(view, board_params, &signer, entry.signer_key.as_ref())?;
-        verify_struct(action, &entry.signature, &key)
+        let required = view.required_sig_algs()?;
+        verify_topic_struct_with_algs(action, &entry.signature, &key, &required)
             .map_err(|error| format!("invalid action signature: {error}"))?;
 
         if matches!(
@@ -1114,7 +1180,8 @@ impl TopicStateV1 {
         }
         let signer = approval.signed_by;
         let key = resolve_signer_key(view, board_params, &signer, entry.signer_key.as_ref())?;
-        verify_struct(approval, &entry.signature, &key)
+        let required = view.required_sig_algs()?;
+        verify_topic_struct_with_algs(approval, &entry.signature, &key, &required)
             .map_err(|error| format!("invalid approval signature: {error}"))?;
         let chain = self.section_chain();
         verify_moderation_authority(
@@ -1134,6 +1201,11 @@ impl TopicStateV1 {
         params: &TopicParamsV1,
         delta: &TopicDeltaV1,
     ) -> Result<(), String> {
+        merge_owner_keys(
+            &mut self.board_owner_keys,
+            &delta.board_owner_keys,
+            &params.board_owner,
+        )?;
         if let Some(header) = &delta.header {
             header.header.verify(params)?;
             match &self.header {
@@ -1289,10 +1361,7 @@ impl TopicStateV1 {
             }
         }
         for action in &delta.actions {
-            let id = action.id();
-            if !self.actions.iter().any(|existing| existing.id() == id) {
-                self.actions.push(action.clone());
-            }
+            merge_action(&mut self.actions, action);
         }
         for approval in &delta.approvals {
             merge_approval(&mut self.approvals, approval);
@@ -1354,8 +1423,14 @@ impl TopicStateV1 {
                             &entry.action.signer,
                             entry.signer_key.as_ref(),
                         )?;
-                        verify_struct(&entry.action, &entry.signature, &key)
-                            .map_err(|error| format!("invalid action signature: {error}"))?;
+                        let required = view.required_sig_algs()?;
+                        verify_topic_struct_with_algs(
+                            &entry.action,
+                            &entry.signature,
+                            &key,
+                            &required,
+                        )
+                        .map_err(|error| format!("invalid action signature: {error}"))?;
                     }
                     continue;
                 }
@@ -1489,6 +1564,11 @@ impl TopicStateV1 {
     }
 
     pub fn merge(&mut self, params: &TopicParamsV1, other: &TopicStateV1) -> Result<(), String> {
+        merge_owner_keys(
+            &mut self.board_owner_keys,
+            &other.board_owner_keys,
+            &params.board_owner,
+        )?;
         if let Some(header) = &other.header {
             match &self.header {
                 None => self.header = Some(header.clone()),
@@ -1546,10 +1626,7 @@ impl TopicStateV1 {
             }
         }
         for action in &other.actions {
-            let id = action.id();
-            if !self.actions.iter().any(|existing| existing.id() == id) {
-                self.actions.push(action.clone());
-            }
+            merge_action(&mut self.actions, action);
         }
         for approval in &other.approvals {
             merge_approval(&mut self.approvals, approval);
@@ -1578,8 +1655,7 @@ impl TopicStateV1 {
             merge_participant(&mut dedup_participants, &p);
         }
         self.participants = dedup_participants;
-        self.participants
-            .sort_by_key(|p| (p.record.member_id.0 .0, *p.record.member_vk.as_bytes()));
+        self.participants.sort_by_key(|p| p.record.member_id.0 .0);
         let mut dedup_trust = Vec::with_capacity(self.trust.len());
         for t in std::mem::take(&mut self.trust) {
             merge_trust(&mut dedup_trust, &t);
@@ -1599,6 +1675,7 @@ impl TopicStateV1 {
                 a.action.generation,
                 a.action.signer.0 .0,
                 a.id(),
+                sig_tie_hash(&a.signature),
             )
         });
         self.actions.dedup_by_key(|a| a.id());
@@ -1631,7 +1708,7 @@ impl TopicStateV1 {
         }
         let mut trust = BTreeMap::new();
         for entry in &self.trust {
-            let candidate = (entry.trust.generation, entry.trust.trusted, hash_prefix(entry));
+            let candidate = (entry.trust.generation, entry.trust.trusted, trust_tie_u64(entry));
             let replace = match trust.get(&entry.trust.member_id).copied() {
                 None => true,
                 Some((gen, trusted, tie)) => {
@@ -1649,7 +1726,7 @@ impl TopicStateV1 {
             let candidate = (
                 entry.approval.generation,
                 entry.approval.approved,
-                hash_prefix(entry),
+                approval_tie_u64(entry),
             );
             let replace = match approvals.get(&entry.approval.target).copied() {
                 None => true,
@@ -1671,6 +1748,7 @@ impl TopicStateV1 {
             .collect();
         TopicStateSummaryV1 {
             version: self.version,
+            has_board_owner_keys: self.board_owner_keys.is_some(),
             header_hash: self.header.as_ref().map(AuthorizedTopicHeaderV1::hash),
             section_hash: self.section.as_ref().map(AuthorizedSectionSnapshotV1::hash),
             authority_hash: self.header.as_ref().map(|_| value_hash(&self.authority)),
@@ -1680,13 +1758,16 @@ impl TopicStateV1 {
             actions: self.actions.iter().map(AuthorizedTopicActionV1::id).collect(),
             approvals,
             generation: self.generation.clone(),
-            posts_seal_hash: self.posts_seal.as_ref().map(AuthorizedTopicPageSealV1::hash),
+            posts_seal_hash: self.posts_seal.as_ref().map(pages::seal_summary_hash),
             purged_targets,
         }
     }
 
     pub fn delta(&self, summary: &TopicStateSummaryV1) -> Option<TopicDeltaV1> {
         let mut delta = TopicDeltaV1::default();
+        if self.board_owner_keys.is_some() && !summary.has_board_owner_keys {
+            delta.board_owner_keys = self.board_owner_keys.clone();
+        }
         if let Some(header) = &self.header {
             let header_hash = Some(header.hash());
             let peer_purged_header = summary.header_hash.is_some()
@@ -1719,14 +1800,14 @@ impl TopicStateV1 {
                         || (entry.trust.generation == gen && !entry.trust.trusted && trusted)
                         || (entry.trust.generation == gen
                             && entry.trust.trusted == trusted
-                            && hash_prefix(entry) < tie)
+                            && trust_tie_u64(entry) < tie)
                 }
             };
             if send {
                 delta.trust.push(entry.clone());
             }
         }
-        let seal_hash = self.posts_seal.as_ref().map(AuthorizedTopicPageSealV1::hash);
+        let seal_hash = self.posts_seal.as_ref().map(pages::seal_summary_hash);
         let send_all_sealed_posts = self.posts_seal.is_some()
             && summary.posts_seal_hash != seal_hash
             && (summary.posts_seal_hash.is_some()
@@ -1754,7 +1835,7 @@ impl TopicStateV1 {
                         || (entry.approval.generation == gen && !entry.approval.approved && approved)
                         || (entry.approval.generation == gen
                             && entry.approval.approved == approved
-                            && hash_prefix(entry) < tie)
+                            && approval_tie_u64(entry) < tie)
                 }
             };
             if send {
@@ -1764,11 +1845,12 @@ impl TopicStateV1 {
         if summary.generation != self.generation {
             delta.generation = Some(self.generation.clone());
         }
-        let seal_hash = self.posts_seal.as_ref().map(AuthorizedTopicPageSealV1::hash);
+        let seal_hash = self.posts_seal.as_ref().map(pages::seal_summary_hash);
         if summary.posts_seal_hash != seal_hash {
             delta.posts_seal = self.posts_seal.clone();
         }
-        if delta.header.is_none()
+        if delta.board_owner_keys.is_none()
+            && delta.header.is_none()
             && delta.section.is_none()
             && delta.authority.is_none()
             && delta.participants.is_empty()
@@ -1786,7 +1868,12 @@ impl TopicStateV1 {
     }
 
     pub fn board_view(&self, params: &TopicParamsV1) -> ChatBoardStateV1 {
-        build_board_view(&self.authority, &self.participants, params)
+        build_board_view(
+            &self.board_owner_keys,
+            &self.authority,
+            &self.participants,
+            params,
+        )
     }
 
     fn author_key(
@@ -1796,23 +1883,23 @@ impl TopicStateV1 {
         board_params: &ChatBoardParametersV1,
         at: i64,
         params: &TopicParamsV1,
-    ) -> Result<VerifyingKey, String> {
+    ) -> Result<VerifyingKeySet, String> {
         let owner_at_key = self
             .authority
             .ownership
-            .owner_key_at(board_params, system_time_from_ms(at));
+            .owner_key_at(view, board_params, system_time_from_ms(at))?;
         if author == MemberId::from(&owner_at_key) {
             return Ok(owner_at_key);
         }
         if author == params.owner_id() {
-            return Ok(params.board_owner);
+            return view.founding_owner_keys(board_params);
         }
         if let Some(participant) = self
             .participants
             .iter()
             .find(|p| p.record.member_id == author)
         {
-            return Ok(participant.record.member_vk);
+            return Ok(participant.record.member_vk.clone());
         }
         // An admin or a role holder may act without being a participant, but
         // posts are attributed to members; resolve the key from the view.
@@ -1837,7 +1924,8 @@ impl TopicStateV1 {
                     .generation
                     .cmp(&b.action.generation)
                     .then_with(|| a.action.created_at.cmp(&b.action.created_at))
-                    .then_with(|| b.signature.to_bytes().cmp(&a.signature.to_bytes()))
+                    .then_with(|| b.id().cmp(&a.id()))
+                    .then_with(|| sig_tie_hash(&b.signature).cmp(&sig_tie_hash(&a.signature)))
             });
         if let Some(action) = prior {
             if let SealedBytes::Public { value } = &action.action.payload {
@@ -2061,7 +2149,7 @@ impl TopicStateV1 {
                 a.approval
                     .generation
                     .cmp(&b.approval.generation)
-                    .then_with(|| value_hash(a).cmp(&value_hash(b)))
+                    .then_with(|| approval_tie_hash(a).cmp(&approval_tie_hash(b)))
             })
     }
 

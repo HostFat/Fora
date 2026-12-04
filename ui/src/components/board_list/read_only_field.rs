@@ -2,15 +2,15 @@ use crate::components::app::{mark_needs_sync, BOARDS};
 use crate::i18n::{t, tf};
 use dioxus::logger::tracing::*;
 use dioxus::prelude::*;
-use ed25519_dalek::VerifyingKey;
 use freenet_scaffold::ComposableState;
 use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+use fora_core::crypto::KeySetId;
 use wasm_bindgen_futures::spawn_local;
 
 /// Owner switch for a demo board: everyone reads, only owner and admins write.
 #[component]
-pub fn ReadOnlyField(board_vk: VerifyingKey, config: Configuration, is_owner: bool) -> Element {
+pub fn ReadOnlyField(board_vk: KeySetId, config: Configuration, is_owner: bool) -> Element {
     let mut busy = use_signal(|| false);
     let read_only = config.read_only;
 

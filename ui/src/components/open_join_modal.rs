@@ -9,14 +9,14 @@ use crate::util::open_join::join_public_board_open;
 use crate::util::pow_miner::{mine_identity_pow, PowProgress};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{LdCpu, LdKeyRound, LdShieldCheck, LdSparkles, LdX};
-use ed25519_dalek::{SigningKey, VerifyingKey};
+use fora_core::crypto::{ForaSigningKey, KeySetId};
 use std::cell::Cell;
 use std::rc::Rc;
 
 /// Currently open board key for the Open Join modal.
-pub static OPEN_JOIN_MODAL: GlobalSignal<Option<VerifyingKey>> = Global::new(|| None);
+pub static OPEN_JOIN_MODAL: GlobalSignal<Option<KeySetId>> = Global::new(|| None);
 
-pub fn open(owner_vk: VerifyingKey) {
+pub fn open(owner_vk: KeySetId) {
     *OPEN_JOIN_MODAL.write() = Some(owner_vk);
 }
 
@@ -37,7 +37,7 @@ pub fn OpenJoinModal() -> Element {
     let mut cancel_flag = use_signal(|| Rc::new(Cell::new(false)));
     let mut busy_label = use_signal(|| None::<String>);
     let mut error = use_signal(|| None::<String>);
-    let mut last_board = use_signal(|| None::<VerifyingKey>);
+    let mut last_board = use_signal(|| None::<KeySetId>);
 
     // Reset modal inputs when opened for a different board.
     use_effect(move || {
@@ -343,7 +343,7 @@ pub fn OpenJoinModal() -> Element {
                                             disabled: is_busy,
                                             onclick: {
                                                 let p_id = prof.id.clone();
-                                                let vk = prof.signing_key.verifying_key();
+                                                let member_id = prof.signing_key.member_id();
                                                 move |_| {
                                                     let flag = Rc::new(Cell::new(false));
                                                     cancel_flag.set(flag.clone());
@@ -351,7 +351,7 @@ pub fn OpenJoinModal() -> Element {
                                                     error.set(None);
                                                     let p_id = p_id.clone();
                                                     spawn(async move {
-                                                        match mine_identity_pow(vk, min_pow, flag, move |prog| {
+                                                        match mine_identity_pow(member_id, min_pow, flag, move |prog| {
                                                             mine_progress.set(prog);
                                                         }).await {
                                                             Ok((pow, bits)) => {
@@ -387,13 +387,13 @@ pub fn OpenJoinModal() -> Element {
                                             disabled: is_busy,
                                             onclick: {
                                                 let p_id = prof.id.clone();
-                                                let vk = prof.signing_key.verifying_key();
+                                                let member_id = prof.signing_key.member_id();
                                                 move |_| {
                                                     busy_label.set(Some(t("Waiting for GhostKey approval…")));
                                                     error.set(None);
                                                     let p_id = p_id.clone();
                                                     spawn(async move {
-                                                        match ghostkey::bind_ghostkey_with_picker(&vk).await {
+                                                        match ghostkey::bind_ghostkey_with_picker(&member_id).await {
                                                             Ok((proof, verified, _label)) => {
                                                                 BOARDS.with_mut(|b| {
                                                                     if let Some(p) = b.profiles.iter_mut().find(|p| p.id == p_id) {
@@ -441,11 +441,11 @@ pub fn OpenJoinModal() -> Element {
                                             disabled: is_busy,
                                             onclick: {
                                                 let p_id = prof.id.clone();
-                                                let vk = prof.signing_key.verifying_key();
+                                                let member_id = prof.signing_key.member_id();
                                                 move |_| {
                                                     let p_id = p_id.clone();
                                                     spawn(async move {
-                                                        if let Err(e) = viso_client::start_viso_delegation_connect(p_id, vk).await {
+                                                        if let Err(e) = viso_client::start_viso_delegation_connect(p_id, member_id).await {
                                                             error.set(Some(e));
                                                         }
                                                     });
@@ -552,11 +552,13 @@ pub fn OpenJoinModal() -> Element {
                                         let profile = match prof_opt {
                                             Some(p) => p,
                                             None => {
-                                                let sk = SigningKey::generate(&mut rand::thread_rng());
+                                                let seed: [u8; 32] = rand::random();
+                                                let sk = ForaSigningKey::from_bytes(&seed);
                                                 let mut p = IdentityProfile::new(nick.clone(), sk);
+                                                let member_id = p.signing_key.member_id();
                                                 if ghostkey_only {
                                                     busy_label.set(Some(t("Waiting for GhostKey approval…")));
-                                                    match ghostkey::bind_ghostkey_with_picker(&p.signing_key.verifying_key()).await {
+                                                    match ghostkey::bind_ghostkey_with_picker(&member_id).await {
                                                         Ok((proof, verified, _label)) => {
                                                             p.ghostkey_proof = Some(proof);
                                                             p.ghostkey_fingerprint = Some(verified.fingerprint_b58);
@@ -573,7 +575,7 @@ pub fn OpenJoinModal() -> Element {
                                                     cancel_flag.set(flag.clone());
                                                     mining.set(true);
                                                     let res = mine_identity_pow(
-                                                        p.signing_key.verifying_key(),
+                                                        member_id,
                                                         min_pow,
                                                         flag,
                                                         move |prog| mine_progress.set(prog),

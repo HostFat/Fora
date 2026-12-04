@@ -13,13 +13,10 @@ use crate::{
     constants::{contract_key_for, WasmAsset},
     util::to_cbor_vec,
 };
-use ed25519_dalek::{SigningKey, VerifyingKey};
-use freenet_scaffold::ComposableState;
-use freenet_stdlib::prelude::{ContractKey, Parameters};
+use fora_core::board_state::admin::{Admin, AuthorizedAdmin};
 use fora_core::board_state::category_secrets::{CategorySecretSetDelta, CategorySecretsDelta};
 use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 use fora_core::board_state::content::CategoryContentV1;
-use fora_core::board_state::admin::{Admin, AuthorizedAdmin};
 use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
 use fora_core::board_state::member_info::{AuthorizedMemberInfo, MemberInfo};
 use fora_core::board_state::message::MessageId;
@@ -31,9 +28,12 @@ use fora_core::board_state::secret::{
     AuthorizedEncryptedSecretForMember, AuthorizedSecretVersionRecord, EncryptedSecretForMemberV1,
     SecretVersionRecordV1,
 };
-use fora_core::board_state::ChatBoardParametersV1;
+use fora_core::board_state::{ChatBoardParametersV1, OwnerKeysV1};
 use fora_core::chat_delegate::BoardKey;
+use fora_core::crypto::{ForaSigningKey, KeySetId, VerifyingKeySet};
 use fora_core::ChatBoardStateV1;
+use freenet_scaffold::ComposableState;
+use freenet_stdlib::prelude::{ContractKey, Parameters};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -227,15 +227,15 @@ pub struct NicknameRequest {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoardData {
-    pub owner_vk: VerifyingKey,
+    pub owner_vk: KeySetId,
     pub board_state: ChatBoardStateV1,
     /// Key used for posts, admin and membership. It is the chosen profile and
     /// may be shared with other boards.
-    pub self_sk: SigningKey,
+    pub self_sk: ForaSigningKey,
     /// Key that owns this board. Older boards did not store it separately;
     /// `owner_key()` then falls back to `self_sk`.
     #[serde(default)]
-    pub owner_sk: Option<SigningKey>,
+    pub owner_sk: Option<ForaSigningKey>,
     /// Local root profile this board's posting key belongs to. On a private
     /// board the key may be derived from the profile and differ from it.
     /// Boards stored before profiles had this link have no id here.
@@ -443,31 +443,54 @@ impl BoardData {
             .current_owner(&self.board_parameters())
     }
 
-    pub fn current_owner_key(&self) -> VerifyingKey {
+    pub fn current_owner_key(&self) -> KeySetId {
+        KeySetId::from(self.current_owner_id())
+    }
+
+    /// Founding owner's full hybrid [`VerifyingKeySet`], from board state or local `owner_sk`.
+    pub fn owner_verifying_keys(&self) -> Option<VerifyingKeySet> {
+        self.board_state
+            .owner_keys
+            .0
+            .clone()
+            .or_else(|| self.owner_sk.as_ref().map(|sk| sk.verifying_key()))
+    }
+
+    /// Current owner's full hybrid [`VerifyingKeySet`] resolved through the ownership chain.
+    pub fn current_owner_verifying_keys(&self) -> Option<VerifyingKeySet> {
         self.board_state
             .ownership
-            .current_owner_key(&self.board_parameters())
+            .current_owner_key(&self.board_state, &self.parameters())
+            .ok()
+            .or_else(|| {
+                let candidate = self.owner_key();
+                if candidate.key_set_id() == self.current_owner_key() {
+                    Some(candidate.verifying_key())
+                } else {
+                    None
+                }
+            })
     }
 
     /// Whether this client holds the owner powers right now.
     /// Key that signs ownership and configuration. Older boards use the same
     /// key for ownership and posting. After a handover to this client's own
     /// profile, prefer the key that the signed ownership chain names.
-    pub fn owner_key(&self) -> &SigningKey {
+    pub fn owner_key(&self) -> &ForaSigningKey {
         let current = self.current_owner_key();
         if let Some(owner) = &self.owner_sk {
-            if owner.verifying_key() == current {
+            if owner.key_set_id() == current {
                 return owner;
             }
         }
-        if self.self_sk.verifying_key() == current {
+        if self.self_sk.key_set_id() == current {
             return &self.self_sk;
         }
         self.owner_sk.as_ref().unwrap_or(&self.self_sk)
     }
 
     pub fn is_current_owner(&self) -> bool {
-        self.owner_key().verifying_key() == self.current_owner_key()
+        self.owner_key().key_set_id() == self.current_owner_key()
     }
 
     /// Recompute and sign the board authority root when the member, role, ban
@@ -514,7 +537,7 @@ impl BoardData {
     /// member profile; using it must not put the owner crown or Manage on that
     /// member's name.
     pub fn is_active_owner(&self) -> bool {
-        if self.self_sk.verifying_key() == self.current_owner_key() {
+        if self.self_sk.key_set_id() == self.current_owner_key() {
             return true;
         }
         self.is_current_owner()
@@ -526,7 +549,7 @@ impl BoardData {
 
     /// Whether the visible identity holds a non-revoked board admin appointment.
     pub fn is_active_admin(&self) -> bool {
-        let self_id = MemberId::from(&self.self_sk.verifying_key());
+        let self_id = self.self_sk.member_id();
         self.board_state.admin.admins.iter().any(|admin| {
             admin.admin.id() == self_id
                 && !self.board_state.admin.revoked.iter().any(|rev| {
@@ -545,7 +568,7 @@ impl BoardData {
         let Some(profile_id) = self.profile_id.clone() else {
             return;
         };
-        let self_id = MemberId::from(&self.self_sk.verifying_key());
+        let self_id = self.self_sk.member_id();
         let creator_is_visible = self
             .board_state
             .admin
@@ -565,27 +588,24 @@ impl BoardData {
 
     /// Key and signer id for management records. The owner signs as the owner;
     /// a profile signs as a member and must carry its authority proof.
-    pub fn management_signer(&self) -> (SigningKey, Option<MemberId>) {
+    pub fn management_signer(&self) -> (ForaSigningKey, Option<MemberId>) {
         if self.is_current_owner() {
             (self.owner_key().clone(), None)
         } else {
-            (
-                self.self_sk.clone(),
-                Some(MemberId::from(&self.self_sk.verifying_key())),
-            )
+            (self.self_sk.clone(), Some(self.self_sk.member_id()))
         }
     }
 
     /// Use another stored profile for this board without leaving it. The
     /// profile must already be a member and must not be deactivated here.
-    pub fn switch_profile(&mut self, signing_key: &SigningKey) -> Result<(), String> {
-        let vk = signing_key.verifying_key();
+    pub fn switch_profile(&mut self, signing_key: &ForaSigningKey) -> Result<(), String> {
+        let member_id = signing_key.member_id();
         let member = self
             .board_state
             .members
             .members
             .iter()
-            .find(|member| member.member.member_vk == vk)
+            .find(|member| member.member.id() == member_id)
             .cloned()
             .ok_or("That profile is not a member of this forum")?;
         if self
@@ -623,15 +643,12 @@ impl BoardData {
 
     /// Whether this client is suspended right now.
     pub fn is_suspended_now(&self) -> bool {
-        is_suspended_now(
-            &self.board_state,
-            MemberId::from(&self.self_sk.verifying_key()),
-        )
+        is_suspended_now(&self.board_state, self.self_sk.member_id())
     }
 
     /// The viewer's powers as the UI should show them.
     pub fn viewer_powers(&self) -> ViewerPowers {
-        let member = MemberId::from(&self.self_sk.verifying_key());
+        let member = self.self_sk.member_id();
         ViewerPowers {
             roles: self.board_state.roles.clone(),
             member,
@@ -644,8 +661,8 @@ impl BoardData {
     /// A user is considered a member if they are the owner, are in the active
     /// members list, or have a stored invitation (self_authorized_member).
     pub fn can_send_message(&self) -> Result<(), SendMessageError> {
-        let verifying_key = self.self_sk.verifying_key();
-        let member_id = MemberId::from(&verifying_key);
+        let self_key_id = self.self_sk.key_set_id();
+        let member_id = self_key_id.to_member_id();
 
         // Check if banned first
         if self
@@ -662,7 +679,7 @@ impl BoardData {
         }
 
         // Owner can always send
-        if verifying_key == self.current_owner_key() {
+        if self_key_id == self.current_owner_key() {
             return Ok(());
         }
 
@@ -672,7 +689,7 @@ impl BoardData {
             .members
             .members
             .iter()
-            .any(|m| m.member.member_vk == verifying_key)
+            .any(|m| m.member.id() == member_id)
         {
             return Ok(());
         }
@@ -940,8 +957,8 @@ impl BoardData {
     /// Check if the user can participate in the board (send messages, edit profile).
     /// Returns Ok if user is not banned AND (is owner OR has self_authorized_member OR is in members list).
     pub fn can_participate(&self) -> Result<(), SendMessageError> {
-        let verifying_key = self.self_sk.verifying_key();
-        let member_id = MemberId::from(&verifying_key);
+        let self_key_id = self.self_sk.key_set_id();
+        let member_id = self_key_id.to_member_id();
 
         // Check if banned first
         if self
@@ -958,7 +975,7 @@ impl BoardData {
         }
 
         // Owner can always participate
-        if verifying_key == self.current_owner_key() {
+        if self_key_id == self.current_owner_key() {
             return Ok(());
         }
 
@@ -968,7 +985,7 @@ impl BoardData {
             .members
             .members
             .iter()
-            .any(|m| m.member.member_vk == verifying_key)
+            .any(|m| m.member.id() == member_id)
         {
             return Ok(());
         }
@@ -1000,13 +1017,13 @@ impl BoardData {
     /// AuthorizedMember is only captured once (migration path for older boards).
     /// MemberInfo is always updated to the latest version so nickname edits are preserved.
     pub fn capture_self_membership_data(&mut self, parameters: &ChatBoardParametersV1) {
-        let verifying_key = self.self_sk.verifying_key();
-        if verifying_key == self.current_owner_key() {
+        let self_key_id = self.self_sk.key_set_id();
+        if self_key_id == self.current_owner_key() {
             return; // Owner doesn't need this
         }
 
         // Always update self_member_info to latest version
-        let member_id = MemberId::from(&verifying_key);
+        let member_id = self_key_id.to_member_id();
         if let Some(info) = self
             .board_state
             .member_info
@@ -1027,15 +1044,15 @@ impl BoardData {
             .members
             .members
             .iter()
-            .find(|m| m.member.member_vk == verifying_key)
+            .find(|m| m.member.id() == member_id)
         {
             self.self_authorized_member = Some(member.clone());
             // Capture invite chain
-            if let Ok(chain) = self
-                .board_state
-                .members
-                .get_invite_chain(member, parameters)
-            {
+            if let Ok(chain) = self.board_state.members.get_invite_chain(
+                member,
+                &self.board_state,
+                parameters,
+            ) {
                 self.invite_chain = chain;
             }
         }
@@ -1049,16 +1066,17 @@ impl BoardData {
     /// Returns true if the member was found and updated
     pub fn restore_member_access(
         &mut self,
-        old_member_vk: VerifyingKey,
+        old_member_vk: KeySetId,
         new_authorized_member: AuthorizedMember,
     ) -> bool {
+        let old_id = MemberId::from(&old_member_vk);
         // Find and replace the member entry
         if let Some(member) = self
             .board_state
             .members
             .members
             .iter_mut()
-            .find(|m| m.member.member_vk == old_member_vk)
+            .find(|m| m.member.id() == old_id)
         {
             *member = new_authorized_member;
             true
@@ -1118,15 +1136,16 @@ impl BoardData {
             .collect();
 
         let founding_owner_id = MemberId::from(&self.owner_vk);
-        let current_owner_vk = self.current_owner_key();
-        let current_owner_id = MemberId::from(&current_owner_vk);
+        let current_owner_id = self.current_owner_id();
+        let current_owner_vks = self.current_owner_verifying_keys();
+        let founding_owner_vks = self.owner_verifying_keys();
 
         let mut current_members: Vec<MemberId> = self
             .board_state
             .members
             .members
             .iter()
-            .map(|m| MemberId::from(&m.member.member_vk))
+            .map(|m| m.member.id())
             .filter(|id| !banned_members.contains(id))
             .collect();
         // The owner may not have a Member record, but needs the new board secret too.
@@ -1149,19 +1168,6 @@ impl BoardData {
         let mut new_encrypted_secrets = Vec::new();
 
         for member_id in current_members {
-            // Find the member's verifying key (including owner keys not in members list)
-            let member_vk = if member_id == current_owner_id {
-                Some(current_owner_vk)
-            } else if member_id == founding_owner_id {
-                Some(self.owner_vk)
-            } else {
-                self.board_state
-                    .members
-                    .members
-                    .iter()
-                    .find(|m| MemberId::from(&m.member.member_vk) == member_id)
-                    .map(|m| m.member.member_vk)
-            };
             // Skip legacy X25519-only blob for members who already published a
             // PQ KEM key: `generate_missing_pq_secrets()` seals the rotated key
             // to them with hybrid X25519 + ML-KEM-768 so no X25519-only copy is
@@ -1169,6 +1175,19 @@ impl BoardData {
             if self.board_state.pq_secrets.key_for(member_id).is_some() {
                 continue;
             }
+            // Find the member's verifying key (including owner keys not in members list)
+            let member_vk = if member_id == current_owner_id {
+                current_owner_vks.clone()
+            } else if member_id == founding_owner_id {
+                founding_owner_vks.clone()
+            } else {
+                self.board_state
+                    .members
+                    .members
+                    .iter()
+                    .find(|m| m.member.id() == member_id)
+                    .map(|m| m.member.member_vk.clone())
+            };
             if let Some(member_vk) = member_vk {
                 // Encrypt the board secret for this member
                 let Ok((ciphertext, nonce, ephemeral_key)) =
@@ -1303,13 +1322,13 @@ impl BoardData {
                 .members
                 .members
                 .iter()
-                .find(|m| MemberId::from(&m.member.member_vk) == member_id)
+                .find(|m| m.member.id() == member_id)
             {
-                let member_vk = member.member.member_vk;
+                let member_vk = &member.member.member_vk;
 
                 // Encrypt the board secret for this member
                 let Ok((ciphertext, nonce, ephemeral_key)) =
-                    crate::util::ecies::try_encrypt_secret_for_member(board_secret, &member_vk)
+                    crate::util::ecies::try_encrypt_secret_for_member(board_secret, member_vk)
                 else {
                     dioxus::logger::tracing::warn!(
                         "Skipping forum secret for member with invalid public key"

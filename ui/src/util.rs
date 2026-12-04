@@ -32,9 +32,9 @@ pub mod spectator;
 pub mod uploads;
 pub mod viso;
 
-use ed25519_dalek::VerifyingKey;
-use freenet_stdlib::prelude::{ContractKey, Parameters};
 use fora_core::board_state::member::MemberId;
+use fora_core::crypto::KeySetId;
+use freenet_stdlib::prelude::{ContractKey, Parameters};
 use std::time::*;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
@@ -990,7 +990,7 @@ pub fn try_from_cbor_slice<T: serde::de::DeserializeOwned>(data: &[u8]) -> Resul
     fora_core::util::decode_cbor(data).map_err(|e| format!("CBOR decode error: {e}"))
 }
 
-pub fn owner_vk_to_contract_key(owner_vk: &VerifyingKey) -> ContractKey {
+pub fn owner_vk_to_contract_key(owner_vk: &KeySetId) -> ContractKey {
     let params = ChatBoardParametersV1 { owner: *owner_vk };
     let params_bytes = to_cbor_vec(&params);
     let parameters = Parameters::from(params_bytes);

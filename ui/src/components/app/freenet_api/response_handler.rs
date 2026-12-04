@@ -31,6 +31,7 @@ pub use get_response::handle_get_response;
 use fora_core::board_state::privacy::PrivacyMode;
 use fora_core::board_state::ChatBoardParametersV1;
 use fora_core::chat_delegate::ChatDelegateResponseMsg;
+use fora_core::crypto::{ForaSigningKey, KeySetId};
 use fora_dm_core::delegate::DmDelegateResponseEnvelope;
 pub use put_response::handle_put_response;
 pub use subscribe_response::handle_subscribe_response;
@@ -331,6 +332,7 @@ impl ResponseHandler {
                                     ChatDelegateResponseMsg::GetPublicKeyResponse {
                                         board_key,
                                         public_key,
+                                        ..
                                     } => format!(
                                         "GetPublicKeyResponse board={board_key:?} found={}",
                                         public_key.is_some()
@@ -668,6 +670,7 @@ impl ResponseHandler {
                                     ChatDelegateResponseMsg::GetPublicKeyResponse {
                                         board_key,
                                         public_key,
+                                        ..
                                     } => {
                                         info!(
                                             "Got public key for board {:?}: present={}",
@@ -756,12 +759,11 @@ impl ResponseHandler {
         spawn_mirror_signing_keys(&loaded_boards);
         // Keep the states so each one can be put back on the node after a
         // contract re-key.
-        let states_for_put: Vec<(ed25519_dalek::VerifyingKey, fora_core::ChatBoardStateV1)> =
-            loaded_boards
-                .map
-                .iter()
-                .map(|(key, board_data)| (*key, board_data.board_state.clone()))
-                .collect();
+        let states_for_put: Vec<(KeySetId, fora_core::ChatBoardStateV1)> = loaded_boards
+            .map
+            .iter()
+            .map(|(key, board_data)| (*key, board_data.board_state.clone()))
+            .collect();
 
         // Merge the loaded boards with the current boards
         let loaded_is_empty = loaded_boards.map.is_empty();
@@ -789,7 +791,7 @@ impl ResponseHandler {
                             == PrivacyMode::Private
                         {
                             let owner_vk = board_data.owner_vk;
-                            let extra_keys: Vec<ed25519_dalek::SigningKey> = profiles
+                            let extra_keys: Vec<ForaSigningKey> = profiles
                                 .iter()
                                 .flat_map(|profile| {
                                     [
@@ -929,7 +931,7 @@ impl ResponseHandler {
 /// contract re-key so a board loaded from the delegate has a contract the
 /// node can update.
 pub(crate) async fn republish_board(
-    owner: ed25519_dalek::VerifyingKey,
+    owner: KeySetId,
     state: &fora_core::ChatBoardStateV1,
 ) -> Result<(), String> {
     use freenet_stdlib::client_api::{ClientRequest, ContractRequest};

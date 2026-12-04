@@ -7,15 +7,12 @@
 use ciborium::{de::from_reader, ser::into_writer};
 use freenet_stdlib::prelude::*;
 use fora_blob_core::{
-    canonical_blob_hash, merge_states, BlobParametersV1, BlobStateV1, MAX_BLOB_BYTES,
+    canonical_blob_hash, merge_states, BlobParametersV1, BlobStateV1, MAX_BLOB_STATE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
 const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
 const MAX_SUMMARY_BYTES: usize = 4 * 1024;
-/// Raw CBOR envelope bound for a single blob contract state or delta: payload
-/// cap plus metadata/CBOR overhead.
-const MAX_BLOB_STATE_BYTES: usize = MAX_BLOB_BYTES + 64 * 1024;
 
 fn check_size(bytes: &[u8], limit: usize, label: &str) -> Result<(), ContractError> {
     if bytes.len() > limit {
@@ -188,8 +185,16 @@ impl ContractInterface for Contract {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
-    use fora_blob_core::sha256;
+    use fora_blob_core::{
+        board_owner_key_set_id, sha256, uploader_key_set_id, AlgId, SigningKeySet, VerifyingKeySet,
+        HYBRID_DEFAULT,
+    };
+
+    const OWNER_ALGS: &[AlgId] = &[
+        AlgId::ED25519,
+        AlgId::ML_DSA_65,
+        AlgId::SLH_DSA_SHA2_128S,
+    ];
 
     fn encode<T: Serialize>(value: &T) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -197,26 +202,37 @@ mod tests {
         bytes
     }
 
-    fn fixture() -> (BlobParametersV1, Vec<u8>, BlobStateV1, SigningKey) {
-        let uploader = SigningKey::from_bytes(&[1u8; 32]);
-        let founding = SigningKey::from_bytes(&[2u8; 32]);
-        let current = SigningKey::from_bytes(&[3u8; 32]);
+    fn fixture() -> (
+        BlobParametersV1,
+        Vec<u8>,
+        BlobStateV1,
+        VerifyingKeySet,
+        SigningKeySet,
+    ) {
+        let uploader = SigningKeySet::from_seed(&[1u8; 32], HYBRID_DEFAULT).expect("uploader sk");
+        let uploader_vks = uploader.verifying_keys();
+        let founding_vks = SigningKeySet::from_seed(&[2u8; 32], OWNER_ALGS)
+            .expect("founding sk")
+            .verifying_keys();
+        let current_vks = SigningKeySet::from_seed(&[3u8; 32], OWNER_ALGS)
+            .expect("current sk")
+            .verifying_keys();
         let payload = b"hello blob".to_vec();
         let params = BlobParametersV1::new(
             sha256(&payload),
-            uploader.verifying_key(),
-            founding.verifying_key(),
-            current.verifying_key(),
+            uploader_key_set_id(&uploader_vks),
+            board_owner_key_set_id(&founding_vks),
+            board_owner_key_set_id(&current_vks),
         );
         let state = BlobStateV1::live(&params, "image/png".to_string(), 16, 16, payload)
             .sign_live(&params, &uploader);
         let params_bytes = encode(&params);
-        (params, params_bytes, state, uploader)
+        (params, params_bytes, state, uploader_vks, uploader)
     }
 
     #[test]
     fn rejects_oversized_raw_payloads() {
-        let (_params, params_bytes, state, _uploader) = fixture();
+        let (_params, params_bytes, state, _uploader_vks, _uploader) = fixture();
         let state_bytes = encode(&state);
 
         let huge_params = vec![0u8; MAX_PARAMETERS_BYTES + 1];
@@ -257,7 +273,7 @@ mod tests {
 
     #[test]
     fn retired_tampering_rejected_and_delta_empty_when_synced() {
-        let (params, params_bytes, state, uploader) = fixture();
+        let (params, params_bytes, state, uploader_vks, uploader) = fixture();
         let live_bytes = encode(&state);
         assert_eq!(
             Contract::validate_state(
@@ -269,7 +285,9 @@ mod tests {
             ValidateResult::Valid
         );
 
-        let retired = state.retire(&params, &uploader).expect("retire");
+        let retired = state
+            .retire(&params, uploader_vks, &uploader)
+            .expect("retire");
         let mut tampered_retired = retired.clone();
         tampered_retired.mime = "image/png".to_string();
         assert!(Contract::validate_state(

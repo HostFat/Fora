@@ -87,8 +87,8 @@ pub fn ImageAttachment(
             .map
             .get(&key)
             .map(|board| {
-                let self_vk = board.owner_key().verifying_key();
-                self_vk == board.owner_vk || self_vk == board.current_owner_key()
+                let self_id = board.owner_key().key_set_id();
+                self_id == board.owner_vk || board.is_current_owner()
             })
             .unwrap_or(false)
     });
