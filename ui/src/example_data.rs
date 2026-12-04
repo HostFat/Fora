@@ -245,6 +245,7 @@ fn new_section(
         is_group: false,
         images_allowed: true,
         auto_moderated_topics,
+        sort_order: 0,
         generation: 1,
         deleted: false,
         contract,

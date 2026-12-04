@@ -1389,5 +1389,15 @@
   "← Back to {section}": "← Назад до {section}",
   "← Topics": "← Теми",
   "↑↓ select · Enter insert · Esc close": "↑↓ вибір · Enter вставити · Esc закрити",
-  "− Additional Options...": "− Додаткові параметри..."
+  "− Additional Options...": "− Додаткові параметри...",
+  "Reorder": "Порядок",
+  "Reorder sections & groups": "Змінити порядок розділів і груп",
+  "Save order": "Зберегти порядок",
+  "Saving order…": "Збереження порядку…",
+  "Order saved.": "Порядок збережено.",
+  "Move up": "Перемістити вгору",
+  "Move down": "Перемістити вниз",
+  "Add section here": "Додати розділ сюди",
+  "Drag items or use ↑/↓ to reorder sections and groups, then save.": "Перетягуйте елементи або використовуйте ↑/↓ для впорядкування розділів і груп, потім збережіть.",
+  "Drop a section here to move it out of its group.": "Перетягніть розділ сюди, щоб винести його з групи."
 }

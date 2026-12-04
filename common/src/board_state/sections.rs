@@ -58,6 +58,9 @@ pub struct SectionV1 {
     pub hidden: bool,
     #[serde(default)]
     pub is_group: bool,
+    /// Display order among sibling groups or sections (lower comes first).
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub sort_order: i32,
     #[serde(default = "default_true")]
     pub images_allowed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +79,10 @@ fn default_true() -> bool {
     true
 }
 
+fn is_zero_i32(value: &i32) -> bool {
+    *value == 0
+}
+
 fn epoch() -> SystemTime {
     SystemTime::UNIX_EPOCH
 }
@@ -85,6 +92,11 @@ fn is_epoch(value: &SystemTime) -> bool {
 }
 
 impl SectionV1 {
+    /// Deterministic UI display sort key: `(sort_order, signed_at, id)`.
+    pub fn display_order_key(&self) -> (i32, SystemTime, [u8; 32]) {
+        (self.sort_order, self.signed_at, self.id.0 .0)
+    }
+
     pub fn verify_basics(&self) -> Result<(), String> {
         if self.generation == 0 {
             return Err("section generation must be positive".to_string());
@@ -488,6 +500,7 @@ mod tests {
             sealed_name: None,
             hidden: false,
             is_group: false,
+            sort_order: 0,
             images_allowed: true,
             auto_moderated_topics: None,
             generation: 1,
@@ -585,5 +598,52 @@ mod tests {
         let chain = sections.chain(&SectionId::from_bytes([2u8; 32]));
         assert_eq!(chain.len(), 2);
         assert_eq!(chain[1], SectionId::from_bytes([1u8; 32]));
+    }
+
+    #[test]
+    fn sort_order_round_trips_and_orders_display_key() {
+        let mut s1 = section(1, None);
+        s1.sort_order = 200;
+        let mut s2 = section(2, None);
+        s2.sort_order = 100;
+        let mut s3 = section(3, None);
+        s3.sort_order = 0;
+
+        // Round-trip CBOR for both non-zero and zero (omitted) sort_order.
+        for s in [&s1, &s2, &s3] {
+            let mut bytes = Vec::new();
+            ciborium::ser::into_writer(s, &mut bytes).unwrap();
+            let decoded: SectionV1 = ciborium::de::from_reader(bytes.as_slice()).unwrap();
+            assert_eq!(decoded.sort_order, s.sort_order);
+        }
+
+        let mut list = vec![s1.clone(), s2.clone(), s3.clone()];
+        list.sort_by_key(|s| s.display_order_key());
+        assert_eq!(list[0].id, s3.id);
+        assert_eq!(list[1].id, s2.id);
+        assert_eq!(list[2].id, s1.id);
+
+        // Verify SectionsDelta with updated sort_order applies cleanly.
+        let state = board();
+        let mut sections = SectionsV1::default();
+        sections
+            .sections
+            .push(AuthorizedSectionV1::new(s1.clone(), &owner(), None));
+        let mut reordered = s1;
+        reordered.sort_order = 50;
+        reordered.generation = 2;
+        let delta = SectionsDelta {
+            sections: vec![AuthorizedSectionV1::new(reordered, &owner(), None)],
+        };
+        sections
+            .apply_delta(&state, &params(), &Some(delta))
+            .unwrap();
+        assert_eq!(
+            sections
+                .section(&SectionId::from_bytes([1u8; 32]))
+                .unwrap()
+                .sort_order,
+            50
+        );
     }
 }

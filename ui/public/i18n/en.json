@@ -1389,5 +1389,15 @@
   "← Back to {section}": "← Back to {section}",
   "← Topics": "← Topics",
   "↑↓ select · Enter insert · Esc close": "↑↓ select · Enter insert · Esc close",
-  "− Additional Options...": "− Additional Options..."
+  "− Additional Options...": "− Additional Options...",
+  "Reorder": "Reorder",
+  "Reorder sections & groups": "Reorder sections & groups",
+  "Save order": "Save order",
+  "Saving order…": "Saving order…",
+  "Order saved.": "Order saved.",
+  "Move up": "Move up",
+  "Move down": "Move down",
+  "Add section here": "Add section here",
+  "Drag items or use ↑/↓ to reorder sections and groups, then save.": "Drag items or use ↑/↓ to reorder sections and groups, then save.",
+  "Drop a section here to move it out of its group.": "Drop a section here to move it out of its group."
 }

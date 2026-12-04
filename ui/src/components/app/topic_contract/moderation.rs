@@ -518,6 +518,37 @@ fn section_signer(
     Err("only the board owner or an admin can manage sections".to_string())
 }
 
+/// Compute the next `sort_order` for a newly appended sibling section or group.
+fn next_sibling_sort_order(
+    board: &BoardData,
+    is_group: bool,
+    parent: Option<MessageId>,
+) -> i32 {
+    board
+        .board_state
+        .sections
+        .sections
+        .iter()
+        .filter(|entry| {
+            !entry.section.deleted
+                && entry.section.is_group == is_group
+                && entry.section.parent == parent
+        })
+        .map(|entry| entry.section.sort_order)
+        .max()
+        .map(|max_order| max_order.max(0).saturating_add(100))
+        .unwrap_or(100)
+}
+
+/// Ensure a group is expanded locally after a section is created inside or moved into it.
+fn expand_group_locally(owner: VerifyingKey, group_id: MessageId) {
+    BOARDS.with_mut(|boards| {
+        if let Some(board) = boards.map.get_mut(&owner) {
+            board.collapsed_groups.retain(|id| *id != group_id);
+        }
+    });
+}
+
 /// Create a section with the default color and no extra fields.
 pub async fn create_section(owner: VerifyingKey, name: String) -> Result<MessageId, String> {
     create_section_with_options(
@@ -632,6 +663,7 @@ pub async fn create_section_with_options(
     } else {
         (name, None, description, icon)
     };
+    let sort_order = next_sibling_sort_order(&board, is_group, parent);
     let section = SectionV1 {
         id,
         parent,
@@ -645,6 +677,7 @@ pub async fn create_section_with_options(
         is_group,
         images_allowed,
         auto_moderated_topics,
+        sort_order,
         generation: 1,
         deleted: false,
         contract: child_key.map(|key| *key.id()),
@@ -680,6 +713,9 @@ pub async fn create_section_with_options(
         ..Default::default()
     };
     apply_board_delta(owner, delta)?;
+    if let Some(parent_id) = parent {
+        expand_group_locally(owner, parent_id);
+    }
     Ok(id)
 }
 
@@ -792,6 +828,11 @@ pub async fn update_section(
     } else {
         (name, None, description, icon)
     };
+    let sort_order = if parent != existing.parent {
+        next_sibling_sort_order(&board, existing.is_group, parent)
+    } else {
+        existing.sort_order
+    };
     let next = SectionV1 {
         id: existing.id,
         parent,
@@ -805,6 +846,7 @@ pub async fn update_section(
         is_group: existing.is_group,
         images_allowed,
         auto_moderated_topics,
+        sort_order,
         generation: existing.generation + 1,
         deleted: false,
         contract: existing.contract,
@@ -818,6 +860,9 @@ pub async fn update_section(
         ..Default::default()
     };
     apply_board_delta(owner, delta)?;
+    if let Some(parent_id) = parent {
+        expand_group_locally(owner, parent_id);
+    }
     Ok(())
 }
 
@@ -895,6 +940,78 @@ pub async fn set_section_images_allowed(
         ..Default::default()
     };
     apply_board_delta(owner, delta)?;
+    Ok(())
+}
+
+/// Batch-update `parent` and `sort_order` for one or more sections/groups in a
+/// single signed `SectionsDelta`. Only items whose `parent` or `sort_order`
+/// actually changed have their generation incremented and signed.
+pub async fn reorder_sections(
+    owner: VerifyingKey,
+    updates: Vec<(MessageId, Option<MessageId>, i32)>,
+) -> Result<(), String> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let board = board_for(owner)?;
+    let (signer_sk, authority) = section_signer(&board)?;
+    let now = get_current_system_time();
+    let mut signed_updates = Vec::new();
+    let mut expand_parents = Vec::new();
+    for (section_id, new_parent, new_sort_order) in updates {
+        let existing = board
+            .board_state
+            .sections
+            .section(&section_id)
+            .ok_or("the section does not exist")?
+            .clone();
+        let effective_parent = if existing.is_group {
+            None
+        } else {
+            if let Some(parent_id) = new_parent {
+                if parent_id == existing.id {
+                    return Err("a section cannot be its own parent".to_string());
+                }
+                if board.board_state.sections.section(&parent_id).is_none() {
+                    return Err("the parent section does not exist".to_string());
+                }
+                let parent_chain = board.board_state.sections.chain(&parent_id);
+                if parent_chain.contains(&existing.id) {
+                    return Err("a section cannot be moved inside its own descendant".to_string());
+                }
+            }
+            new_parent
+        };
+        if existing.parent == effective_parent && existing.sort_order == new_sort_order {
+            continue;
+        }
+        if let Some(pid) = effective_parent {
+            if existing.parent != effective_parent {
+                expand_parents.push(pid);
+            }
+        }
+        let next = SectionV1 {
+            parent: effective_parent,
+            sort_order: new_sort_order,
+            generation: existing.generation + 1,
+            signed_at: now,
+            ..existing
+        };
+        signed_updates.push(AuthorizedSectionV1::new(next, signer_sk, authority.clone()));
+    }
+    if signed_updates.is_empty() {
+        return Ok(());
+    }
+    let delta = ChatBoardStateV1Delta {
+        sections: Some(SectionsDelta {
+            sections: signed_updates,
+        }),
+        ..Default::default()
+    };
+    apply_board_delta(owner, delta)?;
+    for pid in expand_parents {
+        expand_group_locally(owner, pid);
+    }
     Ok(())
 }
 

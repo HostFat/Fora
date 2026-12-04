@@ -1389,5 +1389,15 @@
   "← Back to {section}": "← {section} bölümüne dön",
   "← Topics": "← Konular",
   "↑↓ select · Enter insert · Esc close": "↑↓ seç · Enter ekle · Esc kapat",
-  "− Additional Options...": "− Ek Seçenekler..."
+  "− Additional Options...": "− Ek Seçenekler...",
+  "Reorder": "Sırala",
+  "Reorder sections & groups": "Bölümleri ve grupları sırala",
+  "Save order": "Sırayı kaydet",
+  "Saving order…": "Sıra kaydediliyor…",
+  "Order saved.": "Sıra kaydedildi.",
+  "Move up": "Yukarı taşı",
+  "Move down": "Aşağı taşı",
+  "Add section here": "Buraya bölüm ekle",
+  "Drag items or use ↑/↓ to reorder sections and groups, then save.": "Bölümleri ve grupları sıralamak için öğeleri sürükleyin veya ↑/↓ kullanın, ardından kaydedin.",
+  "Drop a section here to move it out of its group.": "Bir bölümü grubundan çıkarmak için buraya bırakın."
 }

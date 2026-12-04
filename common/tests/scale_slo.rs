@@ -416,6 +416,7 @@ fn slo_authority_root_fast_path() {
             is_group: false,
             images_allowed: true,
             auto_moderated_topics: None,
+            sort_order: 0,
             generation: 1,
             deleted: false,
             contract: None,

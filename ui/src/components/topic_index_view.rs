@@ -16,13 +16,112 @@ use crate::i18n::{t, tf};
 use crate::util::avatar::get_avatar;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdBellPlus, LdBellRing, LdEllipsisVertical, LdFlag, LdFolderPlus, LdHome, LdLink, LdLock,
-    LdMegaphone, LdMessageSquarePlus, LdPin, LdQuote, LdShieldCheck, LdSquarePen,
+    LdArrowUpDown, LdBellPlus, LdBellRing, LdEllipsisVertical, LdFlag, LdFolderPlus, LdHome,
+    LdLink, LdLock, LdMegaphone, LdMessageSquarePlus, LdPin, LdQuote, LdShieldCheck, LdSquarePen,
 };
 use fora_core::board_state::message::MessageId;
 use fora_core::board_state::reports::ReportReason;
 use fora_core::board_state::topics::TopicFlagKind;
 use fora_core::board_state::BoardModeV1;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReorderDragItem {
+    Group(MessageId),
+    Section(MessageId),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReorderDropTarget {
+    Group(MessageId),
+    Section(MessageId),
+    UngroupedZone,
+}
+
+fn swap_adjacent(list: &mut [MessageId], id: MessageId, delta: isize) -> bool {
+    let Some(idx) = list.iter().position(|x| *x == id) else {
+        return false;
+    };
+    let target = idx as isize + delta;
+    if target < 0 || (target as usize) >= list.len() {
+        return false;
+    }
+    list.swap(idx, target as usize);
+    true
+}
+
+fn move_in_list(list: &mut Vec<MessageId>, src: MessageId, dst: MessageId) -> bool {
+    if src == dst {
+        return false;
+    }
+    let Some(src_idx) = list.iter().position(|x| *x == src) else {
+        return false;
+    };
+    let item = list.remove(src_idx);
+    let Some(dst_idx) = list.iter().position(|x| *x == dst) else {
+        list.insert(src_idx, item);
+        return false;
+    };
+    let insert_at = if src_idx <= dst_idx {
+        dst_idx + 1
+    } else {
+        dst_idx
+    };
+    list.insert(insert_at, item);
+    true
+}
+
+fn move_section_draft(
+    map: &mut HashMap<Option<MessageId>, Vec<MessageId>>,
+    src: MessageId,
+    target_parent: Option<MessageId>,
+    target_section: Option<MessageId>,
+) {
+    if target_section == Some(src) {
+        return;
+    }
+    let mut old_pos: Option<(Option<MessageId>, usize)> = None;
+    for (parent, list) in map.iter_mut() {
+        if let Some(idx) = list.iter().position(|x| *x == src) {
+            list.remove(idx);
+            old_pos = Some((*parent, idx));
+            break;
+        }
+    }
+    let dst_list = map.entry(target_parent).or_default();
+    if let Some(dst_id) = target_section {
+        if let Some(dst_idx) = dst_list.iter().position(|x| *x == dst_id) {
+            let same_parent_down = old_pos
+                .map(|(op, oidx)| op == target_parent && oidx <= dst_idx)
+                .unwrap_or(false);
+            let insert_at = if same_parent_down {
+                dst_idx + 1
+            } else {
+                dst_idx
+            };
+            dst_list.insert(insert_at, src);
+            return;
+        }
+    }
+    dst_list.push(src);
+}
+
+fn sibling_swap_updates(
+    ids: &[MessageId],
+    parent: Option<MessageId>,
+    id: MessageId,
+    delta: isize,
+) -> Vec<(MessageId, Option<MessageId>, i32)> {
+    let mut reordered = ids.to_vec();
+    if !swap_adjacent(&mut reordered, id, delta) {
+        return Vec::new();
+    }
+    reordered
+        .into_iter()
+        .enumerate()
+        .map(|(i, sid)| (sid, parent, ((i as i32) + 1) * 100))
+        .collect()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SortMode {
@@ -59,6 +158,12 @@ pub fn TopicIndexView(
     let mut compose_open = use_signal(|| false);
     let mut structure_open = use_signal(|| None::<StructureRequest>);
     let mut mod_menu_topic = use_signal(|| None::<MessageId>);
+    let mut reorder_mode = use_signal(|| false);
+    let mut reorder_busy = use_signal(|| false);
+    let mut draft_groups = use_signal(Vec::<MessageId>::new);
+    let mut draft_children = use_signal(HashMap::<Option<MessageId>, Vec<MessageId>>::new);
+    let mut drag_item = use_signal(|| None::<ReorderDragItem>);
+    let mut drag_over = use_signal(|| None::<ReorderDropTarget>);
     let navigator = navigator();
 
     let mut last_initial_section = use_signal(|| initial_section_id.clone());
@@ -66,6 +171,9 @@ pub fn TopicIndexView(
         last_initial_section.set(initial_section_id.clone());
         active_section_filter.set(initial_section_id.as_deref().and_then(decode_section_id));
         page.set(0);
+        reorder_mode.set(false);
+        drag_item.set(None);
+        drag_over.set(None);
     }
 
     let mut last_compose_req = use_signal(|| *COMPOSE_REQUEST.read());
@@ -97,6 +205,9 @@ pub fn TopicIndexView(
             last_board_key.set(current_key);
             active_section_filter.set(None);
             page.set(0);
+            reorder_mode.set(false);
+            drag_item.set(None);
+            drag_over.set(None);
             QUOTE_COLLECTION.write().clear();
         }
     });
@@ -182,7 +293,7 @@ pub fn TopicIndexView(
     let can_manage_sections = is_owner || is_admin;
     let can_compose = !board_data.spectator && board_data.may_write_content();
 
-    let sections: Vec<_> = board_data
+    let mut sections: Vec<_> = board_data
         .board_state
         .sections
         .sections
@@ -190,6 +301,7 @@ pub fn TopicIndexView(
         .filter(|entry| !entry.section.deleted)
         .cloned()
         .collect();
+    sections.sort_by_key(|entry| entry.section.display_order_key());
 
     let active_filter = (*active_section_filter.read()).filter(|id| {
         sections
@@ -534,17 +646,50 @@ pub fn TopicIndexView(
                             })
                             .cloned()
                             .collect();
+                        let child_ids: Vec<MessageId> = child_rows.iter().map(|c| c.section.id).collect();
                         rsx! {
                             if !child_rows.is_empty() {
                                 div {
                                     h2 { class: "text-sm font-semibold text-text-muted uppercase tracking-wide mb-2", {t("Subsections")} }
                                     div { class: "space-y-2.5",
-                                        for child in child_rows.iter() {
+                                        for (c_idx, child) in child_rows.iter().enumerate() {
                                             {
                                                 let cid = child.section.id;
                                                 let cname = topic_contract::section_name(&board_data, &cid)
                                                     .unwrap_or_else(|| child.section.name.clone());
                                                 let (cnt, unr, last_act, grand) = section_stats(cid);
+                                                let move_up_handler = if can_manage_sections && c_idx > 0 {
+                                                    let ids = child_ids.clone();
+                                                    Some(EventHandler::new(move |()| {
+                                                        let updates = sibling_swap_updates(&ids, Some(section_id), cid, -1);
+                                                        if updates.is_empty() {
+                                                            return;
+                                                        }
+                                                        spawn(async move {
+                                                            if let Err(err) = topic_contract::reorder_sections(owner, updates).await {
+                                                                crate::components::app::toasts::show_error(err);
+                                                            }
+                                                        });
+                                                    }))
+                                                } else {
+                                                    None
+                                                };
+                                                let move_down_handler = if can_manage_sections && c_idx + 1 < child_rows.len() {
+                                                    let ids = child_ids.clone();
+                                                    Some(EventHandler::new(move |()| {
+                                                        let updates = sibling_swap_updates(&ids, Some(section_id), cid, 1);
+                                                        if updates.is_empty() {
+                                                            return;
+                                                        }
+                                                        spawn(async move {
+                                                            if let Err(err) = topic_contract::reorder_sections(owner, updates).await {
+                                                                crate::components::app::toasts::show_error(err);
+                                                            }
+                                                        });
+                                                    }))
+                                                } else {
+                                                    None
+                                                };
                                                 rsx! {
                                                     CategoryCard {
                                                         key: "{cid}",
@@ -558,6 +703,8 @@ pub fn TopicIndexView(
                                                         can_edit: can_manage_sections,
                                                         groups: group_choices.clone(),
                                                         allow_group_change: false,
+                                                        on_move_up: move_up_handler,
+                                                        on_move_down: move_down_handler,
                                                         on_child_click: {
                                                             let nav = navigator.clone();
                                                             let bid = board_id.clone();
@@ -595,103 +742,246 @@ pub fn TopicIndexView(
 
                 // --- BOARD HOME VIEW (Groups + Section Cards) ---
                 if active_filter.is_none() {
-                    div { class: "space-y-4",
-                        div { class: "flex items-center justify-between gap-2 flex-wrap",
-                            h2 { class: "text-lg font-semibold text-text-muted", {t("Sections")} }
-                            div { class: "flex items-center gap-2 flex-wrap",
-                                button {
-                                    r#type: "button",
-                                    class: "hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-panel hover:bg-surface text-xs text-text-muted hover:text-text transition-colors",
-                                    title: t("Switch reading width (Full / Wide / Compact)"),
-                                    onclick: move |_| set_reading_width(reading_width.next()),
-                                    {
-                                        let width_label = match reading_width {
-                                            crate::components::app::ReadingWidth::Full => t("Full"),
-                                            crate::components::app::ReadingWidth::Wide => t("Wide"),
-                                            crate::components::app::ReadingWidth::Compact => t("Compact"),
-                                        };
-                                        tf("Width: {width}", &[("width", &width_label)])
-                                    }
-                                }
-                                if can_compose && !topic_sections.is_empty() {
-                                    button {
-                                        r#type: "button",
-                                        class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs font-medium rounded-lg transition-colors",
-                                        title: t("New Topic"),
-                                        aria_label: t("New Topic"),
-                                        onclick: move |_| compose_open.set(true),
-                                        Ld { icon: LdSquarePen, size: 14 }
-                                        span { class: "hidden sm:inline", {t("New Topic")} }
-                                    }
-                                }
-                                if can_manage_sections {
-                                    button {
-                                        r#type: "button",
-                                        class: "inline-flex items-center justify-center px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
-                                        title: t("Create group"),
-                                        aria_label: t("+ Group"),
-                                        onclick: move |_| {
-                                            structure_open.set(Some(StructureRequest {
-                                                is_group: true,
-                                                parent: None,
-                                                parent_is_group: false,
-                                                lock_parent: false,
-                                            }));
-                                        },
-                                        span { class: "sm:hidden inline-flex items-center",
-                                            Ld { icon: LdFolderPlus, size: 15 }
-                                        }
-                                        span { class: "hidden sm:inline", {t("+ Group")} }
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        class: "inline-flex items-center justify-center px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
-                                        title: t("Create section"),
-                                        aria_label: t("+ Section"),
-                                        onclick: move |_| {
-                                            structure_open.set(Some(StructureRequest {
-                                                is_group: false,
-                                                parent: None,
-                                                parent_is_group: false,
-                                                lock_parent: false,
-                                            }));
-                                        },
-                                        span { class: "sm:hidden inline-flex items-center",
-                                            Ld { icon: LdMessageSquarePlus, size: 15 }
-                                        }
-                                        span { class: "hidden sm:inline", {t("+ Section")} }
-                                    }
+                    {
+                        let in_reorder = can_manage_sections && *reorder_mode.read();
+                        let is_reorder_busy = *reorder_busy.read();
+                        let section_by_id: HashMap<MessageId, _> = sections
+                            .iter()
+                            .map(|entry| (entry.section.id, entry.clone()))
+                            .collect();
+                        let display_groups: Vec<_> = if in_reorder {
+                            let draft = draft_groups.read();
+                            let mut out: Vec<_> = draft
+                                .iter()
+                                .filter_map(|id| section_by_id.get(id).cloned())
+                                .filter(|e| e.section.is_group)
+                                .collect();
+                            for g in &groups {
+                                if !out.iter().any(|e| e.section.id == g.section.id) {
+                                    out.push(g.clone());
                                 }
                             }
-                        }
+                            out
+                        } else {
+                            groups.clone()
+                        };
+                        let display_group_ids: Vec<MessageId> = display_groups.iter().map(|g| g.section.id).collect();
+                        let display_ungrouped: Vec<_> = if in_reorder {
+                            let draft_map = draft_children.read();
+                            draft_map
+                                .get(&None)
+                                .map(|ids| {
+                                    ids.iter()
+                                        .filter_map(|id| section_by_id.get(id).cloned())
+                                        .filter(|e| !e.section.is_group)
+                                        .collect::<Vec<_>>()
+                                })
+                                .unwrap_or_default()
+                        } else {
+                            ungrouped.clone()
+                        };
+                        let display_ungrouped_ids: Vec<MessageId> =
+                            display_ungrouped.iter().map(|s| s.section.id).collect();
+                        let can_reorder = can_manage_sections && sections.len() > 1;
+                        let current_drag = *drag_item.read();
+                        let current_drag_over = *drag_over.read();
+                        rsx! {
+                            div { class: "space-y-4",
+                                div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                    h2 { class: "text-lg font-semibold text-text-muted", {t("Sections")} }
+                                    div { class: "flex items-center gap-2 flex-wrap",
+                                        if in_reorder {
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium rounded-lg bg-surface hover:bg-surface-hover border border-border text-text disabled:opacity-50 transition-colors",
+                                                disabled: is_reorder_busy,
+                                                onclick: move |_| {
+                                                    reorder_mode.set(false);
+                                                    drag_item.set(None);
+                                                    drag_over.set(None);
+                                                },
+                                                {t("Cancel")}
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium rounded-lg bg-accent hover:bg-accent/80 text-white disabled:opacity-50 transition-colors",
+                                                disabled: is_reorder_busy,
+                                                onclick: move |_| {
+                                                    let mut updates: Vec<(MessageId, Option<MessageId>, i32)> = Vec::new();
+                                                    for (idx, gid) in draft_groups.peek().iter().enumerate() {
+                                                        updates.push((*gid, None, ((idx as i32) + 1) * 100));
+                                                    }
+                                                    for (parent, list) in draft_children.peek().iter() {
+                                                        for (idx, sid) in list.iter().enumerate() {
+                                                            updates.push((*sid, *parent, ((idx as i32) + 1) * 100));
+                                                        }
+                                                    }
+                                                    reorder_busy.set(true);
+                                                    spawn(async move {
+                                                        let result = topic_contract::reorder_sections(owner, updates).await;
+                                                        reorder_busy.set(false);
+                                                        match result {
+                                                            Ok(()) => {
+                                                                reorder_mode.set(false);
+                                                                drag_item.set(None);
+                                                                drag_over.set(None);
+                                                                crate::components::app::toasts::show(t("Order saved."));
+                                                            }
+                                                            Err(err) => {
+                                                                crate::components::app::toasts::show_error(err);
+                                                            }
+                                                        }
+                                                    });
+                                                },
+                                                if is_reorder_busy {
+                                                    {t("Saving order…")}
+                                                } else {
+                                                    {t("Save order")}
+                                                }
+                                            }
+                                        } else {
+                                            button {
+                                                r#type: "button",
+                                                class: "hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-panel hover:bg-surface text-xs text-text-muted hover:text-text transition-colors",
+                                                title: t("Switch reading width (Full / Wide / Compact)"),
+                                                onclick: move |_| set_reading_width(reading_width.next()),
+                                                {
+                                                    let width_label = match reading_width {
+                                                        crate::components::app::ReadingWidth::Full => t("Full"),
+                                                        crate::components::app::ReadingWidth::Wide => t("Wide"),
+                                                        crate::components::app::ReadingWidth::Compact => t("Compact"),
+                                                    };
+                                                    tf("Width: {width}", &[("width", &width_label)])
+                                                }
+                                            }
+                                            if can_compose && !topic_sections.is_empty() {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-accent hover:bg-accent/80 text-white text-xs font-medium rounded-lg transition-colors",
+                                                    title: t("New Topic"),
+                                                    aria_label: t("New Topic"),
+                                                    onclick: move |_| compose_open.set(true),
+                                                    Ld { icon: LdSquarePen, size: 14 }
+                                                    span { class: "hidden sm:inline", {t("New Topic")} }
+                                                }
+                                            }
+                                            if can_reorder {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                                    title: t("Reorder sections & groups"),
+                                                    aria_label: t("Reorder"),
+                                                    onclick: {
+                                                        let init_groups: Vec<MessageId> = groups.iter().map(|g| g.section.id).collect();
+                                                        let init_sections = sections.clone();
+                                                        move |_| {
+                                                            let mut child_map: HashMap<Option<MessageId>, Vec<MessageId>> = HashMap::new();
+                                                            child_map.insert(None, Vec::new());
+                                                            for gid in &init_groups {
+                                                                child_map.insert(Some(*gid), Vec::new());
+                                                            }
+                                                            for entry in &init_sections {
+                                                                if !entry.section.is_group {
+                                                                    let p = entry.section.parent;
+                                                                    if p.is_none() || p.is_some_and(|pid| init_groups.contains(&pid)) {
+                                                                        child_map.entry(p).or_default().push(entry.section.id);
+                                                                    }
+                                                                }
+                                                            }
+                                                            draft_groups.set(init_groups.clone());
+                                                            draft_children.set(child_map);
+                                                            drag_item.set(None);
+                                                            drag_over.set(None);
+                                                            reorder_mode.set(true);
+                                                        }
+                                                    },
+                                                    Ld { icon: LdArrowUpDown, size: 14 }
+                                                    span { class: "hidden sm:inline", {t("Reorder")} }
+                                                }
+                                            }
+                                            if can_manage_sections {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "inline-flex items-center justify-center px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                                    title: t("Create group"),
+                                                    aria_label: t("+ Group"),
+                                                    onclick: move |_| {
+                                                        structure_open.set(Some(StructureRequest {
+                                                            is_group: true,
+                                                            parent: None,
+                                                            parent_is_group: false,
+                                                            lock_parent: false,
+                                                        }));
+                                                    },
+                                                    span { class: "sm:hidden inline-flex items-center",
+                                                        Ld { icon: LdFolderPlus, size: 15 }
+                                                    }
+                                                    span { class: "hidden sm:inline", {t("+ Group")} }
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "inline-flex items-center justify-center px-2.5 sm:px-3 py-1.5 text-xs rounded-lg bg-surface hover:bg-surface-hover border border-border text-text transition-colors",
+                                                    title: t("Create section"),
+                                                    aria_label: t("+ Section"),
+                                                    onclick: move |_| {
+                                                        structure_open.set(Some(StructureRequest {
+                                                            is_group: false,
+                                                            parent: None,
+                                                            parent_is_group: false,
+                                                            lock_parent: false,
+                                                        }));
+                                                    },
+                                                    span { class: "sm:hidden inline-flex items-center",
+                                                        Ld { icon: LdMessageSquarePlus, size: 15 }
+                                                    }
+                                                    span { class: "hidden sm:inline", {t("+ Section")} }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
 
-                        if groups.is_empty() && ungrouped.is_empty() {
-                            p { class: "text-sm text-text-muted", {t("No sections yet.")} }
-                        }
+                                if in_reorder {
+                                    p { class: "text-xs text-text-muted",
+                                        {t("Drag items or use ↑/↓ to reorder sections and groups, then save.")}
+                                    }
+                                }
 
-                        // Expandable / collapsible groups with full CategoryCard children
-                        for group in groups.iter() {
-                            {
-                                let gid = group.section.id;
-                                let gname = topic_contract::section_name(&board_data, &gid)
-                                    .unwrap_or_else(|| group.section.name.clone());
-                                let collapsed = board_data.collapsed_groups.contains(&gid);
-                                let children: Vec<_> = sections
-                                    .iter()
-                                    .filter(|entry| {
-                                        !entry.section.is_group && entry.section.parent == Some(gid)
-                                    })
-                                    .cloned()
-                                    .collect();
-                                rsx! {
-                                    div { key: "{gid}", class: "space-y-2.5",
-                                        CategoryCard {
-                                            owner,
-                                            section: group.section.clone(),
-                                            display_name: gname,
-                                            can_edit: can_manage_sections,
-                                            collapsed,
-                                            on_toggle_collapsed: move |_| {
+                                if display_groups.is_empty() && display_ungrouped.is_empty() {
+                                    p { class: "text-sm text-text-muted", {t("No sections yet.")} }
+                                }
+
+                                // Expandable / collapsible groups with full CategoryCard children
+                                for (g_idx, group) in display_groups.iter().enumerate() {
+                                    {
+                                        let gid = group.section.id;
+                                        let gname = topic_contract::section_name(&board_data, &gid)
+                                            .unwrap_or_else(|| group.section.name.clone());
+                                        let children: Vec<_> = if in_reorder {
+                                            draft_children
+                                                .read()
+                                                .get(&Some(gid))
+                                                .map(|ids| {
+                                                    ids.iter()
+                                                        .filter_map(|id| section_by_id.get(id).cloned())
+                                                        .filter(|e| !e.section.is_group)
+                                                        .collect::<Vec<_>>()
+                                                })
+                                                .unwrap_or_default()
+                                        } else {
+                                            sections
+                                                .iter()
+                                                .filter(|entry| {
+                                                    !entry.section.is_group && entry.section.parent == Some(gid)
+                                                })
+                                                .cloned()
+                                                .collect()
+                                        };
+                                        let child_ids: Vec<MessageId> = children.iter().map(|c| c.section.id).collect();
+                                        let has_children = !children.is_empty();
+                                        let collapsed = !in_reorder && has_children && board_data.collapsed_groups.contains(&gid);
+                                        let toggle_handler = if !in_reorder && has_children {
+                                            Some(EventHandler::new(move |()| {
                                                 BOARDS.with_mut(|boards| {
                                                     if let Some(board) = boards.map.get_mut(&owner) {
                                                         if let Some(pos) = board
@@ -708,54 +998,287 @@ pub fn TopicIndexView(
                                                 spawn(async {
                                                     let _ = save_boards_to_delegate().await;
                                                 });
-                                            },
-                                            on_click: move |_| {},
-                                        }
-                                        if !collapsed && !children.is_empty() {
-                                            div { class: "ml-3 pl-3 border-l-2 border-border/60 space-y-2.5",
-                                                for child in children.iter() {
-                                                    {
-                                                        let cid = child.section.id;
-                                                        let cname = topic_contract::section_name(&board_data, &cid)
-                                                            .unwrap_or_else(|| child.section.name.clone());
-                                                        let (cnt, unr, last_act, grand) = section_stats(cid);
-                                                        rsx! {
-                                                            CategoryCard {
-                                                                key: "{cid}",
-                                                                owner,
-                                                                section: child.section.clone(),
-                                                                display_name: cname,
-                                                                post_count: cnt,
-                                                                unread_count: unr,
-                                                                last_activity: last_act,
-                                                                child_boards: grand,
-                                                                can_edit: can_manage_sections,
-                                                                groups: group_choices.clone(),
-                                                                allow_group_change: true,
-                                                                on_child_click: {
-                                                                    let nav = navigator.clone();
-                                                                    let bid = board_id.clone();
-                                                                    move |target: MessageId| {
-                                                                        active_section_filter.set(Some(target));
-                                                                        page.set(0);
-                                                                        nav.push(Route::PostsInCategory {
-                                                                            board_id: bid.clone(),
-                                                                            category_id: bs58::encode(target.as_bytes()).into_string(),
-                                                                        });
+                                            }))
+                                        } else {
+                                            None
+                                        };
+                                        let add_section_handler = if can_manage_sections && !in_reorder {
+                                            Some(EventHandler::new(move |()| {
+                                                structure_open.set(Some(StructureRequest {
+                                                    is_group: false,
+                                                    parent: Some(gid),
+                                                    parent_is_group: true,
+                                                    lock_parent: false,
+                                                }));
+                                            }))
+                                        } else {
+                                            None
+                                        };
+                                        let group_up = if can_manage_sections && g_idx > 0 {
+                                            if in_reorder {
+                                                Some(EventHandler::new(move |()| {
+                                                    draft_groups.with_mut(|list| {
+                                                        swap_adjacent(list, gid, -1);
+                                                    });
+                                                }))
+                                            } else {
+                                                let ids = display_group_ids.clone();
+                                                Some(EventHandler::new(move |()| {
+                                                    let updates = sibling_swap_updates(&ids, None, gid, -1);
+                                                    if updates.is_empty() {
+                                                        return;
+                                                    }
+                                                    spawn(async move {
+                                                        if let Err(err) = topic_contract::reorder_sections(owner, updates).await {
+                                                            crate::components::app::toasts::show_error(err);
+                                                        }
+                                                    });
+                                                }))
+                                            }
+                                        } else {
+                                            None
+                                        };
+                                        let group_down = if can_manage_sections && g_idx + 1 < display_groups.len() {
+                                            if in_reorder {
+                                                Some(EventHandler::new(move |()| {
+                                                    draft_groups.with_mut(|list| {
+                                                        swap_adjacent(list, gid, 1);
+                                                    });
+                                                }))
+                                            } else {
+                                                let ids = display_group_ids.clone();
+                                                Some(EventHandler::new(move |()| {
+                                                    let updates = sibling_swap_updates(&ids, None, gid, 1);
+                                                    if updates.is_empty() {
+                                                        return;
+                                                    }
+                                                    spawn(async move {
+                                                        if let Err(err) = topic_contract::reorder_sections(owner, updates).await {
+                                                            crate::components::app::toasts::show_error(err);
+                                                        }
+                                                    });
+                                                }))
+                                            }
+                                        } else {
+                                            None
+                                        };
+                                        let is_group_drop_target =
+                                            in_reorder && current_drag_over == Some(ReorderDropTarget::Group(gid));
+                                        let is_group_dragging =
+                                            in_reorder && current_drag == Some(ReorderDragItem::Group(gid));
+                                        rsx! {
+                                            div { key: "{gid}", class: "space-y-2.5",
+                                                div {
+                                                    class: format!(
+                                                        "rounded-xl transition-all{}{}",
+                                                        if is_group_dragging { " opacity-60" } else { "" },
+                                                        if is_group_drop_target { " ring-2 ring-accent/70" } else { "" },
+                                                    ),
+                                                    draggable: in_reorder,
+                                                    ondragstart: move |_| {
+                                                        if in_reorder {
+                                                            drag_item.set(Some(ReorderDragItem::Group(gid)));
+                                                        }
+                                                    },
+                                                    ondragover: move |evt| {
+                                                        if in_reorder && drag_item.peek().is_some() {
+                                                            evt.prevent_default();
+                                                            if *drag_over.peek() != Some(ReorderDropTarget::Group(gid)) {
+                                                                drag_over.set(Some(ReorderDropTarget::Group(gid)));
+                                                            }
+                                                        }
+                                                    },
+                                                    ondragleave: move |_| {
+                                                        if *drag_over.peek() == Some(ReorderDropTarget::Group(gid)) {
+                                                            drag_over.set(None);
+                                                        }
+                                                    },
+                                                    ondrop: move |evt| {
+                                                        evt.prevent_default();
+                                                        let item = *drag_item.peek();
+                                                        drag_over.set(None);
+                                                        drag_item.set(None);
+                                                        match item {
+                                                            Some(ReorderDragItem::Group(src_gid)) => {
+                                                                draft_groups.with_mut(|list| {
+                                                                    move_in_list(list, src_gid, gid);
+                                                                });
+                                                            }
+                                                            Some(ReorderDragItem::Section(src_sid)) => {
+                                                                draft_children.with_mut(|map| {
+                                                                    move_section_draft(map, src_sid, Some(gid), None);
+                                                                });
+                                                            }
+                                                            None => {}
+                                                        }
+                                                    },
+                                                    ondragend: move |_| {
+                                                        drag_item.set(None);
+                                                        drag_over.set(None);
+                                                    },
+                                                    CategoryCard {
+                                                        owner,
+                                                        section: group.section.clone(),
+                                                        display_name: gname,
+                                                        can_edit: can_manage_sections,
+                                                        collapsed,
+                                                        on_toggle_collapsed: toggle_handler,
+                                                        on_add_section: add_section_handler,
+                                                        on_move_up: group_up,
+                                                        on_move_down: group_down,
+                                                        reorder_mode: in_reorder,
+                                                        reorder_busy: is_reorder_busy,
+                                                        on_click: move |_| {},
+                                                    }
+                                                }
+                                                if !collapsed && !children.is_empty() {
+                                                    div { class: "ml-3 pl-3 border-l-2 border-border/60 space-y-2.5",
+                                                        for (c_idx, child) in children.iter().enumerate() {
+                                                            {
+                                                                let cid = child.section.id;
+                                                                let cname = topic_contract::section_name(&board_data, &cid)
+                                                                    .unwrap_or_else(|| child.section.name.clone());
+                                                                let (cnt, unr, last_act, grand) = section_stats(cid);
+                                                                let sec_up = if can_manage_sections && c_idx > 0 {
+                                                                    if in_reorder {
+                                                                        Some(EventHandler::new(move |()| {
+                                                                            draft_children.with_mut(|map| {
+                                                                                if let Some(list) = map.get_mut(&Some(gid)) {
+                                                                                    swap_adjacent(list, cid, -1);
+                                                                                }
+                                                                            });
+                                                                        }))
+                                                                    } else {
+                                                                        let ids = child_ids.clone();
+                                                                        Some(EventHandler::new(move |()| {
+                                                                            let updates = sibling_swap_updates(&ids, Some(gid), cid, -1);
+                                                                            if updates.is_empty() {
+                                                                                return;
+                                                                            }
+                                                                            spawn(async move {
+                                                                                if let Err(err) = topic_contract::reorder_sections(owner, updates).await {
+                                                                                    crate::components::app::toasts::show_error(err);
+                                                                                }
+                                                                            });
+                                                                        }))
                                                                     }
-                                                                },
-                                                                on_click: {
-                                                                    let nav = navigator.clone();
-                                                                    let bid = board_id.clone();
-                                                                    move |_| {
-                                                                        active_section_filter.set(Some(cid));
-                                                                        page.set(0);
-                                                                        nav.push(Route::PostsInCategory {
-                                                                            board_id: bid.clone(),
-                                                                            category_id: bs58::encode(cid.as_bytes()).into_string(),
-                                                                        });
+                                                                } else {
+                                                                    None
+                                                                };
+                                                                let sec_down = if can_manage_sections && c_idx + 1 < children.len() {
+                                                                    if in_reorder {
+                                                                        Some(EventHandler::new(move |()| {
+                                                                            draft_children.with_mut(|map| {
+                                                                                if let Some(list) = map.get_mut(&Some(gid)) {
+                                                                                    swap_adjacent(list, cid, 1);
+                                                                                }
+                                                                            });
+                                                                        }))
+                                                                    } else {
+                                                                        let ids = child_ids.clone();
+                                                                        Some(EventHandler::new(move |()| {
+                                                                            let updates = sibling_swap_updates(&ids, Some(gid), cid, 1);
+                                                                            if updates.is_empty() {
+                                                                                return;
+                                                                            }
+                                                                            spawn(async move {
+                                                                                if let Err(err) = topic_contract::reorder_sections(owner, updates).await {
+                                                                                    crate::components::app::toasts::show_error(err);
+                                                                                }
+                                                                            });
+                                                                        }))
                                                                     }
-                                                                },
+                                                                } else {
+                                                                    None
+                                                                };
+                                                                let is_sec_dragging =
+                                                                    in_reorder && current_drag == Some(ReorderDragItem::Section(cid));
+                                                                let is_sec_drop =
+                                                                    in_reorder && current_drag_over == Some(ReorderDropTarget::Section(cid));
+                                                                rsx! {
+                                                                    div {
+                                                                        key: "{cid}",
+                                                                        class: format!(
+                                                                            "rounded-xl transition-all{}{}",
+                                                                            if is_sec_dragging { " opacity-60" } else { "" },
+                                                                            if is_sec_drop { " ring-2 ring-accent/70" } else { "" },
+                                                                        ),
+                                                                        draggable: in_reorder,
+                                                                        ondragstart: move |_| {
+                                                                            if in_reorder {
+                                                                                drag_item.set(Some(ReorderDragItem::Section(cid)));
+                                                                            }
+                                                                        },
+                                                                        ondragover: move |evt| {
+                                                                            if in_reorder && matches!(*drag_item.peek(), Some(ReorderDragItem::Section(_))) {
+                                                                                evt.prevent_default();
+                                                                                if *drag_over.peek() != Some(ReorderDropTarget::Section(cid)) {
+                                                                                    drag_over.set(Some(ReorderDropTarget::Section(cid)));
+                                                                                }
+                                                                            }
+                                                                        },
+                                                                        ondragleave: move |_| {
+                                                                            if *drag_over.peek() == Some(ReorderDropTarget::Section(cid)) {
+                                                                                drag_over.set(None);
+                                                                            }
+                                                                        },
+                                                                        ondrop: move |evt| {
+                                                                            evt.prevent_default();
+                                                                            let item = *drag_item.peek();
+                                                                            drag_over.set(None);
+                                                                            drag_item.set(None);
+                                                                            if let Some(ReorderDragItem::Section(src_sid)) = item {
+                                                                                draft_children.with_mut(|map| {
+                                                                                    move_section_draft(map, src_sid, Some(gid), Some(cid));
+                                                                                });
+                                                                            }
+                                                                        },
+                                                                        ondragend: move |_| {
+                                                                            drag_item.set(None);
+                                                                            drag_over.set(None);
+                                                                        },
+                                                                        CategoryCard {
+                                                                            owner,
+                                                                            section: child.section.clone(),
+                                                                            display_name: cname,
+                                                                            post_count: cnt,
+                                                                            unread_count: unr,
+                                                                            last_activity: last_act,
+                                                                            child_boards: grand,
+                                                                            can_edit: can_manage_sections,
+                                                                            groups: group_choices.clone(),
+                                                                            allow_group_change: true,
+                                                                            on_move_up: sec_up,
+                                                                            on_move_down: sec_down,
+                                                                            reorder_mode: in_reorder,
+                                                                            reorder_busy: is_reorder_busy,
+                                                                            on_child_click: {
+                                                                                let nav = navigator.clone();
+                                                                                let bid = board_id.clone();
+                                                                                move |target: MessageId| {
+                                                                                    active_section_filter.set(Some(target));
+                                                                                    page.set(0);
+                                                                                    nav.push(Route::PostsInCategory {
+                                                                                        board_id: bid.clone(),
+                                                                                        category_id: bs58::encode(target.as_bytes()).into_string(),
+                                                                                    });
+                                                                                }
+                                                                            },
+                                                                            on_click: {
+                                                                                let nav = navigator.clone();
+                                                                                let bid = board_id.clone();
+                                                                                move |_| {
+                                                                                    active_section_filter.set(Some(cid));
+                                                                                    page.set(0);
+                                                                                    nav.push(Route::PostsInCategory {
+                                                                                        board_id: bid.clone(),
+                                                                                        category_id: bs58::encode(cid.as_bytes()).into_string(),
+                                                                                    });
+                                                                                }
+                                                                            },
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -764,58 +1287,198 @@ pub fn TopicIndexView(
                                         }
                                     }
                                 }
-                            }
-                        }
 
-                        // Ungrouped sections rendered as full CategoryCards
-                        if !ungrouped.is_empty() {
-                            div { class: "space-y-2.5",
-                                if !groups.is_empty() {
-                                    h3 { class: "text-sm font-semibold text-text-muted pt-1", {t("Ungrouped")} }
-                                }
-                                for sec in ungrouped.iter() {
-                                    {
-                                        let sid = sec.section.id;
-                                        let sname = topic_contract::section_name(&board_data, &sid)
-                                            .unwrap_or_else(|| sec.section.name.clone());
-                                        let (cnt, unr, last_act, grand) = section_stats(sid);
-                                        rsx! {
-                                            CategoryCard {
-                                                key: "{sid}",
-                                                owner,
-                                                section: sec.section.clone(),
-                                                display_name: sname,
-                                                post_count: cnt,
-                                                unread_count: unr,
-                                                last_activity: last_act,
-                                                child_boards: grand,
-                                                can_edit: can_manage_sections,
-                                                groups: group_choices.clone(),
-                                                allow_group_change: true,
-                                                on_child_click: {
-                                                    let nav = navigator.clone();
-                                                    let bid = board_id.clone();
-                                                    move |target: MessageId| {
-                                                        active_section_filter.set(Some(target));
-                                                        page.set(0);
-                                                        nav.push(Route::PostsInCategory {
-                                                            board_id: bid.clone(),
-                                                            category_id: bs58::encode(target.as_bytes()).into_string(),
-                                                        });
+                                // Ungrouped sections rendered as full CategoryCards (plus drop zone in reorder mode)
+                                if !display_ungrouped.is_empty() || (in_reorder && !display_groups.is_empty()) {
+                                    div {
+                                        class: format!(
+                                            "space-y-2.5 rounded-xl transition-all{}",
+                                            if in_reorder && current_drag_over == Some(ReorderDropTarget::UngroupedZone) {
+                                                " ring-2 ring-accent/70 p-2 bg-accent/5"
+                                            } else {
+                                                ""
+                                            }
+                                        ),
+                                        ondragover: move |evt| {
+                                            if in_reorder && matches!(*drag_item.peek(), Some(ReorderDragItem::Section(_))) {
+                                                evt.prevent_default();
+                                                if *drag_over.peek() != Some(ReorderDropTarget::UngroupedZone) {
+                                                    drag_over.set(Some(ReorderDropTarget::UngroupedZone));
+                                                }
+                                            }
+                                        },
+                                        ondragleave: move |_| {
+                                            if *drag_over.peek() == Some(ReorderDropTarget::UngroupedZone) {
+                                                drag_over.set(None);
+                                            }
+                                        },
+                                        ondrop: move |evt| {
+                                            evt.prevent_default();
+                                            let item = *drag_item.peek();
+                                            drag_over.set(None);
+                                            drag_item.set(None);
+                                            if let Some(ReorderDragItem::Section(src_sid)) = item {
+                                                draft_children.with_mut(|map| {
+                                                    move_section_draft(map, src_sid, None, None);
+                                                });
+                                            }
+                                        },
+                                        if !display_groups.is_empty() {
+                                            h3 { class: "text-sm font-semibold text-text-muted pt-1", {t("Ungrouped")} }
+                                        }
+                                        if display_ungrouped.is_empty() && in_reorder {
+                                            div { class: "rounded-lg border border-dashed border-border/70 px-3 py-2 text-xs text-text-muted",
+                                                {t("Drop a section here to move it out of its group.")}
+                                            }
+                                        }
+                                        for (u_idx, sec) in display_ungrouped.iter().enumerate() {
+                                            {
+                                                let sid = sec.section.id;
+                                                let sname = topic_contract::section_name(&board_data, &sid)
+                                                    .unwrap_or_else(|| sec.section.name.clone());
+                                                let (cnt, unr, last_act, grand) = section_stats(sid);
+                                                let sec_up = if can_manage_sections && u_idx > 0 {
+                                                    if in_reorder {
+                                                        Some(EventHandler::new(move |()| {
+                                                            draft_children.with_mut(|map| {
+                                                                if let Some(list) = map.get_mut(&None) {
+                                                                    swap_adjacent(list, sid, -1);
+                                                                }
+                                                            });
+                                                        }))
+                                                    } else {
+                                                        let ids = display_ungrouped_ids.clone();
+                                                        Some(EventHandler::new(move |()| {
+                                                            let updates = sibling_swap_updates(&ids, None, sid, -1);
+                                                            if updates.is_empty() {
+                                                                return;
+                                                            }
+                                                            spawn(async move {
+                                                                if let Err(err) = topic_contract::reorder_sections(owner, updates).await {
+                                                                    crate::components::app::toasts::show_error(err);
+                                                                }
+                                                            });
+                                                        }))
                                                     }
-                                                },
-                                                on_click: {
-                                                    let nav = navigator.clone();
-                                                    let bid = board_id.clone();
-                                                    move |_| {
-                                                        active_section_filter.set(Some(sid));
-                                                        page.set(0);
-                                                        nav.push(Route::PostsInCategory {
-                                                            board_id: bid.clone(),
-                                                            category_id: bs58::encode(sid.as_bytes()).into_string(),
-                                                        });
+                                                } else {
+                                                    None
+                                                };
+                                                let sec_down = if can_manage_sections && u_idx + 1 < display_ungrouped.len() {
+                                                    if in_reorder {
+                                                        Some(EventHandler::new(move |()| {
+                                                            draft_children.with_mut(|map| {
+                                                                if let Some(list) = map.get_mut(&None) {
+                                                                    swap_adjacent(list, sid, 1);
+                                                                }
+                                                            });
+                                                        }))
+                                                    } else {
+                                                        let ids = display_ungrouped_ids.clone();
+                                                        Some(EventHandler::new(move |()| {
+                                                            let updates = sibling_swap_updates(&ids, None, sid, 1);
+                                                            if updates.is_empty() {
+                                                                return;
+                                                            }
+                                                            spawn(async move {
+                                                                if let Err(err) = topic_contract::reorder_sections(owner, updates).await {
+                                                                    crate::components::app::toasts::show_error(err);
+                                                                }
+                                                            });
+                                                        }))
                                                     }
-                                                },
+                                                } else {
+                                                    None
+                                                };
+                                                let is_sec_dragging =
+                                                    in_reorder && current_drag == Some(ReorderDragItem::Section(sid));
+                                                let is_sec_drop =
+                                                    in_reorder && current_drag_over == Some(ReorderDropTarget::Section(sid));
+                                                rsx! {
+                                                    div {
+                                                        key: "{sid}",
+                                                        class: format!(
+                                                            "rounded-xl transition-all{}{}",
+                                                            if is_sec_dragging { " opacity-60" } else { "" },
+                                                            if is_sec_drop { " ring-2 ring-accent/70" } else { "" },
+                                                        ),
+                                                        draggable: in_reorder,
+                                                        ondragstart: move |_| {
+                                                            if in_reorder {
+                                                                drag_item.set(Some(ReorderDragItem::Section(sid)));
+                                                            }
+                                                        },
+                                                        ondragover: move |evt| {
+                                                            if in_reorder && matches!(*drag_item.peek(), Some(ReorderDragItem::Section(_))) {
+                                                                evt.prevent_default();
+                                                                evt.stop_propagation();
+                                                                if *drag_over.peek() != Some(ReorderDropTarget::Section(sid)) {
+                                                                    drag_over.set(Some(ReorderDropTarget::Section(sid)));
+                                                                }
+                                                            }
+                                                        },
+                                                        ondragleave: move |_| {
+                                                            if *drag_over.peek() == Some(ReorderDropTarget::Section(sid)) {
+                                                                drag_over.set(None);
+                                                            }
+                                                        },
+                                                        ondrop: move |evt| {
+                                                            evt.prevent_default();
+                                                            evt.stop_propagation();
+                                                            let item = *drag_item.peek();
+                                                            drag_over.set(None);
+                                                            drag_item.set(None);
+                                                            if let Some(ReorderDragItem::Section(src_sid)) = item {
+                                                                draft_children.with_mut(|map| {
+                                                                    move_section_draft(map, src_sid, None, Some(sid));
+                                                                });
+                                                            }
+                                                        },
+                                                        ondragend: move |_| {
+                                                            drag_item.set(None);
+                                                            drag_over.set(None);
+                                                        },
+                                                        CategoryCard {
+                                                            owner,
+                                                            section: sec.section.clone(),
+                                                            display_name: sname,
+                                                            post_count: cnt,
+                                                            unread_count: unr,
+                                                            last_activity: last_act,
+                                                            child_boards: grand,
+                                                            can_edit: can_manage_sections,
+                                                            groups: group_choices.clone(),
+                                                            allow_group_change: true,
+                                                            on_move_up: sec_up,
+                                                            on_move_down: sec_down,
+                                                            reorder_mode: in_reorder,
+                                                            reorder_busy: is_reorder_busy,
+                                                            on_child_click: {
+                                                                let nav = navigator.clone();
+                                                                let bid = board_id.clone();
+                                                                move |target: MessageId| {
+                                                                    active_section_filter.set(Some(target));
+                                                                    page.set(0);
+                                                                    nav.push(Route::PostsInCategory {
+                                                                        board_id: bid.clone(),
+                                                                        category_id: bs58::encode(target.as_bytes()).into_string(),
+                                                                    });
+                                                                }
+                                                            },
+                                                            on_click: {
+                                                                let nav = navigator.clone();
+                                                                let bid = board_id.clone();
+                                                                move |_| {
+                                                                    active_section_filter.set(Some(sid));
+                                                                    page.set(0);
+                                                                    nav.push(Route::PostsInCategory {
+                                                                        board_id: bid.clone(),
+                                                                        category_id: bs58::encode(sid.as_bytes()).into_string(),
+                                                                    });
+                                                                }
+                                                            },
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }

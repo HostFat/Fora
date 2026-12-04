@@ -52,6 +52,11 @@ pub fn CategoryCard(
     #[props(default)] collapsed: bool,
     #[props(default)] on_toggle_collapsed: Option<EventHandler<()>>,
     #[props(default)] on_child_click: Option<EventHandler<MessageId>>,
+    #[props(default)] on_add_section: Option<EventHandler<()>>,
+    #[props(default)] on_move_up: Option<EventHandler<()>>,
+    #[props(default)] on_move_down: Option<EventHandler<()>>,
+    #[props(default)] reorder_mode: bool,
+    #[props(default)] reorder_busy: bool,
     on_click: EventHandler<()>,
 ) -> Element {
     let mut menu_open = use_signal(|| false);
@@ -120,12 +125,18 @@ pub fn CategoryCard(
     rsx! {
         div {
             class: if is_group {
-                "rounded-xl transition-all group"
+                if reorder_mode {
+                    "rounded-xl transition-all group cursor-grab active:cursor-grabbing bg-surface/40 border border-dashed border-border"
+                } else {
+                    "rounded-xl transition-all group"
+                }
+            } else if reorder_mode {
+                "bg-panel border border-border/80 rounded-xl hover:border-accent/60 transition-all cursor-grab active:cursor-grabbing group"
             } else {
                 "bg-panel border border-border/70 rounded-xl hover:border-accent/50 transition-all cursor-pointer group"
             },
             onclick: move |_| {
-                if !*is_editing.read() {
+                if !*is_editing.read() && !reorder_mode {
                     if is_group {
                         if let Some(ref handler) = on_toggle_collapsed {
                             handler.call(());
@@ -181,7 +192,17 @@ pub fn CategoryCard(
                         }
                     } else {
                         div { class: "flex items-center gap-3 min-w-0 w-full flex-wrap",
-                            if is_group {
+                            if reorder_mode {
+                                span {
+                                    class: "text-text-muted/80 flex-shrink-0 inline-flex items-center select-none",
+                                    title: t("Drag to reorder"),
+                                    crate::components::icons::Ld {
+                                        icon: dioxus_free_icons::icons::ld_icons::LdGripVertical,
+                                        size: 16,
+                                    }
+                                }
+                            }
+                            if is_group && !reorder_mode {
                                 if let Some(handler) = on_toggle_collapsed.as_ref() {
                                     button {
                                         r#type: "button",
@@ -264,8 +285,53 @@ pub fn CategoryCard(
                                         }
                                     }
                                 }
-                                // Three-dot menu for owner/admin with section/group edit permissions
-                                if can_edit {
+                                // Inline reorder controls when in Reorder mode; otherwise three-dot menu
+                                if can_edit && reorder_mode {
+                                    div {
+                                        class: "flex items-center gap-1 flex-shrink-0",
+                                        onclick: move |evt| evt.stop_propagation(),
+                                        button {
+                                            r#type: "button",
+                                            class: "p-1.5 rounded-md border border-border bg-surface hover:bg-surface-hover text-text disabled:opacity-35 disabled:cursor-not-allowed transition-colors",
+                                            disabled: on_move_up.is_none() || reorder_busy,
+                                            title: t("Move up"),
+                                            aria_label: t("Move up"),
+                                            onclick: {
+                                                let handler = on_move_up.clone();
+                                                move |evt| {
+                                                    evt.stop_propagation();
+                                                    if let Some(ref h) = handler {
+                                                        h.call(());
+                                                    }
+                                                }
+                                            },
+                                            crate::components::icons::Ld {
+                                                icon: dioxus_free_icons::icons::ld_icons::LdArrowUp,
+                                                size: 14,
+                                            }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "p-1.5 rounded-md border border-border bg-surface hover:bg-surface-hover text-text disabled:opacity-35 disabled:cursor-not-allowed transition-colors",
+                                            disabled: on_move_down.is_none() || reorder_busy,
+                                            title: t("Move down"),
+                                            aria_label: t("Move down"),
+                                            onclick: {
+                                                let handler = on_move_down.clone();
+                                                move |evt| {
+                                                    evt.stop_propagation();
+                                                    if let Some(ref h) = handler {
+                                                        h.call(());
+                                                    }
+                                                }
+                                            },
+                                            crate::components::icons::Ld {
+                                                icon: dioxus_free_icons::icons::ld_icons::LdArrowDown,
+                                                size: 14,
+                                            }
+                                        }
+                                    }
+                                } else if can_edit {
                                     div {
                                         class: "relative flex items-center gap-1 flex-shrink-0",
                                         onclick: move |evt| evt.stop_propagation(),
@@ -297,8 +363,59 @@ pub fn CategoryCard(
                                                 },
                                             }
                                             div {
-                                                class: "absolute right-0 top-full mt-1 z-40 w-36 rounded-lg border border-border bg-panel shadow-xl overflow-hidden text-xs text-left",
+                                                class: "absolute right-0 top-full mt-1 z-40 w-44 rounded-lg border border-border bg-panel shadow-xl overflow-hidden text-xs text-left",
                                                 onclick: move |evt| evt.stop_propagation(),
+                                                if let Some(add_handler) = on_add_section.clone() {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "w-full flex items-center gap-2 px-3 py-2 text-text hover:bg-surface transition-colors",
+                                                        onclick: move |evt| {
+                                                            evt.stop_propagation();
+                                                            menu_open.set(false);
+                                                            add_handler.call(());
+                                                        },
+                                                        crate::components::icons::Ld {
+                                                            icon: dioxus_free_icons::icons::ld_icons::LdMessageSquarePlus,
+                                                            size: 13,
+                                                            class: "text-accent",
+                                                        }
+                                                        span { {t("Add section here")} }
+                                                    }
+                                                }
+                                                if let Some(up_handler) = on_move_up.clone() {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "w-full flex items-center gap-2 px-3 py-2 text-text hover:bg-surface transition-colors",
+                                                        onclick: move |evt| {
+                                                            evt.stop_propagation();
+                                                            menu_open.set(false);
+                                                            up_handler.call(());
+                                                        },
+                                                        crate::components::icons::Ld {
+                                                            icon: dioxus_free_icons::icons::ld_icons::LdArrowUp,
+                                                            size: 13,
+                                                            class: "text-text-muted",
+                                                        }
+                                                        span { {t("Move up")} }
+                                                    }
+                                                }
+                                                if let Some(down_handler) = on_move_down.clone() {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "w-full flex items-center gap-2 px-3 py-2 text-text hover:bg-surface transition-colors",
+                                                        onclick: move |evt| {
+                                                            evt.stop_propagation();
+                                                            menu_open.set(false);
+                                                            down_handler.call(());
+                                                        },
+                                                        crate::components::icons::Ld {
+                                                            icon: dioxus_free_icons::icons::ld_icons::LdArrowDown,
+                                                            size: 13,
+                                                            class: "text-text-muted",
+                                                        }
+                                                        span { {t("Move down")} }
+                                                    }
+                                                }
                                                 button {
                                                     r#type: "button",
                                                     class: "w-full flex items-center gap-2 px-3 py-2 text-text hover:bg-surface transition-colors",

@@ -133,12 +133,16 @@ pub fn RolesSection() -> Element {
 
     // Sections and groups available as moderation scope. Selecting a group
     // covers all of its sections through the section hierarchy.
-    let scope_options: Vec<(fora_core::board_state::message::MessageId, String)> = data
+    let mut scope_entries: Vec<_> = data
         .board_state
         .sections
         .sections
         .iter()
         .filter(|entry| !entry.section.deleted)
+        .collect();
+    scope_entries.sort_by_key(|entry| entry.section.display_order_key());
+    let scope_options: Vec<(fora_core::board_state::message::MessageId, String)> = scope_entries
+        .into_iter()
         .map(|entry| {
             let name = crate::components::app::topic_contract::section_name(&data, &entry.section.id)
                 .unwrap_or_else(|| entry.section.name.clone());

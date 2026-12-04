@@ -107,12 +107,16 @@ fn TopicSearchView() -> Element {
     let owner = board_data.owner_vk;
     let archived_count = crate::components::app::search_index::count_for(owner);
 
-    let mut sections: Vec<_> = board_data
+    let mut section_entries: Vec<_> = board_data
         .board_state
         .sections
         .sections
         .iter()
         .filter(|entry| !entry.section.deleted)
+        .collect();
+    section_entries.sort_by_key(|entry| entry.section.display_order_key());
+    let sections: Vec<_> = section_entries
+        .into_iter()
         .map(|entry| {
             let id = entry.section.id;
             let name = topic_contract::section_name(&board_data, &id)
@@ -120,7 +124,6 @@ fn TopicSearchView() -> Element {
             (id, name)
         })
         .collect();
-    sections.sort_by(|a, b| a.1.cmp(&b.1));
 
     let needle = query.read().trim().to_lowercase();
     let author_needle = author.read().trim().to_lowercase();

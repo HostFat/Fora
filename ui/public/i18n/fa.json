@@ -1389,5 +1389,15 @@
   "← Back to {section}": "→ بازگشت به {section}",
   "← Topics": "→ موضوعات",
   "↑↓ select · Enter insert · Esc close": "↑↓ انتخاب · Enter درج · Esc بستن",
-  "− Additional Options...": "− گزینه‌های بیشتر..."
+  "− Additional Options...": "− گزینه‌های بیشتر...",
+  "Reorder": "مرتب‌سازی",
+  "Reorder sections & groups": "مرتب‌سازی بخش‌ها و گروه‌ها",
+  "Save order": "ذخیره ترتیب",
+  "Saving order…": "در حال ذخیره ترتیب…",
+  "Order saved.": "ترتیب ذخیره شد.",
+  "Move up": "انتقال به بالا",
+  "Move down": "انتقال به پایین",
+  "Add section here": "افزودن بخش اینجا",
+  "Drag items or use ↑/↓ to reorder sections and groups, then save.": "موارد را بکشید یا از ↑/↓ برای مرتب‌سازی بخش‌ها و گروه‌ها استفاده کنید، سپس ذخیره نمایید.",
+  "Drop a section here to move it out of its group.": "بخشی را اینجا رها کنید تا از گروه خود خارج شود."
 }

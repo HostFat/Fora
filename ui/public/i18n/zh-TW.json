@@ -1389,5 +1389,15 @@
   "← Back to {section}": "← 返回 {section}",
   "← Topics": "← 主題清單",
   "↑↓ select · Enter insert · Esc close": "↑↓ 選擇 · Enter 插入 · Esc 關閉",
-  "− Additional Options...": "− 收合更多選項…"
+  "− Additional Options...": "− 收合更多選項…",
+  "Reorder": "排序",
+  "Reorder sections & groups": "排序版塊與分組",
+  "Save order": "儲存順序",
+  "Saving order…": "正在儲存順序…",
+  "Order saved.": "順序已儲存。",
+  "Move up": "上移",
+  "Move down": "下移",
+  "Add section here": "在此新增版塊",
+  "Drag items or use ↑/↓ to reorder sections and groups, then save.": "拖曳項目或使用 ↑/↓ 調整版塊與分組順序，然後儲存。",
+  "Drop a section here to move it out of its group.": "將版塊拖放到此處以移出其分組。"
 }

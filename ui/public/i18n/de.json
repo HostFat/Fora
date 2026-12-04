@@ -1389,5 +1389,15 @@
   "← Back to {section}": "← Zurück zu {section}",
   "← Topics": "← Themen",
   "↑↓ select · Enter insert · Esc close": "↑↓ wählen · Enter einfügen · Esc schließen",
-  "− Additional Options...": "− Weitere Optionen..."
+  "− Additional Options...": "− Weitere Optionen...",
+  "Reorder": "Sortieren",
+  "Reorder sections & groups": "Bereiche & Gruppen sortieren",
+  "Save order": "Reihenfolge speichern",
+  "Saving order…": "Reihenfolge wird gespeichert…",
+  "Order saved.": "Reihenfolge gespeichert.",
+  "Move up": "Nach oben",
+  "Move down": "Nach unten",
+  "Add section here": "Bereich hier hinzufügen",
+  "Drag items or use ↑/↓ to reorder sections and groups, then save.": "Elemente ziehen oder ↑/↓ zum Sortieren von Bereichen und Gruppen verwenden, dann speichern.",
+  "Drop a section here to move it out of its group.": "Einen Bereich hierher ziehen, um ihn aus seiner Gruppe zu lösen."
 }

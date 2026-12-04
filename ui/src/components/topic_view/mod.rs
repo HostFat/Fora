@@ -1137,13 +1137,17 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                 .map(MessageId::from_bytes);
                             move_target.set(parsed);
                         },
-                        for entry in board_data
-                            .board_state
-                            .sections
-                            .sections
-                            .iter()
-                            .filter(|entry| !entry.section.deleted && !entry.section.is_group)
-                        {
+                        for entry in {
+                            let mut secs: Vec<_> = board_data
+                                .board_state
+                                .sections
+                                .sections
+                                .iter()
+                                .filter(|entry| !entry.section.deleted && !entry.section.is_group)
+                                .collect();
+                            secs.sort_by_key(|entry| entry.section.display_order_key());
+                            secs
+                        } {
                             {
                                 let id = entry.section.id;
                                 let value = bs58::encode(id.as_bytes()).into_string();

@@ -101,12 +101,16 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: VerifyingKe
         .filter(|role| !role.role.deleted)
         .map(|role| (role.role.id, role.role.name.clone()))
         .collect();
-    let groups: Vec<(MessageId, String)> = board
+    let mut group_entries: Vec<_> = board
         .board_state
         .sections
         .sections
         .iter()
         .filter(|entry| !entry.section.deleted && entry.section.is_group)
+        .collect();
+    group_entries.sort_by_key(|entry| entry.section.display_order_key());
+    let groups: Vec<(MessageId, String)> = group_entries
+        .into_iter()
         .map(|entry| {
             let label = topic_contract::section_name(&board, &entry.section.id)
                 .unwrap_or_else(|| entry.section.name.clone());

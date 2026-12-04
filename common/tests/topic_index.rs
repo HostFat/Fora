@@ -52,6 +52,7 @@ fn section(id: u8) -> SectionV1 {
         sealed_name: None,
         hidden: false,
         is_group: false,
+        sort_order: 0,
         images_allowed: true,
         auto_moderated_topics: None,
         generation: 1,
