@@ -603,8 +603,8 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                     identity_action_error.set(None);
                                                                     identity_action_busy.set(Some(t("Waiting for GhostKey delegate approval…")));
                                                                     wasm_bindgen_futures::spawn_local(async move {
-                                                                        match crate::components::app::ghostkey::bind_ghostkey_for_member(&vk).await {
-                                                                            Ok((proof, verified)) => {
+                                                                        match crate::components::app::ghostkey::bind_ghostkey_with_picker(&vk).await {
+                                                                            Ok((proof, verified, _label)) => {
                                                                                 BOARDS.with_mut(|b| {
                                                                                     if let Some(p) = b.profiles.iter_mut().find(|p| p.id == id) {
                                                                                         p.ghostkey_proof = Some(proof);
@@ -923,10 +923,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                     wasm_bindgen_futures::spawn_local(async move {
                                                         let sk = ed25519_dalek::SigningKey::generate(&mut rand::thread_rng());
                                                         let vk = sk.verifying_key();
-                                                        match crate::components::app::ghostkey::bind_ghostkey_for_member(&vk).await {
-                                                            Ok((proof, verified)) => {
+                                                        match crate::components::app::ghostkey::bind_ghostkey_with_picker(&vk).await {
+                                                            Ok((proof, verified, vault_label)) => {
                                                                 let name = if !typed_name.is_empty() {
                                                                     typed_name
+                                                                } else if let Some(lbl) = vault_label {
+                                                                    lbl
                                                                 } else {
                                                                     let short_fp: String = verified.fingerprint_b58.chars().take(6).collect();
                                                                     format!("GhostKey-{short_fp}")
@@ -952,12 +954,10 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                         identity_action_busy.set(None);
                                                     });
                                                 },
-                                                span { {t("Generate with GhostKey")} }
                                                 if gk_ready > 0 {
-                                                    span { class: "px-1.5 py-0.5 rounded bg-accent/20 text-[10px] font-semibold",
-                                                        "{gk_ready}"
-                                                    }
+                                                    span { class: "w-1.5 h-1.5 rounded-full bg-accent flex-shrink-0" }
                                                 }
+                                                span { {t("Generate with GhostKey")} }
                                             }
                                         }
                                     }

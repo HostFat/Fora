@@ -46,10 +46,27 @@ fn remove_pending_waiter(waiter_id: u64) {
 #[derive(Serialize, Debug)]
 enum GhostkeyRequest {
     HasIdentity,
+    RequestAnyAccess,
+    SignMessage {
+        fingerprint: String,
+        #[serde(with = "serde_bytes")]
+        message: Vec<u8>,
+    },
     SignWithDefault {
         #[serde(with = "serde_bytes")]
         message: Vec<u8>,
     },
+}
+
+/// Wire-compatible subset of `ghostkey-common 0.3.0` key metadata.
+#[derive(Deserialize, Debug, Clone)]
+#[allow(dead_code)]
+pub struct GhostKeyInfo {
+    pub fingerprint: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(rename = "delegate_info", default)]
+    pub notary_info: String,
 }
 
 /// Wire-compatible subset of `ghostkey-common 0.3.0` responses.
@@ -60,6 +77,9 @@ pub enum GhostkeyResponse {
         usable: usize,
         unusable: usize,
     },
+    GhostKeyList {
+        keys: Vec<GhostKeyInfo>,
+    },
     SignResult {
         #[serde(with = "serde_bytes")]
         scoped_payload: Vec<u8>,
@@ -68,7 +88,11 @@ pub enum GhostkeyResponse {
         certificate_pem: String,
     },
     NoIdentityAvailable,
+    AccessDenied {},
     PermissionDenied {
+        fingerprint: String,
+    },
+    KeyNotFound {
         fingerprint: String,
     },
     Error {
@@ -290,14 +314,11 @@ pub async fn has_ghostkey_identity() -> Result<(usize, usize), String> {
     }
 }
 
-/// Ask the user's GhostKeys delegate to sign a Fora binding for
-/// `member_vk` using `SignWithDefault`, then verify the returned proof locally.
-pub async fn bind_ghostkey_for_member(
+fn verify_sign_response(
+    resp: GhostkeyResponse,
     member_vk: &VerifyingKey,
 ) -> Result<(GhostKeyProofV1, VerifiedGhostKey), String> {
-    let message = ghostkey_bind_message(member_vk);
-    // Longer timeout because the user may be interacting with the Freenet permission prompt.
-    match send_ghostkey_request(GhostkeyRequest::SignWithDefault { message }, 120_000).await? {
+    match resp {
         GhostkeyResponse::SignResult {
             scoped_payload,
             signature,
@@ -318,10 +339,77 @@ pub async fn bind_ghostkey_for_member(
             "No usable GhostKey found in your vault. Obtain or import a GhostKey first."
                 .to_string(),
         ),
+        GhostkeyResponse::AccessDenied {} => Err("GhostKey selection was cancelled.".to_string()),
         GhostkeyResponse::PermissionDenied { fingerprint } => Err(format!(
             "Permission denied for GhostKey {fingerprint}."
         )),
+        GhostkeyResponse::KeyNotFound { fingerprint } => Err(format!(
+            "GhostKey {fingerprint} was not found in your vault."
+        )),
         GhostkeyResponse::Error { message } => Err(message),
-        other => Err(format!("Unexpected GhostKey SignWithDefault response: {other:?}")),
+        other => Err(format!("Unexpected GhostKey sign response: {other:?}")),
     }
+}
+
+/// Prompt the user via the GhostKeys vault picker (`RequestAnyAccess`) so they
+/// can choose *which* GhostKey to use (even when they hold multiple keys or
+/// have already granted access to another key), then sign the Fora binding for
+/// `member_vk` with that exact key (`SignMessage`).
+///
+/// Returns `(proof, verified, optional_vault_label)`.
+pub async fn bind_ghostkey_with_picker(
+    member_vk: &VerifyingKey,
+) -> Result<(GhostKeyProofV1, VerifiedGhostKey, Option<String>), String> {
+    let chosen = match send_ghostkey_request(GhostkeyRequest::RequestAnyAccess, 120_000).await? {
+        GhostkeyResponse::GhostKeyList { keys } => keys
+            .into_iter()
+            .next()
+            .ok_or_else(|| "No GhostKey was selected.".to_string())?,
+        GhostkeyResponse::NoIdentityAvailable => {
+            return Err(
+                "No usable GhostKey found in your vault. Obtain or import a GhostKey first."
+                    .to_string(),
+            );
+        }
+        GhostkeyResponse::AccessDenied {} => {
+            return Err("GhostKey selection was cancelled.".to_string());
+        }
+        GhostkeyResponse::PermissionDenied { fingerprint } => {
+            return Err(format!("Permission denied for GhostKey {fingerprint}."));
+        }
+        GhostkeyResponse::Error { message } => return Err(message),
+        other => {
+            return Err(format!(
+                "Unexpected GhostKey RequestAnyAccess response: {other:?}"
+            ));
+        }
+    };
+
+    let message = ghostkey_bind_message(member_vk);
+    let sign_resp = send_ghostkey_request(
+        GhostkeyRequest::SignMessage {
+            fingerprint: chosen.fingerprint.clone(),
+            message,
+        },
+        120_000,
+    )
+    .await?;
+    let (proof, verified) = verify_sign_response(sign_resp, member_vk)?;
+    let label = chosen
+        .label
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    Ok((proof, verified, label))
+}
+
+/// Ask the user's GhostKeys delegate to sign a Fora binding for
+/// `member_vk` using `SignWithDefault`, then verify the returned proof locally.
+#[allow(dead_code)]
+pub async fn bind_ghostkey_for_member(
+    member_vk: &VerifyingKey,
+) -> Result<(GhostKeyProofV1, VerifiedGhostKey), String> {
+    let message = ghostkey_bind_message(member_vk);
+    // Longer timeout because the user may be interacting with the Freenet permission prompt.
+    let resp = send_ghostkey_request(GhostkeyRequest::SignWithDefault { message }, 120_000).await?;
+    verify_sign_response(resp, member_vk)
 }

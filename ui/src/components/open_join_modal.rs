@@ -393,8 +393,8 @@ pub fn OpenJoinModal() -> Element {
                                                     error.set(None);
                                                     let p_id = p_id.clone();
                                                     spawn(async move {
-                                                        match ghostkey::bind_ghostkey_for_member(&vk).await {
-                                                            Ok((proof, verified)) => {
+                                                        match ghostkey::bind_ghostkey_with_picker(&vk).await {
+                                                            Ok((proof, verified, _label)) => {
                                                                 BOARDS.with_mut(|b| {
                                                                     if let Some(p) = b.profiles.iter_mut().find(|p| p.id == p_id) {
                                                                         p.ghostkey_proof = Some(proof);
@@ -556,8 +556,8 @@ pub fn OpenJoinModal() -> Element {
                                                 let mut p = IdentityProfile::new(nick.clone(), sk);
                                                 if ghostkey_only {
                                                     busy_label.set(Some(t("Waiting for GhostKey approval…")));
-                                                    match ghostkey::bind_ghostkey_for_member(&p.signing_key.verifying_key()).await {
-                                                        Ok((proof, verified)) => {
+                                                    match ghostkey::bind_ghostkey_with_picker(&p.signing_key.verifying_key()).await {
+                                                        Ok((proof, verified, _label)) => {
                                                             p.ghostkey_proof = Some(proof);
                                                             p.ghostkey_fingerprint = Some(verified.fingerprint_b58);
                                                             p.ghostkey_amount_usd = Some(verified.amount_usd);
