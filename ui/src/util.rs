@@ -4,6 +4,7 @@ pub mod access;
 pub mod avatar;
 pub mod crop_math;
 pub mod feedback;
+pub mod hd_wallet;
 pub mod highlight;
 pub mod ecies;
 pub mod image_meta;

@@ -1,0 +1,1075 @@
+//! Local HD Master Seed management, BIP-39 24-word recovery phrase helpers,
+//! and E2E-encrypted Personal Vault payload encoding/merging.
+//!
+//! Security & compartmentalization invariants:
+//! - The 32-byte HD Master Seed is persisted in the authenticated chat delegate
+//!   store under [`MASTER_SEED_STORAGE_KEY`] (never written to `boards_data`).
+//! - Profiles and boards created with `standalone = true` (or `hd_index = None`)
+//!   are **strictly excluded** from [`VaultPayloadV1`], so even compromising the
+//!   Master Seed reveals nothing about standalone identities or boards.
+//! - Vault payloads are CBOR-encoded, length-prefixed, padded to 4 KiB blocks,
+//!   and sealed with `ChaCha20-Poly1305` under `derive_vault_enc_key(&master_seed)`.
+
+use crate::board_data::{BoardData, Boards, IdentityProfile, NotificationMode};
+use crate::components::app::sync_info::SYNC_INFO;
+use crate::components::app::BOARDS;
+use crate::util::mail::MailVisibility;
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+use dioxus::prelude::*;
+use fora_core::board_state::identity_proof::{
+    IdentityPowV1, VisoIdentityProofV1, GhostKeyProofV1,
+};
+use fora_core::board_state::member::AuthorizedMember;
+use fora_core::board_state::member_info::AuthorizedMemberInfo;
+use fora_core::board_state::message::MessageId;
+use fora_core::crypto::{ForaSigningKey, KeySetId};
+use fora_core::ChatBoardStateV1;
+use fora_vault_core::bip39::{decode_24_words, encode_24_word_list, encode_24_words};
+use fora_vault_core::hd::{
+    derive_board_owner_seed, derive_profile_seed, derive_vault_enc_key, pad_vault_plaintext,
+    unpad_vault_plaintext,
+};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use zeroize::Zeroize;
+
+/// Delegate storage key for the device's HD Master Seed and backup/sync metadata.
+pub const MASTER_SEED_STORAGE_KEY: &[u8] = b"hd_master_seed_v1";
+
+pub const HD_STORE_VERSION: u8 = 1;
+pub const VAULT_PAYLOAD_VERSION: u16 = 1;
+/// Cap optional DM backup bytes embedded inside the Personal Vault so the total
+/// encrypted vault stays well below the 256 KiB contract limit.
+pub const MAX_VAULT_DM_BACKUP_BYTES: usize = 64 * 1024;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_store_version() -> u8 {
+    HD_STORE_VERSION
+}
+
+/// Device-local HD Master Seed store persisted inside the chat delegate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MasterSeedStoreV1 {
+    #[serde(default = "default_store_version")]
+    pub version: u8,
+    pub master_seed: [u8; 32],
+    #[serde(default)]
+    pub next_profile_index: u32,
+    #[serde(default)]
+    pub next_board_owner_index: u32,
+    #[serde(default = "default_true")]
+    pub vault_sync_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_confirmed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_nudge_dismissed_at: Option<i64>,
+    #[serde(default)]
+    pub last_vault_revision: u64,
+}
+
+impl MasterSeedStoreV1 {
+    pub fn generate_new() -> Self {
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        Self::from_seed(seed)
+    }
+
+    pub fn from_seed(master_seed: [u8; 32]) -> Self {
+        Self {
+            version: HD_STORE_VERSION,
+            master_seed,
+            next_profile_index: 0,
+            next_board_owner_index: 0,
+            vault_sync_enabled: true,
+            backup_confirmed_at: None,
+            backup_nudge_dismissed_at: None,
+            last_vault_revision: 0,
+        }
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        ciborium::ser::into_writer(self, &mut out)
+            .map_err(|e| format!("Failed to encode HD master seed store: {e}"))?;
+        Ok(out)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut store: Self = ciborium::de::from_reader(bytes).ok()?;
+        if store.master_seed == [0u8; 32] {
+            return None;
+        }
+        if store.version == 0 {
+            store.version = HD_STORE_VERSION;
+        }
+        Some(store)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VaultSyncStatus {
+    Idle,
+    Syncing,
+    Synced { revision: u64, at_ms: i64 },
+    Disabled,
+    Error(String),
+}
+
+pub static HD_STORE: GlobalSignal<Option<MasterSeedStoreV1>> = Global::new(|| None);
+pub static HD_STORE_LOADED: GlobalSignal<bool> = Global::new(|| false);
+pub static VAULT_SYNC_STATUS: GlobalSignal<VaultSyncStatus> =
+    Global::new(|| VaultSyncStatus::Idle);
+
+fn now_ms() -> i64 {
+    fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+}
+
+/// Encode any 32-byte seed into 24 standard English BIP-39 words.
+pub fn encode_seed_24_words(seed: &[u8; 32]) -> String {
+    encode_24_words(seed)
+}
+
+/// Encode any 32-byte seed into a 24-word array.
+pub fn encode_seed_24_word_list(seed: &[u8; 32]) -> [String; 24] {
+    encode_24_word_list(seed)
+}
+
+/// Decode 24 standard English BIP-39 words into the exact 32-byte seed.
+pub fn decode_seed_24_words(input: &str) -> Result<[u8; 32], String> {
+    decode_24_words(input)
+}
+
+/// Generate a completely independent random signing key (for standalone opt-out).
+pub fn generate_standalone_signing_key() -> ForaSigningKey {
+    let mut seed = [0u8; 32];
+    OsRng.fill_bytes(&mut seed);
+    let sk = ForaSigningKey::from_bytes(&seed);
+    seed.zeroize();
+    sk
+}
+
+/// Persist the current `HD_STORE` to the chat delegate in the background.
+pub fn persist_hd_store_async() {
+    let Some(store) = HD_STORE.peek().clone() else {
+        return;
+    };
+    crate::util::safe_spawn_local(async move {
+        if let Err(err) =
+            crate::components::app::chat_delegate::store_master_seed_to_delegate(&store).await
+        {
+            dioxus::logger::tracing::warn!("Could not persist HD master seed store: {err}");
+        }
+    });
+}
+
+/// Ensure the device has an initialized HD Master Seed, generating one if missing.
+pub fn ensure_master_seed() -> MasterSeedStoreV1 {
+    if let Some(existing) = HD_STORE.peek().clone() {
+        return existing;
+    }
+    let created = MasterSeedStoreV1::generate_new();
+    *HD_STORE.write() = Some(created.clone());
+    *HD_STORE_LOADED.write() = true;
+    persist_hd_store_async();
+    created
+}
+
+/// Install a loaded `MasterSeedStoreV1` from delegate storage (preserving higher
+/// counters/confirmations if a local store already exists in memory).
+pub fn apply_loaded_hd_store(loaded: Option<MasterSeedStoreV1>) {
+    *HD_STORE_LOADED.write() = true;
+    let Some(incoming) = loaded else {
+        return;
+    };
+    let merged = match HD_STORE.peek().clone() {
+        None => incoming,
+        Some(mut current) => {
+            if current.master_seed == incoming.master_seed {
+                current.next_profile_index =
+                    current.next_profile_index.max(incoming.next_profile_index);
+                current.next_board_owner_index = current
+                    .next_board_owner_index
+                    .max(incoming.next_board_owner_index);
+                current.last_vault_revision =
+                    current.last_vault_revision.max(incoming.last_vault_revision);
+                current.backup_confirmed_at =
+                    current.backup_confirmed_at.or(incoming.backup_confirmed_at);
+                current.backup_nudge_dismissed_at = current
+                    .backup_nudge_dismissed_at
+                    .or(incoming.backup_nudge_dismissed_at);
+                current.vault_sync_enabled = incoming.vault_sync_enabled;
+                current
+            } else {
+                // Delegate is authoritative on startup when it already holds a seed.
+                incoming
+            }
+        }
+    };
+    let enabled = merged.vault_sync_enabled;
+    *HD_STORE.write() = Some(merged);
+    if !enabled {
+        *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Disabled;
+    }
+}
+
+/// Allocate the next HD identity profile key from the Master Seed.
+pub fn derive_next_hd_profile() -> (ForaSigningKey, u32) {
+    let mut store = ensure_master_seed();
+    // Never collide with an already-used HD profile index in BOARDS.
+    let max_existing = BOARDS
+        .peek()
+        .profiles
+        .iter()
+        .filter_map(|p| p.hd_index)
+        .max()
+        .map(|m| m.saturating_add(1))
+        .unwrap_or(0);
+    let idx = store.next_profile_index.max(max_existing);
+    store.next_profile_index = idx.saturating_add(1);
+    let mut seed = derive_profile_seed(&store.master_seed, idx);
+    let sk = ForaSigningKey::from_bytes(&seed);
+    seed.zeroize();
+    *HD_STORE.write() = Some(store);
+    persist_hd_store_async();
+    (sk, idx)
+}
+
+/// Allocate the next HD board owner key from the Master Seed.
+pub fn derive_next_hd_board_owner() -> (ForaSigningKey, u32) {
+    let mut store = ensure_master_seed();
+    let max_existing = BOARDS
+        .peek()
+        .map
+        .values()
+        .filter_map(|b| b.owner_hd_index)
+        .max()
+        .map(|m| m.saturating_add(1))
+        .unwrap_or(0);
+    let idx = store.next_board_owner_index.max(max_existing);
+    store.next_board_owner_index = idx.saturating_add(1);
+    let mut seed = derive_board_owner_seed(&store.master_seed, idx);
+    let sk = ForaSigningKey::from_bytes(&seed);
+    seed.zeroize();
+    *HD_STORE.write() = Some(store);
+    persist_hd_store_async();
+    (sk, idx)
+}
+
+pub fn mark_backup_confirmed() {
+    let mut store = ensure_master_seed();
+    store.backup_confirmed_at = Some(now_ms());
+    *HD_STORE.write() = Some(store);
+    persist_hd_store_async();
+}
+
+pub fn dismiss_backup_nudge() {
+    if let Some(mut store) = HD_STORE.peek().clone() {
+        store.backup_nudge_dismissed_at = Some(now_ms());
+        *HD_STORE.write() = Some(store);
+        persist_hd_store_async();
+    }
+}
+
+pub fn set_vault_sync_enabled(enabled: bool) {
+    let mut store = ensure_master_seed();
+    store.vault_sync_enabled = enabled;
+    *HD_STORE.write() = Some(store);
+    persist_hd_store_async();
+    if enabled {
+        *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Idle;
+        crate::components::app::vault_contract::schedule_vault_publish();
+    } else {
+        *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Disabled;
+    }
+}
+
+pub fn update_last_vault_revision(revision: u64) {
+    if let Some(mut store) = HD_STORE.peek().clone() {
+        if revision > store.last_vault_revision {
+            store.last_vault_revision = revision;
+            *HD_STORE.write() = Some(store);
+            persist_hd_store_async();
+        }
+    }
+}
+
+/// True when the user has an HD Master Seed and has NOT yet confirmed saving their 24 words.
+pub fn needs_hd_backup_confirmation() -> bool {
+    HD_STORE
+        .read()
+        .as_ref()
+        .map(|s| s.backup_confirmed_at.is_none())
+        .unwrap_or(false)
+}
+
+// =============================================================================
+// Encrypted Personal Vault Payload (CBOR + 4 KiB padding + ChaCha20-Poly1305)
+// =============================================================================
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VaultProfileEntry {
+    pub hd_index: u32,
+    pub name: String,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_pow: Option<IdentityPowV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viso_pk: Option<ed25519_dalek::VerifyingKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viso_proof: Option<VisoIdentityProofV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viso_ante_bits: Option<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub viso_poh_github: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghostkey_proof: Option<GhostKeyProofV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghostkey_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghostkey_amount_usd: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VaultBoardEntry {
+    pub owner_vk: KeySetId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_hd_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_hd_index: Option<u32>,
+    #[serde(default)]
+    pub derived_identity: bool,
+    #[serde(default)]
+    pub secrets: BTreeMap<u32, [u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_secret_version: Option<u32>,
+    #[serde(default)]
+    pub category_secrets: BTreeMap<MessageId, (u32, [u8; 32])>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_authorized_member: Option<AuthorizedMember>,
+    #[serde(default)]
+    pub invite_chain: Vec<AuthorizedMember>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_member_info: Option<AuthorizedMemberInfo>,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+}
+
+/// Cleartext payload encrypted inside `fora-vault-contract`.
+/// Contains ONLY HD-managed profiles and non-standalone HD boards.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VaultPayloadV1 {
+    #[serde(default = "default_payload_version")]
+    pub format_version: u16,
+    #[serde(default)]
+    pub next_profile_index: u32,
+    #[serde(default)]
+    pub next_board_owner_index: u32,
+    #[serde(default)]
+    pub profiles: Vec<VaultProfileEntry>,
+    #[serde(default)]
+    pub boards: Vec<VaultBoardEntry>,
+    #[serde(default)]
+    pub removed_boards: Vec<KeySetId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm_backup: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_prefs_json: Option<String>,
+}
+
+fn default_payload_version() -> u16 {
+    VAULT_PAYLOAD_VERSION
+}
+
+impl Default for VaultPayloadV1 {
+    fn default() -> Self {
+        Self {
+            format_version: VAULT_PAYLOAD_VERSION,
+            next_profile_index: 0,
+            next_board_owner_index: 0,
+            profiles: Vec::new(),
+            boards: Vec::new(),
+            removed_boards: Vec::new(),
+            dm_backup: None,
+            ui_prefs_json: None,
+        }
+    }
+}
+
+/// Build a [`VaultPayloadV1`] snapshot from local `Boards` and `MasterSeedStoreV1`.
+/// Strictly excludes standalone/legacy profiles (`hd_index == None`) and
+/// standalone boards (`standalone == true` or no HD key linkage).
+pub fn build_vault_payload(
+    boards: &Boards,
+    store: &MasterSeedStoreV1,
+    dm_backup: Option<Vec<u8>>,
+    ui_prefs_json: Option<String>,
+) -> VaultPayloadV1 {
+    let mut profile_index_by_id: HashMap<String, u32> = HashMap::new();
+    let mut profiles = Vec::new();
+    for p in &boards.profiles {
+        let Some(hd_idx) = p.hd_index else {
+            continue; // Exclude standalone / legacy profiles
+        };
+        profile_index_by_id.insert(p.id.clone(), hd_idx);
+        profiles.push(VaultProfileEntry {
+            hd_index: hd_idx,
+            name: p.name.clone(),
+            updated_at: p.updated_at,
+            mail_address: p.mail_address.clone(),
+            identity_pow: p.identity_pow.clone(),
+            viso_pk: p.viso_pk,
+            viso_proof: p.viso_proof.clone(),
+            viso_ante_bits: p.viso_ante_bits,
+            viso_poh_github: p.viso_poh_github,
+            ghostkey_proof: p.ghostkey_proof.clone(),
+            ghostkey_fingerprint: p.ghostkey_fingerprint.clone(),
+            ghostkey_amount_usd: p.ghostkey_amount_usd,
+        });
+    }
+    profiles.sort_by_key(|p| p.hd_index);
+
+    let ordered = boards.ordered_keys();
+    let order_pos: HashMap<KeySetId, u32> = ordered
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (*k, i as u32))
+        .collect();
+
+    let mut vault_boards = Vec::new();
+    for (&owner_vk, bd) in &boards.map {
+        if bd.standalone || bd.spectator {
+            continue; // Strict compartmentalization
+        }
+        let profile_hd_index = bd
+            .profile_id
+            .as_ref()
+            .and_then(|pid| profile_index_by_id.get(pid).copied())
+            .or_else(|| {
+                bd.owner_profile_id
+                    .as_ref()
+                    .and_then(|pid| profile_index_by_id.get(pid).copied())
+            });
+        // Only include boards tied to at least one HD-derivable key.
+        if bd.owner_hd_index.is_none() && profile_hd_index.is_none() {
+            continue;
+        }
+        let derived_identity = if let Some(hd_idx) = profile_hd_index {
+            let root_seed = derive_profile_seed(&store.master_seed, hd_idx);
+            let root_sk = ForaSigningKey::from_bytes(&root_seed);
+            bd.self_sk.key_set_id() != root_sk.key_set_id()
+        } else {
+            false
+        };
+        let secrets: BTreeMap<u32, [u8; 32]> = bd.secrets.iter().map(|(&k, &v)| (k, v)).collect();
+        let category_secrets: BTreeMap<MessageId, (u32, [u8; 32])> = bd
+            .category_secrets
+            .iter()
+            .map(|(k, &v)| (k.clone(), v))
+            .collect();
+        vault_boards.push(VaultBoardEntry {
+            owner_vk,
+            owner_hd_index: bd.owner_hd_index,
+            profile_hd_index,
+            derived_identity,
+            secrets,
+            current_secret_version: bd.current_secret_version,
+            category_secrets,
+            archived: boards.is_archived(owner_vk),
+            order_index: order_pos.get(&owner_vk).copied(),
+            self_authorized_member: bd.self_authorized_member.clone(),
+            invite_chain: bd.invite_chain.clone(),
+            self_member_info: bd.self_member_info.clone(),
+            updated_at_ms: now_ms(),
+        });
+    }
+    vault_boards.sort_by(|a, b| a.owner_vk.as_bytes().cmp(b.owner_vk.as_bytes()));
+
+    let bounded_dm = dm_backup.filter(|b| b.len() <= MAX_VAULT_DM_BACKUP_BYTES);
+
+    VaultPayloadV1 {
+        format_version: VAULT_PAYLOAD_VERSION,
+        next_profile_index: store.next_profile_index,
+        next_board_owner_index: store.next_board_owner_index,
+        profiles,
+        boards: vault_boards,
+        removed_boards: boards.removed.clone(),
+        dm_backup: bounded_dm,
+        ui_prefs_json,
+    }
+}
+
+/// Seal a [`VaultPayloadV1`] with 4 KiB padding + ChaCha20-Poly1305.
+pub fn seal_vault_payload(
+    master_seed: &[u8; 32],
+    payload: &VaultPayloadV1,
+) -> Result<([u8; 12], Vec<u8>), String> {
+    let mut plain = Vec::new();
+    ciborium::ser::into_writer(payload, &mut plain)
+        .map_err(|e| format!("Failed to encode vault payload: {e}"))?;
+    let mut padded = pad_vault_plaintext(&plain)?;
+    plain.zeroize();
+
+    let mut nonce_bytes = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let mut enc_key = derive_vault_enc_key(master_seed);
+    let cipher = ChaCha20Poly1305::new((&enc_key).into());
+    let encrypted = cipher
+        .encrypt(Nonce::from_slice(&nonce_bytes), padded.as_slice())
+        .map_err(|_| "Failed to encrypt personal vault payload".to_string());
+    enc_key.zeroize();
+    padded.zeroize();
+    let ciphertext = encrypted?;
+    if ciphertext.len() > fora_vault_core::MAX_VAULT_CIPHERTEXT_BYTES {
+        return Err(format!(
+            "Personal vault exceeds maximum size ({} > {} bytes)",
+            ciphertext.len(),
+            fora_vault_core::MAX_VAULT_CIPHERTEXT_BYTES
+        ));
+    }
+    Ok((nonce_bytes, ciphertext))
+}
+
+/// Decrypt and unpad a [`VaultPayloadV1`] sealed with [`seal_vault_payload`].
+pub fn open_vault_payload(
+    master_seed: &[u8; 32],
+    nonce_bytes: &[u8; 12],
+    ciphertext: &[u8],
+) -> Result<VaultPayloadV1, String> {
+    let mut enc_key = derive_vault_enc_key(master_seed);
+    let cipher = ChaCha20Poly1305::new((&enc_key).into());
+    let decrypted = cipher
+        .decrypt(Nonce::from_slice(nonce_bytes), ciphertext)
+        .map_err(|_| "Could not decrypt personal vault (wrong seed or damaged data)".to_string());
+    enc_key.zeroize();
+    let mut padded = decrypted?;
+    let mut plain = unpad_vault_plaintext(&padded)?;
+    padded.zeroize();
+    let payload: VaultPayloadV1 = ciborium::de::from_reader(plain.as_slice())
+        .map_err(|e| format!("Could not decode personal vault payload: {e}"))?;
+    plain.zeroize();
+    Ok(payload)
+}
+
+/// Deterministic additive merge between a local and remote [`VaultPayloadV1`]
+/// so multi-device usage never drops profiles, boards, secrets, or proofs.
+pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> VaultPayloadV1 {
+    let mut profiles_by_idx: BTreeMap<u32, VaultProfileEntry> = BTreeMap::new();
+    for p in local.profiles.iter().chain(remote.profiles.iter()) {
+        profiles_by_idx
+            .entry(p.hd_index)
+            .and_modify(|ex| {
+                if p.updated_at > ex.updated_at || (p.updated_at == ex.updated_at && p.name > ex.name)
+                {
+                    ex.name = p.name.clone();
+                    ex.updated_at = p.updated_at;
+                    if p.mail_address.is_some() {
+                        ex.mail_address = p.mail_address.clone();
+                    }
+                } else if ex.mail_address.is_none() && p.mail_address.is_some() {
+                    ex.mail_address = p.mail_address.clone();
+                }
+                if ex.identity_pow.is_none() && p.identity_pow.is_some() {
+                    ex.identity_pow = p.identity_pow.clone();
+                }
+                if ex.viso_pk.is_none() && p.viso_pk.is_some() {
+                    ex.viso_pk = p.viso_pk;
+                }
+                if ex.viso_proof.is_none() && p.viso_proof.is_some() {
+                    ex.viso_proof = p.viso_proof.clone();
+                }
+                if let Some(bits) = p.viso_ante_bits {
+                    if ex.viso_ante_bits.is_none_or(|cur| bits > cur) {
+                        ex.viso_ante_bits = Some(bits);
+                    }
+                }
+                ex.viso_poh_github |= p.viso_poh_github;
+                if let Some(ref gk) = p.ghostkey_proof {
+                    if ex.ghostkey_proof.is_none()
+                        || p.ghostkey_amount_usd.unwrap_or(0) > ex.ghostkey_amount_usd.unwrap_or(0)
+                    {
+                        ex.ghostkey_proof = Some(gk.clone());
+                        ex.ghostkey_fingerprint = p.ghostkey_fingerprint.clone();
+                        ex.ghostkey_amount_usd = p.ghostkey_amount_usd;
+                    }
+                }
+            })
+            .or_insert_with(|| p.clone());
+    }
+
+    let mut boards_by_vk: BTreeMap<[u8; 32], VaultBoardEntry> = BTreeMap::new();
+    for b in local.boards.iter().chain(remote.boards.iter()) {
+        boards_by_vk
+            .entry(*b.owner_vk.as_bytes())
+            .and_modify(|ex| {
+                if ex.owner_hd_index.is_none() {
+                    ex.owner_hd_index = b.owner_hd_index;
+                }
+                if ex.profile_hd_index.is_none() {
+                    ex.profile_hd_index = b.profile_hd_index;
+                }
+                ex.derived_identity |= b.derived_identity;
+                for (&v, &sec) in &b.secrets {
+                    ex.secrets.entry(v).or_insert(sec);
+                }
+                if let Some(v) = b.current_secret_version {
+                    if ex.current_secret_version.is_none_or(|cur| v > cur) {
+                        ex.current_secret_version = Some(v);
+                    }
+                }
+                for (cid, &(v, sec)) in &b.category_secrets {
+                    ex.category_secrets
+                        .entry(cid.clone())
+                        .and_modify(|cur| {
+                            if v > cur.0 {
+                                *cur = (v, sec);
+                            }
+                        })
+                        .or_insert((v, sec));
+                }
+                if b.updated_at_ms > ex.updated_at_ms {
+                    ex.archived = b.archived;
+                    ex.order_index = b.order_index.or(ex.order_index);
+                    ex.updated_at_ms = b.updated_at_ms;
+                }
+                if ex.self_authorized_member.is_none() {
+                    ex.self_authorized_member = b.self_authorized_member.clone();
+                }
+                if ex.invite_chain.is_empty() && !b.invite_chain.is_empty() {
+                    ex.invite_chain = b.invite_chain.clone();
+                }
+                if ex.self_member_info.is_none() {
+                    ex.self_member_info = b.self_member_info.clone();
+                }
+            })
+            .or_insert_with(|| b.clone());
+    }
+
+    let mut removed = local.removed_boards.clone();
+    for vk in &remote.removed_boards {
+        if !removed.contains(vk) {
+            removed.push(*vk);
+        }
+    }
+    // Any board present in the active merged map is not removed.
+    removed.retain(|vk| !boards_by_vk.contains_key(vk.as_bytes()));
+
+    let max_profile_idx = profiles_by_idx
+        .keys()
+        .copied()
+        .max()
+        .map(|m| m.saturating_add(1))
+        .unwrap_or(0);
+    let max_board_idx = boards_by_vk
+        .values()
+        .filter_map(|b| b.owner_hd_index)
+        .max()
+        .map(|m| m.saturating_add(1))
+        .unwrap_or(0);
+
+    VaultPayloadV1 {
+        format_version: VAULT_PAYLOAD_VERSION,
+        next_profile_index: local
+            .next_profile_index
+            .max(remote.next_profile_index)
+            .max(max_profile_idx),
+        next_board_owner_index: local
+            .next_board_owner_index
+            .max(remote.next_board_owner_index)
+            .max(max_board_idx),
+        profiles: profiles_by_idx.into_values().collect(),
+        boards: boards_by_vk.into_values().collect(),
+        removed_boards: removed,
+        dm_backup: local.dm_backup.clone().or_else(|| remote.dm_backup.clone()),
+        ui_prefs_json: local
+            .ui_prefs_json
+            .clone()
+            .or_else(|| remote.ui_prefs_json.clone()),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RestoreStats {
+    pub profiles_restored: usize,
+    pub boards_restored: usize,
+    pub vault_found: bool,
+    pub gap_boards_found: usize,
+}
+
+/// Apply a decrypted [`VaultPayloadV1`] into the local `BOARDS` signal and
+/// register every newly restored board for Freenet sync.
+pub fn apply_vault_payload_to_local(
+    payload: &VaultPayloadV1,
+    master_seed: &[u8; 32],
+) -> RestoreStats {
+    let mut stats = RestoreStats {
+        vault_found: true,
+        ..Default::default()
+    };
+
+    // Update HD counters monotonically.
+    if let Some(mut store) = HD_STORE.peek().clone() {
+        if store.master_seed == *master_seed {
+            store.next_profile_index = store.next_profile_index.max(payload.next_profile_index);
+            store.next_board_owner_index = store
+                .next_board_owner_index
+                .max(payload.next_board_owner_index);
+            *HD_STORE.write() = Some(store);
+        }
+    }
+
+    let mut newly_added_boards: Vec<KeySetId> = Vec::new();
+    let mut profile_by_idx: HashMap<u32, IdentityProfile> = HashMap::new();
+
+    BOARDS.with_mut(|boards| {
+        for vp in &payload.profiles {
+            let mut seed = derive_profile_seed(master_seed, vp.hd_index);
+            let sk = ForaSigningKey::from_bytes(&seed);
+            seed.zeroize();
+            let mut prof = IdentityProfile::new_hd(vp.name.clone(), sk, vp.hd_index);
+            prof.updated_at = vp.updated_at;
+            prof.mail_address = vp.mail_address.clone();
+            prof.identity_pow = vp.identity_pow.clone();
+            prof.viso_pk = vp.viso_pk;
+            prof.viso_proof = vp.viso_proof.clone();
+            prof.viso_ante_bits = vp.viso_ante_bits;
+            prof.viso_poh_github = vp.viso_poh_github;
+            prof.ghostkey_proof = vp.ghostkey_proof.clone();
+            prof.ghostkey_fingerprint = vp.ghostkey_fingerprint.clone();
+            prof.ghostkey_amount_usd = vp.ghostkey_amount_usd;
+
+            let existed = boards.profiles.iter().any(|p| p.id == prof.id);
+            boards.remember_profile(prof.clone());
+            profile_by_idx.insert(vp.hd_index, prof);
+            if !existed {
+                stats.profiles_restored += 1;
+            }
+        }
+
+        for vb in &payload.boards {
+            // Reconstruct owner_sk if HD-owned
+            let owner_sk = vb.owner_hd_index.map(|j| {
+                let mut seed = derive_board_owner_seed(master_seed, j);
+                let sk = ForaSigningKey::from_bytes(&seed);
+                seed.zeroize();
+                sk
+            });
+            // Reconstruct self_sk from profile HD index (or fallback to owner_sk)
+            let (self_sk, profile_id) = if let Some(p_idx) = vb.profile_hd_index {
+                let prof = profile_by_idx.get(&p_idx).cloned().unwrap_or_else(|| {
+                    let mut seed = derive_profile_seed(master_seed, p_idx);
+                    let sk = ForaSigningKey::from_bytes(&seed);
+                    seed.zeroize();
+                    IdentityProfile::new_hd(format!("Identity #{}", p_idx + 1), sk, p_idx)
+                });
+                let sk = if vb.derived_identity {
+                    prof.derive_for_board(&vb.owner_vk)
+                } else {
+                    prof.signing_key.clone()
+                };
+                (sk, Some(prof.id))
+            } else if let Some(ref osk) = owner_sk {
+                (osk.clone(), None)
+            } else {
+                continue;
+            };
+
+            let contract_key = crate::util::owner_vk_to_contract_key(&vb.owner_vk);
+            if let Some(existing) = boards.map.get_mut(&vb.owner_vk) {
+                // Upgrade spectator or enrich missing secrets / HD metadata
+                if existing.spectator {
+                    existing.spectator = false;
+                    existing.self_sk = self_sk;
+                    existing.profile_id = profile_id.clone();
+                }
+                if existing.owner_sk.is_none() && owner_sk.is_some() {
+                    existing.owner_sk = owner_sk;
+                    existing.owner_profile_id = profile_id;
+                }
+                if existing.owner_hd_index.is_none() {
+                    existing.owner_hd_index = vb.owner_hd_index;
+                }
+                for (&ver, &sec) in &vb.secrets {
+                    existing.secrets.entry(ver).or_insert(sec);
+                }
+                if let Some(ver) = vb.current_secret_version {
+                    if existing.current_secret_version.is_none_or(|cur| ver > cur) {
+                        existing.current_secret_version = Some(ver);
+                    }
+                }
+                for (cid, &(ver, sec)) in &vb.category_secrets {
+                    existing.category_secrets.entry(cid.clone()).or_insert((ver, sec));
+                }
+                if existing.self_authorized_member.is_none() {
+                    existing.self_authorized_member = vb.self_authorized_member.clone();
+                }
+                if existing.invite_chain.is_empty() && !vb.invite_chain.is_empty() {
+                    existing.invite_chain = vb.invite_chain.clone();
+                }
+                if existing.self_member_info.is_none() {
+                    existing.self_member_info = vb.self_member_info.clone();
+                }
+            } else {
+                let secrets: HashMap<u32, [u8; 32]> =
+                    vb.secrets.iter().map(|(&k, &v)| (k, v)).collect();
+                let category_secrets: HashMap<MessageId, (u32, [u8; 32])> = vb
+                    .category_secrets
+                    .iter()
+                    .map(|(k, &v)| (k.clone(), v))
+                    .collect();
+                let board_data = BoardData {
+                    owner_vk: vb.owner_vk,
+                    board_state: ChatBoardStateV1::default(),
+                    self_sk,
+                    owner_sk: owner_sk.clone(),
+                    owner_profile_id: if owner_sk.is_some() {
+                        profile_id.clone()
+                    } else {
+                        None
+                    },
+                    profile_id,
+                    contract_key,
+                    secrets,
+                    category_secrets,
+                    old_category_secrets: HashMap::new(),
+                    collapsed_groups: Vec::new(),
+                    last_visit: 0,
+                    topic_read: HashMap::new(),
+                    topic_drafts: HashMap::new(),
+                    pending_uploads: Vec::new(),
+                    subscribed_categories: Vec::new(),
+                    notification_mode: NotificationMode::MentionsAndReplies,
+                    mail_visibility: MailVisibility::Hidden,
+                    nickname_requests: Vec::new(),
+                    current_secret_version: vb.current_secret_version,
+                    last_secret_rotation: None,
+                    key_migrated_to_delegate: false,
+                    self_authorized_member: vb.self_authorized_member.clone(),
+                    invite_chain: vb.invite_chain.clone(),
+                    self_member_info: vb.self_member_info.clone(),
+                    spectator: false,
+                    owner_hd_index: vb.owner_hd_index,
+                    standalone: false,
+                };
+                boards.removed.retain(|k| *k != vb.owner_vk);
+                boards.map.insert(vb.owner_vk, board_data);
+                if vb.archived {
+                    boards.set_archived(vb.owner_vk, true);
+                }
+                newly_added_boards.push(vb.owner_vk);
+                stats.boards_restored += 1;
+            }
+        }
+    });
+
+    for vk in newly_added_boards {
+        SYNC_INFO.with_mut(|si| si.register_new_board(vk));
+    }
+
+    stats
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board_data::BoardIdentityMode;
+
+    #[test]
+    fn seal_open_roundtrip_and_wrong_seed_rejected() {
+        let master = [0x55u8; 32];
+        let payload = VaultPayloadV1 {
+            format_version: VAULT_PAYLOAD_VERSION,
+            next_profile_index: 2,
+            next_board_owner_index: 1,
+            profiles: vec![VaultProfileEntry {
+                hd_index: 0,
+                name: "Alice".to_string(),
+                updated_at: 123,
+                mail_address: None,
+                identity_pow: None,
+                viso_pk: None,
+                viso_proof: None,
+                viso_ante_bits: None,
+                viso_poh_github: false,
+                ghostkey_proof: None,
+                ghostkey_fingerprint: None,
+                ghostkey_amount_usd: None,
+            }],
+            boards: vec![],
+            removed_boards: vec![],
+            dm_backup: None,
+            ui_prefs_json: Some("{\"theme\":\"dark\"}".to_string()),
+        };
+
+        let (nonce, ct) = seal_vault_payload(&master, &payload).expect("seal");
+        // Ciphertext = padded 4096-byte multiple + 16-byte Poly1305 tag
+        assert_eq!((ct.len() - 16) % fora_vault_core::hd::VAULT_PAD_BLOCK_BYTES, 0);
+
+        let opened = open_vault_payload(&master, &nonce, &ct).expect("open");
+        assert_eq!(opened, payload);
+
+        let wrong_master = [0x56u8; 32];
+        assert!(open_vault_payload(&wrong_master, &nonce, &ct).is_err());
+    }
+
+    #[test]
+    fn build_vault_payload_strictly_excludes_standalone_keys_and_boards() {
+        let master = [0x77u8; 32];
+        let mut store = MasterSeedStoreV1::from_seed(master);
+        store.next_profile_index = 1;
+        store.next_board_owner_index = 1;
+
+        let hd_profile_sk = ForaSigningKey::from_bytes(&derive_profile_seed(&master, 0));
+        let hd_profile = IdentityProfile::new_hd("HD Alice".to_string(), hd_profile_sk, 0);
+
+        let standalone_profile_sk = ForaSigningKey::from_bytes(&[0x99u8; 32]);
+        let standalone_profile =
+            IdentityProfile::new("Standalone Bob".to_string(), standalone_profile_sk);
+
+        let hd_board_owner_sk = ForaSigningKey::from_bytes(&derive_board_owner_seed(&master, 0));
+        let standalone_board_owner_sk = ForaSigningKey::from_bytes(&[0x88u8; 32]);
+
+        let mut boards = Boards {
+            map: HashMap::new(),
+            current_board_key: None,
+            profiles: Vec::new(),
+            removed: Vec::new(),
+            board_order: Vec::new(),
+            archived: Vec::new(),
+            client_features: crate::board_data::ClientFeatures::default(),
+            migrated_boards: Vec::new(),
+            blocked_image_hashes: Vec::new(),
+            auto_renew_images: false,
+            last_auto_renew_at: 0,
+            owned_images: Vec::new(),
+        };
+        boards.remember_profile(hd_profile.clone());
+        boards.remember_profile(standalone_profile.clone());
+
+        let hd_vk = boards.create_new_board_with_identity(
+            hd_board_owner_sk,
+            hd_profile,
+            BoardIdentityMode::Same,
+            "HD Forum".to_string(),
+            "HD Alice".to_string(),
+            false,
+        );
+        boards.map.get_mut(&hd_vk).unwrap().owner_hd_index = Some(0);
+
+        let standalone_vk = boards.create_new_board_with_identity(
+            standalone_board_owner_sk,
+            standalone_profile,
+            BoardIdentityMode::Same,
+            "Secret Standalone Forum".to_string(),
+            "Standalone Bob".to_string(),
+            true,
+        );
+        boards.map.get_mut(&standalone_vk).unwrap().standalone = true;
+
+        let payload = build_vault_payload(&boards, &store, None, None);
+        assert_eq!(payload.profiles.len(), 1);
+        assert_eq!(payload.profiles[0].name, "HD Alice");
+        assert_eq!(payload.boards.len(), 1);
+        assert_eq!(payload.boards[0].owner_vk, hd_vk);
+    }
+
+    #[test]
+    fn merge_vault_payloads_is_additive_across_devices() {
+        let b1 = KeySetId::from_bytes([1u8; 32]);
+        let b2 = KeySetId::from_bytes([2u8; 32]);
+        let dev_a = VaultPayloadV1 {
+            format_version: VAULT_PAYLOAD_VERSION,
+            next_profile_index: 1,
+            next_board_owner_index: 1,
+            profiles: vec![VaultProfileEntry {
+                hd_index: 0,
+                name: "OldName".to_string(),
+                updated_at: 100,
+                mail_address: None,
+                identity_pow: None,
+                viso_pk: None,
+                viso_proof: None,
+                viso_ante_bits: None,
+                viso_poh_github: false,
+                ghostkey_proof: None,
+                ghostkey_fingerprint: None,
+                ghostkey_amount_usd: None,
+            }],
+            boards: vec![VaultBoardEntry {
+                owner_vk: b1,
+                owner_hd_index: Some(0),
+                profile_hd_index: Some(0),
+                derived_identity: false,
+                secrets: BTreeMap::from([(0, [0xaau8; 32])]),
+                current_secret_version: Some(0),
+                category_secrets: BTreeMap::new(),
+                archived: false,
+                order_index: Some(0),
+                self_authorized_member: None,
+                invite_chain: vec![],
+                self_member_info: None,
+                updated_at_ms: 100,
+            }],
+            removed_boards: vec![],
+            dm_backup: None,
+            ui_prefs_json: None,
+        };
+        let dev_b = VaultPayloadV1 {
+            format_version: VAULT_PAYLOAD_VERSION,
+            next_profile_index: 2,
+            next_board_owner_index: 2,
+            profiles: vec![VaultProfileEntry {
+                hd_index: 0,
+                name: "NewName".to_string(),
+                updated_at: 200,
+                mail_address: Some("alice@mail".to_string()),
+                identity_pow: None,
+                viso_pk: None,
+                viso_proof: None,
+                viso_ante_bits: None,
+                viso_poh_github: false,
+                ghostkey_proof: None,
+                ghostkey_fingerprint: None,
+                ghostkey_amount_usd: None,
+            }],
+            boards: vec![VaultBoardEntry {
+                owner_vk: b2,
+                owner_hd_index: Some(1),
+                profile_hd_index: Some(0),
+                derived_identity: false,
+                secrets: BTreeMap::new(),
+                current_secret_version: None,
+                category_secrets: BTreeMap::new(),
+                archived: false,
+                order_index: Some(1),
+                self_authorized_member: None,
+                invite_chain: vec![],
+                self_member_info: None,
+                updated_at_ms: 200,
+            }],
+            removed_boards: vec![],
+            dm_backup: None,
+            ui_prefs_json: None,
+        };
+
+        let merged = merge_vault_payloads(&dev_a, &dev_b);
+        assert_eq!(merged.next_profile_index, 2);
+        assert_eq!(merged.next_board_owner_index, 2);
+        assert_eq!(merged.profiles.len(), 1);
+        assert_eq!(merged.profiles[0].name, "NewName");
+        assert_eq!(merged.profiles[0].mail_address.as_deref(), Some("alice@mail"));
+        assert_eq!(merged.boards.len(), 2);
+    }
+}

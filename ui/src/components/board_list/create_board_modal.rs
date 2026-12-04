@@ -1,13 +1,7 @@
 use crate::components::app::{mark_needs_sync, BOARDS, CREATE_BOARD_MODAL};
 use crate::i18n::{t, tf};
 use dioxus::prelude::*;
-use fora_core::crypto::ForaSigningKey;
 use web_sys::window;
-
-fn generate_signing_key() -> ForaSigningKey {
-    let seed: [u8; 32] = rand::random();
-    ForaSigningKey::from_bytes(&seed)
-}
 
 #[component]
 pub fn CreateBoardModal() -> Element {
@@ -22,6 +16,8 @@ pub fn CreateBoardModal() -> Element {
     // Only matters for a private board with an existing profile. The default
     // derives a board key; opting in reuses the root key and links the boards.
     let mut same_identity = use_signal(|| false);
+    // Optional opt-out from the HD Master Seed & encrypted Personal Vault.
+    let mut standalone_board = use_signal(|| false);
 
     let create_board = move |_| {
         use dioxus::logger::tracing::info;
@@ -54,9 +50,17 @@ pub fn CreateBoardModal() -> Element {
         error_msg.set(None);
         info!("🔵 Board name: {}", name);
 
-        // The owner key stays unique per board; the profile key may be reused.
-        info!("🔵 Generating owner key...");
-        let owner_sk = generate_signing_key();
+        // The owner key stays unique per board; by default it derives from the
+        // HD Master Seed unless the user explicitly opted into a standalone key.
+        let is_standalone = *standalone_board.read();
+        info!("🔵 Generating owner key (standalone={is_standalone})...");
+        let (owner_sk, owner_hd_index) = if is_standalone {
+            (crate::util::hd_wallet::generate_standalone_signing_key(), None)
+        } else {
+            let (sk, idx) = crate::util::hd_wallet::derive_next_hd_board_owner();
+            (sk, Some(idx))
+        };
+        let owner_seed_for_standalone = owner_sk.to_bytes();
         let index = *selected_profile.read();
         let existing_profile = index > 0;
         let profile = {
@@ -67,10 +71,14 @@ pub fn CreateBoardModal() -> Element {
                 .cloned();
             match existing {
                 Some(profile) if existing_profile => profile,
-                _ => crate::board_data::IdentityProfile::new(
+                _ if is_standalone => crate::board_data::IdentityProfile::new(
                     nick.clone(),
-                    generate_signing_key(),
+                    crate::util::hd_wallet::generate_standalone_signing_key(),
                 ),
+                _ => {
+                    let (sk, p_idx) = crate::util::hd_wallet::derive_next_hd_profile();
+                    crate::board_data::IdentityProfile::new_hd(nick.clone(), sk, p_idx)
+                }
             }
         };
         let private = *is_private.read();
@@ -109,15 +117,21 @@ pub fn CreateBoardModal() -> Element {
 
         // Create board and get the key
         info!("🔵 About to call create_new_board_with_identity...");
+        let board_label_for_nudge = name.clone();
         let new_board_key = BOARDS.with_mut(|boards| {
-            boards.create_new_board_with_identity(
+            let vk = boards.create_new_board_with_identity(
                 owner_sk,
                 profile,
                 identity_mode,
                 name,
                 nick,
                 private,
-            )
+            );
+            if let Some(bd) = boards.map.get_mut(&vk) {
+                bd.owner_hd_index = owner_hd_index;
+                bd.standalone = is_standalone;
+            }
+            vk
         });
         info!("🔵 Board created with key: {:?}", new_board_key);
 
@@ -173,10 +187,23 @@ pub fn CreateBoardModal() -> Element {
         directory_tag.set(String::new());
         selected_profile.set(0);
         same_identity.set(false);
+        standalone_board.set(false);
         info!("🔵 Closing modal...");
         CREATE_BOARD_MODAL.with_mut(|modal| {
             modal.show = false;
         });
+        if is_standalone {
+            crate::components::backup_nudge::show_standalone_phrase(
+                board_label_for_nudge,
+                owner_seed_for_standalone,
+            );
+        } else {
+            crate::components::app::vault_contract::schedule_vault_publish();
+            crate::components::backup_nudge::trigger_hd_nudge(tf(
+                "Forum \"{name}\" was created with your HD Master Seed.",
+                &[("name", &board_label_for_nudge)],
+            ));
+        }
         info!("🔵 Modal closed");
         info!("🔵 Create board handler completed successfully");
     };
@@ -400,6 +427,28 @@ pub fn CreateBoardModal() -> Element {
                                             oninput: move |evt| directory_tag.set(evt.value()),
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    details { class: "pt-1 border-t border-border/60",
+                        summary { class: "text-xs text-text-muted hover:text-text cursor-pointer select-none",
+                            {t("Advanced key isolation")}
+                        }
+                        label { class: "flex items-start gap-3 cursor-pointer mt-2.5",
+                            input {
+                                r#type: "checkbox",
+                                class: "mt-0.5 w-4 h-4 rounded border-border text-accent focus:ring-accent/50",
+                                checked: *standalone_board.read(),
+                                onchange: move |evt| standalone_board.set(evt.checked()),
+                            }
+                            div { class: "flex flex-col",
+                                span { class: "text-xs sm:text-sm text-text",
+                                    {t("Independent key (not linked to Master Seed)")}
+                                }
+                                span { class: "text-xs text-text-muted",
+                                    {t("Off by default. Enable to keep this forum's owner key completely isolated from your 24-word Master Seed and Personal Vault.")}
                                 }
                             }
                         }

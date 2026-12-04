@@ -55,6 +55,8 @@ pub fn open_spectator_board(owner_vk: KeySetId) -> Result<(), String> {
         invite_chain: Vec::new(),
         self_member_info: None,
         spectator: true,
+        owner_hd_index: None,
+        standalone: false,
     };
 
     BOARDS.with_mut(|boards| {

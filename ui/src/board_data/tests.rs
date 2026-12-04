@@ -1596,6 +1596,8 @@ fn test_can_send_message_after_self_sk_update() {
         invite_chain: vec![],
         self_member_info: None,
         spectator: false,
+        owner_hd_index: None,
+        standalone: false,
     };
 
     // With stale key, user should NOT be recognized as a member
@@ -1681,6 +1683,8 @@ fn test_capture_self_membership_data_preserves_nickname() {
         invite_chain: vec![],
         self_member_info: None,
         spectator: false,
+        owner_hd_index: None,
+        standalone: false,
     };
 
     // Before capture, self_member_info should be None
@@ -1756,6 +1760,8 @@ fn test_is_awaiting_initial_sync() {
             invite_chain: vec![],
             self_member_info: None,
             spectator: false,
+            owner_hd_index: None,
+            standalone: false,
         }
     };
 

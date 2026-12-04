@@ -9,12 +9,7 @@ use crate::util::message_actions::ActionContext;
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use fora_core::board_state::member::MemberId;
-use fora_core::crypto::{ForaSigningKey, KeySetId};
-
-fn generate_signing_key() -> ForaSigningKey {
-    let seed: [u8; 32] = rand::random();
-    ForaSigningKey::from_bytes(&seed)
-}
+use fora_core::crypto::KeySetId;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DeviceTab {
@@ -279,6 +274,16 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
     let mut restore_passphrase = use_signal(String::new);
     let mut restore_text = use_signal(String::new);
     let mut ghostkey_usable = use_signal(|| None::<usize>);
+    let mut new_id_standalone = use_signal(|| false);
+    let mut hd_phrase_revealed = use_signal(|| false);
+    let mut hd_phrase_copied = use_signal(|| false);
+    let mut restore_24_input = use_signal(String::new);
+    let mut restore_24_busy = use_signal(|| false);
+    let mut restore_24_error = use_signal(|| None::<String>);
+    let mut vault_sync_busy = use_signal(|| false);
+    let mut import_single_name = use_signal(String::new);
+    let mut import_single_words = use_signal(String::new);
+    let mut import_single_error = use_signal(|| None::<String>);
 
     use_effect(move || {
         if ghostkey_usable.peek().is_some() {
@@ -368,6 +373,19 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 span { class: "text-sm font-medium text-text", "{profile.name}" }
                                                 span { class: "text-text-muted text-[10px] font-mono",
                                                     "{profile.id.chars().take(8).collect::<String>()}"
+                                                }
+                                                if profile.hd_index.is_some() {
+                                                    span {
+                                                        class: "px-1.5 py-0.5 rounded bg-accent/15 border border-accent/30 text-[10px] text-accent font-medium",
+                                                        title: t("Derived from your 24-word HD Master Seed and synced in your encrypted Personal Vault."),
+                                                        "HD"
+                                                    }
+                                                } else {
+                                                    span {
+                                                        class: "px-1.5 py-0.5 rounded bg-surface border border-border text-[10px] text-text-muted",
+                                                        title: t("Independent key — not derived from your Master Seed or synced in Personal Vault."),
+                                                        {t("Standalone")}
+                                                    }
                                                 }
                                                 if switch_state(&profile).1 {
                                                     span { class: "text-[10px] text-accent", {t("current here")} }
@@ -618,6 +636,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                                     }
                                                                                 });
                                                                                 persist_profiles();
+                                                                                crate::components::app::vault_contract::schedule_vault_publish();
                                                                                 crate::components::app::toasts::show(tf(
                                                                                     "GhostKey linked (${amount}, fp {fp}).",
                                                                                     &[
@@ -633,6 +652,23 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                 }
                                                             },
                                                             {if profile.ghostkey_proof.is_some() { t("Re-link GhostKey") } else { t("Link GhostKey") }}
+                                                        }
+                                                        if profile.hd_index.is_none() {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "px-2.5 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg border border-border/60",
+                                                                onclick: {
+                                                                    let label = profile.name.clone();
+                                                                    let seed = profile.signing_key.to_bytes();
+                                                                    move |_| {
+                                                                        crate::components::backup_nudge::show_standalone_phrase(
+                                                                            label.clone(),
+                                                                            seed,
+                                                                        );
+                                                                    }
+                                                                },
+                                                                {t("24-word key")}
+                                                            }
                                                         }
                                                         if let Some(vpk) = profile.viso_pk {
                                                             if profile.viso_proof.is_none() {
@@ -868,18 +904,41 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 return;
                                             }
                                             let target = *new_id_pow_bits.peek();
-                                            let sk = generate_signing_key();
+                                            let is_standalone = *new_id_standalone.peek();
+                                            let (sk, hd_idx) = if is_standalone {
+                                                (crate::util::hd_wallet::generate_standalone_signing_key(), None)
+                                            } else {
+                                                let (sk, idx) = crate::util::hd_wallet::derive_next_hd_profile();
+                                                (sk, Some(idx))
+                                            };
+                                            let seed_for_standalone = sk.to_bytes();
                                             let member_id = sk.member_id();
                                             identity_action_error.set(None);
                                             if target == 0 {
-                                                let profile = crate::board_data::IdentityProfile::new(name.clone(), sk);
+                                                let profile = match hd_idx {
+                                                    Some(idx) => crate::board_data::IdentityProfile::new_hd(name.clone(), sk, idx),
+                                                    None => crate::board_data::IdentityProfile::new(name.clone(), sk),
+                                                };
                                                 BOARDS.with_mut(|b| b.remember_profile(profile));
                                                 persist_profiles();
                                                 new_id_name.set(String::new());
+                                                new_id_standalone.set(false);
                                                 crate::components::app::toasts::show(tf(
                                                     "Identity \"{name}\" generated.",
                                                     &[("name", &name)],
                                                 ));
+                                                if is_standalone {
+                                                    crate::components::backup_nudge::show_standalone_phrase(
+                                                        name,
+                                                        seed_for_standalone,
+                                                    );
+                                                } else {
+                                                    crate::components::app::vault_contract::schedule_vault_publish();
+                                                    crate::components::backup_nudge::trigger_hd_nudge(tf(
+                                                        "Identity \"{name}\" was created with your HD Master Seed.",
+                                                        &[("name", &name)],
+                                                    ));
+                                                }
                                             } else {
                                                 let flag = std::rc::Rc::new(std::cell::Cell::new(false));
                                                 pow_cancel.set(flag.clone());
@@ -889,15 +948,31 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                         pow_progress.set(prog);
                                                     }).await {
                                                         Ok((pow, bits)) => {
-                                                            let mut profile = crate::board_data::IdentityProfile::new(name.clone(), sk);
+                                                            let mut profile = match hd_idx {
+                                                                Some(idx) => crate::board_data::IdentityProfile::new_hd(name.clone(), sk, idx),
+                                                                None => crate::board_data::IdentityProfile::new(name.clone(), sk),
+                                                            };
                                                             profile.identity_pow = Some(pow);
                                                             BOARDS.with_mut(|b| b.remember_profile(profile));
                                                             persist_profiles();
                                                             new_id_name.set(String::new());
+                                                            new_id_standalone.set(false);
                                                             crate::components::app::toasts::show(tf(
                                                                 "Identity \"{name}\" generated with {bits}-bit PoW.",
                                                                 &[("name", &name), ("bits", &bits.to_string())],
                                                             ));
+                                                            if is_standalone {
+                                                                crate::components::backup_nudge::show_standalone_phrase(
+                                                                    name,
+                                                                    seed_for_standalone,
+                                                                );
+                                                            } else {
+                                                                crate::components::app::vault_contract::schedule_vault_publish();
+                                                                crate::components::backup_nudge::trigger_hd_nudge(tf(
+                                                                    "Identity \"{name}\" was created with your HD Master Seed.",
+                                                                    &[("name", &name)],
+                                                                ));
+                                                            }
                                                         }
                                                         Err(e) => identity_action_error.set(Some(e)),
                                                     }
@@ -923,10 +998,17 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 disabled: *pow_mining.read() || identity_action_busy.read().is_some(),
                                                 onclick: move |_| {
                                                     let typed_name = new_id_name.read().trim().to_string();
+                                                    let is_standalone = *new_id_standalone.peek();
                                                     identity_action_error.set(None);
                                                     identity_action_busy.set(Some(t("Waiting for GhostKey delegate approval…")));
                                                     wasm_bindgen_futures::spawn_local(async move {
-                                                        let sk = generate_signing_key();
+                                                        let (sk, hd_idx) = if is_standalone {
+                                                            (crate::util::hd_wallet::generate_standalone_signing_key(), None)
+                                                        } else {
+                                                            let (sk, idx) = crate::util::hd_wallet::derive_next_hd_profile();
+                                                            (sk, Some(idx))
+                                                        };
+                                                        let seed_for_standalone = sk.to_bytes();
                                                         let member_id = sk.member_id();
                                                         match crate::components::app::ghostkey::bind_ghostkey_with_picker(&member_id).await {
                                                             Ok((proof, verified, vault_label)) => {
@@ -938,13 +1020,17 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                     let short_fp: String = verified.fingerprint_b58.chars().take(6).collect();
                                                                     format!("GhostKey-{short_fp}")
                                                                 };
-                                                                let mut profile = crate::board_data::IdentityProfile::new(name.clone(), sk);
+                                                                let mut profile = match hd_idx {
+                                                                    Some(idx) => crate::board_data::IdentityProfile::new_hd(name.clone(), sk, idx),
+                                                                    None => crate::board_data::IdentityProfile::new(name.clone(), sk),
+                                                                };
                                                                 profile.ghostkey_proof = Some(proof);
                                                                 profile.ghostkey_fingerprint = Some(verified.fingerprint_b58.clone());
                                                                 profile.ghostkey_amount_usd = Some(verified.amount_usd);
                                                                 BOARDS.with_mut(|b| b.remember_profile(profile));
                                                                 persist_profiles();
                                                                 new_id_name.set(String::new());
+                                                                new_id_standalone.set(false);
                                                                 ghostkey_usable.set(Some(gk_ready.max(1)));
                                                                 crate::components::app::toasts::show(tf(
                                                                     "Identity \"{name}\" generated & linked to GhostKey (${amount}).",
@@ -953,6 +1039,18 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                         ("amount", &verified.amount_usd.to_string()),
                                                                     ],
                                                                 ));
+                                                                if is_standalone {
+                                                                    crate::components::backup_nudge::show_standalone_phrase(
+                                                                        name,
+                                                                        seed_for_standalone,
+                                                                    );
+                                                                } else {
+                                                                    crate::components::app::vault_contract::schedule_vault_publish();
+                                                                    crate::components::backup_nudge::trigger_hd_nudge(tf(
+                                                                        "Identity \"{name}\" was created with your HD Master Seed.",
+                                                                        &[("name", &name)],
+                                                                    ));
+                                                                }
                                                             }
                                                             Err(e) => identity_action_error.set(Some(e)),
                                                         }
@@ -986,6 +1084,81 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         rel: "noopener noreferrer",
                                         class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text-muted hover:text-text text-xs rounded-lg transition-colors",
                                         {t("Get a GhostKey ↗")}
+                                    }
+                                }
+                                label { class: "flex items-start gap-2.5 cursor-pointer pt-1",
+                                    input {
+                                        r#type: "checkbox",
+                                        class: "mt-0.5 w-3.5 h-3.5 rounded border-border accent-accent",
+                                        checked: *new_id_standalone.read(),
+                                        disabled: *pow_mining.read() || identity_action_busy.read().is_some(),
+                                        onchange: move |evt| new_id_standalone.set(evt.checked()),
+                                    }
+                                    div { class: "flex flex-col",
+                                        span { class: "text-xs text-text",
+                                            {t("Independent key (not linked to Master Seed)")}
+                                        }
+                                        span { class: "text-[11px] text-text-muted",
+                                            {t("Off by default: new identities derive from your 24-word Master Seed and sync via your encrypted Personal Vault.")}
+                                        }
+                                    }
+                                }
+                                details { class: "pt-1 border-t border-border/60",
+                                    summary { class: "text-[11px] text-text-muted cursor-pointer hover:text-text",
+                                        {t("Import single identity from 24 words")}
+                                    }
+                                    div { class: "mt-2 space-y-2",
+                                        input {
+                                            r#type: "text",
+                                            class: "w-full px-2.5 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder:text-text-muted",
+                                            placeholder: t("Identity name"),
+                                            value: "{import_single_name}",
+                                            oninput: move |evt| import_single_name.set(evt.value()),
+                                        }
+                                        textarea {
+                                            class: "w-full h-16 px-2.5 py-1.5 bg-surface border border-border rounded-lg text-xs font-mono text-text placeholder:text-text-muted resize-none",
+                                            placeholder: t("Paste 24 BIP-39 words for this standalone key…"),
+                                            value: "{import_single_words}",
+                                            oninput: move |evt| {
+                                                import_single_words.set(evt.value());
+                                                import_single_error.set(None);
+                                            },
+                                        }
+                                        if let Some(err) = import_single_error.read().as_ref() {
+                                            p { class: "text-[11px] text-red-400", "{err}" }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium rounded-lg",
+                                            onclick: move |_| {
+                                                let words = import_single_words.read().clone();
+                                                match crate::util::hd_wallet::decode_seed_24_words(&words) {
+                                                    Ok(seed) => {
+                                                        let sk = fora_core::crypto::ForaSigningKey::from_bytes(&seed);
+                                                        let name = {
+                                                            let trimmed = import_single_name.read().trim().to_string();
+                                                            if trimmed.is_empty() {
+                                                                t("Imported Identity")
+                                                            } else {
+                                                                trimmed
+                                                            }
+                                                        };
+                                                        let profile = crate::board_data::IdentityProfile::new(name.clone(), sk);
+                                                        BOARDS.with_mut(|b| b.remember_profile(profile));
+                                                        persist_profiles();
+                                                        import_single_name.set(String::new());
+                                                        import_single_words.set(String::new());
+                                                        import_single_error.set(None);
+                                                        crate::components::app::toasts::show(tf(
+                                                            "Standalone identity \"{name}\" imported.",
+                                                            &[("name", &name)],
+                                                        ));
+                                                    }
+                                                    Err(err) => import_single_error.set(Some(err)),
+                                                }
+                                            },
+                                            {t("Import identity")}
+                                        }
                                     }
                                 }
                                 details { class: "pt-1",
@@ -1128,6 +1301,188 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                         }
                     } else {
                         section { class: "space-y-4",
+                            // 24-Word HD Master Seed & Encrypted Personal Vault card
+                            {
+                                let hd_store = crate::util::hd_wallet::HD_STORE.read().clone();
+                                let sync_status = crate::util::hd_wallet::VAULT_SYNC_STATUS.read().clone();
+                                let store = hd_store.unwrap_or_else(crate::util::hd_wallet::ensure_master_seed);
+                                let hd_words = crate::util::hd_wallet::encode_seed_24_word_list(&store.master_seed);
+                                let hd_phrase_copy = hd_words.join(" ");
+                                let is_confirmed = store.backup_confirmed_at.is_some();
+                                let vault_sync_on = store.vault_sync_enabled;
+                                let sync_label = match sync_status {
+                                    crate::util::hd_wallet::VaultSyncStatus::Idle => t("Ready"),
+                                    crate::util::hd_wallet::VaultSyncStatus::Syncing => t("Syncing…"),
+                                    crate::util::hd_wallet::VaultSyncStatus::Synced { revision, .. } => {
+                                        tf("Synced (rev {rev})", &[("rev", &revision.to_string())])
+                                    }
+                                    crate::util::hd_wallet::VaultSyncStatus::Disabled => t("Local-only (disabled)"),
+                                    crate::util::hd_wallet::VaultSyncStatus::Error(ref e) => {
+                                        tf("Sync error: {error}", &[("error", e)])
+                                    }
+                                };
+                                rsx! {
+                                    div { class: "rounded-xl border border-accent/35 bg-panel p-4 space-y-3",
+                                        div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                            h3 { class: "text-sm font-semibold text-text",
+                                                {t("24-Word Recovery Phrase (Master Seed HD)")}
+                                            }
+                                            if is_confirmed {
+                                                span { class: "px-2 py-0.5 rounded-full bg-accent/15 border border-accent/30 text-[11px] text-accent font-medium",
+                                                    {t("Backed up ✓")}
+                                                }
+                                            } else {
+                                                span { class: "px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-amber-300 font-medium",
+                                                    {t("Not backed up yet")}
+                                                }
+                                            }
+                                        }
+                                        p { class: "text-xs text-text-muted",
+                                            {t("One 24-word BIP-39 phrase (256-bit post-quantum) recovers all HD identities, owned forums, and your E2E-encrypted Personal Vault across devices. Independent (Standalone) keys are excluded for compartmentalization.")}
+                                        }
+                                        div { class: "flex flex-wrap items-center gap-2",
+                                            button {
+                                                r#type: "button",
+                                                class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text font-medium",
+                                                onclick: move |_| {
+                                                    let next = !*hd_phrase_revealed.peek();
+                                                    hd_phrase_revealed.set(next);
+                                                },
+                                                {if *hd_phrase_revealed.read() { t("Hide words") } else { t("Reveal words") }}
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium",
+                                                onclick: move |_| {
+                                                    let _ = crate::util::copy_to_clipboard(&hd_phrase_copy);
+                                                    hd_phrase_copied.set(true);
+                                                    crate::components::app::toasts::show(t("24-word recovery phrase copied."));
+                                                },
+                                                {if *hd_phrase_copied.read() { t("Copied!") } else { t("Copy 24 words") }}
+                                            }
+                                            if !is_confirmed {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-3 py-1.5 rounded-lg bg-accent/15 hover:bg-accent/25 border border-accent/40 text-accent text-xs font-medium",
+                                                    onclick: move |_| {
+                                                        crate::util::hd_wallet::mark_backup_confirmed();
+                                                        crate::components::app::toasts::show(t("Recovery phrase backup confirmed."));
+                                                    },
+                                                    {t("I've saved my 24 words")}
+                                                }
+                                            }
+                                        }
+                                        if *hd_phrase_revealed.read() {
+                                            div { class: "grid grid-cols-2 sm:grid-cols-3 gap-1.5 font-mono text-xs pt-1",
+                                                for (i, word) in hd_words.iter().enumerate() {
+                                                    div {
+                                                        key: "{i}",
+                                                        class: "flex items-center gap-1.5 px-2 py-1 rounded bg-surface border border-border/60",
+                                                        span { class: "text-[10px] text-text-muted w-5 text-right select-none", "{i + 1}." }
+                                                        span { class: "text-text select-all", "{word}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        div { class: "pt-2.5 border-t border-border/60 space-y-2",
+                                            div { class: "flex items-start justify-between gap-3 flex-wrap",
+                                                label { class: "flex items-start gap-2.5 cursor-pointer flex-1 min-w-0",
+                                                    input {
+                                                        r#type: "checkbox",
+                                                        class: "mt-0.5 w-4 h-4 rounded border-border accent-accent",
+                                                        checked: vault_sync_on,
+                                                        onchange: move |evt| {
+                                                            crate::util::hd_wallet::set_vault_sync_enabled(evt.checked());
+                                                        },
+                                                    }
+                                                    div { class: "flex flex-col",
+                                                        span { class: "text-xs font-medium text-text",
+                                                            {t("Sync encrypted Personal Vault on Freenet")}
+                                                        }
+                                                        span { class: "text-[11px] text-text-muted",
+                                                            {t("Stores an E2E-encrypted, 4 KiB-padded index of your HD forums, GhostKey proofs, and DMs so 24 words restore everything.")}
+                                                        }
+                                                    }
+                                                }
+                                                if vault_sync_on {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-2.5 py-1 rounded-md bg-surface hover:bg-surface-hover border border-border text-xs text-text flex-shrink-0 disabled:opacity-50",
+                                                        disabled: *vault_sync_busy.read(),
+                                                        onclick: move |_| {
+                                                            vault_sync_busy.set(true);
+                                                            wasm_bindgen_futures::spawn_local(async move {
+                                                                match crate::components::app::vault_contract::sync_vault_now().await {
+                                                                    Ok(rev) => crate::components::app::toasts::show(tf(
+                                                                        "Encrypted Personal Vault synced (rev {rev}).",
+                                                                        &[("rev", &rev.to_string())],
+                                                                    )),
+                                                                    Err(err) => crate::components::app::toasts::show_error(err),
+                                                                }
+                                                                vault_sync_busy.set(false);
+                                                            });
+                                                        },
+                                                        {t("Sync now")}
+                                                    }
+                                                }
+                                            }
+                                            p { class: "text-[11px] text-text-muted",
+                                                {tf("Vault status: {status}", &[("status", &sync_label)])}
+                                            }
+                                        }
+                                    }
+
+                                    div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
+                                        h3 { class: "text-sm font-semibold text-text",
+                                            {t("Restore from 24 words")}
+                                        }
+                                        p { class: "text-xs text-text-muted",
+                                            {t("Enter your 24-word BIP-39 recovery phrase to restore your HD identities, encrypted Personal Vault, and HD-owned forums onto this device.")}
+                                        }
+                                        textarea {
+                                            class: "w-full h-20 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-mono text-text placeholder:text-text-muted resize-none",
+                                            placeholder: t("word1 word2 word3 … (24 English BIP-39 words)"),
+                                            disabled: *restore_24_busy.read(),
+                                            value: "{restore_24_input}",
+                                            oninput: move |evt| {
+                                                restore_24_input.set(evt.value());
+                                                restore_24_error.set(None);
+                                            },
+                                        }
+                                        if let Some(err) = restore_24_error.read().as_ref() {
+                                            p { class: "text-xs text-red-400", "{err}" }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm rounded-lg transition-colors disabled:opacity-50",
+                                            disabled: *restore_24_busy.read() || restore_24_input.read().trim().is_empty(),
+                                            onclick: move |_| {
+                                                let phrase = restore_24_input.read().clone();
+                                                restore_24_busy.set(true);
+                                                restore_24_error.set(None);
+                                                wasm_bindgen_futures::spawn_local(async move {
+                                                    match crate::components::app::vault_contract::restore_from_24_words(&phrase).await {
+                                                        Ok(stats) => {
+                                                            restore_24_input.set(String::new());
+                                                            crate::components::app::toasts::show(tf(
+                                                                "Restored {profiles} identity/identities and {boards} forum(s) from 24-word phrase.",
+                                                                &[
+                                                                    ("profiles", &stats.profiles_restored.to_string()),
+                                                                    ("boards", &stats.boards_restored.to_string()),
+                                                                ],
+                                                            ));
+                                                        }
+                                                        Err(err) => restore_24_error.set(Some(err)),
+                                                    }
+                                                    restore_24_busy.set(false);
+                                                });
+                                            },
+                                            {if *restore_24_busy.read() { t("Restoring…") } else { t("Restore from 24 words") }}
+                                        }
+                                    }
+                                }
+                            }
+
                             div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
                                 h3 { class: "text-sm font-semibold text-text", {t("Save a copy")} }
                                 p { class: "text-xs text-text-muted",

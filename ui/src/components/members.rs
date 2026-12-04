@@ -2139,6 +2139,8 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                     invite_chain: export.invite_chain,
                     self_member_info: export.member_info,
                     spectator: false,
+                    owner_hd_index: None,
+                    standalone: false,
                 };
 
                 // Keep the imported profile around so it can be reused on

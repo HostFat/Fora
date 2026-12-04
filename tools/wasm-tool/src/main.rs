@@ -261,6 +261,13 @@ const WASM_TARGETS: &[WasmTarget] = &[
         destinations: &["ui/public/contracts/fora_directory_contract.wasm"],
         watch_paths: &["directory-contract", "directory-core"],
     },
+    WasmTarget {
+        package: "fora-vault-contract",
+        manifest_dir: "vault-contract",
+        wasm_file: "fora_vault_contract.wasm",
+        destinations: &["ui/public/contracts/fora_vault_contract.wasm"],
+        watch_paths: &["vault-contract", "vault-core"],
+    },
 ];
 
 fn newest_mtime(path: &Path) -> Option<std::time::SystemTime> {

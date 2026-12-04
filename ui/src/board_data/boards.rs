@@ -200,6 +200,10 @@ pub struct IdentityProfile {
     /// Cached GhostKey USD donation amount parsed from `notary_info`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghostkey_amount_usd: Option<u32>,
+    /// HD derivation index if this profile was derived from the Master Seed HD.
+    /// `None` for legacy or explicitly standalone keys (excluded from Personal Vault).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hd_index: Option<u32>,
 }
 
 impl IdentityProfile {
@@ -219,7 +223,14 @@ impl IdentityProfile {
             ghostkey_proof: None,
             ghostkey_fingerprint: None,
             ghostkey_amount_usd: None,
+            hd_index: None,
         }
+    }
+
+    pub fn new_hd(name: String, signing_key: ForaSigningKey, hd_index: u32) -> Self {
+        let mut p = Self::new(name, signing_key);
+        p.hd_index = Some(hd_index);
+        p
     }
 
     /// Native BLAKE3 identity PoW bits achieved on this profile's identity.
@@ -785,6 +796,9 @@ impl Boards {
                 existing.ghostkey_amount_usd = Some(inc_usd);
             }
         }
+        if existing.hd_index.is_none() && incoming.hd_index.is_some() {
+            existing.hd_index = incoming.hd_index;
+        }
     }
 
     /// Store a profile once, keyed by its verifying key. When two tabs know
@@ -1141,6 +1155,8 @@ impl Boards {
             invite_chain: vec![],
             self_member_info: Some(authorized_profile_info),
             spectator: false,
+            owner_hd_index: None,
+            standalone: false,
             category_secrets: HashMap::new(),
             old_category_secrets: HashMap::new(),
             collapsed_groups: Vec::new(),

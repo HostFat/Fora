@@ -105,6 +105,15 @@ impl ResponseHandler {
                     .await?;
                     return Ok(flags);
                 }
+                if crate::components::app::vault_contract::is_vault_contract_response(
+                    &contract_response,
+                ) {
+                    crate::components::app::vault_contract::handle_contract_response(
+                        contract_response,
+                    )
+                    .await?;
+                    return Ok(flags);
+                }
                 if crate::components::app::dm_inbox_contract::is_dm_inbox_contract_response(
                     &contract_response,
                 ) {
@@ -393,6 +402,30 @@ impl ResponseHandler {
                                             let skip = value.is_some();
                                             set_skip_legacy_cached(skip);
                                             info!("Legacy migration skip marker present: {skip}");
+                                            continue;
+                                        }
+
+                                        if key.as_bytes() == crate::util::hd_wallet::MASTER_SEED_STORAGE_KEY {
+                                            if is_legacy_delegate {
+                                                continue;
+                                            }
+                                            let parsed = value
+                                                .as_deref()
+                                                .and_then(crate::util::hd_wallet::MasterSeedStoreV1::decode);
+                                            let has_seed = parsed.is_some();
+                                            let sync_on = parsed
+                                                .as_ref()
+                                                .map(|s| s.vault_sync_enabled)
+                                                .unwrap_or(false);
+                                            crate::util::hd_wallet::apply_loaded_hd_store(parsed);
+                                            info!(
+                                                "Loaded HD master seed store from delegate (present={has_seed}, vault_sync={sync_on})"
+                                            );
+                                            if has_seed && sync_on {
+                                                crate::util::safe_spawn_local(async {
+                                                    let _ = crate::components::app::vault_contract::load_and_subscribe_vault().await;
+                                                });
+                                            }
                                             continue;
                                         }
 

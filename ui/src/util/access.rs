@@ -821,18 +821,28 @@ pub fn join_with_token(
             } else {
                 None
             };
+            let is_hd = profile.hd_index.is_some();
             let profile_id = profile.id.clone();
             BOARDS.with_mut(|boards| boards.remember_profile(profile));
+            if is_hd {
+                crate::components::app::vault_contract::schedule_vault_publish();
+            }
             (member_sk, Some(profile_id), cred)
         }
         None => {
-            let mut seed = [0u8; 32];
-            rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut seed);
-            let member_sk = ForaSigningKey::from_bytes(&seed);
-            let profile =
-                crate::board_data::IdentityProfile::new(nickname.clone(), member_sk.clone());
+            let (member_sk, hd_idx) = crate::util::hd_wallet::derive_next_hd_profile();
+            let profile = crate::board_data::IdentityProfile::new_hd(
+                nickname.clone(),
+                member_sk.clone(),
+                hd_idx,
+            );
             let profile_id = profile.id.clone();
             BOARDS.with_mut(|boards| boards.remember_profile(profile));
+            crate::components::app::vault_contract::schedule_vault_publish();
+            crate::components::backup_nudge::trigger_hd_nudge(crate::i18n::tf(
+                "Identity \"{name}\" was created with your HD Master Seed.",
+                &[("name", &nickname)],
+            ));
             (member_sk, Some(profile_id), None)
         }
     };

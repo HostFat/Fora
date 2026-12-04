@@ -489,13 +489,6 @@ pub fn BoardEntryPolicyField(
                 }
             }
 
-            if is_public {
-                PublicForumLinkCard {
-                    board_vk,
-                    open_join_enabled,
-                }
-            }
-
             // GhostKey-only specific controls
             if ghostkey_only_join {
                 div { class: "pl-4 border-l-2 border-accent/40 space-y-2.5",
@@ -733,6 +726,15 @@ pub fn BoardEntryPolicyField(
                         span { class: "block text-[11px] text-text-muted",
                             {t("Members who joined with a valid GhostKey certificate skip the per-post PoW wait.")}
                         }
+                    }
+                }
+            }
+
+            if is_public {
+                div { class: "pt-2 border-t border-border/50",
+                    PublicForumLinkCard {
+                        board_vk,
+                        open_join_enabled,
                     }
                 }
             }

@@ -3,6 +3,7 @@ pub mod access_section;
 pub mod admin_view;
 pub mod app;
 pub mod audit_view;
+pub mod backup_nudge;
 pub mod board_list;
 pub mod board_sync_chip;
 pub mod category_card;

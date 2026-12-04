@@ -36,6 +36,10 @@ pub struct BackupV1 {
     /// backups still import.
     #[serde(default)]
     dm: Option<Vec<u8>>,
+    /// Optional HD Master Seed store so full encrypted `.forabk` backups also
+    /// carry the 24-word Master Seed and sync settings seamlessly.
+    #[serde(default)]
+    master_seed: Option<crate::util::hd_wallet::MasterSeedStoreV1>,
 }
 
 /// Legacy pre-PQ (format 1 or 2) profile record used to rescue 32-byte signing
@@ -163,6 +167,7 @@ pub async fn export_bytes() -> Result<Vec<u8>, String> {
         secrets,
         current_secret_versions,
         dm,
+        master_seed: crate::util::hd_wallet::HD_STORE.peek().clone(),
     };
     let mut buffer = Vec::new();
     ciborium::ser::into_writer(&backup, &mut buffer)
@@ -296,6 +301,11 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
 
             if let Some(dm_bytes) = backup.dm {
                 import_dm_backup(dm_bytes).await?;
+            }
+            if let Some(ms) = backup.master_seed {
+                crate::util::hd_wallet::apply_loaded_hd_store(Some(ms.clone()));
+                let _ = crate::components::app::chat_delegate::store_master_seed_to_delegate(&ms)
+                    .await;
             }
 
             Ok(imported)

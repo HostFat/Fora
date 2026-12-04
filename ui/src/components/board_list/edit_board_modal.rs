@@ -528,6 +528,34 @@ pub fn BoardSettingsContent(
                                 class: "w-full px-3 py-1.5 bg-surface border border-border rounded-lg text-text-muted text-xs font-mono cursor-text select-all",
                                 value: "{bs58::encode(board_data.owner_vk.as_bytes()).into_string()}"
                             }
+                            if is_owner {
+                                if let Some(ref owner_sk) = board_data.owner_sk {
+                                    div { class: "mt-2 flex items-center justify-between gap-2 flex-wrap",
+                                        span { class: "text-[11px] text-text-muted",
+                                            {if board_data.owner_hd_index.is_some() && !board_data.standalone {
+                                                t("Owner key is backed up by your 24-word HD Master Seed.")
+                                            } else {
+                                                t("Owner key is Standalone (not linked to your Master Seed).")
+                                            }}
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "px-2.5 py-1 rounded-md bg-surface hover:bg-surface-hover border border-border text-xs text-text",
+                                            onclick: {
+                                                let label = display_name.clone();
+                                                let seed = owner_sk.to_bytes();
+                                                move |_| {
+                                                    crate::components::backup_nudge::show_standalone_phrase(
+                                                        label.clone(),
+                                                        seed,
+                                                    );
+                                                }
+                                            },
+                                            {t("24-word owner key")}
+                                        }
+                                    }
+                                }
+                            }
                         }
                         div {
                             label {

@@ -331,6 +331,13 @@ pub struct BoardData {
     /// identity that is never published, so the contract grows by nothing.
     #[serde(default)]
     pub spectator: bool,
+    /// HD derivation index if `owner_sk` was derived from the Master Seed HD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_hd_index: Option<u32>,
+    /// True when the user explicitly created/joined this board as an independent
+    /// standalone key (excluded from the Personal Encrypted Vault).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub standalone: bool,
 }
 
 impl BoardData {

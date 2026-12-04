@@ -9,7 +9,7 @@ use crate::util::open_join::join_public_board_open;
 use crate::util::pow_miner::{mine_identity_pow, PowProgress};
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{LdCpu, LdKeyRound, LdShieldCheck, LdSparkles, LdX};
-use fora_core::crypto::{ForaSigningKey, KeySetId};
+use fora_core::crypto::KeySetId;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -38,6 +38,7 @@ pub fn OpenJoinModal() -> Element {
     let mut busy_label = use_signal(|| None::<String>);
     let mut error = use_signal(|| None::<String>);
     let mut last_board = use_signal(|| None::<KeySetId>);
+    let mut standalone_id = use_signal(|| false);
 
     // Reset modal inputs when opened for a different board.
     use_effect(move || {
@@ -48,6 +49,7 @@ pub fn OpenJoinModal() -> Element {
             busy_label.set(None);
             mining.set(false);
             nickname_customized.set(false);
+            standalone_id.set(false);
             let first = BOARDS.peek().profiles.first().cloned();
             if let Some(first) = first {
                 selected_profile_id.set(first.id);
@@ -496,6 +498,26 @@ pub fn OpenJoinModal() -> Element {
                     } else if let Some(lbl) = busy_label.read().as_ref() {
                         p { class: "text-xs text-text-muted", "{lbl}" }
                     }
+
+                    if active_profile.is_none() {
+                        label { class: "flex items-start gap-2.5 cursor-pointer pt-1 border-t border-border/50",
+                            input {
+                                r#type: "checkbox",
+                                class: "mt-0.5 w-3.5 h-3.5 rounded border-border accent-accent",
+                                checked: *standalone_id.read(),
+                                disabled: is_busy,
+                                onchange: move |evt| standalone_id.set(evt.checked()),
+                            }
+                            div { class: "flex flex-col",
+                                span { class: "text-xs text-text",
+                                    {t("Independent key (not linked to Master Seed)")}
+                                }
+                                span { class: "text-[11px] text-text-muted",
+                                    {t("Off by default: your new identity is covered by your 24-word Master Seed and encrypted Personal Vault.")}
+                                }
+                            }
+                        }
+                    }
                 }
 
                 div { class: "px-5 py-3 border-t border-border flex flex-wrap items-center justify-between gap-2",
@@ -546,15 +568,21 @@ pub fn OpenJoinModal() -> Element {
                                     }
                                     let use_gk_now = ghostkey_only || *include_ghostkey.peek();
                                     let use_viso_now = *include_viso.peek();
+                                    let is_standalone = *standalone_id.peek();
                                     let prof_opt = prof_opt.clone();
                                     error.set(None);
                                     spawn(async move {
+                                        let created_new = prof_opt.is_none();
                                         let profile = match prof_opt {
                                             Some(p) => p,
                                             None => {
-                                                let seed: [u8; 32] = rand::random();
-                                                let sk = ForaSigningKey::from_bytes(&seed);
-                                                let mut p = IdentityProfile::new(nick.clone(), sk);
+                                                let mut p = if is_standalone {
+                                                    let sk = crate::util::hd_wallet::generate_standalone_signing_key();
+                                                    IdentityProfile::new(nick.clone(), sk)
+                                                } else {
+                                                    let (sk, hd_idx) = crate::util::hd_wallet::derive_next_hd_profile();
+                                                    IdentityProfile::new_hd(nick.clone(), sk, hd_idx)
+                                                };
                                                 let member_id = p.signing_key.member_id();
                                                 if ghostkey_only {
                                                     busy_label.set(Some(t("Waiting for GhostKey approval…")));
@@ -593,6 +621,9 @@ pub fn OpenJoinModal() -> Element {
                                                 p
                                             }
                                         };
+                                        let profile_is_hd = profile.hd_index.is_some();
+                                        let standalone_seed = profile.signing_key.to_bytes();
+                                        let nick_for_nudge = nick.clone();
                                         busy_label.set(Some(t("Joining forum…")));
                                         match join_public_board_open(
                                             owner_vk,
@@ -604,8 +635,29 @@ pub fn OpenJoinModal() -> Element {
                                         .await
                                         {
                                             Ok(()) => {
+                                                if created_new && is_standalone {
+                                                    BOARDS.with_mut(|b| {
+                                                        if let Some(bd) = b.map.get_mut(&owner_vk) {
+                                                            bd.standalone = true;
+                                                        }
+                                                    });
+                                                }
                                                 crate::components::app::toasts::show(t("Joined forum! You can now post."));
                                                 close();
+                                                if created_new && is_standalone {
+                                                    crate::components::backup_nudge::show_standalone_phrase(
+                                                        nick_for_nudge,
+                                                        standalone_seed,
+                                                    );
+                                                } else if profile_is_hd {
+                                                    crate::components::app::vault_contract::schedule_vault_publish();
+                                                    if created_new {
+                                                        crate::components::backup_nudge::trigger_hd_nudge(tf(
+                                                            "Identity \"{name}\" was created with your HD Master Seed.",
+                                                            &[("name", &nick_for_nudge)],
+                                                        ));
+                                                    }
+                                                }
                                             }
                                             Err(e) => error.set(Some(e)),
                                         }

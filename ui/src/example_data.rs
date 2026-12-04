@@ -874,6 +874,8 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
         mail_visibility: Default::default(),
         nickname_requests: Vec::new(),
         spectator: false,
+        owner_hd_index: None,
+        standalone: false,
     };
     board_data.refresh_authority_root();
 

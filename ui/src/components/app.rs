@@ -1,5 +1,6 @@
 pub mod chat_delegate;
 pub mod directory_contract;
+pub mod vault_contract;
 pub mod dm_contract;
 pub mod dm_delegate;
 pub mod dm_inbox_contract;
@@ -1625,6 +1626,7 @@ pub fn App() -> Element {
                 crate::components::device_drawer::DeviceDrawer {}
                 crate::components::confirm_modal::ConfirmModal {}
                 crate::components::open_join_modal::OpenJoinModal {}
+                crate::components::backup_nudge::BackupNudgeModal {}
                 DocumentTitleUpdater {}
             }
         }

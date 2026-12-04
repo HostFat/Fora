@@ -490,6 +490,7 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
             // Request the signing key vault first so it arrives before (or alongside)
             // `boards_data` and can hydrate scrubbed keys immediately.
             fire_load_signing_key_vault_request().await;
+            fire_load_master_seed_request().await;
             fire_load_boards_request().await;
             fire_load_dm_ui_state_request().await;
             fire_load_member_favorites_request().await;
@@ -597,6 +598,33 @@ pub(crate) async fn fire_load_signing_key_vault_request() {
         key: ChatDelegateKey::new(SIGNING_KEYS_VAULT_STORAGE_KEY.to_vec()),
     })
     .await;
+}
+
+/// Fire a request to load the HD Master Seed store from delegate storage.
+pub(crate) async fn fire_load_master_seed_request() {
+    let _ = fire_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(crate::util::hd_wallet::MASTER_SEED_STORAGE_KEY.to_vec()),
+    })
+    .await;
+}
+
+/// Persist the device's HD Master Seed store into the chat delegate.
+pub async fn store_master_seed_to_delegate(
+    store: &crate::util::hd_wallet::MasterSeedStoreV1,
+) -> Result<(), String> {
+    let bytes = store.encode()?;
+    match send_delegate_request(ChatDelegateRequestMsg::StoreRequest {
+        key: ChatDelegateKey::new(crate::util::hd_wallet::MASTER_SEED_STORAGE_KEY.to_vec()),
+        value: bytes,
+    })
+    .await?
+    {
+        ChatDelegateResponseMsg::StoreResponse { result: Ok(()), .. } => Ok(()),
+        ChatDelegateResponseMsg::StoreResponse {
+            result: Err(err), ..
+        } => Err(err),
+        other => Err(format!("Unexpected response storing HD master seed: {other:?}")),
+    }
 }
 
 /// Fire a request to load boards from delegate storage without waiting for response.
@@ -809,6 +837,7 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
     for key in [
         BOARDS_STORAGE_KEY,
         SIGNING_KEYS_VAULT_STORAGE_KEY,
+        crate::util::hd_wallet::MASTER_SEED_STORAGE_KEY,
         OWNED_IMAGES_STORAGE_KEY,
         PENDING_UPLOADS_STORAGE_KEY,
         SECTION_BOARDS_STORAGE_KEY,
