@@ -17,6 +17,32 @@ use sha2::{Digest, Sha512};
 use zeroize::Zeroize;
 
 const KDF_CONTEXT: &[u8] = b"fora pq board secret v1";
+const KDF_CONTEXT_V2: &str = "fora pq board secret v2 hybrid-bound";
+
+/// Derive a 32-byte symmetric key from the hybrid X25519 + ML-KEM-768 shared
+/// secrets, binding both ciphertexts and both public keys into the KDF input
+/// (per NIST/CIRG hybrid combiner guidance).
+fn derive_hybrid_key_v2(
+    x25519_shared: &[u8; 32],
+    kem_shared: &[u8],
+    ephemeral_x25519_pk: &[u8; 32],
+    recipient_x25519_pk: &[u8; 32],
+    kem_ciphertext: &[u8],
+    recipient_kem_ek: &[u8],
+) -> [u8; 32] {
+    let mut transcript = Vec::with_capacity(
+        32 + kem_shared.len() + 32 + 32 + kem_ciphertext.len() + recipient_kem_ek.len(),
+    );
+    transcript.extend_from_slice(x25519_shared);
+    transcript.extend_from_slice(kem_shared);
+    transcript.extend_from_slice(ephemeral_x25519_pk);
+    transcript.extend_from_slice(recipient_x25519_pk);
+    transcript.extend_from_slice(kem_ciphertext);
+    transcript.extend_from_slice(recipient_kem_ek);
+    let key = blake3::derive_key(KDF_CONTEXT_V2, &transcript);
+    transcript.as_mut_slice().zeroize();
+    key
+}
 
 fn sealed_aad(member_id: &MemberId) -> Vec<u8> {
     let mut aad = b"fora-pq-secret-v2".to_vec();
@@ -80,14 +106,16 @@ pub fn seal_secret(
     let mut rng = OsRngAdapter(rand::rngs::OsRng);
     let (ciphertext, kem_shared) = ek.encapsulate_with_rng(&mut rng);
 
-    let mut combined = Vec::with_capacity(64);
-    combined.extend_from_slice(x25519_shared.as_bytes());
-    combined.extend_from_slice(kem_shared.as_slice());
-    let mut key = blake3::derive_key(
-        std::str::from_utf8(KDF_CONTEXT).expect("static context"),
-        &combined,
+    let ephemeral_pk_bytes = ephemeral_public.to_bytes();
+    let recipient_x25519_bytes = recipient_x25519.to_bytes();
+    let mut key = derive_hybrid_key_v2(
+        x25519_shared.as_bytes(),
+        kem_shared.as_slice(),
+        &ephemeral_pk_bytes,
+        &recipient_x25519_bytes,
+        ciphertext.as_slice(),
+        ek_bytes,
     );
-    combined.as_mut_slice().zeroize();
     let mut nonce_bytes = crate::util::ecies::generate_board_secret();
     let mut nonce = [0u8; 24];
     nonce.copy_from_slice(&nonce_bytes[..24]);
@@ -109,7 +137,7 @@ pub fn seal_secret(
         nonce,
         sealed,
         suite: PqSuite::Hybrid,
-        x25519_public: Some(ephemeral_public.to_bytes()),
+        x25519_public: Some(ephemeral_pk_bytes),
     })
 }
 
@@ -122,39 +150,81 @@ pub fn open_secret(self_sk: &SigningKey, sealed: &PqSealedSecret) -> Result<[u8;
     let kem_shared = dk
         .decapsulate_slice(&sealed.kem_ciphertext)
         .map_err(|_| "Invalid ML-KEM ciphertext".to_string())?;
+    let aad = sealed_aad(&sealed.member_id);
 
-    let mut combined = if matches!(sealed.suite, PqSuite::Hybrid) {
+    let mut plaintext = if matches!(sealed.suite, PqSuite::Hybrid) {
         let ephemeral = sealed
             .x25519_public
             .ok_or("Hybrid PQ secret is missing its X25519 key")?;
         let own_secret = crate::util::ecies::ed25519_to_x25519_private_key(self_sk);
+        let own_x25519_pk = x25519_dalek::PublicKey::from(&own_secret).to_bytes();
         let x25519_shared = own_secret.diffie_hellman(&x25519_dalek::PublicKey::from(ephemeral));
         if !x25519_shared.was_contributory() {
             return Err("Non-contributory X25519 shared secret".to_string());
         }
-        let mut combined = Vec::with_capacity(64);
-        combined.extend_from_slice(x25519_shared.as_bytes());
-        combined.extend_from_slice(kem_shared.as_slice());
-        combined
-    } else {
-        kem_shared.as_slice().to_vec()
-    };
-    let mut key = blake3::derive_key(
-        std::str::from_utf8(KDF_CONTEXT).expect("static context"),
-        &combined,
-    );
-    combined.as_mut_slice().zeroize();
-    let cipher = XChaCha20Poly1305::new((&key).into());
-    key.zeroize();
-    let mut plaintext = cipher
-        .decrypt(
+        let own_kem_ek = dk.encapsulation_key().to_bytes();
+
+        // Try v2 bound-transcript hybrid KDF first (binds ciphertexts + public keys).
+        let mut key_v2 = derive_hybrid_key_v2(
+            x25519_shared.as_bytes(),
+            kem_shared.as_slice(),
+            &ephemeral,
+            &own_x25519_pk,
+            &sealed.kem_ciphertext,
+            own_kem_ek.as_slice(),
+        );
+        let cipher_v2 = XChaCha20Poly1305::new((&key_v2).into());
+        key_v2.zeroize();
+        match cipher_v2.decrypt(
             XNonce::from_slice(&sealed.nonce),
             Payload {
                 msg: sealed.sealed.as_slice(),
-                aad: &sealed_aad(&sealed.member_id),
+                aad: &aad,
             },
-        )
-        .map_err(|_| "Could not open the PQ board secret".to_string())?;
+        ) {
+            Ok(pt) => pt,
+            Err(_) => {
+                // Fallback for legacy v1 hybrid records sealed before transcript binding.
+                let mut combined = Vec::with_capacity(64);
+                combined.extend_from_slice(x25519_shared.as_bytes());
+                combined.extend_from_slice(kem_shared.as_slice());
+                let mut key_v1 = blake3::derive_key(
+                    std::str::from_utf8(KDF_CONTEXT).expect("static context"),
+                    &combined,
+                );
+                combined.as_mut_slice().zeroize();
+                let cipher_v1 = XChaCha20Poly1305::new((&key_v1).into());
+                key_v1.zeroize();
+                cipher_v1
+                    .decrypt(
+                        XNonce::from_slice(&sealed.nonce),
+                        Payload {
+                            msg: sealed.sealed.as_slice(),
+                            aad: &aad,
+                        },
+                    )
+                    .map_err(|_| "Could not open the PQ board secret".to_string())?
+            }
+        }
+    } else {
+        let mut combined = kem_shared.as_slice().to_vec();
+        let mut key = blake3::derive_key(
+            std::str::from_utf8(KDF_CONTEXT).expect("static context"),
+            &combined,
+        );
+        combined.as_mut_slice().zeroize();
+        let cipher = XChaCha20Poly1305::new((&key).into());
+        key.zeroize();
+        cipher
+            .decrypt(
+                XNonce::from_slice(&sealed.nonce),
+                Payload {
+                    msg: sealed.sealed.as_slice(),
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| "Could not open the PQ board secret".to_string())?
+    };
     if plaintext.len() != 32 {
         plaintext.as_mut_slice().zeroize();
         return Err("Unexpected PQ board secret length".to_string());
@@ -246,5 +316,49 @@ mod tests {
         low_order.x25519_public = Some([0u8; 32]);
         let err = open_secret(&sk, &low_order).unwrap_err();
         assert!(err.contains("Non-contributory"));
+    }
+
+    #[test]
+    fn legacy_v1_hybrid_record_still_opens_via_fallback() {
+        use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519Secret};
+        let sk = SigningKey::from_bytes(&[17u8; 32]);
+        let ek_bytes = encapsulation_key(&sk);
+        let ek_array = ml_kem::array::Array::try_from(ek_bytes.as_slice()).unwrap();
+        let ek = EncapsulationKey::<MlKem768>::new(&ek_array).unwrap();
+        let member_id = MemberId::from(&sk.verifying_key());
+        let secret = [99u8; 32];
+
+        let eph = X25519Secret::random_from_rng(rand::rngs::OsRng);
+        let eph_pub = X25519PublicKey::from(&eph);
+        let recipient_x =
+            crate::util::ecies::try_ed25519_to_x25519_public_key(&sk.verifying_key()).unwrap();
+        let x_shared = eph.diffie_hellman(&recipient_x);
+        let mut rng = OsRngAdapter(rand::rngs::OsRng);
+        let (ct, kem_shared) = ek.encapsulate_with_rng(&mut rng);
+
+        // Seal using the old v1 KDF (shared secrets only, no transcript binding).
+        let mut combined = Vec::with_capacity(64);
+        combined.extend_from_slice(x_shared.as_bytes());
+        combined.extend_from_slice(kem_shared.as_slice());
+        let key_v1 = blake3::derive_key(std::str::from_utf8(KDF_CONTEXT).unwrap(), &combined);
+        let nonce = [7u8; 24];
+        let sealed = XChaCha20Poly1305::new((&key_v1).into())
+            .encrypt(
+                XNonce::from_slice(&nonce),
+                Payload {
+                    msg: secret.as_slice(),
+                    aad: &sealed_aad(&member_id),
+                },
+            )
+            .unwrap();
+        let legacy_record = PqSealedSecret {
+            member_id,
+            kem_ciphertext: ct.as_slice().to_vec(),
+            nonce,
+            sealed,
+            suite: PqSuite::Hybrid,
+            x25519_public: Some(eph_pub.to_bytes()),
+        };
+        assert_eq!(open_secret(&sk, &legacy_record).unwrap(), secret);
     }
 }

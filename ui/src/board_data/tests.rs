@@ -2227,3 +2227,123 @@ fn an_identity_export_roundtrips_the_root_profile() {
         Some(owner_vk)
     );
 }
+
+#[test]
+fn private_board_avoids_x25519_only_blobs_for_pq_capable_members() {
+    use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+    use fora_core::board_state::pq_secrets::{
+        AuthorizedPqMemberKey, PqMemberKey, PqScope, PqSecretsDelta, PqSuite,
+    };
+    use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
+
+    let mut boards = empty_boards();
+    let owner_sk = SigningKey::from_bytes(&[71u8; 32]);
+    let owner_vk = boards.create_new_board_with_name(
+        owner_sk.clone(),
+        "PQ Private".to_string(),
+        "Owner".to_string(),
+        true,
+    );
+    let board = boards.map.get_mut(&owner_vk).expect("board created");
+    let owner_id = MemberId::from(&owner_vk);
+
+    // Newly created private board must NOT emit any legacy X25519-only blob:
+    // its secret is carried exclusively in the hybrid PQ set.
+    assert!(
+        board.board_state.secrets.encrypted_secrets.is_empty(),
+        "new private board should not publish X25519-only encrypted_secrets"
+    );
+    let v0_set = board
+        .board_state
+        .pq_secrets
+        .sets
+        .iter()
+        .find(|s| matches!(s.set.scope, PqScope::Board) && s.set.secret_version == 0)
+        .expect("v0 PQ secret set exists");
+    assert!(v0_set
+        .set
+        .secrets
+        .iter()
+        .all(|s| matches!(s.suite, PqSuite::Hybrid)));
+
+    // Add a PQ-capable member who has published their ML-KEM-768 key.
+    let member_sk = SigningKey::from_bytes(&[72u8; 32]);
+    let member_id = MemberId::from(&member_sk.verifying_key());
+    board
+        .board_state
+        .members
+        .members
+        .push(AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: owner_id,
+                member_vk: member_sk.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &owner_sk,
+        ));
+    let before = board.board_state.clone();
+    board
+        .board_state
+        .apply_delta(
+            &before,
+            &ChatBoardParametersV1 { owner: owner_vk },
+            &Some(ChatBoardStateV1Delta {
+                pq_secrets: Some(PqSecretsDelta {
+                    keys: vec![AuthorizedPqMemberKey::new(
+                        PqMemberKey {
+                            member_id,
+                            ek: crate::util::pq::encapsulation_key(&member_sk),
+                            version: 1,
+                        },
+                        &member_sk,
+                    )],
+                    sets: vec![],
+                }),
+                ..Default::default()
+            }),
+        )
+        .expect("member PQ key applies");
+
+    assert!(board.distribute_missing_board_secrets());
+    assert!(
+        board.board_state.secrets.encrypted_secrets.is_empty(),
+        "PQ-capable member must not trigger an X25519-only secret blob"
+    );
+
+    // Rotate the board secret: still zero X25519-only blobs for PQ members,
+    // and the member opens the rotated secret from the hybrid PQ set.
+    let rotation = board.rotate_secret().expect("rotate succeeds");
+    assert!(
+        rotation.new_encrypted_secrets.is_empty(),
+        "rotation must skip X25519-only blobs for PQ-capable members"
+    );
+    let before = board.board_state.clone();
+    board
+        .board_state
+        .apply_delta(
+            &before,
+            &ChatBoardParametersV1 { owner: owner_vk },
+            &Some(ChatBoardStateV1Delta {
+                secrets: Some(rotation),
+                ..Default::default()
+            }),
+        )
+        .expect("rotation delta applies");
+    assert!(board.generate_missing_pq_secrets());
+    let (expected_v1, v1_num) = board.get_secret().expect("owner holds v1 secret");
+    assert_eq!(v1_num, 1);
+
+    let mut member_view = board.clone();
+    member_view.self_sk = member_sk;
+    member_view.owner_sk = None;
+    member_view.secrets.clear();
+    member_view.current_secret_version = None;
+    member_view.decrypt_board_secrets();
+    assert_eq!(
+        member_view.get_secret(),
+        Some((expected_v1, 1)),
+        "PQ-capable member decrypts rotated secret purely via hybrid PQ"
+    );
+}

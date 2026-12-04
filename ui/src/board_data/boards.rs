@@ -880,11 +880,12 @@ impl Boards {
         info!("🟢 Creating privacy mode and secrets...");
         let (privacy_mode, board_secret, board_secret_version) = if is_private {
             info!("🟢 Generating private board secret...");
-            // Generate a random 32-byte secret
+            // Generate a random 32-byte secret.
+            // Do NOT emit a legacy X25519-only EncryptedSecretForMemberV1 blob
+            // for the owner/profile: below we publish their ML-KEM-768 key and
+            // seal version 0 exclusively via hybrid X25519 + ML-KEM-768
+            // (`PqSecretsV1`), preventing harvest-now-decrypt-later exposure.
             let secret = crate::util::ecies::generate_board_secret();
-
-            // Encrypt the secret for the owner using ECIES
-            let (ciphertext, nonce, ephemeral_key) = encrypt_secret_for_member(&secret, &owner_vk);
 
             // Create the secret version record
             let secret_version = SecretVersionRecordV1 {
@@ -897,46 +898,11 @@ impl Boards {
             let authorized_version =
                 AuthorizedSecretVersionRecord::new(secret_version, &owner_sk);
 
-            // Create encrypted secret for the owner
-            let encrypted_secret = EncryptedSecretForMemberV1 {
-                member_id: owner_vk.into(),
-                secret_version: 0,
-                ciphertext,
-                nonce,
-                sender_ephemeral_public_key: ephemeral_key.to_bytes(),
-                provider: owner_vk.into(),
-                category_id: None,
-            };
-
-            let authorized_encrypted_secret =
-                AuthorizedEncryptedSecretForMember::new(encrypted_secret, &owner_sk);
-
-            // Add to board state
+            // Add version metadata to board state (hybrid PQ blobs added below)
             board_state.secrets.versions.push(authorized_version);
-            board_state
-                .secrets
-                .encrypted_secrets
-                .push(authorized_encrypted_secret);
-
-            if has_separate_profile {
-                let (profile_ciphertext, profile_nonce, profile_ephemeral) =
-                    encrypt_secret_for_member(&secret, &profile_vk);
-                let profile_secret = EncryptedSecretForMemberV1 {
-                    member_id: profile_vk.into(),
-                    secret_version: 0,
-                    ciphertext: profile_ciphertext,
-                    nonce: profile_nonce,
-                    sender_ephemeral_public_key: profile_ephemeral.to_bytes(),
-                    provider: owner_vk.into(),
-                    category_id: None,
-                };
-                board_state.secrets.encrypted_secrets.push(
-                    AuthorizedEncryptedSecretForMember::new(profile_secret, &owner_sk),
-                );
-            }
             board_state.secrets.current_version = 0;
 
-            info!("🟢 Private board secret generated and encrypted");
+            info!("🟢 Private board secret generated (hybrid PQ only)");
             (PrivacyMode::Private, Some(secret), Some(0u32))
         } else {
             info!("🟢 Public board, no secret needed");

@@ -7,7 +7,6 @@ mod tests;
 
 pub use boards::{BoardIdentityMode, Boards, CurrentBoard, IdentityProfile};
 
-use crate::util::ecies::encrypt_secret_for_member;
 use crate::util::get_current_system_time;
 use crate::util::mail::MailVisibility;
 use crate::{
@@ -1163,6 +1162,13 @@ impl BoardData {
                     .find(|m| MemberId::from(&m.member.member_vk) == member_id)
                     .map(|m| m.member.member_vk)
             };
+            // Skip legacy X25519-only blob for members who already published a
+            // PQ KEM key: `generate_missing_pq_secrets()` seals the rotated key
+            // to them with hybrid X25519 + ML-KEM-768 so no X25519-only copy is
+            // exposed to harvest-now-decrypt-later attacks.
+            if self.board_state.pq_secrets.key_for(member_id).is_some() {
+                continue;
+            }
             if let Some(member_vk) = member_vk {
                 // Encrypt the board secret for this member
                 let Ok((ciphertext, nonce, ephemeral_key)) =
@@ -1271,7 +1277,10 @@ impl BoardData {
 
         let members_without_secrets: Vec<_> = member_ids
             .into_iter()
-            .filter(|id| !members_with_secrets.contains(id))
+            .filter(|id| {
+                !members_with_secrets.contains(id)
+                    && self.board_state.pq_secrets.key_for(*id).is_none()
+            })
             .collect();
 
         if members_without_secrets.is_empty() {

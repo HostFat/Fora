@@ -136,6 +136,12 @@ impl BoardData {
         let provider_id = signer.unwrap_or(owner_id);
         let mut encrypted_secrets = Vec::new();
         for member_id in readers {
+            // Skip legacy X25519-only blob when the reader has published a PQ
+            // KEM key: `generate_missing_pq_category_secrets()` seals the
+            // category secret with hybrid X25519 + ML-KEM-768 instead.
+            if self.board_state.pq_secrets.key_for(*member_id).is_some() {
+                continue;
+            }
             let member_vk = if *member_id == owner_id {
                 Some(self.owner_vk)
             } else {
@@ -293,10 +299,13 @@ impl BoardData {
                 continue;
             };
             let readers = self.category_readers(&category);
-            let missing = self
+            let mut missing = self
                 .board_state
                 .category_secrets
                 .members_missing_secret(&category_id, &readers);
+            // Readers with a PQ KEM key receive the hybrid PQ set instead of a
+            // legacy X25519-only blob.
+            missing.retain(|id| self.board_state.pq_secrets.key_for(*id).is_none());
             let includes_version = self
                 .board_state
                 .category_secrets

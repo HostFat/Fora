@@ -2210,7 +2210,6 @@ async fn fire_legacy_migration_request() {
         };
 
     let mut any_incomplete = false;
-    let mut migrated_boards = false;
 
     for (idx, (key_bytes, code_hash_bytes)) in legacy_targets.into_iter().enumerate() {
         let legacy_delegate_key = DelegateKey::new(key_bytes, CodeHash::new(code_hash_bytes));
@@ -2332,7 +2331,6 @@ async fn fire_legacy_migration_request() {
                     Ok(false) => match migrate_legacy_boards_bytes(value).await {
                         Ok(did_migrate) => {
                             if did_migrate {
-                                migrated_boards = true;
                                 if let Some(ref mut set) = current_keys {
                                     set.insert(BOARDS_STORAGE_KEY.to_vec());
                                 }
@@ -2472,19 +2470,19 @@ async fn fire_legacy_migration_request() {
 
     if !any_incomplete {
         mark_legacy_migration_done();
-        if migrated_boards {
-            compact_older_legacy_delegates().await;
-        }
+        compact_older_legacy_delegates().await;
     } else {
         warn!("Legacy migration was incomplete or truncated; will retry on next startup");
     }
 }
 
-/// Compact `boards_data` on legacy delegate generations older than the single
+/// Compact `boards_data` and re-fetchable cache keys (`section_boards_data`,
+/// `search_index_data`) on legacy delegate generations older than the single
 /// newest rollback generation after data has been verified in the current
-/// delegate. Keeps all keys and unrecoverable fields intact while stripping
-/// bulky re-fetchable contract caches so hosted-node secret quotas are never
-/// exhausted across upgrades.
+/// delegate. Keeps all keys and unrecoverable fields intact (never deleting
+/// keys) while stripping bulky re-fetchable contract caches so hosted-node
+/// per-user secret quotas (`--per-user-secret-quota`) are never exhausted
+/// across upgrades.
 pub async fn compact_older_legacy_delegates() {
     let legacy_targets: Vec<_> = LEGACY_DELEGATES
         .iter()
@@ -2507,25 +2505,41 @@ pub async fn compact_older_legacy_delegates() {
         }
         buffer
     };
+    let mut empty_list_bytes = Vec::new();
+    let _ = ciborium::ser::into_writer(&Vec::<()>::new(), &mut empty_list_bytes);
+
+    let compacted_entries: [(&[u8], Vec<u8>); 3] = [
+        (BOARDS_STORAGE_KEY, compact_bytes),
+        (SECTION_BOARDS_STORAGE_KEY, empty_list_bytes.clone()),
+        (SEARCH_INDEX_STORAGE_KEY, empty_list_bytes),
+    ];
 
     for (idx, (key_bytes, code_hash_bytes)) in legacy_targets.into_iter().skip(1).enumerate() {
         let legacy_delegate_key = DelegateKey::new(*key_bytes, CodeHash::new(*code_hash_bytes));
-        let request = ChatDelegateRequestMsg::StoreRequest {
-            key: ChatDelegateKey::new(BOARDS_STORAGE_KEY.to_vec()),
-            value: compact_bytes.clone(),
-        };
-        let mut payload = Vec::new();
-        if ciborium::ser::into_writer(&request, &mut payload).is_err() {
-            continue;
-        }
-        let app_msg = freenet_stdlib::prelude::ApplicationMessage::new(payload);
-        let delegate_request = DelegateOp(DelegateRequest::ApplicationMessages {
-            key: legacy_delegate_key,
-            params: Parameters::from(Vec::<u8>::new()),
-            inbound: vec![freenet_stdlib::prelude::InboundDelegateMsg::ApplicationMessage(app_msg)],
-        });
-        if let Err(e) = crate::components::app::send_client_request(delegate_request).await {
-            info!("Skipping legacy delegate compaction #{idx}: {e}");
+        for (storage_key, value) in &compacted_entries {
+            let request = ChatDelegateRequestMsg::StoreRequest {
+                key: ChatDelegateKey::new(storage_key.to_vec()),
+                value: value.clone(),
+            };
+            let mut payload = Vec::new();
+            if ciborium::ser::into_writer(&request, &mut payload).is_err() {
+                continue;
+            }
+            let app_msg = freenet_stdlib::prelude::ApplicationMessage::new(payload);
+            let delegate_request = DelegateOp(DelegateRequest::ApplicationMessages {
+                key: legacy_delegate_key.clone(),
+                params: Parameters::from(Vec::<u8>::new()),
+                inbound: vec![
+                    freenet_stdlib::prelude::InboundDelegateMsg::ApplicationMessage(app_msg),
+                ],
+            });
+            if let Err(e) = crate::components::app::send_client_request(delegate_request).await {
+                info!(
+                    "Skipping legacy delegate compaction #{idx} ({}): {e}",
+                    String::from_utf8_lossy(storage_key)
+                );
+                break;
+            }
         }
     }
 }
