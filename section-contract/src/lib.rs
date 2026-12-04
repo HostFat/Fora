@@ -1,16 +1,17 @@
-//! Contract for a section child board and its compact extra topic pages.
+//! Unified compact contract for section topic pages (`page == 0` and `page > 0`).
 //!
-//! - `page == 0` (the section manifest): uses `ChatBoardStateV1` with the
-//!   section's authority, `topic_pages`, page 0's entries, and all section
-//!   flags (including flags targeting topics on extra pages).
-//! - `page > 0` (compact extra topic page): uses `SectionPageStateV1`, storing
-//!   only an owner-signed page header, topic entries, optional seal, and
-//!   (while unsealed) deduplicated author certificates. Sealing drops all
-//!   duplicated author/invite/role records and switches verification to 1
-//!   Ed25519 signature + 1 BLAKE3 digest.
+//! Every page of a section uses [`SectionPageStateV1`] (capped at 2 MiB):
+//! - `page == 0` (the section manifest page): holds the owner/admin-signed page
+//!   header, page 0's topic entries, the signed extra page list (`topic_pages`),
+//!   and section-wide topic flags (`flags`, covering topics on any page).
+//! - `page > 0` (extra topic page): holds only its signed header, topic entries,
+//!   optional seal, and (while unsealed) deduplicated author certificates.
+//! - Once full, any page (`page >= 0`) can be sealed with
+//!   [`AuthorizedSectionPageSealV1`], dropping duplicated author/invite/role
+//!   records and verifying entries with 1 Ed25519 signature + 1 BLAKE3 digest.
+//!   On page 0, `topic_pages` and `flags` remain updatable after sealing.
 
 use ciborium::{de::from_reader, ser::into_writer};
-use freenet_scaffold::ComposableState;
 use freenet_stdlib::prelude::{
     contract, ContractError, ContractInterface, Parameters, RelatedContracts, State, StateDelta,
     StateSummary, UpdateData, UpdateModification, ValidateResult,
@@ -19,13 +20,8 @@ use fora_core::board_state::section_pages::{
     SectionPageDeltaV1, SectionPageStateV1, SectionPageSummaryV1,
 };
 use fora_core::board_state::sections::SectionParametersV1;
-use fora_core::board_state::{
-    ChatBoardParametersV1, ChatBoardStateV1Delta, ChatBoardStateV1Summary,
-};
-use fora_core::ChatBoardStateV1;
 
 const MAX_PARAMETERS_BYTES: usize = 64 * 1024;
-const MAX_STATE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_COMPACT_PAGE_BYTES: usize = 2 * 1024 * 1024;
 
 fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError> {
@@ -34,44 +30,6 @@ fn check_size(bytes: &[u8], max: usize, label: &str) -> Result<(), ContractError
             "{label} payload too large ({} bytes > {max} byte limit)",
             bytes.len()
         )));
-    }
-    Ok(())
-}
-
-/// Layout rules for page 0 (the section manifest). A topics-only delta already
-/// verified its records in `apply_topics_delta`; re-verifying every member and
-/// topic here would turn each update back into a full-state verification.
-fn verify_section_layout(
-    state: &ChatBoardStateV1,
-    section: fora_core::board_state::sections::SectionId,
-    page: u32,
-) -> Result<(), String> {
-    if state.mode != fora_core::board_state::BoardModeV1::SectionedTopicIndex {
-        return Err("a section board must use the sectioned layout".to_string());
-    }
-    if !state
-        .sections
-        .sections
-        .iter()
-        .any(|entry| entry.section.id == section)
-    {
-        return Err("a section board must contain its own section".to_string());
-    }
-    if let Some(pages) = &state.topic_pages.0 {
-        if page != 0 {
-            return Err("only the section manifest can list topic pages".to_string());
-        }
-        if pages.data.section != section {
-            return Err("the topic page list belongs to another section".to_string());
-        }
-    }
-    if state.topics.entries.len() > fora_core::board_state::pages::MAX_TOPICS_PER_PAGE {
-        return Err("a section page has too many topics".to_string());
-    }
-    for entry in &state.topics.entries {
-        if entry.entry.section != Some(section) {
-            return Err("a section board cannot index topics of another section".to_string());
-        }
     }
     Ok(())
 }
@@ -229,40 +187,7 @@ impl ContractInterface for SectionContract {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
-        if section_params.page > 0 {
-            return validate_compact_page(&section_params, bytes);
-        }
-
-        check_size(bytes, MAX_STATE_BYTES, "section state")?;
-        let board_params = ChatBoardParametersV1 {
-            owner: section_params.owner,
-        };
-        let chat_state = from_reader::<ChatBoardStateV1, &[u8]>(bytes)
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
-
-        chat_state
-            .verify_with_section(&board_params, Some(section_params.section))
-            .map_err(|e| ContractError::InvalidUpdateWithInfo {
-                reason: format!("State verification failed: {e}"),
-            })?;
-        verify_section_layout(&chat_state, section_params.section, section_params.page).map_err(
-            |e| ContractError::InvalidUpdateWithInfo {
-                reason: format!("Section layout does not verify: {e}"),
-            },
-        )?;
-
-        let mut normalized = chat_state.clone();
-        normalized
-            .normalize(&board_params)
-            .map_err(|e| ContractError::InvalidUpdateWithInfo {
-                reason: format!("State cleanup failed: {e}"),
-            })?;
-        if normalized != chat_state {
-            return Err(ContractError::InvalidUpdateWithInfo {
-                reason: "State is not normalized: applying cleanup would change it".to_string(),
-            });
-        }
-        Ok(ValidateResult::Valid)
+        validate_compact_page(&section_params, bytes)
     }
 
     fn update_state(
@@ -273,167 +198,7 @@ impl ContractInterface for SectionContract {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
-        if section_params.page > 0 {
-            return update_compact_page(&section_params, state, data);
-        }
-
-        let board_params = ChatBoardParametersV1 {
-            owner: section_params.owner,
-        };
-        let mut initialized = !state.as_ref().is_empty();
-        let mut chat_state = if initialized {
-            check_size(state.as_ref(), MAX_STATE_BYTES, "section state")?;
-            from_reader::<ChatBoardStateV1, &[u8]>(state.as_ref())
-                .map_err(|e| ContractError::Deser(e.to_string()))?
-        } else {
-            ChatBoardStateV1::default()
-        };
-
-        let mut full_verify = false;
-        for update in data {
-            match update {
-                UpdateData::State(new_state) => {
-                    if new_state.as_ref().is_empty() {
-                        continue;
-                    }
-                    check_size(new_state.as_ref(), MAX_STATE_BYTES, "incoming section state")?;
-                    let new_state = from_reader::<ChatBoardStateV1, &[u8]>(new_state.as_ref())
-                        .map_err(|e| ContractError::Deser(e.to_string()))?;
-                    if !initialized {
-                        chat_state = new_state;
-                        chat_state.normalize(&board_params).map_err(|e| {
-                            ContractError::InvalidUpdateWithInfo {
-                                reason: format!("Initial state cleanup failed: {e}"),
-                            }
-                        })?;
-                        initialized = true;
-                    } else {
-                        chat_state
-                            .merge(&chat_state.clone(), &board_params, &new_state)
-                            .map_err(|e| ContractError::InvalidUpdateWithInfo {
-                                reason: e.to_string(),
-                            })?;
-                    }
-                    full_verify = true;
-                }
-                UpdateData::Delta(d) => {
-                    if d.as_ref().is_empty() {
-                        continue;
-                    }
-                    check_size(d.as_ref(), MAX_STATE_BYTES, "section delta")?;
-                    let delta = from_reader::<ChatBoardStateV1Delta, &[u8]>(d.as_ref())
-                        .map_err(|e| ContractError::Deser(e.to_string()))?;
-                    if initialized && delta.is_topics_only() {
-                        if let Some(topic_delta) = delta.topics.as_ref() {
-                            chat_state
-                                .apply_topics_delta(&board_params, topic_delta)
-                                .map_err(|e| ContractError::InvalidUpdateWithInfo {
-                                    reason: e.to_string(),
-                                })?;
-                        }
-                        verify_section_layout(
-                            &chat_state,
-                            section_params.section,
-                            section_params.page,
-                        )
-                        .map_err(|e| ContractError::InvalidUpdateWithInfo {
-                            reason: format!("Section layout does not verify: {e}"),
-                        })?;
-                    } else {
-                        let delta_verify = initialized && delta.version.is_none();
-                        chat_state
-                            .apply_delta(
-                                &chat_state.clone(),
-                                &board_params,
-                                &Some(delta.clone()),
-                            )
-                            .map_err(|e| ContractError::InvalidUpdateWithInfo {
-                                reason: e.to_string(),
-                            })?;
-                        initialized = true;
-                        if delta_verify {
-                            chat_state
-                                .verify_delta(&delta, &board_params)
-                                .map_err(|e| ContractError::InvalidUpdateWithInfo {
-                                    reason: format!("Delta does not verify: {e}"),
-                                })?;
-                            verify_section_layout(
-                                &chat_state,
-                                section_params.section,
-                                section_params.page,
-                            )
-                            .map_err(|e| ContractError::InvalidUpdateWithInfo {
-                                reason: format!("Section layout does not verify: {e}"),
-                            })?;
-                        } else {
-                            full_verify = true;
-                        }
-                    }
-                }
-                UpdateData::StateAndDelta { state, delta } => {
-                    if !state.as_ref().is_empty() {
-                        check_size(state.as_ref(), MAX_STATE_BYTES, "incoming section state")?;
-                        let new_state = from_reader::<ChatBoardStateV1, &[u8]>(state.as_ref())
-                            .map_err(|e| ContractError::Deser(e.to_string()))?;
-                        if !initialized {
-                            chat_state = new_state;
-                            chat_state.normalize(&board_params).map_err(|e| {
-                                ContractError::InvalidUpdateWithInfo {
-                                    reason: format!("Initial state cleanup failed: {e}"),
-                                }
-                            })?;
-                            initialized = true;
-                        } else {
-                            chat_state
-                                .merge(&chat_state.clone(), &board_params, &new_state)
-                                .map_err(|e| ContractError::InvalidUpdateWithInfo {
-                                    reason: e.to_string(),
-                                })?;
-                        }
-                        full_verify = true;
-                    }
-                    if !delta.as_ref().is_empty() {
-                        check_size(delta.as_ref(), MAX_STATE_BYTES, "section delta")?;
-                        let delta = from_reader::<ChatBoardStateV1Delta, &[u8]>(delta.as_ref())
-                            .map_err(|e| ContractError::Deser(e.to_string()))?;
-                        chat_state
-                            .apply_delta(
-                                &chat_state.clone(),
-                                &board_params,
-                                &Some(delta),
-                            )
-                            .map_err(|e| ContractError::InvalidUpdateWithInfo {
-                                reason: e.to_string(),
-                            })?;
-                        initialized = true;
-                        full_verify = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        if !initialized {
-            return Ok(UpdateModification::valid(Vec::new().into()));
-        }
-
-        if full_verify {
-            chat_state
-                .verify_with_section(&board_params, Some(section_params.section))
-                .map_err(|e| ContractError::InvalidUpdateWithInfo {
-                    reason: format!("Merged state does not verify: {e}"),
-                })?;
-            verify_section_layout(&chat_state, section_params.section, section_params.page)
-                .map_err(|e| ContractError::InvalidUpdateWithInfo {
-                    reason: format!("Section layout does not verify: {e}"),
-                })?;
-        }
-
-        let mut updated_state = vec![];
-        into_writer(&chat_state, &mut updated_state)
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
-        check_size(&updated_state, MAX_STATE_BYTES, "updated section state")?;
-        Ok(UpdateModification::valid(updated_state.into()))
+        update_compact_page(&section_params, state, data)
     }
 
     fn summarize_state(
@@ -445,23 +210,9 @@ impl ContractInterface for SectionContract {
             return Ok(StateSummary::from(vec![]));
         }
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
+        let _section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
-        if section_params.page > 0 {
-            return summarize_compact_page(state);
-        }
-
-        check_size(state, MAX_STATE_BYTES, "section state")?;
-        let board_params = ChatBoardParametersV1 {
-            owner: section_params.owner,
-        };
-        let state = from_reader::<ChatBoardStateV1, &[u8]>(state)
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
-        let summary = state.summarize(&state, &board_params);
-        let mut summary_bytes = vec![];
-        into_writer(&summary, &mut summary_bytes)
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
-        Ok(StateSummary::from(summary_bytes))
+        summarize_compact_page(state)
     }
 
     fn get_state_delta(
@@ -470,39 +221,9 @@ impl ContractInterface for SectionContract {
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
+        let _section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
-        if section_params.page > 0 {
-            return delta_compact_page(state.as_ref(), summary.as_ref());
-        }
-        if state.as_ref().is_empty() {
-            return Ok(StateDelta::from(vec![]));
-        }
-
-        check_size(state.as_ref(), MAX_STATE_BYTES, "section state")?;
-        check_size(summary.as_ref(), MAX_STATE_BYTES, "section summary")?;
-        let chat_state = from_reader::<ChatBoardStateV1, &[u8]>(state.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
-        let board_params = ChatBoardParametersV1 {
-            owner: section_params.owner,
-        };
-        let summary = if summary.as_ref().is_empty() {
-            let empty = ChatBoardStateV1::default();
-            empty.summarize(&empty, &board_params)
-        } else {
-            from_reader::<ChatBoardStateV1Summary, &[u8]>(summary.as_ref())
-                .map_err(|e| ContractError::Deser(e.to_string()))?
-        };
-        let delta = chat_state.delta(&chat_state, &board_params, &summary);
-        match delta {
-            Some(d) => {
-                let mut delta_bytes = vec![];
-                into_writer(&d, &mut delta_bytes)
-                    .map_err(|e| ContractError::Deser(e.to_string()))?;
-                Ok(StateDelta::from(delta_bytes))
-            }
-            None => Ok(StateDelta::from(vec![])),
-        }
+        delta_compact_page(state.as_ref(), summary.as_ref())
     }
 }
 
@@ -517,11 +238,15 @@ mod tests {
     use ed25519_dalek::SigningKey;
     use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
     use fora_core::board_state::message::MessageId;
+    use fora_core::board_state::pages::{AuthorizedTopicPageListV1, TopicPageListV1};
     use fora_core::board_state::privacy::SealedBytes;
     use fora_core::board_state::section_pages::{
         AuthorizedSectionPageHeaderV1, AuthorizedSectionPageSealV1, SectionPageHeaderV1,
     };
-    use fora_core::board_state::topics::{AuthorizedTopicEntryV1, TopicEntryV1};
+    use fora_core::board_state::topics::{
+        AuthorizedTopicEntryV1, AuthorizedTopicFlagV1, TopicEntryV1, TopicFlagKind, TopicFlagV1,
+    };
+    use fora_core::util::sign_struct;
 
     fn cbor<T: serde::Serialize>(value: &T) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -671,5 +396,146 @@ mod tests {
         )
         .unwrap();
         assert!(empty_delta.as_ref().is_empty());
+    }
+
+    #[test]
+    fn page_zero_manifest_round_trip_with_topic_pages_and_flags() {
+        let owner = SigningKey::from_bytes(&[1u8; 32]);
+        let alice = SigningKey::from_bytes(&[2u8; 32]);
+        let owner_id = MemberId::from(&owner.verifying_key());
+        let section = MessageId::from_bytes([0x44u8; 32]);
+        let params = SectionParametersV1 {
+            owner: owner.verifying_key(),
+            section,
+            page: 0,
+        };
+        let params_bytes = Parameters::from(cbor(&params));
+
+        let init = SectionPageStateV1 {
+            header: Some(AuthorizedSectionPageHeaderV1::new(
+                SectionPageHeaderV1 {
+                    board: owner.verifying_key().to_bytes(),
+                    section,
+                    section_chain: vec![section],
+                    page: 0,
+                    page_size: 200,
+                    allowed_roles: Vec::new(),
+                    created_at: 1_000,
+                },
+                &owner,
+            )),
+            topic_pages: TopicPageListV1(Some(AuthorizedTopicPageListV1::new(
+                section,
+                Vec::new(),
+                200,
+                &owner,
+                1_000,
+            ))),
+            ..Default::default()
+        };
+        let init_bytes = State::from(cbor(&init));
+        assert_eq!(
+            SectionContract::validate_state(
+                params_bytes.clone(),
+                init_bytes.clone(),
+                RelatedContracts::default(),
+            )
+            .unwrap(),
+            ValidateResult::Valid
+        );
+
+        let alice_member = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: owner_id,
+                member_vk: alice.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &owner,
+        );
+        let topic_id = MessageId::from_bytes([0x10u8; 32]);
+        let topic1 = AuthorizedTopicEntryV1::new(
+            TopicEntryV1 {
+                topic_id,
+                part: 0,
+                protocol_version: 1,
+                author: MemberId::from(&alice.verifying_key()),
+                section: Some(section),
+                section_chain: vec![section],
+                title: SealedBytes::public(b"First topic".to_vec()),
+                preview: SealedBytes::public(b"Preview".to_vec()),
+                header_hash: [0x11u8; 32],
+                created_at: 2_000,
+                generation: 1,
+            },
+            &alice,
+        );
+        let flag_val = TopicFlagV1 {
+            topic_id,
+            kind: TopicFlagKind::Pinned,
+            value: true,
+            destination: None,
+            section: None,
+            section_chain: Vec::new(),
+            destination_sections: Vec::new(),
+            part: None,
+            scope_chain: vec![section],
+            generation: 1,
+            created_at: 2_500,
+        };
+        let pin = AuthorizedTopicFlagV1 {
+            signature: sign_struct(&flag_val, &owner),
+            flag: flag_val,
+            signer: Some(owner_id),
+            signer_key: Some(owner.verifying_key()),
+            authority: None,
+            proof: None,
+        };
+        let pages_v2 = AuthorizedTopicPageListV1::new(section, vec![1], 200, &owner, 3_000);
+        let delta = SectionPageDeltaV1 {
+            authors: vec![alice_member],
+            entries: vec![topic1],
+            topic_pages: Some(pages_v2),
+            flags: vec![pin],
+            ..Default::default()
+        };
+        let mod1 = SectionContract::update_state(
+            params_bytes.clone(),
+            init_bytes.clone(),
+            vec![UpdateData::Delta(cbor(&delta).into())],
+        )
+        .unwrap();
+        let after1 = mod1.new_state.expect("updated page 0");
+        assert_eq!(
+            SectionContract::validate_state(
+                params_bytes.clone(),
+                after1.clone(),
+                RelatedContracts::default(),
+            )
+            .unwrap(),
+            ValidateResult::Valid
+        );
+        let decoded: SectionPageStateV1 = from_reader(after1.as_ref()).unwrap();
+        assert_eq!(decoded.entries.len(), 1);
+        assert_eq!(decoded.flags.len(), 1);
+        assert_eq!(decoded.topic_pages.pages(), vec![0, 1]);
+
+        // Summary + delta round-trip on page 0.
+        let summary0 =
+            SectionContract::summarize_state(params_bytes.clone(), init_bytes.clone()).unwrap();
+        let sync_delta =
+            SectionContract::get_state_delta(params_bytes.clone(), after1.clone(), summary0)
+                .unwrap();
+        let mod2 = SectionContract::update_state(
+            params_bytes.clone(),
+            init_bytes,
+            vec![UpdateData::Delta(sync_delta)],
+        )
+        .unwrap();
+        let synced = mod2.new_state.expect("synced page 0");
+        let summary1 = SectionContract::summarize_state(params_bytes.clone(), synced).unwrap();
+        let empty = SectionContract::get_state_delta(params_bytes, after1, summary1).unwrap();
+        assert!(empty.as_ref().is_empty());
     }
 }

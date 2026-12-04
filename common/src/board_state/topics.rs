@@ -183,6 +183,8 @@ pub struct AuthorizedTopicFlagV1 {
     pub signer_key: Option<VerifyingKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority: Option<Box<AuthorityProof>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Box<crate::board_state::member_shards::MemberProofV1>>,
     pub signature: Signature,
 }
 
@@ -1488,6 +1490,7 @@ pub(crate) mod tests {
             signer: Some(MemberId::from(&owner().verifying_key())),
             signer_key: Some(owner().verifying_key()),
             authority: None,
+            proof: None,
         }
     }
 
@@ -1696,6 +1699,7 @@ mod section_move_tests {
             signer: Some(MemberId::from(&owner().verifying_key())),
             signer_key: Some(owner().verifying_key()),
             authority: None,
+            proof: None,
         });
         index.verify(&state, &params()).unwrap();
         assert_eq!(
@@ -1757,6 +1761,7 @@ mod section_move_tests {
             signer: Some(MemberId::from(&owner().verifying_key())),
             signer_key: Some(owner().verifying_key()),
             authority: None,
+            proof: None,
         });
 
         let mut child = state.clone();
@@ -1800,6 +1805,7 @@ mod continuation_flag_tests {
             signer: Some(MemberId::from(&owner().verifying_key())),
             signer_key: Some(owner().verifying_key()),
             authority: None,
+            proof: None,
         });
         index.verify(&state, &params()).unwrap();
         assert_eq!(index.part_of(&TopicId::from_bytes([7u8; 32])), 2);
@@ -1859,6 +1865,7 @@ mod continuation_flag_tests {
             signer: Some(MemberId::from(&owner().verifying_key())),
             signer_key: Some(owner().verifying_key()),
             authority: None,
+            proof: None,
         });
 
         // Without extra pages listed, a flag targeting a missing topic is rejected.

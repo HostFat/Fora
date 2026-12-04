@@ -140,6 +140,7 @@ fn pin() -> AuthorizedTopicFlagV1 {
         signer: Some(MemberId::from(&owner().verifying_key())),
         signer_key: Some(owner().verifying_key()),
         authority: None,
+        proof: None,
     }
 }
 
@@ -397,6 +398,7 @@ fn scale_board(topics: usize, members: usize, reports: usize) -> ChatBoardStateV
             signer: Some(owner_id),
             signer_key: Some(owner.verifying_key()),
             authority: None,
+            proof: None,
         });
     }
 

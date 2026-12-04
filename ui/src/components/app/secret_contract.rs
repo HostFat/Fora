@@ -16,7 +16,7 @@ use freenet_stdlib::prelude::{
 };
 use fora_core::board_state::category_secrets::CategorySecretSet;
 use fora_core::board_state::member::MemberId;
-use fora_core::board_state::pq_secrets::{AuthorizedPqSecretSet, PqSecretSet};
+use fora_core::board_state::pq_secrets::PqSecretSet;
 use fora_core::board_state::secret_shards::{
     secret_shard_bucket, SecretShardDeltaV1, SecretShardParametersV1, SecretShardPqKeyEntryV1,
     SecretShardStateV1, SECRET_SHARD_COUNT,

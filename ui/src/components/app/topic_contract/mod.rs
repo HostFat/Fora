@@ -851,12 +851,19 @@ pub async fn continue_topic(
         generation: current_generation + 1,
         created_at: now,
     };
+    let part_proof = if signer_sk.verifying_key() == owner {
+        None
+    } else {
+        crate::components::app::member_contract::build_member_proof(owner, signer_sk.verifying_key())
+            .map(Box::new)
+    };
     let authorized_flag = AuthorizedTopicFlagV1 {
         signature: fora_core::util::sign_struct(&flag, &signer_sk),
         flag,
         signer: Some(creator),
         signer_key: Some(signer_sk.verifying_key()),
         authority: None,
+        proof: part_proof,
     };
     let board_delta = ChatBoardStateV1Delta {
         topics: Some(TopicIndexDelta {
@@ -1541,6 +1548,7 @@ pub async fn set_flag(
         signer: Some(signer),
         signer_key: Some(owner_key.verifying_key()),
         authority: None,
+        proof: None,
     };
     let board_delta = ChatBoardStateV1Delta {
         topics: Some(TopicIndexDelta {

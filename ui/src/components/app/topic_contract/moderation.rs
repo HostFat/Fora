@@ -110,6 +110,7 @@ pub async fn move_topic(
         signer: Some(signer),
         signer_key: Some(owner_key.verifying_key()),
         authority: None,
+        proof: None,
     };
     let board_delta = ChatBoardStateV1Delta {
         topics: Some(TopicIndexDelta {
@@ -148,9 +149,9 @@ pub async fn merge_topic(
     let destination_section = index.section_of(&destination).0;
     let dest_on_page0 = source_section
         .and_then(|section| {
-            crate::components::app::section_contract::section_page_state(owner, section, 0)
+            crate::components::app::section_contract::section_page_index(owner, section, 0)
         })
-        .is_some_and(|manifest| manifest.topics.entry(&destination).is_some());
+        .is_some_and(|manifest| manifest.entry(&destination).is_some());
     let (flag_section, flag_section_chain) =
         if source_section != destination_section || !dest_on_page0 {
             let section = destination_section
@@ -231,6 +232,7 @@ pub async fn merge_topic(
         signer: Some(signer),
         signer_key: Some(owner_key.verifying_key()),
         authority: None,
+        proof: None,
     };
     let board_delta = ChatBoardStateV1Delta {
         topics: Some(TopicIndexDelta {
@@ -648,28 +650,26 @@ pub async fn create_section_with_options(
         contract: child_key.map(|key| *key.id()),
         signed_at: now,
     };
-    let authorized = AuthorizedSectionV1::new(section, signer_sk, authority);
+    let authorized = AuthorizedSectionV1::new(section, signer_sk, authority.clone());
     if child_key.is_some() {
-        let topic_pages = if board.is_current_owner() {
-            let owner_sk = board.owner_key();
-            let page_size = crate::components::app::section_contract::current_topic_page_size();
-            Some(
-                fora_core::board_state::pages::AuthorizedTopicPageListV1::new(
-                    id,
-                    Vec::new(),
-                    page_size,
-                    owner_sk,
-                    system_time_ms(now),
-                ),
-            )
-        } else {
-            None
-        };
+        let page_size = crate::components::app::section_contract::current_topic_page_size();
+        let topic_pages = Some(
+            fora_core::board_state::pages::AuthorizedTopicPageListV1::new_with_authority(
+                id,
+                Vec::new(),
+                page_size,
+                signer_sk,
+                authority.clone(),
+                system_time_ms(now),
+            ),
+        );
         crate::components::app::section_contract::create_section_board(
             owner,
             &authorized,
             &board.board_state,
             topic_pages,
+            signer_sk,
+            authority,
         )
         .await?;
     }
@@ -680,22 +680,6 @@ pub async fn create_section_with_options(
         ..Default::default()
     };
     apply_board_delta(owner, delta)?;
-    let refreshed = board_for(owner)?;
-    let sections: Vec<_> = refreshed
-        .board_state
-        .sections
-        .sections
-        .iter()
-        .filter_map(|entry| entry.section.contract.map(|_| entry.section.id))
-        .collect();
-    for section in sections {
-        let _ = crate::components::app::section_contract::sync_section_authority(
-            owner,
-            section,
-            &refreshed.board_state,
-        )
-        .await;
-    }
     Ok(id)
 }
 
@@ -834,15 +818,6 @@ pub async fn update_section(
         ..Default::default()
     };
     apply_board_delta(owner, delta)?;
-    let refreshed = board_for(owner)?;
-    if existing.contract.is_some() {
-        let _ = crate::components::app::section_contract::sync_section_authority(
-            owner,
-            existing.id,
-            &refreshed.board_state,
-        )
-        .await;
-    }
     Ok(())
 }
 
@@ -920,13 +895,6 @@ pub async fn set_section_images_allowed(
         ..Default::default()
     };
     apply_board_delta(owner, delta)?;
-    let refreshed = board_for(owner)?;
-    let _ = crate::components::app::section_contract::sync_section_authority(
-        owner,
-        section_id,
-        &refreshed.board_state,
-    )
-    .await;
     Ok(())
 }
 

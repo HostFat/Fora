@@ -72,6 +72,38 @@ pub struct ActivityBoard {
 pub static ACTIVITY_BOARDS: GlobalSignal<HashMap<ContractInstanceId, ActivityBoard>> =
     Global::new(HashMap::new);
 
+#[cfg(feature = "example-data")]
+pub fn seed_activity(
+    owner: VerifyingKey,
+    section: Option<SectionId>,
+    records: Vec<AuthorizedTopicActivityV1>,
+) {
+    let key = activity_key(owner, section);
+    let contract_id = *key.id();
+    let entries = records
+        .into_iter()
+        .map(|activity| ActivityEntryV1 {
+            topic_id: activity.activity.topic_id,
+            part: 0,
+            activity,
+            proof: None,
+        })
+        .collect();
+    let state = ActivityStateV1 { entries };
+    ACTIVITY_BOARDS.with_mut(|boards| {
+        boards.insert(
+            contract_id,
+            ActivityBoard {
+                params: ActivityParametersV1 { owner, section },
+                state,
+                synced: true,
+                dirty: false,
+                last_fetch: now_ms(),
+            },
+        );
+    });
+}
+
 pub fn activity_key(owner: VerifyingKey, section: Option<SectionId>) -> ContractKey {
     let params = ActivityParametersV1 { owner, section };
     let parameters = Parameters::from(to_cbor_vec(&params));

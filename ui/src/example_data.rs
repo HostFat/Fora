@@ -11,9 +11,15 @@ use fora_core::board_state::configuration::*;
 use fora_core::board_state::member::*;
 use fora_core::board_state::member_info::*;
 use fora_core::board_state::message::MessageId;
+use fora_core::board_state::pages::DEFAULT_TOPIC_PAGE_SIZE;
 use fora_core::board_state::privacy::{BoardDisplayMetadata, PrivacyMode, SealedBytes};
 use fora_core::board_state::rate_limit::system_time_ms;
-use fora_core::board_state::sections::{AuthorizedSectionV1, SectionId, SectionV1};
+use fora_core::board_state::section_pages::{
+    AuthorizedSectionPageHeaderV1, SectionPageHeaderV1, SectionPageStateV1,
+};
+use fora_core::board_state::sections::{
+    AuthorizedSectionV1, SectionId, SectionParametersV1, SectionV1,
+};
 use fora_core::board_state::topics::{
     AuthorizedTopicActivityV1, AuthorizedTopicEntryV1, TopicActivityV1, TopicEntryV1,
     TOPIC_PROTOCOL_VERSION,
@@ -34,14 +40,16 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 struct SeededData {
-    sections: Vec<(VerifyingKey, SectionId, ChatBoardStateV1)>,
+    sections: Vec<(VerifyingKey, SectionId, SectionPageStateV1)>,
+    activities: Vec<(VerifyingKey, SectionId, Vec<AuthorizedTopicActivityV1>)>,
     topics: Vec<(VerifyingKey, MessageId, TopicStateV1)>,
 }
 
 static EXAMPLE_SEEDS: Mutex<Option<SeededData>> = Mutex::new(None);
 
-/// Drain pre-built section manifests and topic heads into the Dioxus global
-/// caches (`SECTION_BOARDS` and `TOPIC_CACHE`). Safe to call once on app mount.
+/// Drain pre-built section manifests, activities, and topic heads into the
+/// Dioxus global caches (`SECTION_BOARDS`, `ACTIVITY_BOARDS`, and `TOPIC_CACHE`).
+/// Safe to call once on app mount.
 #[cfg(target_arch = "wasm32")]
 pub fn seed_example_caches() {
     use dioxus::prelude::ReadableExt;
@@ -58,6 +66,13 @@ pub fn seed_example_caches() {
             manifest,
         );
     }
+    for (owner, section_id, records) in seeded.activities {
+        crate::components::app::activity_contract::seed_activity(
+            owner,
+            Some(section_id),
+            records,
+        );
+    }
     for (owner, topic_id, state) in seeded.topics {
         crate::components::app::topic_contract::seed_topic_head(owner, topic_id, state);
     }
@@ -66,11 +81,13 @@ pub fn seed_example_caches() {
 pub fn create_example_boards() -> Boards {
     let mut map = HashMap::new();
     let mut all_sections = Vec::new();
+    let mut all_activities = Vec::new();
     let mut all_topics = Vec::new();
 
     // Board where you're just an observer (not a member)
     let board1 = create_board("Public Discussion Forum", SelfIs::Observer);
     all_sections.extend(board1.sections);
+    all_activities.extend(board1.activities);
     all_topics.extend(board1.topics);
     map.insert(board1.owner_vk, board1.board_data);
 
@@ -78,6 +95,7 @@ pub fn create_example_boards() -> Boards {
     // mentions, poll, section-policy, notifications, client-features)
     let board2 = create_board("Team Chat Forum", SelfIs::Member);
     all_sections.extend(board2.sections);
+    all_activities.extend(board2.activities);
     all_topics.extend(board2.topics);
     map.insert(board2.owner_vk, board2.board_data);
 
@@ -85,6 +103,7 @@ pub fn create_example_boards() -> Boards {
     // reaction-owners, touch-actions, device-drawer, mail-bridge)
     let board3 = create_board("Your Private Forum", SelfIs::Owner);
     all_sections.extend(board3.sections);
+    all_activities.extend(board3.activities);
     all_topics.extend(board3.topics);
     map.insert(board3.owner_vk, board3.board_data);
 
@@ -93,6 +112,7 @@ pub fn create_example_boards() -> Boards {
     // the owner: the crown and Manage must stay hidden.
     let board4 = create_board("Owner Key, Member Profile", SelfIs::MemberWithOwnerKey);
     all_sections.extend(board4.sections);
+    all_activities.extend(board4.activities);
     all_topics.extend(board4.topics);
     map.insert(board4.owner_vk, board4.board_data);
 
@@ -119,11 +139,13 @@ pub fn create_example_boards() -> Boards {
     board5.board_data.current_secret_version = None;
     board5.board_data.owner_sk = None;
     all_sections.extend(board5.sections);
+    all_activities.extend(board5.activities);
     all_topics.extend(board5.topics);
     map.insert(board5.owner_vk, board5.board_data);
 
     *EXAMPLE_SEEDS.lock().unwrap_or_else(|e| e.into_inner()) = Some(SeededData {
         sections: all_sections,
+        activities: all_activities,
         topics: all_topics,
     });
 
@@ -182,7 +204,8 @@ pub fn create_example_boards() -> Boards {
 struct CreatedBoard {
     owner_vk: VerifyingKey,
     board_data: BoardData,
-    sections: Vec<(VerifyingKey, SectionId, ChatBoardStateV1)>,
+    sections: Vec<(VerifyingKey, SectionId, SectionPageStateV1)>,
+    activities: Vec<(VerifyingKey, SectionId, Vec<AuthorizedTopicActivityV1>)>,
     topics: Vec<(VerifyingKey, MessageId, TopicStateV1)>,
 }
 
@@ -231,21 +254,45 @@ fn new_section(
 }
 
 fn section_manifest(
+    owner_sk: &SigningKey,
     parent: &ChatBoardStateV1,
     section: &AuthorizedSectionV1,
     entries: Vec<AuthorizedTopicEntryV1>,
-    activity: Vec<AuthorizedTopicActivityV1>,
-) -> ChatBoardStateV1 {
-    let mut child = ChatBoardStateV1::default();
-    child.mode = BoardModeV1::SectionedTopicIndex;
-    child.configuration = parent.configuration.clone();
-    child.ownership = parent.ownership.clone();
-    child.admin = parent.admin.clone();
-    child.members = parent.members.clone();
-    child.sections = parent.sections.chain_only(&section.section.id);
-    child.topics.entries = entries;
-    child.topics.activity = activity;
-    child
+) -> SectionPageStateV1 {
+    let owner_vk = owner_sk.verifying_key();
+    let owner_id = MemberId::from(&owner_vk);
+    let author_ids: std::collections::HashSet<MemberId> = entries
+        .iter()
+        .map(|entry| entry.entry.author)
+        .filter(|id| *id != owner_id)
+        .collect();
+    let authors: Vec<AuthorizedMember> = parent
+        .members
+        .members
+        .iter()
+        .filter(|m| author_ids.contains(&m.member.id()))
+        .cloned()
+        .collect();
+    let header = AuthorizedSectionPageHeaderV1::new(
+        SectionPageHeaderV1 {
+            board: owner_vk.to_bytes(),
+            section: section.section.id,
+            section_chain: parent.sections.chain(&section.section.id),
+            page: 0,
+            page_size: DEFAULT_TOPIC_PAGE_SIZE,
+            allowed_roles: section.section.allowed_roles.clone(),
+            created_at: system_time_ms(section.section.signed_at),
+        },
+        owner_sk,
+    );
+    let mut page = SectionPageStateV1 {
+        header: Some(header),
+        entries,
+        authors,
+        ..Default::default()
+    };
+    page.sort();
+    page
 }
 
 struct SeededTopic {
@@ -737,24 +784,30 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
     }
 
     let mut seeded_sections = Vec::new();
+    let mut seeded_activities = Vec::new();
     let board_params = ChatBoardParametersV1 { owner: owner_vk };
-    let mut general_manifest =
-        section_manifest(&board_state, &general, general_entries, general_activity);
-    if let Err(err) = general_manifest.normalize(&board_params) {
-        panic!("General section manifest for '{board_name}' failed to normalize: {err}");
-    }
-    if let Err(err) = general_manifest.verify_with_section(&board_params, Some(general.section.id))
-    {
+    let general_manifest = section_manifest(&owner_sk, &board_state, &general, general_entries);
+    let general_params = SectionParametersV1 {
+        owner: owner_vk,
+        section: general.section.id,
+        page: 0,
+    };
+    if let Err(err) = general_manifest.verify(&general_params) {
         panic!("General section manifest for '{board_name}' failed to verify: {err}");
     }
     seeded_sections.push((owner_vk, general.section.id, general_manifest));
+    if !general_activity.is_empty() {
+        seeded_activities.push((owner_vk, general.section.id, general_activity));
+    }
 
     if let Some(ref sec) = no_auto {
-        let mut manifest = section_manifest(&board_state, sec, Vec::new(), Vec::new());
-        if let Err(err) = manifest.normalize(&board_params) {
-            panic!("NoAuto section manifest failed to normalize: {err}");
-        }
-        if let Err(err) = manifest.verify_with_section(&board_params, Some(sec.section.id)) {
+        let manifest = section_manifest(&owner_sk, &board_state, sec, Vec::new());
+        let sec_params = SectionParametersV1 {
+            owner: owner_vk,
+            section: sec.section.id,
+            page: 0,
+        };
+        if let Err(err) = manifest.verify(&sec_params) {
             panic!("NoAuto section manifest failed to verify: {err}");
         }
         seeded_sections.push((owner_vk, sec.section.id, manifest));
@@ -817,6 +870,7 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
         owner_vk,
         board_data,
         sections: seeded_sections,
+        activities: seeded_activities,
         topics: seeded_topics,
     }
 }

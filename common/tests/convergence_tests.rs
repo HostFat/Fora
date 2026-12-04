@@ -2370,6 +2370,7 @@ fn moderation_record_with_historical_authority_converges() {
         signer: Some(moderator_id),
         signer_key: Some(moderator_sk.verifying_key()),
         authority: Some(Box::new(proof)),
+        proof: None,
     };
 
     let pin_delta = ChatBoardStateV1Delta {

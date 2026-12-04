@@ -1,61 +1,8 @@
-//! Section-scoped authority pruning and compact-page delta builders.
+//! Compact section-page state and delta builders (`page == 0` and `page > 0`).
 
 use super::*;
-
-/// Members whose records a section manifest needs: topic authors, activity
-/// signers, flag moderators, reporters, report resolvers, and any ownership
-/// transfer targets/voters.
-pub(super) fn section_member_ids(state: &ChatBoardStateV1, parent: &ChatBoardStateV1) -> HashSet<MemberId> {
-    let mut ids = HashSet::new();
-    for entry in &state.topics.entries {
-        ids.insert(entry.entry.author);
-    }
-    for entry in &state.topics.activity {
-        if let Some(signer) = entry.signer {
-            ids.insert(signer);
-        }
-    }
-    for entry in &state.topics.flags {
-        if let Some(signer) = entry.signer {
-            ids.insert(signer);
-        }
-    }
-    for entry in &state.topics.reports {
-        ids.insert(entry.report.reporter);
-    }
-    for entry in &state.topics.report_resolutions {
-        ids.insert(entry.resolution.resolved_by);
-    }
-    ids.extend(ownership_referenced_members(&parent.ownership));
-    ids
-}
-
-pub(super) fn delta_member_ids(delta: &ChatBoardStateV1Delta, owner_id: MemberId) -> HashSet<MemberId> {
-    let mut ids = HashSet::new();
-    if let Some(topics) = &delta.topics {
-        for entry in &topics.entries {
-            ids.insert(entry.entry.author);
-        }
-        for entry in &topics.activity {
-            if let Some(signer) = entry.signer {
-                ids.insert(signer);
-            }
-        }
-        for entry in &topics.flags {
-            if let Some(signer) = entry.signer {
-                ids.insert(signer);
-            }
-        }
-        for entry in &topics.reports {
-            ids.insert(entry.report.reporter);
-        }
-        for entry in &topics.report_resolutions {
-            ids.insert(entry.resolution.resolved_by);
-        }
-    }
-    ids.remove(&owner_id);
-    ids
-}
+use fora_core::board_state::roles::AuthorityProof;
+use fora_core::board_state::topics::{AuthorizedTopicEntryV1, AuthorizedTopicFlagV1, TopicFlagKind};
 
 /// Resolve the `AuthorizedMember` records for `ids` plus their invite-chain
 /// ancestors from both `parent.members` and loaded `member_contract` shards,
@@ -153,7 +100,7 @@ pub(super) fn relevant_roles(parent: &ChatBoardStateV1, ids: &HashSet<MemberId>)
     RolesDelta { roles, assignments }
 }
 
-/// A token-joined member carries the join proof; the section child checks it
+/// A token-joined member carries the join proof; the section page checks it
 /// against the token record, so the token must travel with the member.
 pub(super) fn relevant_invites_for_members(
     owner: VerifyingKey,
@@ -191,30 +138,6 @@ pub(super) fn relevant_invites_for_members(
     tokens
 }
 
-pub(super) fn relevant_invites(
-    owner: VerifyingKey,
-    parent: &ChatBoardStateV1,
-    child: &ChatBoardStateV1,
-    ids: &HashSet<MemberId>,
-    extra_members: &[AuthorizedMember],
-) -> Vec<AuthorizedInviteToken> {
-    let known: HashSet<[u8; 16]> = child
-        .invites
-        .tokens
-        .iter()
-        .map(|token| token.token.id)
-        .collect();
-    let mut candidates: Vec<AuthorizedMember> = parent
-        .members
-        .members
-        .iter()
-        .filter(|member| ids.contains(&member.member.id()))
-        .cloned()
-        .collect();
-    candidates.extend(extra_members.iter().cloned());
-    relevant_invites_for_members(owner, parent, &known, &candidates)
-}
-
 pub(super) fn add_token_roles(
     parent: &ChatBoardStateV1,
     invites: &[AuthorizedInviteToken],
@@ -238,426 +161,221 @@ pub(super) fn add_token_roles(
     }
 }
 
-pub(super) fn relevant_bans(parent: &ChatBoardStateV1, ids: &HashSet<MemberId>) -> Vec<AuthorizedUserBan> {
-    parent
-        .bans
-        .0
-        .iter()
-        .filter(|ban| ids.contains(&ban.ban.banned_user))
-        .cloned()
-        .collect()
-}
-
-pub(super) fn relevant_revocations(
-    parent: &ChatBoardStateV1,
-    ids: &HashSet<MemberId>,
-) -> Vec<AuthorizedBanRevocation> {
-    parent
-        .ban_revocations
-        .revocations
-        .iter()
-        .filter(|revocation| ids.contains(&revocation.revocation.banned_user))
-        .cloned()
-        .collect()
-}
-
-pub(super) fn relevant_suspensions(
-    parent: &ChatBoardStateV1,
-    ids: &HashSet<MemberId>,
-) -> Vec<AuthorizedSuspension> {
-    parent
-        .suspensions
-        .suspensions
-        .iter()
-        .filter(|suspension| ids.contains(&suspension.suspension.target))
-        .cloned()
-        .collect()
-}
-
-/// Add the member, role and moderation records that a manifest delta needs to
-/// verify its new topic/flag records.
-pub(super) fn with_section_records(
+/// Build an initialized, verified [`SectionPageStateV1`] for any page (`page == 0`
+/// manifest or `page > 0` extra page).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_initial_section_page(
     owner: VerifyingKey,
+    section_id: SectionId,
+    section_chain: Vec<SectionId>,
+    allowed_roles: Vec<fora_core::board_state::roles::RoleId>,
+    page: u32,
+    page_size: u32,
     parent: &ChatBoardStateV1,
-    child: &ChatBoardStateV1,
-    mut delta: ChatBoardStateV1Delta,
-) -> ChatBoardStateV1Delta {
-    let owner_id = MemberId::from(&owner);
-    let ids = delta_member_ids(&delta, owner_id);
-    if ids.is_empty() {
-        return delta;
-    }
-    let known: HashSet<MemberId> = child
-        .members
-        .members
-        .iter()
-        .map(|member| member.member.id())
-        .collect();
-    let added = collect_members_with_ancestors(owner, parent, &ids, &known);
-    let invites = relevant_invites(owner, parent, child, &ids, &added);
-    if !added.is_empty() {
-        delta.members = Some(MembersDelta::new(added));
-    }
-    let mut roles = relevant_roles(parent, &ids);
-    add_token_roles(parent, &invites, &mut roles);
-    if !invites.is_empty() {
-        delta.invites = Some(InviteTokensDelta { tokens: invites });
-    }
-    let new_roles: Vec<_> = roles
-        .roles
-        .into_iter()
-        .filter(|role| {
-            !child.roles.roles.iter().any(|known| {
-                known.role.id == role.role.id
-                    && known.role.generation == role.role.generation
-                    && known.role.deleted == role.role.deleted
-            })
-        })
-        .collect();
-    let new_assignments: Vec<_> = roles
-        .assignments
-        .into_iter()
-        .filter(|assignment| {
-            !child.roles.assignments.iter().any(|known| {
-                known.assignment.role_id == assignment.assignment.role_id
-                    && known.assignment.member_id == assignment.assignment.member_id
-                    && known.assignment.generation == assignment.assignment.generation
-                    && known.assignment.revoked == assignment.assignment.revoked
-            })
-        })
-        .collect();
-    if !new_roles.is_empty() || !new_assignments.is_empty() {
-        delta.roles = Some(RolesDelta {
-            roles: new_roles,
-            assignments: new_assignments,
-        });
-    }
-    let bans: Vec<_> = relevant_bans(parent, &ids)
-        .into_iter()
-        .filter(|ban| !child.bans.0.iter().any(|known| known.id() == ban.id()))
-        .collect();
-    if !bans.is_empty() {
-        delta.bans = Some(bans);
-    }
-    let revocations: Vec<_> = relevant_revocations(parent, &ids)
-        .into_iter()
-        .filter(|revocation| {
-            !child
-                .ban_revocations
-                .revocations
-                .iter()
-                .any(|known| known.revocation.ban_id == revocation.revocation.ban_id)
-        })
-        .collect();
-    if !revocations.is_empty() {
-        delta.ban_revocations = Some(revocations);
-    }
-    let suspensions: Vec<_> = relevant_suspensions(parent, &ids)
-        .into_iter()
-        .filter(|suspension| {
-            !child.suspensions.suspensions.iter().any(|known| {
-                known.suspension.target == suspension.suspension.target
-                    && known.suspension.generation == suspension.suspension.generation
-            })
-        })
-        .collect();
-    if !suspensions.is_empty() {
-        delta.suspensions = Some(SuspensionsDelta { suspensions });
-    }
-    delta
-}
+    topic_pages: Option<AuthorizedTopicPageListV1>,
+    signer_sk: &SigningKey,
+    authority: Option<AuthorityProof>,
+) -> Result<SectionPageStateV1, String> {
+    let header = AuthorizedSectionPageHeaderV1::new_with_authority(
+        SectionPageHeaderV1 {
+            board: owner.to_bytes(),
+            section: section_id,
+            section_chain,
+            page,
+            page_size,
+            allowed_roles,
+            created_at: now_ms(),
+        },
+        signer_sk,
+        authority.clone(),
+    );
 
-/// Sync parent authority to page 0 (the section manifest) only. Compact extra
-/// pages (`page > 0`) do not duplicate board authority and never receive
-/// authority syncs.
-pub async fn sync_section_authority(
-    owner: VerifyingKey,
-    section: SectionId,
-    parent: &ChatBoardStateV1,
-) -> Result<(), String> {
-    let loaded = SECTION_BOARDS
-        .read()
-        .get(section_page_key(owner, section, 0).id())
-        .map(|board| board.synced)
-        .unwrap_or(false);
-    if loaded {
-        sync_section_page_authority(owner, section, parent).await?;
-    }
-    Ok(())
-}
-
-pub(super) async fn sync_section_page_authority(
-    owner: VerifyingKey,
-    section: SectionId,
-    parent: &ChatBoardStateV1,
-) -> Result<(), String> {
-    let key = section_page_key(owner, section, 0);
-    let contract_id = *key.id();
-    let Some((child, synced, syncing)) = SECTION_BOARDS
-        .read()
-        .get(&contract_id)
-        .and_then(|board| {
-            board
-                .state
-                .as_manifest()
-                .map(|manifest| (manifest.clone(), board.synced, board.syncing))
-        })
-    else {
-        return Err("the section board is not loaded".to_string());
-    };
-    if !synced {
-        return Err("the section state has not arrived yet".to_string());
-    }
-    if syncing {
-        return Ok(());
-    }
-    SECTION_BOARDS.with_mut(|boards| {
-        if let Some(board) = boards.get_mut(&contract_id) {
-            board.syncing = true;
-            board.ready = false;
-        }
-    });
-    let board_params = ChatBoardParametersV1 { owner };
-    let ids = section_member_ids(&child, parent);
-
-    // Prepare the update payload in a closure so any error path resets
-    // `board.syncing = false` instead of deadlocking future syncs.
-    enum PreparedAuthority {
-        NoChange,
-        State(ChatBoardStateV1, Vec<u8>),
-        Delta(ChatBoardStateV1, Vec<u8>),
-    }
-    let prepared: Result<PreparedAuthority, String> = (|| {
-        // Admin and ownership changes are rare and touch the whole chain; keep the
-        // full-state path for them, but prune members/roles/bans/suspensions to
-        // only the records this manifest and its ownership chain actually need.
-        let full_state = parent.admin != child.admin || parent.ownership != child.ownership;
-        let mut state = child.clone();
-        if full_state {
-            state.configuration = parent.configuration.clone();
-            state.admin = parent.admin.clone();
-            state.ownership = parent.ownership.clone();
-            state.sections = parent.sections.chain_only(&section);
-            state.authority_root = Default::default();
-            let members = collect_members_with_ancestors(owner, parent, &ids, &HashSet::new());
-            let invites = relevant_invites_for_members(owner, parent, &HashSet::new(), &members);
-            let mut roles = relevant_roles(parent, &ids);
-            add_token_roles(parent, &invites, &mut roles);
-            state.members = fora_core::board_state::member::MembersV1 { members };
-            state.invites = fora_core::board_state::invites::InviteTokensV1 { tokens: invites };
-            state.roles = fora_core::board_state::roles::RolesV1 {
-                roles: roles.roles,
-                assignments: roles.assignments,
-            };
-            state.bans = fora_core::board_state::ban::BansV1(relevant_bans(parent, &ids));
-            state.ban_revocations = fora_core::board_state::ban::BanRevocationsV1 {
-                revocations: relevant_revocations(parent, &ids),
-            };
-            state.suspensions = fora_core::board_state::member_moderation::SuspensionsV1 {
-                suspensions: relevant_suspensions(parent, &ids),
-            };
-            state
-                .verify_with_section(&board_params, Some(section))
-                .map_err(|error| format!("section authority does not verify: {error}"))?;
-            let bytes = to_cbor_vec(&state);
-            Ok(PreparedAuthority::State(state, bytes))
+    let mut page_state = SectionPageStateV1 {
+        header: Some(header),
+        topic_pages: if page == 0 {
+            fora_core::board_state::pages::TopicPageListV1(topic_pages)
         } else {
-            let mut delta = ChatBoardStateV1Delta::default();
-            if parent.configuration != child.configuration {
-                delta.configuration = Some(parent.configuration.clone());
-            }
-            let wanted_sections = parent.sections.chain_only(&section);
-            if wanted_sections != child.sections {
-                delta.sections = Some(SectionsDelta {
-                    sections: wanted_sections.sections,
-                });
-            }
-            let known: HashSet<MemberId> = child
-                .members
-                .members
-                .iter()
-                .map(|member| member.member.id())
-                .collect();
-            let added = collect_members_with_ancestors(owner, parent, &ids, &known);
-            let invites = relevant_invites(owner, parent, &child, &ids, &added);
-            if !added.is_empty() {
-                delta.members = Some(MembersDelta::new(added));
-            }
-            let mut roles = relevant_roles(parent, &ids);
-            add_token_roles(parent, &invites, &mut roles);
-            if !invites.is_empty() {
-                delta.invites = Some(InviteTokensDelta { tokens: invites });
-            }
-            let new_roles: Vec<_> = roles
-                .roles
-                .into_iter()
-                .filter(|role| {
-                    !child.roles.roles.iter().any(|known| {
-                        known.role.id == role.role.id
-                            && known.role.generation == role.role.generation
-                            && known.role.deleted == role.role.deleted
-                    })
-                })
-                .collect();
-            let new_assignments: Vec<_> = roles
-                .assignments
-                .into_iter()
-                .filter(|assignment| {
-                    !child.roles.assignments.iter().any(|known| {
-                        known.assignment.role_id == assignment.assignment.role_id
-                            && known.assignment.member_id == assignment.assignment.member_id
-                            && known.assignment.generation == assignment.assignment.generation
-                            && known.assignment.revoked == assignment.assignment.revoked
-                    })
-                })
-                .collect();
-            if !new_roles.is_empty() || !new_assignments.is_empty() {
-                delta.roles = Some(RolesDelta {
-                    roles: new_roles,
-                    assignments: new_assignments,
-                });
-            }
-            let bans: Vec<_> = relevant_bans(parent, &ids)
-                .into_iter()
-                .filter(|ban| !child.bans.0.iter().any(|known| known.id() == ban.id()))
-                .collect();
-            if !bans.is_empty() {
-                delta.bans = Some(bans);
-            }
-            let revocations: Vec<_> = relevant_revocations(parent, &ids)
-                .into_iter()
-                .filter(|revocation| {
-                    !child
-                        .ban_revocations
-                        .revocations
-                        .iter()
-                        .any(|known| known.revocation.ban_id == revocation.revocation.ban_id)
-                })
-                .collect();
-            if !revocations.is_empty() {
-                delta.ban_revocations = Some(revocations);
-            }
-            let suspensions: Vec<_> = relevant_suspensions(parent, &ids)
-                .into_iter()
-                .filter(|suspension| {
-                    !child.suspensions.suspensions.iter().any(|known| {
-                        known.suspension.target == suspension.suspension.target
-                            && known.suspension.generation == suspension.suspension.generation
-                    })
-                })
-                .collect();
-            if !suspensions.is_empty() {
-                delta.suspensions = Some(SuspensionsDelta { suspensions });
-            }
-            let has_changes = delta.configuration.is_some()
-                || delta.sections.is_some()
-                || delta.members.is_some()
-                || delta.invites.is_some()
-                || delta.roles.is_some()
-                || delta.bans.is_some()
-                || delta.ban_revocations.is_some()
-                || delta.suspensions.is_some();
-            if !has_changes {
-                return Ok(PreparedAuthority::NoChange);
-            }
-            state
-                .apply_delta(&child, &board_params, &Some(delta.clone()))
-                .map_err(|error| format!("apply section authority: {error}"))?;
-            state
-                .verify_delta(&delta, &board_params)
-                .map_err(|error| format!("section authority does not verify: {error}"))?;
-            if state
-                .topics
-                .entries
-                .iter()
-                .any(|entry| entry.entry.section != Some(section))
-            {
-                return Err("section authority put a topic in another section".to_string());
-            }
-            Ok(PreparedAuthority::Delta(state, to_cbor_vec(&delta)))
-        }
-    })();
-
-    let (state, data) = match prepared {
-        Ok(PreparedAuthority::NoChange) => {
-            SECTION_BOARDS.with_mut(|boards| {
-                if let Some(board) = boards.get_mut(&contract_id) {
-                    board.syncing = false;
-                    board.ready = true;
-                    board.last_used = now_ms();
-                }
-            });
-            return Ok(());
-        }
-        Ok(PreparedAuthority::State(state, bytes)) => (state, UpdateData::State(bytes.into())),
-        Ok(PreparedAuthority::Delta(state, bytes)) => (state, UpdateData::Delta(bytes.into())),
-        Err(error) => {
-            SECTION_BOARDS.with_mut(|boards| {
-                if let Some(board) = boards.get_mut(&contract_id) {
-                    board.syncing = false;
-                }
-            });
-            return Err(error);
-        }
+            Default::default()
+        },
+        ..Default::default()
     };
 
-    SECTION_BOARDS.with_mut(|boards| {
-        if let Some(board) = boards.get_mut(&contract_id) {
-            board.state = SectionBoardState::Manifest(state.clone());
-            board.synced = true;
-            board.ready = false;
-            board.dirty = true;
-            board.last_used = now_ms();
-        }
-    });
-    schedule_section_save();
-    let result = send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
-        key,
-        data,
-    }))
-    .await;
-    SECTION_BOARDS.with_mut(|boards| {
-        if let Some(board) = boards.get_mut(&contract_id) {
-            board.syncing = false;
-            board.ready = result.is_ok();
-            // The UpdateResponse clears this; until then a Get that still has
-            // the older authority must not replace the local copy.
-            board.dirty = true;
-        }
-    });
-    result.map_err(|error| format!("send section authority: {error}"))
+    if authority.is_some() {
+        page_state.admin = parent.admin.clone();
+    }
+    if !parent.ownership.transfers.is_empty() {
+        page_state.ownership = parent.ownership.clone();
+        page_state.admin = parent.admin.clone();
+        let transfer_ids = ownership_referenced_members(&parent.ownership);
+        let authors =
+            collect_members_with_ancestors(owner, parent, &transfer_ids, &HashSet::new());
+        let invites = relevant_invites_for_members(owner, parent, &HashSet::new(), &authors);
+        let mut roles = RolesDelta {
+            roles: Vec::new(),
+            assignments: Vec::new(),
+        };
+        add_token_roles(parent, &invites, &mut roles);
+        page_state.authors = authors;
+        page_state.invites = invites;
+        page_state.roles = roles.roles;
+    }
+    page_state.sort();
+
+    let params = SectionParametersV1 {
+        owner,
+        section: section_id,
+        page,
+    };
+    page_state
+        .verify(&params)
+        .map_err(|error| format!("section page does not verify: {error}"))?;
+    Ok(page_state)
 }
 
-/// Build a compact [`SectionPageDeltaV1`] for `page > 0` from topic entries,
-/// attaching only the minimal author/invite/role records missing from `page_state`.
+fn collect_missing_admins(
+    owner_id: MemberId,
+    parent: &ChatBoardStateV1,
+    page_state: &SectionPageStateV1,
+    needed_admin_ids: &HashSet<MemberId>,
+) -> Option<AdminsV1> {
+    if needed_admin_ids.is_empty() {
+        return None;
+    }
+    let missing_admins: Vec<_> = parent
+        .admin
+        .admins
+        .iter()
+        .filter(|a| {
+            let id = a.admin.id();
+            id != owner_id
+                && needed_admin_ids.contains(&id)
+                && !page_state
+                    .admin
+                    .admins
+                    .iter()
+                    .any(|known| known.admin.id() == id && known.admin.generation >= a.admin.generation)
+        })
+        .cloned()
+        .collect();
+    if missing_admins.is_empty() {
+        None
+    } else {
+        Some(AdminsV1 {
+            admins: missing_admins,
+            revoked: Vec::new(),
+        })
+    }
+}
+
+/// Build a compact [`SectionPageDeltaV1`] for any page (`page == 0` or `page > 0`)
+/// from topic entries, flags (page 0 only), and topic_pages (page 0 only),
+/// attaching only the minimal author/invite/role/admin records missing from `page_state`.
 pub(super) fn build_compact_page_delta(
     owner: VerifyingKey,
     parent: Option<&ChatBoardStateV1>,
     page_state: &SectionPageStateV1,
-    entries: Vec<fora_core::board_state::topics::AuthorizedTopicEntryV1>,
+    entries: Vec<AuthorizedTopicEntryV1>,
+    flags: Vec<AuthorizedTopicFlagV1>,
+    topic_pages: Option<AuthorizedTopicPageListV1>,
 ) -> SectionPageDeltaV1 {
+    let owner_id = MemberId::from(&owner);
+    let mut needed_admin_ids: HashSet<MemberId> = HashSet::new();
+
+    if let Some(list) = &topic_pages {
+        if list.signer != owner_id {
+            needed_admin_ids.insert(list.signer);
+        }
+    }
+    for flag in &flags {
+        if let Some(signer) = flag.signer {
+            if signer != owner_id {
+                needed_admin_ids.insert(signer);
+            }
+        }
+        if let Some(auth) = flag.authority.as_deref() {
+            if let Some(admin) = &auth.admin {
+                needed_admin_ids.insert(admin.admin.id());
+            }
+            if let Some(grant) = &auth.grant {
+                if let Some(signer) = grant.role.signer {
+                    if signer != owner_id {
+                        needed_admin_ids.insert(signer);
+                    }
+                }
+                if let Some(signer) = grant.assignment.signer {
+                    if signer != owner_id {
+                        needed_admin_ids.insert(signer);
+                    }
+                }
+            }
+        }
+        for sec in &flag.flag.destination_sections {
+            if let Some(signer) = sec.signer {
+                if signer != owner_id {
+                    needed_admin_ids.insert(signer);
+                }
+            }
+        }
+    }
+
     if page_state.is_sealed() {
-        return SectionPageDeltaV1 {
+        let mut delta = SectionPageDeltaV1 {
+            topic_pages,
+            flags,
             entry_edits: entries,
             ..Default::default()
         };
+        if let Some(parent) = parent {
+            if parent.ownership != page_state.ownership && !parent.ownership.is_empty() {
+                delta.ownership = Some(parent.ownership.clone());
+                let transfer_ids = ownership_referenced_members(&parent.ownership);
+                let known_authors: HashSet<MemberId> = page_state
+                    .authors
+                    .iter()
+                    .map(|m| m.member.id())
+                    .collect();
+                let authors =
+                    collect_members_with_ancestors(owner, parent, &transfer_ids, &known_authors);
+                let known_tokens: HashSet<[u8; 16]> =
+                    page_state.invites.iter().map(|t| t.token.id).collect();
+                let invites = relevant_invites_for_members(owner, parent, &known_tokens, &authors);
+                delta.authors = authors;
+                delta.invites = invites;
+                needed_admin_ids.extend(transfer_ids);
+            }
+            delta.admin = collect_missing_admins(owner_id, parent, page_state, &needed_admin_ids);
+        }
+        return delta;
     }
-    let owner_id = MemberId::from(&owner);
+
     let mut author_ids: HashSet<MemberId> = entries
         .iter()
         .map(|entry| entry.entry.author)
         .collect();
+    for flag in &flags {
+        if flag.flag.kind == TopicFlagKind::Part && flag.proof.is_none() {
+            if let Some(signer) = flag.signer {
+                author_ids.insert(signer);
+            }
+        }
+    }
     author_ids.remove(&owner_id);
 
     let mut delta = SectionPageDeltaV1 {
+        topic_pages,
+        flags,
         entries,
         ..Default::default()
     };
     let Some(parent) = parent else {
         return delta;
     };
-    if author_ids.is_empty() {
-        return delta;
+
+    if parent.ownership != page_state.ownership && !parent.ownership.is_empty() {
+        delta.ownership = Some(parent.ownership.clone());
+        let transfer_ids = ownership_referenced_members(&parent.ownership);
+        author_ids.extend(transfer_ids.iter().copied());
+        needed_admin_ids.extend(transfer_ids);
     }
 
     let known_authors: HashSet<MemberId> = page_state
@@ -665,7 +383,11 @@ pub(super) fn build_compact_page_delta(
         .iter()
         .map(|m| m.member.id())
         .collect();
-    let authors = collect_members_with_ancestors(owner, parent, &author_ids, &known_authors);
+    let authors = if author_ids.is_empty() {
+        Vec::new()
+    } else {
+        collect_members_with_ancestors(owner, parent, &author_ids, &known_authors)
+    };
     let known_tokens: HashSet<[u8; 16]> = page_state.invites.iter().map(|t| t.token.id).collect();
     let invites = relevant_invites_for_members(owner, parent, &known_tokens, &authors);
 
@@ -673,7 +395,7 @@ pub(super) fn build_compact_page_delta(
         .header
         .as_ref()
         .is_some_and(|h| !h.header.allowed_roles.is_empty());
-    let mut roles = if needs_roles {
+    let mut roles = if needs_roles && !author_ids.is_empty() {
         relevant_roles(parent, &author_ids)
     } else {
         RolesDelta {
@@ -707,9 +429,6 @@ pub(super) fn build_compact_page_delta(
         })
         .collect();
 
-    // Only include admin records when an invite token or role record was
-    // signed by a non-owner admin not already present on the page.
-    let mut needed_admin_ids: HashSet<MemberId> = HashSet::new();
     for token in &invites {
         if let Some(signer) = token.signer {
             if signer != owner_id {
@@ -731,29 +450,8 @@ pub(super) fn build_compact_page_delta(
             }
         }
     }
-    if !needed_admin_ids.is_empty() {
-        let missing_admins: Vec<_> = parent
-            .admin
-            .admins
-            .iter()
-            .filter(|a| {
-                needed_admin_ids.contains(&a.admin.id())
-                    && !page_state
-                        .admin
-                        .admins
-                        .iter()
-                        .any(|known| known.admin.id() == a.admin.id())
-            })
-            .cloned()
-            .collect();
-        if !missing_admins.is_empty() {
-            delta.admin = Some(AdminsV1 {
-                admins: missing_admins,
-                revoked: Vec::new(),
-            });
-        }
-    }
 
+    delta.admin = collect_missing_admins(owner_id, parent, page_state, &needed_admin_ids);
     delta.authors = authors;
     delta.invites = invites;
     delta.roles = new_roles;

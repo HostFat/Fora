@@ -41,8 +41,9 @@ pub(super) fn resolve_section_page_signer(
     Err("only the board owner or an active admin can add or seal a section page".to_string())
 }
 
-/// Seal a full extra page (`page > 0`) as the board owner or an active admin,
-/// compacting away all duplicated author/invite/role records.
+/// Seal a full section page (`page >= 0`) as the board owner or an active admin,
+/// compacting away all duplicated author/invite/role records. On page 0,
+/// `topic_pages` and `flags` remain updatable after sealing.
 pub(super) async fn seal_section_page(
     owner: VerifyingKey,
     section: SectionId,
@@ -51,15 +52,13 @@ pub(super) async fn seal_section_page(
     authority: Option<fora_core::board_state::roles::AuthorityProof>,
     parent_admins: &AdminsV1,
 ) -> Result<(), String> {
-    if page == 0 {
-        return Ok(());
-    }
     let key = section_page_key(owner, section, page);
     let contract_id = *key.id();
     let Some(page_state) = SECTION_BOARDS
         .read()
         .get(&contract_id)
-        .and_then(|board| board.state.as_compact_page().cloned())
+        .filter(|board| board.is_initialized())
+        .map(|board| board.state.clone())
     else {
         return Ok(());
     };
@@ -87,7 +86,7 @@ pub(super) async fn seal_section_page(
     next.apply_delta(&params, &delta)?;
     SECTION_BOARDS.with_mut(|boards| {
         if let Some(board) = boards.get_mut(&contract_id) {
-            board.state = SectionBoardState::CompactPage(next);
+            board.state = next;
             board.dirty = true;
             board.last_used = now_ms();
         }
@@ -102,9 +101,9 @@ pub(super) async fn seal_section_page(
 }
 
 /// Create the next compact topic-entry page (`page > 0`) of a section, seal
-/// any full unsealed previous extra pages, and add the new page to the
-/// manifest's signed page list. Both the current owner and active board admins
-/// can add and seal pages.
+/// any full unsealed previous pages (including page 0), and add the new page to
+/// page 0's signed `topic_pages` list. Both the current owner and active board
+/// admins can add and seal pages.
 pub async fn create_section_page(owner: VerifyingKey, section: SectionId) -> Result<u32, String> {
     let parent = {
         let boards = crate::components::app::BOARDS.read();
@@ -127,15 +126,15 @@ pub async fn create_section_page(owner: VerifyingKey, section: SectionId) -> Res
     let existing_pages = pages_for(owner, section);
     let page_size = page_size_for(owner, section).unwrap_or_else(current_topic_page_size);
 
-    // Compact any full, unsealed extra pages before spilling to the next page.
-    for existing in existing_pages.iter().copied().filter(|p| *p > 0) {
+    // Compact any full, unsealed previous pages (including page 0) before spilling.
+    for existing in existing_pages.iter().copied() {
         let should_seal = SECTION_BOARDS
             .read()
             .get(section_page_key(owner, section, existing).id())
             .map(|board| {
                 board.synced
-                    && !board.state.is_sealed()
-                    && board.state.entry_count() >= page_size as usize
+                    && !board.is_sealed()
+                    && board.entry_count() >= page_size as usize
             })
             .unwrap_or(false);
         if should_seal {
@@ -163,55 +162,24 @@ pub async fn create_section_page(owner: VerifyingKey, section: SectionId) -> Res
         .section(&section)
         .ok_or("the section does not exist")?;
     let section_chain = parent_state.sections.chain(&section);
-    let header = AuthorizedSectionPageHeaderV1::new_with_authority(
-        SectionPageHeaderV1 {
-            board: owner.to_bytes(),
-            section,
-            section_chain,
-            page,
-            page_size,
-            allowed_roles: section_data.allowed_roles.clone(),
-            created_at: now_ms(),
-        },
+    let compact_page = build_initial_section_page(
+        owner,
+        section,
+        section_chain,
+        section_data.allowed_roles.clone(),
+        page,
+        page_size,
+        &parent_state,
+        None,
         &signer_sk,
         authority.clone(),
-    );
-
-    let mut compact_page = SectionPageStateV1 {
-        header: Some(header),
-        ..Default::default()
-    };
-    if authority.is_some() {
-        compact_page.admin = parent_state.admin.clone();
-    }
-    if !parent_state.ownership.transfers.is_empty() {
-        compact_page.ownership = parent_state.ownership.clone();
-        compact_page.admin = parent_state.admin.clone();
-        let transfer_ids = ownership_referenced_members(&parent_state.ownership);
-        let authors =
-            collect_members_with_ancestors(owner, &parent_state, &transfer_ids, &HashSet::new());
-        let invites =
-            relevant_invites_for_members(owner, &parent_state, &HashSet::new(), &authors);
-        let mut roles = RolesDelta {
-            roles: Vec::new(),
-            assignments: Vec::new(),
-        };
-        add_token_roles(&parent_state, &invites, &mut roles);
-        compact_page.authors = authors;
-        compact_page.invites = invites;
-        compact_page.roles = roles.roles;
-        compact_page.sort();
-    }
+    )?;
 
     let params = SectionParametersV1 {
         owner,
         section,
         page,
     };
-    compact_page
-        .verify(&params)
-        .map_err(|error| format!("section page does not verify: {error}"))?;
-
     let code = load_contract_code(WasmAsset::SectionContract).await?;
     let contract = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
         code,
@@ -219,11 +187,7 @@ pub async fn create_section_page(owner: VerifyingKey, section: SectionId) -> Res
     )));
     let encoded_state = WrappedState::new(to_cbor_vec(&compact_page));
     SECTION_BOARDS.with_mut(|boards| {
-        let mut board = SectionBoard::new(
-            params.clone(),
-            SectionBoardState::CompactPage(compact_page),
-            true,
-        );
+        let mut board = SectionBoard::new(params.clone(), compact_page, true);
         board.ready = true;
         boards.insert(contract_id, board);
     });
@@ -239,7 +203,7 @@ pub async fn create_section_page(owner: VerifyingKey, section: SectionId) -> Res
     .await
     .map_err(|error| format!("put section page: {error}"))?;
 
-    // The manifest owns the page list.
+    // Page 0 owns the signed extra page list.
     let page0_key = section_page_key(owner, section, 0);
     let page0_id = *page0_key.id();
     if !SECTION_BOARDS
@@ -258,13 +222,23 @@ pub async fn create_section_page(owner: VerifyingKey, section: SectionId) -> Res
         pages,
         page_size,
         &signer_sk,
-        authority,
+        authority.clone(),
         now_ms(),
     );
+    let page0_params = SectionParametersV1 {
+        owner,
+        section,
+        page: 0,
+    };
+    let page0_delta = SectionPageDeltaV1 {
+        admin: authority.is_some().then(|| parent_state.admin.clone()),
+        topic_pages: Some(list),
+        ..Default::default()
+    };
     SECTION_BOARDS.with_mut(|boards| {
         if let Some(board) = boards.get_mut(&page0_id) {
-            if let SectionBoardState::Manifest(manifest) = &mut board.state {
-                manifest.topic_pages.0 = Some(list.clone());
+            if let Err(err) = board.state.apply_delta(&page0_params, &page0_delta) {
+                dioxus::logger::tracing::warn!("local page 0 topic_pages delta failed: {err}");
             }
             board.dirty = true;
         }
@@ -272,13 +246,7 @@ pub async fn create_section_page(owner: VerifyingKey, section: SectionId) -> Res
     schedule_section_save();
     send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
         key: page0_key,
-        data: UpdateData::Delta(
-            to_cbor_vec(&ChatBoardStateV1Delta {
-                topic_pages: Some(list),
-                ..Default::default()
-            })
-            .into(),
-        ),
+        data: UpdateData::Delta(to_cbor_vec(&page0_delta).into()),
     }))
     .await
     .map_err(|error| format!("add the section page to its manifest: {error}"))?;
@@ -291,7 +259,7 @@ pub async fn ensure_section_page_loaded(
     page: u32,
 ) -> Result<(), String> {
     if page == 0 {
-        return Ok(());
+        return ensure_section_loaded(owner, section).await;
     }
     let key = section_page_key(owner, section, page);
     let contract_id = *key.id();
@@ -335,7 +303,7 @@ pub async fn active_page(owner: VerifyingKey, section: SectionId) -> Result<u32,
         let has_room = SECTION_BOARDS
             .read()
             .get(section_page_key(owner, section, last_page).id())
-            .map(|board| !board.state.is_sealed() && board.state.entry_count() < limit)
+            .map(|board| !board.is_sealed() && board.entry_count() < limit)
             .unwrap_or(false);
         if has_room {
             return Ok(last_page);
@@ -379,11 +347,6 @@ pub async fn load_section_page(
     }
     SECTION_BOARDS.with_mut(|boards| {
         if !boards.contains_key(&contract_id) {
-            let empty_state = if page == 0 {
-                SectionBoardState::Manifest(ChatBoardStateV1::default())
-            } else {
-                SectionBoardState::CompactPage(SectionPageStateV1::default())
-            };
             boards.insert(
                 contract_id,
                 SectionBoard::new(
@@ -392,7 +355,7 @@ pub async fn load_section_page(
                         section,
                         page,
                     },
-                    empty_state,
+                    SectionPageStateV1::default(),
                     false,
                 ),
             );
@@ -577,85 +540,71 @@ pub async fn ensure_section_loaded(owner: VerifyingKey, section: SectionId) -> R
         if SECTION_BOARDS
             .read()
             .get(&contract_id)
-            .map(|board| board.ready)
+            .map(|board| board.ready || board.synced)
             .unwrap_or(false)
         {
             return Ok(());
         }
-        let synced = SECTION_BOARDS
-            .read()
-            .get(&contract_id)
-            .map(|board| board.synced)
-            .unwrap_or(false);
-        if !synced {
-            // If an initial section PUT was dropped or not yet accepted by the
-            // node, retry putting it once before continuing to wait on GET.
-            if attempt >= 1 && !reput_tried {
-                reput_tried = true;
-                let parent_info = {
-                    let boards = crate::components::app::BOARDS.read();
-                    boards.map.get(&owner).and_then(|board| {
-                        let auth_sec = board
-                            .board_state
-                            .sections
-                            .sections
-                            .iter()
-                            .filter(|entry| entry.section.id == section && !entry.section.deleted)
-                            .max_by_key(|entry| entry.section.generation)
-                            .cloned()?;
-                        let topic_pages = board.is_current_owner().then(|| {
-                            AuthorizedTopicPageListV1::new(
-                                section,
-                                Vec::new(),
-                                current_topic_page_size(),
-                                board.owner_key(),
-                                now_ms(),
-                            )
-                        });
-                        Some((auth_sec, board.board_state.clone(), topic_pages))
-                    })
-                };
-                if let Some((auth_sec, parent_state, topic_pages)) = parent_info {
-                    if auth_sec.section.contract == Some(contract_id) {
-                        if let Err(err) =
-                            create_section_board(owner, &auth_sec, &parent_state, topic_pages).await
-                        {
-                            dioxus::logger::tracing::warn!(
-                                "section board re-PUT failed for {section}: {err}"
-                            );
-                            last_error = Some(err);
-                        }
+        // If an initial section PUT was dropped or not yet accepted by the
+        // node, retry putting it once (if we hold owner or admin signing rights).
+        if attempt >= 1 && !reput_tried {
+            reput_tried = true;
+            let parent_info = {
+                let boards = crate::components::app::BOARDS.read();
+                boards.map.get(&owner).and_then(|board| {
+                    let auth_sec = board
+                        .board_state
+                        .sections
+                        .sections
+                        .iter()
+                        .filter(|entry| entry.section.id == section && !entry.section.deleted)
+                        .max_by_key(|entry| entry.section.generation)
+                        .cloned()?;
+                    let (signer_sk, authority) = resolve_section_page_signer(
+                        &board.board_state,
+                        board.owner_sk.clone(),
+                        board.current_owner_key(),
+                        board.self_sk.clone(),
+                    )
+                    .ok()?;
+                    let topic_pages = Some(AuthorizedTopicPageListV1::new_with_authority(
+                        section,
+                        Vec::new(),
+                        current_topic_page_size(),
+                        &signer_sk,
+                        authority.clone(),
+                        now_ms(),
+                    ));
+                    Some((
+                        auth_sec,
+                        board.board_state.clone(),
+                        topic_pages,
+                        signer_sk,
+                        authority,
+                    ))
+                })
+            };
+            if let Some((auth_sec, parent_state, topic_pages, signer_sk, authority)) = parent_info {
+                if auth_sec.section.contract == Some(contract_id) {
+                    if let Err(err) = create_section_board(
+                        owner,
+                        &auth_sec,
+                        &parent_state,
+                        topic_pages,
+                        &signer_sk,
+                        authority,
+                    )
+                    .await
+                    {
+                        dioxus::logger::tracing::warn!(
+                            "section board re-PUT failed for {section}: {err}"
+                        );
+                        last_error = Some(err);
                     }
                 }
             }
-            if let Err(err) = load_section_board(owner, section).await {
-                last_error = Some(err);
-            }
-            for _ in 0..10 {
-                crate::util::sleep(std::time::Duration::from_millis(200)).await;
-                if SECTION_BOARDS
-                    .read()
-                    .get(&contract_id)
-                    .map(|board| board.synced || board.ready)
-                    .unwrap_or(false)
-                {
-                    break;
-                }
-            }
-            continue;
         }
-        let parent = {
-            let boards = crate::components::app::BOARDS.read();
-            boards
-                .map
-                .get(&owner)
-                .map(|board| board.board_state.clone())
-        };
-        let Some(parent) = parent else {
-            return Err("the parent board is not loaded".to_string());
-        };
-        if let Err(err) = sync_section_authority(owner, section, &parent).await {
-            dioxus::logger::tracing::warn!("sync_section_authority failed for {section}: {err}");
+        if let Err(err) = load_section_board(owner, section).await {
             last_error = Some(err);
         }
         for _ in 0..10 {
@@ -663,26 +612,18 @@ pub async fn ensure_section_loaded(owner: VerifyingKey, section: SectionId) -> R
             if SECTION_BOARDS
                 .read()
                 .get(&contract_id)
-                .map(|board| board.ready)
+                .map(|board| board.synced || board.ready)
                 .unwrap_or(false)
             {
                 return Ok(());
             }
         }
     }
-    let synced = SECTION_BOARDS
-        .read()
-        .get(&contract_id)
-        .map(|board| board.synced)
-        .unwrap_or(false);
     Err(match last_error {
         Some(err) => format!("the section board is not ready yet ({err})"),
-        None if !synced => {
+        None => {
             "the section board is not ready yet (timed out waiting for Freenet node sync)"
                 .to_string()
-        }
-        None => {
-            "the section board is not ready yet (authority sync timed out)".to_string()
         }
     })
 }
