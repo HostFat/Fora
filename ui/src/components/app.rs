@@ -1619,6 +1619,7 @@ pub fn App() -> Element {
                         }
                     }
                 }
+                web_update::WebUpdateModal {}
                 // Main content area
                 div { class: "flex-1 min-h-0 overflow-hidden flex flex-col",
                     Router::<Route> {}
@@ -1631,7 +1632,6 @@ pub fn App() -> Element {
                 AboutModal {}
                 crate::components::members::GlobalExportIdentityModal {}
                 crate::components::device_drawer::DeviceDrawer {}
-                web_update::WebUpdateModal {}
                 crate::components::confirm_modal::ConfirmModal {}
                 crate::components::open_join_modal::OpenJoinModal {}
                 DocumentTitleUpdater {}

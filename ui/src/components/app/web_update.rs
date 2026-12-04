@@ -1,11 +1,14 @@
 //! Detects updates to the web-container contract serving this UI and shows a
-//! blocking refresh modal so users switch to the new version immediately.
+//! non-blocking top banner (collapsible to a compact floating pill) so users
+//! can save or copy work in progress before refreshing.
 
+use crate::components::app::chat_delegate::save_boards_to_delegate;
 use crate::components::app::WEB_API;
 use crate::components::icons::Ld;
+use crate::i18n::{t, tf};
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
-use dioxus_free_icons::icons::ld_icons::LdRefreshCw;
+use dioxus_free_icons::icons::ld_icons::{LdRefreshCw, LdX};
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};
 use freenet_stdlib::prelude::ContractInstanceId;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +25,7 @@ static FALLBACK_POLL_STARTED: AtomicBool = AtomicBool::new(false);
 pub struct WebUpdateNotice {
     pub available: bool,
     pub new_version: Option<u64>,
+    pub minimized: bool,
 }
 
 pub static WEB_UPDATE_AVAILABLE: GlobalSignal<WebUpdateNotice> =
@@ -50,6 +54,20 @@ pub fn web_container_id_str() -> Option<String> {
 /// Parsed `ContractInstanceId` of the web container serving this page, if any.
 pub fn web_container_instance_id() -> Option<ContractInstanceId> {
     web_container_id_str()?.parse::<ContractInstanceId>().ok()
+}
+
+/// True when we can check `version.txt` either on a gateway contract path or
+/// on a custom domain serving a published web-container build.
+fn can_check_remote_version() -> bool {
+    web_container_id_str().is_some() || current_web_version().is_some()
+}
+
+fn version_txt_url(ts: u64) -> String {
+    if let Some(wc_id) = web_container_id_str() {
+        format!("/v1/contract/web/{wc_id}/version.txt?t={ts}")
+    } else {
+        format!("/version.txt?t={ts}")
+    }
 }
 
 /// Returns true if `response` belongs to the web-container contract serving this page.
@@ -95,32 +113,38 @@ pub async fn handle_contract_response(response: ContractResponse) {
 
 /// Subscribe to updates for the web-container contract serving this page, and
 /// also run an immediate lightweight version check (covers updates that arrived
-/// while offline or while the tab was suspended).
+/// while offline, while the tab was suspended, or on a custom domain).
 pub async fn subscribe_to_web_container() {
-    let Some(wc_id) = web_container_instance_id() else {
-        return;
-    };
-    let request = ClientRequest::ContractOp(ContractRequest::Subscribe {
-        key: wc_id,
-        summary: None,
-    });
-    let api_rc = WEB_API.read().clone();
-    if let Some(api_rc) = api_rc {
-        let mut api = api_rc.lock().await;
-        if let Err(err) = api.send(request).await {
-            warn!("Failed to subscribe to web container contract {wc_id}: {err}");
-        } else {
-            info!("Subscribed to web container contract {wc_id} for live updates");
+    if let Some(wc_id) = web_container_instance_id() {
+        let request = ClientRequest::ContractOp(ContractRequest::Subscribe {
+            key: wc_id,
+            summary: None,
+        });
+        let api_rc = WEB_API.read().clone();
+        if let Some(api_rc) = api_rc {
+            let mut api = api_rc.lock().await;
+            if let Err(err) = api.send(request).await {
+                warn!("Failed to subscribe to web container contract {wc_id}: {err}");
+                schedule_periodic_fallback_check();
+            } else {
+                info!("Subscribed to web container contract {wc_id} for live updates");
+            }
         }
+        spawn_version_check(false);
+    } else if current_web_version().is_some() {
+        // Custom domain (e.g. freefora.org): poll `/version.txt` periodically.
+        spawn_version_check(false);
+        schedule_periodic_fallback_check();
     }
-    spawn_version_check(false);
 }
 
 async fn fetch_remote_version() -> Option<u64> {
-    let wc_id = web_container_id_str()?;
+    if !can_check_remote_version() {
+        return None;
+    }
     let window = web_sys::window()?;
     let ts = js_sys::Date::now() as u64;
-    let url = format!("/v1/contract/web/{wc_id}/version.txt?t={ts}");
+    let url = version_txt_url(ts);
     let resp_val = JsFuture::from(window.fetch_with_str(&url)).await.ok()?;
     let resp: web_sys::Response = resp_val.dyn_into().ok()?;
     if !resp.ok() {
@@ -135,22 +159,27 @@ async fn fetch_remote_version() -> Option<u64> {
 fn mark_update_available(new_version: Option<u64>) {
     crate::util::defer(move || {
         let mut guard = WEB_UPDATE_AVAILABLE.write();
+        let was_different = new_version.is_some() && guard.new_version != new_version;
         guard.available = true;
         if new_version.is_some() {
             guard.new_version = new_version;
+        }
+        // If an even newer version arrives while minimized, surface the banner again.
+        if was_different {
+            guard.minimized = false;
         }
     });
 }
 
 fn schedule_periodic_fallback_check() {
-    if web_container_id_str().is_none() || WEB_UPDATE_AVAILABLE.peek().available {
+    if !can_check_remote_version() || WEB_UPDATE_AVAILABLE.peek().available {
         return;
     }
     if FALLBACK_POLL_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     info!(
-        "Web container subscribe returned false; scheduling periodic version check every {}s",
+        "Scheduling periodic web version check every {}s",
         FALLBACK_POLL_INTERVAL.as_secs()
     );
     spawn_local(async {
@@ -169,7 +198,7 @@ fn schedule_periodic_fallback_check() {
 /// When `from_update_notification` is true, also handles slight gateway extraction lag
 /// and falls back to notifying even if `version.txt` is unavailable.
 pub fn spawn_version_check(from_update_notification: bool) {
-    if web_container_id_str().is_none() {
+    if !can_check_remote_version() {
         return;
     }
     if WEB_UPDATE_AVAILABLE.peek().available {
@@ -215,56 +244,114 @@ pub fn spawn_version_check(from_update_notification: bool) {
     });
 }
 
-/// Full-screen blocking modal shown when the Freenet node has a newer version
-/// of this web-container contract.
+/// Flush local delegate state briefly (bounded by a short timeout) and reload.
+fn flush_and_reload(mut refreshing: Signal<bool>) {
+    if *refreshing.peek() {
+        return;
+    }
+    refreshing.set(true);
+    spawn_local(async move {
+        use futures::future::{select, Either};
+        let save_fut = save_boards_to_delegate();
+        let timeout_fut = crate::util::sleep(Duration::from_millis(1_500));
+        futures::pin_mut!(save_fut);
+        futures::pin_mut!(timeout_fut);
+        if let Either::Right(_) = select(save_fut, timeout_fut).await {
+            warn!("Timed out flushing boards before update reload; reloading anyway");
+        }
+        crate::util::reload_app(None);
+    });
+}
+
+/// Non-blocking update banner shown when a newer version of Fora is live.
+/// Never blocks typing or copying work in progress; can be minimized to a
+/// compact floating pill until the user is ready to refresh.
 #[component]
 pub fn WebUpdateModal() -> Element {
+    let refreshing = use_signal(|| false);
     let notice = WEB_UPDATE_AVAILABLE.read().clone();
     if !notice.available {
         return rsx! {};
     }
-    let current = current_web_version();
-    let version_detail = match (current, notice.new_version) {
-        (Some(cur), Some(new_v)) => {
-            format!("A new version of Fora (v{new_v}) is available on your node (you are currently running v{cur}).")
-        }
-        (_, Some(new_v)) => {
-            format!("A new version of Fora (v{new_v}) is available on your node.")
-        }
-        _ => "A new version of Fora is available on your node.".to_string(),
+
+    let is_refreshing = *refreshing.read();
+    let version_badge = notice
+        .new_version
+        .map(|v| format!("v{v}"))
+        .unwrap_or_default();
+
+    if notice.minimized {
+        return rsx! {
+            div { class: "fixed bottom-4 right-4 z-[90]",
+                button {
+                    r#type: "button",
+                    class: "inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-amber-200 shadow-lg backdrop-blur-sm text-xs font-semibold transition-colors",
+                    title: t("A newer version of Fora is available. Click to expand."),
+                    onclick: move |_| {
+                        WEB_UPDATE_AVAILABLE.write().minimized = false;
+                    },
+                    Ld { icon: LdRefreshCw, size: 13 }
+                    span {
+                        {if version_badge.is_empty() {
+                            t("Update available")
+                        } else {
+                            tf("Update ({version})", &[("version", &version_badge)])
+                        }}
+                    }
+                }
+            }
+        };
+    }
+
+    let summary = match (current_web_version(), notice.new_version) {
+        (Some(cur), Some(new_v)) => tf(
+            "A new version of Fora (v{new_v}) is available (running v{cur}). Save or copy any work in progress, then refresh — continuing without refreshing may fail.",
+            &[("new_v", &new_v.to_string()), ("cur", &cur.to_string())],
+        ),
+        (_, Some(new_v)) => tf(
+            "A new version of Fora (v{new_v}) is available. Save or copy any work in progress, then refresh — continuing without refreshing may fail.",
+            &[("new_v", &new_v.to_string())],
+        ),
+        _ => t(
+            "A new version of Fora is available. Save or copy any work in progress, then refresh — continuing without refreshing may fail.",
+        ),
     };
 
     rsx! {
         div {
-            class: "fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4",
-            role: "alertdialog",
-            aria_modal: "true",
-            aria_labelledby: "web-update-title",
-            div { class: "bg-panel border border-border rounded-xl shadow-2xl max-w-md w-full p-6 text-center space-y-4",
-                div { class: "mx-auto w-12 h-12 rounded-full bg-accent/15 text-accent flex items-center justify-center",
-                    Ld { icon: LdRefreshCw, size: 24, class: "text-accent" }
+            class: "flex-shrink-0 z-[90] bg-amber-500/15 border-b border-amber-500/40 px-3 sm:px-4 py-2 text-xs text-text",
+            role: "status",
+            aria_live: "polite",
+            div { class: "max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2",
+                div { class: "flex items-center gap-2 min-w-0 flex-1",
+                    Ld { icon: LdRefreshCw, size: 15, class: "text-amber-400 flex-shrink-0" }
+                    p { class: "min-w-0 break-words leading-snug", "{summary}" }
                 }
-                div { class: "space-y-1.5",
-                    h2 {
-                        id: "web-update-title",
-                        class: "text-lg font-semibold text-text",
-                        "Update available"
+                div { class: "flex items-center gap-2 flex-shrink-0",
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-semibold transition-colors disabled:opacity-60",
+                        disabled: is_refreshing,
+                        onclick: move |_| flush_and_reload(refreshing),
+                        Ld { icon: LdRefreshCw, size: 13 }
+                        span {
+                            {if is_refreshing {
+                                t("Refreshing…")
+                            } else {
+                                t("Refresh now")
+                            }}
+                        }
                     }
-                    p { class: "text-sm text-text-muted",
-                        "{version_detail}"
+                    button {
+                        r#type: "button",
+                        class: "inline-flex items-center justify-center p-1 rounded-md text-text-muted hover:text-text hover:bg-surface/60 transition-colors",
+                        title: t("Minimize update notice"),
+                        aria_label: t("Minimize update notice"),
+                        onclick: move |_| {
+                            WEB_UPDATE_AVAILABLE.write().minimized = true;
+                        },
+                        Ld { icon: LdX, size: 14 }
                     }
-                    p { class: "text-sm text-text-muted",
-                        "Refresh the page to load the latest version and continue."
-                    }
-                }
-                button {
-                    r#type: "button",
-                    class: "w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-sm font-semibold transition-colors",
-                    onclick: move |_| {
-                        crate::util::reload_app(None);
-                    },
-                    Ld { icon: LdRefreshCw, size: 15 }
-                    span { "Refresh page" }
                 }
             }
         }
