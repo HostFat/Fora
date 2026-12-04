@@ -65,21 +65,29 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
     let mut primed = use_signal(|| false);
 
     use_effect(move || {
-        let is_open = open.read().is_some();
-        if is_open && !*primed.peek() {
-            primed.set(true);
-            name.set(String::new());
-            description.set(String::new());
-            icon.set(String::new());
-            color.set("#6366f1".to_string());
-            group_choice.set(String::new());
-            auto_mode.set("inherit".to_string());
-            images_allowed.set(true);
-            selected_roles.set(Vec::new());
-            hidden.set(false);
-            error.set(None);
-        }
-        if !is_open {
+        let req = open.read().clone();
+        if let Some(req) = req {
+            if !*primed.peek() {
+                primed.set(true);
+                name.set(String::new());
+                description.set(String::new());
+                icon.set(String::new());
+                color.set("#6366f1".to_string());
+                let initial_group = if !req.is_group && req.parent_is_group {
+                    req.parent
+                        .map(|id| bs58::encode(id.as_bytes()).into_string())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                group_choice.set(initial_group);
+                auto_mode.set("inherit".to_string());
+                images_allowed.set(true);
+                selected_roles.set(Vec::new());
+                hidden.set(false);
+                error.set(None);
+            }
+        } else {
             primed.set(false);
         }
     });
@@ -173,18 +181,43 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                         }
                     }
                     if !request.is_group && !request.lock_parent {
-                        div {
-                            label { class: "block text-sm font-medium text-text mb-1", {t("Group")} }
-                            select {
-                                class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
-                                value: "{group_choice}",
-                                onchange: move |event| group_choice.set(event.value()),
-                                option { value: "", {t("Ungrouped")} }
-                                for (id, label) in groups.iter() {
-                                    option {
-                                        key: "{id}",
-                                        value: "{bs58::encode(id.as_bytes()).into_string()}",
-                                        "{label}"
+                        {
+                            let selected_group = if *primed.read() {
+                                group_choice.read().clone()
+                            } else if request.parent_is_group {
+                                request
+                                    .parent
+                                    .map(|id| bs58::encode(id.as_bytes()).into_string())
+                                    .unwrap_or_default()
+                            } else {
+                                String::new()
+                            };
+                            rsx! {
+                                div {
+                                    label { class: "block text-sm font-medium text-text mb-1", {t("Group")} }
+                                    select {
+                                        class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
+                                        value: "{selected_group}",
+                                        onchange: move |event| group_choice.set(event.value()),
+                                        option {
+                                            value: "",
+                                            selected: selected_group.is_empty(),
+                                            {t("Ungrouped")}
+                                        }
+                                        for (id, label) in groups.iter() {
+                                            {
+                                                let opt_value = bs58::encode(id.as_bytes()).into_string();
+                                                let is_selected = selected_group == opt_value;
+                                                rsx! {
+                                                    option {
+                                                        key: "{id}",
+                                                        value: "{opt_value}",
+                                                        selected: is_selected,
+                                                        "{label}"
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
