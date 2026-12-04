@@ -270,7 +270,23 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
     let mut backup_error = use_signal(|| None::<String>);
     let mut backup_passphrase = use_signal(String::new);
     let mut backup_confirm = use_signal(String::new);
+    let mut backup_text_preview = use_signal(|| None::<String>);
     let mut restore_passphrase = use_signal(String::new);
+    let mut restore_text = use_signal(String::new);
+    let mut ghostkey_usable = use_signal(|| None::<usize>);
+
+    use_effect(move || {
+        if ghostkey_usable.peek().is_some() {
+            return;
+        }
+        wasm_bindgen_futures::spawn_local(async move {
+            let count = match crate::components::app::ghostkey::has_ghostkey_identity().await {
+                Ok((usable, _)) => usable,
+                Err(_) => 0,
+            };
+            ghostkey_usable.set(Some(count));
+        });
+    });
 
     let mail_profile_id = {
         let boards = BOARDS.read();
@@ -888,6 +904,63 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                     }
                                 }
                                 div { class: "flex flex-wrap items-center gap-2 pt-1 border-t border-border/60",
+                                    {
+                                        let gk_ready = ghostkey_usable.read().unwrap_or(0);
+                                        let gk_btn_class = if gk_ready > 0 {
+                                            "px-3 py-1.5 bg-accent/15 hover:bg-accent/25 border border-accent/40 text-accent text-xs font-medium rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
+                                        } else {
+                                            "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium rounded-lg transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
+                                        };
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                class: "{gk_btn_class}",
+                                                disabled: *pow_mining.read() || identity_action_busy.read().is_some(),
+                                                onclick: move |_| {
+                                                    let typed_name = new_id_name.read().trim().to_string();
+                                                    identity_action_error.set(None);
+                                                    identity_action_busy.set(Some(t("Waiting for GhostKey delegate approval…")));
+                                                    wasm_bindgen_futures::spawn_local(async move {
+                                                        let sk = ed25519_dalek::SigningKey::generate(&mut rand::thread_rng());
+                                                        let vk = sk.verifying_key();
+                                                        match crate::components::app::ghostkey::bind_ghostkey_for_member(&vk).await {
+                                                            Ok((proof, verified)) => {
+                                                                let name = if !typed_name.is_empty() {
+                                                                    typed_name
+                                                                } else {
+                                                                    let short_fp: String = verified.fingerprint_b58.chars().take(6).collect();
+                                                                    format!("GhostKey-{short_fp}")
+                                                                };
+                                                                let mut profile = crate::board_data::IdentityProfile::new(name.clone(), sk);
+                                                                profile.ghostkey_proof = Some(proof);
+                                                                profile.ghostkey_fingerprint = Some(verified.fingerprint_b58.clone());
+                                                                profile.ghostkey_amount_usd = Some(verified.amount_usd);
+                                                                BOARDS.with_mut(|b| b.remember_profile(profile));
+                                                                persist_profiles();
+                                                                new_id_name.set(String::new());
+                                                                ghostkey_usable.set(Some(gk_ready.max(1)));
+                                                                crate::components::app::toasts::show(tf(
+                                                                    "Identity \"{name}\" generated & linked to GhostKey (${amount}).",
+                                                                    &[
+                                                                        ("name", &name),
+                                                                        ("amount", &verified.amount_usd.to_string()),
+                                                                    ],
+                                                                ));
+                                                            }
+                                                            Err(e) => identity_action_error.set(Some(e)),
+                                                        }
+                                                        identity_action_busy.set(None);
+                                                    });
+                                                },
+                                                span { {t("Generate with GhostKey")} }
+                                                if gk_ready > 0 {
+                                                    span { class: "px-1.5 py-0.5 rounded bg-accent/20 text-[10px] font-semibold",
+                                                        "{gk_ready}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     button {
                                         r#type: "button",
                                         class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium rounded-lg transition-colors",
@@ -1075,35 +1148,90 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         oninput: move |event| backup_confirm.set(event.value()),
                                     }
                                 }
-                                button {
-                                    r#type: "button",
-                                    class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm rounded-lg transition-colors",
-                                    onclick: move |_| {
-                                        let passphrase = backup_passphrase.read().clone();
-                                        let confirm = backup_confirm.read().clone();
-                                        wasm_bindgen_futures::spawn_local(async move {
-                                            if passphrase != confirm {
-                                                crate::components::app::toasts::show_error(
-                                                    t("The two passphrases do not match."),
-                                                );
-                                                return;
-                                            }
-                                            match crate::util::backup::download(&passphrase).await {
-                                                Ok(()) => {
-                                                    backup_passphrase.set(String::new());
-                                                    backup_confirm.set(String::new());
-                                                    crate::components::app::toasts::show(
-                                                        t("Backup downloaded."),
+                                div { class: "flex flex-wrap items-center gap-2",
+                                    button {
+                                        r#type: "button",
+                                        class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm rounded-lg transition-colors",
+                                        onclick: move |_| {
+                                            let passphrase = backup_passphrase.read().clone();
+                                            let confirm = backup_confirm.read().clone();
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                if passphrase != confirm {
+                                                    crate::components::app::toasts::show_error(
+                                                        t("The two passphrases do not match."),
                                                     );
+                                                    return;
                                                 }
-                                                Err(error) => crate::components::app::toasts::show_error(tf(
-                                                    "Could not create the backup: {error}",
-                                                    &[("error", &error.to_string())],
-                                                )),
+                                                match crate::util::backup::download(&passphrase).await {
+                                                    Ok(()) => {
+                                                        backup_passphrase.set(String::new());
+                                                        backup_confirm.set(String::new());
+                                                        backup_text_preview.set(None);
+                                                        crate::components::app::toasts::show(
+                                                            t("Backup downloaded."),
+                                                        );
+                                                    }
+                                                    Err(error) => crate::components::app::toasts::show_error(tf(
+                                                        "Could not create the backup: {error}",
+                                                        &[("error", &error.to_string())],
+                                                    )),
+                                                }
+                                            });
+                                        },
+                                        {t("Download backup")}
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "px-3.5 py-2 bg-surface hover:bg-surface-hover border border-border text-text text-sm rounded-lg transition-colors",
+                                        onclick: move |_| {
+                                            let passphrase = backup_passphrase.read().clone();
+                                            let confirm = backup_confirm.read().clone();
+                                            wasm_bindgen_futures::spawn_local(async move {
+                                                if passphrase != confirm {
+                                                    crate::components::app::toasts::show_error(
+                                                        t("The two passphrases do not match."),
+                                                    );
+                                                    return;
+                                                }
+                                                match crate::util::backup::export_encrypted_text(&passphrase).await {
+                                                    Ok(text) => {
+                                                        crate::util::copy_to_clipboard(&text);
+                                                        backup_text_preview.set(Some(text));
+                                                        backup_passphrase.set(String::new());
+                                                        backup_confirm.set(String::new());
+                                                        crate::components::app::toasts::show(
+                                                            t("Encrypted backup copied to clipboard."),
+                                                        );
+                                                    }
+                                                    Err(error) => crate::components::app::toasts::show_error(tf(
+                                                        "Could not create the backup: {error}",
+                                                        &[("error", &error.to_string())],
+                                                    )),
+                                                }
+                                            });
+                                        },
+                                        {t("Copy encrypted backup")}
+                                    }
+                                }
+                                if let Some(text) = backup_text_preview.read().as_ref() {
+                                    div { class: "space-y-1.5 pt-1",
+                                        div { class: "flex items-center justify-between gap-2",
+                                            span { class: "text-[11px] text-text-muted",
+                                                {t("Paste this string in Restore on your local Freenet node or another browser:")}
                                             }
-                                        });
-                                    },
-                                    {t("Download backup")}
+                                            button {
+                                                r#type: "button",
+                                                class: "text-[11px] text-text-muted hover:text-text underline",
+                                                onclick: move |_| backup_text_preview.set(None),
+                                                {t("Hide")}
+                                            }
+                                        }
+                                        textarea {
+                                            class: "w-full h-24 bg-surface border border-border rounded-lg p-2.5 text-[11px] font-mono text-text resize-none",
+                                            readonly: true,
+                                            value: "{text}",
+                                        }
+                                    }
                                 }
                             }
 
@@ -1131,6 +1259,18 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                 if let Some(name) = backup_name.read().as_ref() {
                                     p { class: "text-xs text-text", {tf("Selected: {name}", &[("name", name)])} }
                                 }
+                                label { class: "flex flex-col gap-1 text-xs text-text-muted",
+                                    span { {t("Or paste encrypted backup text")} }
+                                    textarea {
+                                        class: "w-full h-20 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-mono text-text placeholder:text-text-muted resize-none",
+                                        placeholder: "FORABK01:...",
+                                        value: "{restore_text}",
+                                        oninput: move |event| {
+                                            backup_error.set(None);
+                                            restore_text.set(event.value());
+                                        },
+                                    }
+                                }
                                 if let Some(error) = backup_error.read().as_ref() {
                                     p { class: "text-xs text-red-400", "{error}" }
                                 }
@@ -1150,17 +1290,22 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                 button {
                                     r#type: "button",
                                     class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text text-sm rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed",
-                                    disabled: backup_name.read().is_none(),
+                                    disabled: backup_name.read().is_none() && restore_text.read().trim().is_empty(),
                                     onclick: move |_| {
                                         backup_error.set(None);
                                         let passphrase = restore_passphrase.read().clone();
+                                        let pasted = restore_text.read().trim().to_string();
                                         let input_id = format!("{id_prefix}-fora-backup-file");
                                         wasm_bindgen_futures::spawn_local(async move {
-                                            match crate::util::backup::peek_selected_file(&input_id) {
-                                                Some(file) => match restore_file(file, passphrase, &input_id).await {
-                                                    Ok(()) => {
+                                            if !pasted.is_empty() {
+                                                match crate::util::backup::import_encrypted_text(&pasted, &passphrase).await {
+                                                    Ok(count) => {
                                                         restore_passphrase.set(String::new());
-                                                        backup_name.set(None);
+                                                        restore_text.set(String::new());
+                                                        crate::components::app::toasts::show(tf(
+                                                            "Restored {count} forums.",
+                                                            &[("count", &count.to_string())],
+                                                        ));
                                                     }
                                                     Err(error) => {
                                                         backup_error.set(Some(error.clone()));
@@ -1168,10 +1313,25 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                             tf("Could not restore: {error}", &[("error", &error)]),
                                                         );
                                                     }
-                                                },
-                                                None => backup_error.set(Some(
-                                                    t("Choose a backup file first."),
-                                                )),
+                                                }
+                                            } else {
+                                                match crate::util::backup::peek_selected_file(&input_id) {
+                                                    Some(file) => match restore_file(file, passphrase, &input_id).await {
+                                                        Ok(()) => {
+                                                            restore_passphrase.set(String::new());
+                                                            backup_name.set(None);
+                                                        }
+                                                        Err(error) => {
+                                                            backup_error.set(Some(error.clone()));
+                                                            crate::components::app::toasts::show_error(
+                                                                tf("Could not restore: {error}", &[("error", &error)]),
+                                                            );
+                                                        }
+                                                    },
+                                                    None => backup_error.set(Some(
+                                                        t("Choose a backup file first."),
+                                                    )),
+                                                }
                                             }
                                         });
                                     },
@@ -1179,24 +1339,33 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                 }
                             }
 
-                            if CURRENT_BOARD.read().owner_key.is_some() {
-                                details { class: "rounded-xl border border-border bg-panel p-4",
-                                    summary { class: "text-sm font-medium text-text cursor-pointer",
-                                        {t("Export single-forum identity token")}
-                                    }
-                                    div { class: "mt-3 flex flex-wrap items-center justify-between gap-3",
-                                        p { class: "text-xs text-text-muted flex-1 min-w-0",
-                                            {t("Copy a portable identity token for only the currently open forum to import it on another device.")}
-                                        }
+                            div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
+                                h3 { class: "text-sm font-semibold text-text",
+                                    {t("Single-forum identity token")}
+                                }
+                                p { class: "text-xs text-text-muted",
+                                    {t("Copy a portable identity token for only the currently open forum to import it on another device.")}
+                                }
+                                div { class: "flex flex-wrap items-center gap-2",
+                                    if CURRENT_BOARD.read().owner_key.is_some() {
                                         button {
                                             r#type: "button",
-                                            class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium rounded-lg transition-colors flex-shrink-0",
+                                            class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium rounded-lg transition-colors",
                                             onclick: move |_| {
                                                 close();
                                                 *crate::components::app::EXPORT_ID_MODAL.write() = true;
                                             },
                                             {t("Export ID")}
                                         }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "px-3 py-1.5 bg-surface hover:bg-surface-hover border border-border text-text text-xs font-medium rounded-lg transition-colors",
+                                        onclick: move |_| {
+                                            close();
+                                            *crate::components::app::IMPORT_IDENTITY_MODAL.write() = true;
+                                        },
+                                        {t("Import ID")}
                                     }
                                 }
                             }

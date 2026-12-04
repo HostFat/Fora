@@ -41,13 +41,27 @@ pub async fn export_bytes() -> Result<Vec<u8>, String> {
     let dm = match crate::components::app::dm_delegate::send_request(
         fora_dm_core::delegate::DmDelegateRequestMsg::ExportBackup,
     )
-    .await?
+    .await
     {
-        fora_dm_core::delegate::DmDelegateResponseMsg::Backup { bytes } => Some(bytes),
-        fora_dm_core::delegate::DmDelegateResponseMsg::Error { message } => {
-            return Err(format!("Could not export the DM keys: {message}"));
+        Ok(fora_dm_core::delegate::DmDelegateResponseMsg::Backup { bytes }) => Some(bytes),
+        Ok(fora_dm_core::delegate::DmDelegateResponseMsg::Error { message }) => {
+            dioxus::logger::tracing::warn!(
+                "DM backup export returned an error; continuing without DM keys: {message}"
+            );
+            None
         }
-        other => return Err(format!("Unexpected DM backup response: {other:?}")),
+        Ok(other) => {
+            dioxus::logger::tracing::warn!(
+                "Unexpected DM backup response; continuing without DM keys: {other:?}"
+            );
+            None
+        }
+        Err(error) => {
+            dioxus::logger::tracing::warn!(
+                "DM delegate unavailable during backup; continuing without DM keys: {error}"
+            );
+            None
+        }
     };
     if let Some(bytes) = &dm {
         if let Ok(parsed) = ciborium::from_reader::<fora_dm_core::delegate::DmBackupV1, _>(
@@ -278,6 +292,52 @@ fn derive_backup_key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32], String> 
     Ok(key)
 }
 
+const TEXT_BACKUP_PREFIX: &str = "FORABK01:";
+
+/// Encode sealed (`FORABK01`) backup bytes into a portable copy-pasteable string.
+pub fn encode_backup_text(sealed: &[u8]) -> String {
+    use base64::Engine;
+    format!(
+        "{TEXT_BACKUP_PREFIX}{}",
+        base64::engine::general_purpose::STANDARD.encode(sealed)
+    )
+}
+
+/// Decode a copy-pasted encrypted backup string back into raw sealed bytes.
+pub fn decode_backup_text(text: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.is_empty() {
+        return Err("Paste an encrypted backup string first.".to_string());
+    }
+    let b64 = compact
+        .strip_prefix(TEXT_BACKUP_PREFIX)
+        .unwrap_or(compact.as_str());
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|_| "This is not a valid Fora encrypted backup string.".to_string())?;
+    if !bytes.starts_with(BACKUP_MAGIC) {
+        return Err("This is not an encrypted Fora backup.".to_string());
+    }
+    Ok(bytes)
+}
+
+/// Export an encrypted backup as a copy-pasteable string (useful inside
+/// sandboxed webviews / hosted gateways where file downloads may be restricted).
+pub async fn export_encrypted_text(passphrase: &str) -> Result<String, String> {
+    let mut plain = export_bytes().await?;
+    let sealed = seal_backup(&plain, passphrase);
+    plain.zeroize();
+    let bytes = sealed?;
+    Ok(encode_backup_text(&bytes))
+}
+
+/// Restore a backup from a copy-pasted encrypted backup string.
+pub async fn import_encrypted_text(text: &str, passphrase: &str) -> Result<usize, String> {
+    let bytes = decode_backup_text(text)?;
+    import_bytes(&bytes, passphrase).await
+}
+
 /// Download the backup through a temporary object URL.
 pub async fn download(passphrase: &str) -> Result<(), String> {
     let mut plain = export_bytes().await?;
@@ -363,5 +423,15 @@ mod tests {
     #[test]
     fn an_unencrypted_file_is_rejected() {
         assert!(open_backup(b"legacy-cbor", "correct horse").is_err());
+    }
+
+    #[test]
+    fn text_backup_round_trips_with_whitespace() {
+        let sealed = seal_backup(b"board-keys", "correct horse").unwrap();
+        let encoded = encode_backup_text(&sealed);
+        assert!(encoded.starts_with(TEXT_BACKUP_PREFIX));
+        let wrapped = format!("  {}\n  {} ", &encoded[..16], &encoded[16..]);
+        let decoded = decode_backup_text(&wrapped).unwrap();
+        assert_eq!(open_backup(&decoded, "correct horse").unwrap(), b"board-keys");
     }
 }

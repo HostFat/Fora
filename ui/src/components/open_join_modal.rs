@@ -498,19 +498,31 @@ pub fn OpenJoinModal() -> Element {
                     }
                 }
 
-                div { class: "px-5 py-3 border-t border-border flex items-center justify-between gap-2",
-                    button {
-                        r#type: "button",
-                        class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors",
-                        disabled: is_busy,
-                        onclick: move |_| {
-                            spawn(async move {
-                                if let Err(e) = viso_client::start_viso_identity_connect().await {
-                                    error.set(Some(e));
-                                }
-                            });
-                        },
-                        {t("Sign in with Viso")}
+                div { class: "px-5 py-3 border-t border-border flex flex-wrap items-center justify-between gap-2",
+                    div { class: "flex items-center gap-2",
+                        button {
+                            r#type: "button",
+                            class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors",
+                            disabled: is_busy,
+                            onclick: move |_| {
+                                spawn(async move {
+                                    if let Err(e) = viso_client::start_viso_identity_connect().await {
+                                        error.set(Some(e));
+                                    }
+                                });
+                            },
+                            {t("Sign in with Viso")}
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text-muted hover:text-text transition-colors",
+                            disabled: is_busy,
+                            onclick: move |_| {
+                                close();
+                                *crate::components::app::IMPORT_IDENTITY_MODAL.write() = true;
+                            },
+                            {t("Import ID")}
+                        }
                     }
                     div { class: "flex items-center gap-2",
                         button {

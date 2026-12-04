@@ -2042,28 +2042,44 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
             Ok(export) => {
                 let owner_key = export.board_owner;
 
-                // Check if we already have this board
-                {
+                // Check if we already have a real (non-spectator) identity for this board.
+                // A read-only spectator placeholder can be cleanly upgraded by importing.
+                let existing_spectator_state = {
                     let boards = BOARDS.read();
-                    if boards.map.contains_key(&owner_key) {
-                        error_msg.set(Some(
-                            t("You already have an identity for this forum."),
-                        ));
-                        return;
+                    match boards.map.get(&owner_key) {
+                        Some(existing) if !existing.spectator => {
+                            error_msg.set(Some(
+                                t("You already have an identity for this forum."),
+                            ));
+                            return;
+                        }
+                        Some(existing) => Some(existing.board_state.clone()),
+                        None => None,
                     }
-                }
+                };
 
                 // Compute contract key from owner key + current WASM
                 let contract_key = crate::util::owner_vk_to_contract_key(&owner_key);
 
-                // Create BoardData from the import, using board name from export if available
-                let mut initial_state = fora_core::board_state::ChatBoardStateV1::default();
-                if let Some(ref name) = export.board_name {
-                    initial_state.configuration.configuration.display =
-                        fora_core::board_state::privacy::BoardDisplayMetadata::public(
-                            name.clone(),
-                            None,
-                        );
+                // Reuse the already-synced spectator state if available so the forum
+                // stays populated immediately; otherwise seed display metadata from the export.
+                let mut initial_state = existing_spectator_state
+                    .unwrap_or_else(fora_core::board_state::ChatBoardStateV1::default);
+                if initial_state
+                    .configuration
+                    .configuration
+                    .display
+                    .name
+                    .declared_len()
+                    == 0
+                {
+                    if let Some(ref name) = export.board_name {
+                        initial_state.configuration.configuration.display =
+                            fora_core::board_state::privacy::BoardDisplayMetadata::public(
+                                name.clone(),
+                                None,
+                            );
+                    }
                 }
                 // Capture signing key for delegate migration before moving into BoardData
                 let signing_key_for_migration = export.signing_key.clone();
