@@ -2872,6 +2872,8 @@ fn initial_boards() -> Boards {
         map: std::collections::HashMap::new(),
         current_board_key: None,
         profiles: Vec::new(),
+        forgotten_profiles: std::collections::BTreeMap::new(),
+        forgotten_hd_profiles: std::collections::BTreeMap::new(),
         removed: Vec::new(),
         removed_at: std::collections::HashMap::new(),
         joined_at: std::collections::HashMap::new(),

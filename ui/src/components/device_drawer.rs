@@ -47,6 +47,7 @@ fn persist_profiles() {
             ));
         }
     });
+    crate::components::app::vault_contract::schedule_vault_publish();
 }
 
 fn board_display_name(board: &crate::board_data::BoardData) -> String {

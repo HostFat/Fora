@@ -442,6 +442,10 @@ pub struct VaultPayloadV1 {
     pub next_board_owner_index: u32,
     #[serde(default)]
     pub profiles: Vec<VaultProfileEntry>,
+    /// Epoch-ms timestamp of each forgotten HD profile index so deletions win
+    /// over older snapshots across reloads and synced devices.
+    #[serde(default)]
+    pub removed_profiles: BTreeMap<u32, i64>,
     #[serde(default)]
     pub boards: Vec<VaultBoardEntry>,
     #[serde(default)]
@@ -467,6 +471,7 @@ impl Default for VaultPayloadV1 {
             next_profile_index: 0,
             next_board_owner_index: 0,
             profiles: Vec::new(),
+            removed_profiles: BTreeMap::new(),
             boards: Vec::new(),
             removed_boards: Vec::new(),
             removed_board_timestamps: BTreeMap::new(),
@@ -591,6 +596,16 @@ pub fn build_vault_payload(
         removed_board_timestamps.insert(*vk, ts);
     }
 
+    let active_hd_profile_indices: std::collections::HashSet<u32> =
+        profiles.iter().map(|p| p.hd_index).collect();
+    let mut removed_profiles = BTreeMap::new();
+    for (&hd_idx, &ts) in &boards.forgotten_hd_profiles {
+        if active_hd_profile_indices.contains(&hd_idx) {
+            continue;
+        }
+        removed_profiles.insert(hd_idx, ts);
+    }
+
     let bounded_dm = dm_backup.filter(|b| b.len() <= MAX_VAULT_DM_BACKUP_BYTES);
 
     VaultPayloadV1 {
@@ -598,6 +613,7 @@ pub fn build_vault_payload(
         next_profile_index: store.next_profile_index,
         next_board_owner_index: store.next_board_owner_index,
         profiles,
+        removed_profiles,
         boards: vault_boards,
         removed_boards: removed_board_timestamps.keys().copied().collect(),
         removed_board_timestamps,
@@ -843,8 +859,53 @@ pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> 
     }
     let removed: Vec<KeySetId> = surviving_removed_ts.keys().copied().collect();
 
+    // Reconcile forgotten HD profiles across both sides (newest timestamp wins).
+    let local_active_profiles: std::collections::HashSet<u32> =
+        local.profiles.iter().map(|p| p.hd_index).collect();
+    let remote_active_profiles: std::collections::HashSet<u32> =
+        remote.profiles.iter().map(|p| p.hd_index).collect();
+    let mut removed_profiles_ts: BTreeMap<u32, i64> = BTreeMap::new();
+    for (&idx, &ts) in &local.removed_profiles {
+        if local_active_profiles.contains(&idx) {
+            continue;
+        }
+        removed_profiles_ts
+            .entry(idx)
+            .and_modify(|cur| {
+                if ts > *cur {
+                    *cur = ts;
+                }
+            })
+            .or_insert(ts);
+    }
+    for (&idx, &ts) in &remote.removed_profiles {
+        if remote_active_profiles.contains(&idx) {
+            continue;
+        }
+        removed_profiles_ts
+            .entry(idx)
+            .and_modify(|cur| {
+                if ts > *cur {
+                    *cur = ts;
+                }
+            })
+            .or_insert(ts);
+    }
+    let mut surviving_removed_profiles: BTreeMap<u32, i64> = BTreeMap::new();
+    for (idx, rem_ts) in removed_profiles_ts {
+        let drop_profile = match profiles_by_idx.get(&idx) {
+            Some(entry) => rem_ts >= entry.updated_at as i64,
+            None => true,
+        };
+        if drop_profile {
+            profiles_by_idx.remove(&idx);
+            surviving_removed_profiles.insert(idx, rem_ts);
+        }
+    }
+
     let max_profile_idx = profiles_by_idx
         .keys()
+        .chain(surviving_removed_profiles.keys())
         .copied()
         .max()
         .map(|m| m.saturating_add(1))
@@ -867,6 +928,7 @@ pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> 
             .max(remote.next_board_owner_index)
             .max(max_board_idx),
         profiles: profiles_by_idx.into_values().collect(),
+        removed_profiles: surviving_removed_profiles,
         boards: boards_by_vk.into_values().collect(),
         removed_boards: removed,
         removed_board_timestamps: surviving_removed_ts,
@@ -922,6 +984,30 @@ fn apply_vault_payload_to_local_inner(
     let current_board_vk = crate::components::app::CURRENT_BOARD.peek().owner_key;
 
     BOARDS.with_mut(|boards| {
+        // Apply remote profile removals when at least as recent as the local profile.
+        let active_profiles_in_payload: std::collections::HashSet<u32> =
+            payload.profiles.iter().map(|p| p.hd_index).collect();
+        for (&hd_idx, &rem_ts) in &payload.removed_profiles {
+            if active_profiles_in_payload.contains(&hd_idx) {
+                continue;
+            }
+            let local_match = boards
+                .profiles
+                .iter()
+                .find(|p| p.hd_index == Some(hd_idx))
+                .map(|p| (p.id.clone(), p.updated_at as i64));
+            if let Some((pid, local_updated)) = local_match {
+                if rem_ts >= local_updated {
+                    boards.forget_profile_with_timestamp(&pid, Some(hd_idx), rem_ts);
+                }
+            } else {
+                let entry = boards.forgotten_hd_profiles.entry(hd_idx).or_insert(rem_ts);
+                if rem_ts > *entry {
+                    *entry = rem_ts;
+                }
+            }
+        }
+
         for vp in &payload.profiles {
             let mut seed = derive_profile_seed(master_seed, vp.hd_index);
             let sk = ForaSigningKey::from_bytes(&seed);
@@ -938,9 +1024,17 @@ fn apply_vault_payload_to_local_inner(
             prof.ghostkey_fingerprint = vp.ghostkey_fingerprint.clone();
             prof.ghostkey_amount_usd = vp.ghostkey_amount_usd;
 
+            // Keep profile_by_idx populated so boards using this HD index still
+            // reconstruct their posting key even after the identity was forgotten.
+            profile_by_idx.insert(vp.hd_index, prof.clone());
+
+            // Respect a deliberate local forget unless the remote profile is strictly newer.
+            if boards.is_profile_forgotten(&prof.id, Some(vp.hd_index), vp.updated_at) {
+                continue;
+            }
+
             let existed = boards.profiles.iter().any(|p| p.id == prof.id);
-            boards.remember_profile(prof.clone());
-            profile_by_idx.insert(vp.hd_index, prof);
+            boards.remember_profile(prof);
             if !existed {
                 stats.profiles_restored += 1;
             }
@@ -1150,6 +1244,7 @@ mod tests {
                 ghostkey_fingerprint: None,
                 ghostkey_amount_usd: None,
             }],
+            removed_profiles: BTreeMap::new(),
             boards: vec![],
             removed_boards: vec![],
             removed_board_timestamps: BTreeMap::new(),
@@ -1189,6 +1284,8 @@ mod tests {
             map: HashMap::new(),
             current_board_key: None,
             profiles: Vec::new(),
+            forgotten_profiles: BTreeMap::new(),
+            forgotten_hd_profiles: BTreeMap::new(),
             removed: Vec::new(),
             removed_at: HashMap::new(),
             joined_at: HashMap::new(),
@@ -1253,6 +1350,7 @@ mod tests {
                 ghostkey_fingerprint: None,
                 ghostkey_amount_usd: None,
             }],
+            removed_profiles: BTreeMap::new(),
             boards: vec![VaultBoardEntry {
                 owner_vk: b1,
                 owner_hd_index: Some(0),
@@ -1292,6 +1390,7 @@ mod tests {
                 ghostkey_fingerprint: None,
                 ghostkey_amount_usd: None,
             }],
+            removed_profiles: BTreeMap::new(),
             boards: vec![VaultBoardEntry {
                 owner_vk: b2,
                 owner_hd_index: Some(1),
@@ -1375,5 +1474,93 @@ mod tests {
         assert_eq!(merged_rejoin.boards.len(), 2);
         assert!(merged_rejoin.removed_boards.is_empty());
         assert!(merged_rejoin.removed_board_timestamps.is_empty());
+    }
+
+    #[test]
+    fn merge_vault_payloads_and_boards_respect_forgotten_profiles() {
+        let master = [9u8; 32];
+        let sk0 = ForaSigningKey::from_bytes(&derive_profile_seed(&master, 0));
+        let sk1 = ForaSigningKey::from_bytes(&derive_profile_seed(&master, 1));
+        let mut p0 = IdentityProfile::new_hd("Keep Me".to_string(), sk0, 0);
+        p0.updated_at = 100;
+        let mut p1 = IdentityProfile::new_hd("Forget Me".to_string(), sk1, 1);
+        p1.updated_at = 100;
+        let p1_id = p1.id.clone();
+
+        // Stale Boards snapshot still holds both profiles; current tab forgot p1 at t=200.
+        let mut stale_boards = Boards {
+            map: HashMap::new(),
+            current_board_key: None,
+            profiles: Vec::new(),
+            forgotten_profiles: BTreeMap::new(),
+            forgotten_hd_profiles: BTreeMap::new(),
+            removed: Vec::new(),
+            removed_at: HashMap::new(),
+            joined_at: HashMap::new(),
+            board_order: Vec::new(),
+            archived: Vec::new(),
+            client_features: crate::board_data::ClientFeatures::default(),
+            migrated_boards: Vec::new(),
+            blocked_image_hashes: Vec::new(),
+            auto_renew_images: false,
+            last_auto_renew_at: 0,
+            owned_images: Vec::new(),
+        };
+        stale_boards.remember_profile(p0.clone());
+        stale_boards.remember_profile(p1.clone());
+
+        let mut local_boards = stale_boards.clone();
+        assert!(local_boards.forget_profile_with_timestamp(&p1_id, Some(1), 200));
+        local_boards.merge(stale_boards).expect("merge");
+        assert_eq!(local_boards.profiles.len(), 1);
+        assert_eq!(local_boards.profiles[0].id, p0.id);
+
+        // Vault merge: remote still holds hd_index=1 (updated_at=100), local forgot it at t=200.
+        let mut store = MasterSeedStoreV1::from_seed(master);
+        store.next_profile_index = 2;
+        let local_payload = build_vault_payload(&local_boards, &store, None, None);
+        assert_eq!(local_payload.profiles.len(), 1);
+        assert_eq!(local_payload.removed_profiles.get(&1), Some(&200));
+
+        let remote_payload = VaultPayloadV1 {
+            next_profile_index: 2,
+            profiles: vec![
+                VaultProfileEntry {
+                    hd_index: 0,
+                    name: "Keep Me".to_string(),
+                    updated_at: 100,
+                    mail_address: None,
+                    identity_pow: None,
+                    viso_pk: None,
+                    viso_proof: None,
+                    viso_ante_bits: None,
+                    viso_poh_github: false,
+                    ghostkey_proof: None,
+                    ghostkey_fingerprint: None,
+                    ghostkey_amount_usd: None,
+                },
+                VaultProfileEntry {
+                    hd_index: 1,
+                    name: "Forget Me".to_string(),
+                    updated_at: 100,
+                    mail_address: None,
+                    identity_pow: None,
+                    viso_pk: None,
+                    viso_proof: None,
+                    viso_ante_bits: None,
+                    viso_poh_github: false,
+                    ghostkey_proof: None,
+                    ghostkey_fingerprint: None,
+                    ghostkey_amount_usd: None,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let merged = merge_vault_payloads(&local_payload, &remote_payload);
+        assert_eq!(merged.profiles.len(), 1);
+        assert_eq!(merged.profiles[0].hd_index, 0);
+        assert_eq!(merged.removed_profiles.get(&1), Some(&200));
+        assert!(merged.next_profile_index >= 2);
     }
 }

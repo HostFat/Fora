@@ -331,6 +331,14 @@ pub struct Boards {
     /// Reusable identities created on this device.
     #[serde(default)]
     pub profiles: Vec<IdentityProfile>,
+    /// Identities explicitly forgotten on this device (profile ID -> epoch-ms),
+    /// so stale tabs or older delegate/vault snapshots never resurrect them.
+    #[serde(default)]
+    pub forgotten_profiles: BTreeMap<String, i64>,
+    /// HD profile indices explicitly forgotten on this device (hd_index -> epoch-ms),
+    /// mirrored into `VaultPayloadV1.removed_profiles` so synced devices agree.
+    #[serde(default)]
+    pub forgotten_hd_profiles: BTreeMap<u32, i64>,
     /// Boards the user left on this device. A stale tab must not resurrect
     /// them when its save merges the stored map.
     #[serde(default)]
@@ -636,6 +644,8 @@ impl Boards {
                         .into_iter()
                         .map(convert_legacy_profile)
                         .collect(),
+                    forgotten_profiles: BTreeMap::new(),
+                    forgotten_hd_profiles: BTreeMap::new(),
                     removed: Vec::new(),
                     removed_at: HashMap::new(),
                     joined_at: HashMap::new(),
@@ -655,6 +665,8 @@ impl Boards {
             map: HashMap::new(),
             current_board_key: None,
             profiles: Vec::new(),
+            forgotten_profiles: BTreeMap::new(),
+            forgotten_hd_profiles: BTreeMap::new(),
             removed: Vec::new(),
             removed_at: HashMap::new(),
             joined_at: HashMap::new(),
@@ -705,6 +717,12 @@ impl Boards {
                 }
                 Some("profiles") => {
                     boards.profiles = decode_profiles_lenient(value);
+                }
+                Some("forgotten_profiles") => {
+                    boards.forgotten_profiles = value.deserialized().unwrap_or_default();
+                }
+                Some("forgotten_hd_profiles") => {
+                    boards.forgotten_hd_profiles = value.deserialized().unwrap_or_default();
                 }
                 Some("board_order") => {
                     boards.board_order = value.deserialized().unwrap_or_default();
@@ -889,6 +907,10 @@ impl Boards {
             Self::merge_profile_proofs(existing, &profile);
             return;
         }
+        if let Some(hd_idx) = profile.hd_index {
+            self.forgotten_hd_profiles.remove(&hd_idx);
+        }
+        self.forgotten_profiles.remove(&profile.id);
         self.profiles.push(profile);
     }
 
@@ -914,11 +936,68 @@ impl Boards {
         true
     }
 
-    /// Drop a profile from this device. Boards already using its key keep it.
+    /// Drop a profile from this device and record a timestamped tombstone so
+    /// reloads, stale tabs, and synced HD vaults never resurrect it.
+    /// Boards already using its key keep working.
     pub fn forget_profile(&mut self, id: &str) -> bool {
+        let hd_index = self
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.hd_index);
+        let at_ms = profile_stamp() as i64;
+        self.forget_profile_with_timestamp(id, hd_index, at_ms)
+    }
+
+    /// Drop a profile and record a tombstone with an explicit epoch-ms timestamp.
+    pub fn forget_profile_with_timestamp(
+        &mut self,
+        id: &str,
+        hd_index: Option<u32>,
+        at_ms: i64,
+    ) -> bool {
+        let matched_hd = hd_index.or_else(|| {
+            self.profiles
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(|p| p.hd_index)
+        });
         let before = self.profiles.len();
         self.profiles.retain(|p| p.id != id);
+        let entry = self.forgotten_profiles.entry(id.to_string()).or_insert(at_ms);
+        if at_ms > *entry {
+            *entry = at_ms;
+        }
+        if let Some(idx) = matched_hd {
+            let hd_entry = self.forgotten_hd_profiles.entry(idx).or_insert(at_ms);
+            if at_ms > *hd_entry {
+                *hd_entry = at_ms;
+            }
+        }
         before != self.profiles.len()
+    }
+
+    /// True if `id` / `hd_index` has a tombstone at least as recent as `updated_at_ms`.
+    pub fn is_profile_forgotten(
+        &self,
+        id: &str,
+        hd_index: Option<u32>,
+        updated_at_ms: u64,
+    ) -> bool {
+        let ts = updated_at_ms as i64;
+        if let Some(&rem_ts) = self.forgotten_profiles.get(id) {
+            if rem_ts >= ts {
+                return true;
+            }
+        }
+        if let Some(idx) = hd_index {
+            if let Some(&rem_ts) = self.forgotten_hd_profiles.get(&idx) {
+                if rem_ts >= ts {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// The stored profile a board posts as. Newer boards name it; boards from
@@ -1266,8 +1345,37 @@ impl Boards {
                 self.blocked_image_hashes.push(hash);
             }
         }
-        // Profiles are local and merge by signing key, newest rename first.
+        // Merge profile tombstones (newest timestamp wins) and prune any
+        // locally held profile superseded by a newer/equal tombstone.
+        for (pid, ts) in other.forgotten_profiles {
+            let entry = self.forgotten_profiles.entry(pid).or_insert(ts);
+            if ts > *entry {
+                *entry = ts;
+            }
+        }
+        for (idx, ts) in other.forgotten_hd_profiles {
+            let entry = self.forgotten_hd_profiles.entry(idx).or_insert(ts);
+            if ts > *entry {
+                *entry = ts;
+            }
+        }
+        self.profiles.retain(|p| {
+            !self
+                .forgotten_profiles
+                .get(&p.id)
+                .is_some_and(|&rem_ts| rem_ts >= p.updated_at as i64)
+                && !p.hd_index.is_some_and(|idx| {
+                    self.forgotten_hd_profiles
+                        .get(&idx)
+                        .is_some_and(|&rem_ts| rem_ts >= p.updated_at as i64)
+                })
+        });
+        // Profiles are local and merge by signing key, newest rename first,
+        // respecting forgotten tombstones so stale tabs never resurrect them.
         for profile in other.profiles {
+            if self.is_profile_forgotten(&profile.id, profile.hd_index, profile.updated_at) {
+                continue;
+            }
             self.remember_profile(profile);
         }
         // Carry contract-key migrations found while decoding; otherwise the
@@ -1784,6 +1892,8 @@ mod compaction_tests {
             map: HashMap::new(),
             current_board_key: None,
             profiles: Vec::new(),
+            forgotten_profiles: BTreeMap::new(),
+            forgotten_hd_profiles: BTreeMap::new(),
             removed: Vec::new(),
             removed_at: HashMap::new(),
             joined_at: HashMap::new(),
@@ -1939,6 +2049,8 @@ mod key_vault_tests {
             map: HashMap::new(),
             current_board_key: None,
             profiles: Vec::new(),
+            forgotten_profiles: BTreeMap::new(),
+            forgotten_hd_profiles: BTreeMap::new(),
             removed: Vec::new(),
             removed_at: HashMap::new(),
             joined_at: HashMap::new(),
