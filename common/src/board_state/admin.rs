@@ -1,14 +1,28 @@
 use crate::board_state::member::MemberId;
+use crate::board_state::ownership::OwnershipV1;
 use crate::board_state::ChatBoardParametersV1;
-use crate::crypto::{AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD};
+use crate::crypto::{
+    sig_tie_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+};
 use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::time::SystemTime;
+
+type AdminRank = (u32, u64, bool, Reverse<[u8; 32]>);
+
+fn epoch_u32(epoch: usize) -> u32 {
+    u32::try_from(epoch).unwrap_or(u32::MAX)
+}
+
+fn record_rank(owner_epoch: u32, generation: u64, revoked: bool, sig_tie: [u8; 32]) -> AdminRank {
+    (owner_epoch, generation, revoked, Reverse(sig_tie))
+}
 
 /// Admin records plus the owner's revocations.
 ///
@@ -92,7 +106,7 @@ impl ComposableState for AdminsV1 {
 
     fn summarize(
         &self,
-        _parent_state: &Self::ParentState,
+        parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
     ) -> Self::Summary {
         let mut records = BTreeMap::new();
@@ -102,6 +116,8 @@ impl ComposableState for AdminsV1 {
                 AdminRecordState {
                     generation: admin.admin.generation,
                     revoked: false,
+                    owner_epoch: epoch_u32(parent_state.ownership.epoch_at(admin.admin.signed_at)),
+                    sig_tie_hash: sig_tie_hash(&admin.signature),
                 },
             );
         }
@@ -111,37 +127,81 @@ impl ComposableState for AdminsV1 {
                 AdminRecordState {
                     generation: revocation.revocation.generation,
                     revoked: true,
+                    owner_epoch: epoch_u32(
+                        parent_state
+                            .ownership
+                            .epoch_at(revocation.revocation.signed_at),
+                    ),
+                    sig_tie_hash: sig_tie_hash(&revocation.signature),
                 },
             );
         }
-        AdminsSummary { records }
+        let max_admins = parent_state.configuration.configuration.max_admins;
+        let admin_retention_floor = if max_admins > 0 && self.admins.len() >= max_admins {
+            self.admins.iter().map(|a| a.admin.id()).max()
+        } else {
+            None
+        };
+        AdminsSummary {
+            records,
+            admin_retention_floor,
+        }
     }
 
     fn delta(
         &self,
-        _parent_state: &Self::ParentState,
+        parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
         old_state_summary: &Self::Summary,
     ) -> Option<Self::Delta> {
-        // Send a record when the peer's summary does not already reflect it.
-        let is_known = |member: &MemberId, generation: u64, revoked: bool| {
-            old_state_summary
-                .records
-                .get(member)
-                .map(|r| r.generation >= generation && r.revoked == revoked)
-                .unwrap_or(false)
+        let should_send = |member: &MemberId, rank: AdminRank| match old_state_summary
+            .records
+            .get(member)
+        {
+            Some(peer) => {
+                let peer_rank =
+                    record_rank(peer.owner_epoch, peer.generation, peer.revoked, peer.sig_tie_hash);
+                rank > peer_rank
+            }
+            None => true,
         };
+
+        let revoked = self
+            .revoked
+            .iter()
+            .filter(|r| {
+                let rank = record_rank(
+                    epoch_u32(parent_state.ownership.epoch_at(r.revocation.signed_at)),
+                    r.revocation.generation,
+                    true,
+                    sig_tie_hash(&r.signature),
+                );
+                should_send(&r.id(), rank)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
 
         let added = self
             .admins
             .iter()
-            .filter(|a| !is_known(&a.admin.id(), a.admin.generation, false))
-            .cloned()
-            .collect::<Vec<_>>();
-        let revoked = self
-            .revoked
-            .iter()
-            .filter(|r| !is_known(&r.id(), r.revocation.generation, true))
+            .filter(|a| {
+                let id = a.admin.id();
+                if revoked.is_empty()
+                    && !old_state_summary.records.contains_key(&id)
+                    && old_state_summary
+                        .admin_retention_floor
+                        .is_some_and(|floor| id > floor)
+                {
+                    return false;
+                }
+                let rank = record_rank(
+                    epoch_u32(parent_state.ownership.epoch_at(a.admin.signed_at)),
+                    a.admin.generation,
+                    false,
+                    sig_tie_hash(&a.signature),
+                );
+                should_send(&id, rank)
+            })
             .cloned()
             .collect::<Vec<_>>();
 
@@ -180,56 +240,48 @@ impl ComposableState for AdminsV1 {
             }
 
             for admin in &delta.added {
-                let incoming_epoch = parent_state.ownership.epoch_at(admin.admin.signed_at);
-                let incoming = (incoming_epoch, admin.admin.generation);
-                let local_rank = self.record_with_time_for(&admin.admin.id()).map(
-                    |(generation, time, revoked)| {
-                        (parent_state.ownership.epoch_at(time), generation, revoked)
-                    },
+                let incoming_rank = record_rank(
+                    epoch_u32(parent_state.ownership.epoch_at(admin.admin.signed_at)),
+                    admin.admin.generation,
+                    false,
+                    sig_tie_hash(&admin.signature),
                 );
-                match local_rank {
-                    Some((le, lg, true)) => {
-                        // A revocation only gives way to a strictly newer grant.
-                        if incoming <= (le, lg) {
-                            continue;
-                        }
-                    }
-                    Some((le, lg, false)) if incoming <= (le, lg) => continue,
-                    _ => {}
+                if self
+                    .record_rank_for(&admin.admin.id(), &parent_state.ownership)
+                    .is_some_and(|local_rank| incoming_rank <= local_rank)
+                {
+                    continue;
                 }
                 self.remove_records_for(&admin.admin.id());
                 self.admins.push(admin.clone());
             }
 
             for revocation in &delta.revoked {
-                let incoming_epoch = parent_state
-                    .ownership
-                    .epoch_at(revocation.revocation.signed_at);
-                let incoming = (incoming_epoch, revocation.revocation.generation);
-                let local_rank = self.record_with_time_for(&revocation.id()).map(
-                    |(generation, time, revoked)| {
-                        (parent_state.ownership.epoch_at(time), generation, revoked)
-                    },
+                let incoming_rank = record_rank(
+                    epoch_u32(
+                        parent_state
+                            .ownership
+                            .epoch_at(revocation.revocation.signed_at),
+                    ),
+                    revocation.revocation.generation,
+                    true,
+                    sig_tie_hash(&revocation.signature),
                 );
-                match local_rank {
-                    Some((le, lg, false)) if incoming < (le, lg) => continue,
-                    Some((le, lg, true)) if incoming <= (le, lg) => continue,
-                    _ => {}
+                if self
+                    .record_rank_for(&revocation.id(), &parent_state.ownership)
+                    .is_some_and(|local_rank| incoming_rank <= local_rank)
+                {
+                    continue;
                 }
                 self.remove_records_for(&revocation.id());
                 self.revoked.push(revocation.clone());
             }
 
-            if self.admins.len() > max_admins {
-                return Err(format!(
-                    "Too many admins after delta: {} > {}",
-                    self.admins.len(),
-                    max_admins
-                ));
-            }
-
-            // Deterministic ordering for CRDT convergence.
+            // Deterministic ordering and cap for CRDT convergence.
             self.admins.sort_by_key(|a| a.admin.id());
+            if self.admins.len() > max_admins {
+                self.admins.truncate(max_admins);
+            }
             self.revoked.sort_by_key(|r| r.id());
         }
 
@@ -266,6 +318,28 @@ impl AdminsV1 {
             .map(|r| (r.revocation.generation, r.revocation.signed_at, true))
     }
 
+    fn record_rank_for(&self, member_id: &MemberId, ownership: &OwnershipV1) -> Option<AdminRank> {
+        if let Some(admin) = self.admins.iter().find(|a| a.admin.id() == *member_id) {
+            return Some(record_rank(
+                epoch_u32(ownership.epoch_at(admin.admin.signed_at)),
+                admin.admin.generation,
+                false,
+                sig_tie_hash(&admin.signature),
+            ));
+        }
+        self.revoked
+            .iter()
+            .find(|r| r.id() == *member_id)
+            .map(|r| {
+                record_rank(
+                    epoch_u32(ownership.epoch_at(r.revocation.signed_at)),
+                    r.revocation.generation,
+                    true,
+                    sig_tie_hash(&r.signature),
+                )
+            })
+    }
+
     pub fn is_revoked(&self, member_id: &MemberId) -> bool {
         self.revoked.iter().any(|r| r.id() == *member_id)
     }
@@ -285,36 +359,60 @@ impl AdminsV1 {
     /// Keep only the winning record per member. Used by the state cleanup so
     /// merged states stay normalized.
     pub fn resolve_conflicts(&mut self) {
-        let mut conflicts: Vec<MemberId> = self
-            .admins
-            .iter()
-            .filter(|a| self.revoked.iter().any(|r| r.id() == a.admin.id()))
-            .map(|a| a.admin.id())
-            .collect();
-        conflicts.sort();
-        conflicts.dedup();
+        self.resolve_conflicts_with_ownership(&OwnershipV1::default());
+    }
 
-        for member_id in conflicts {
-            let admin = self
-                .admins
-                .iter()
-                .find(|a| a.admin.id() == member_id)
-                .cloned();
-            let revocation = self.revoked.iter().find(|r| r.id() == member_id).cloned();
-            self.remove_records_for(&member_id);
+    /// Keep only the winning record per member using epoch-aware ranking and
+    /// deterministic signature tie-breaking. Used by state cleanup so merged
+    /// states stay normalized.
+    pub fn resolve_conflicts_with_ownership(&mut self, ownership: &OwnershipV1) {
+        enum Winner {
+            Admin(AuthorizedAdmin),
+            Revoked(AuthorizedAdminRevocation),
+        }
 
-            if let (Some(admin), Some(revocation)) = (admin, revocation) {
-                // On a tie the revocation wins, matching apply_delta.
-                if revocation.revocation.generation >= admin.admin.generation {
-                    self.revoked.push(revocation);
-                } else {
-                    self.admins.push(admin);
-                }
+        let mut winners: BTreeMap<MemberId, (AdminRank, Winner)> = BTreeMap::new();
+
+        for admin in self.admins.drain(..) {
+            let member_id = admin.admin.id();
+            let rank = record_rank(
+                epoch_u32(ownership.epoch_at(admin.admin.signed_at)),
+                admin.admin.generation,
+                false,
+                sig_tie_hash(&admin.signature),
+            );
+            if winners
+                .get(&member_id)
+                .map(|(existing, _)| rank > *existing)
+                .unwrap_or(true)
+            {
+                winners.insert(member_id, (rank, Winner::Admin(admin)));
             }
         }
 
-        self.admins.sort_by_key(|a| a.admin.id());
-        self.revoked.sort_by_key(|r| r.id());
+        for revocation in self.revoked.drain(..) {
+            let member_id = revocation.id();
+            let rank = record_rank(
+                epoch_u32(ownership.epoch_at(revocation.revocation.signed_at)),
+                revocation.revocation.generation,
+                true,
+                sig_tie_hash(&revocation.signature),
+            );
+            if winners
+                .get(&member_id)
+                .map(|(existing, _)| rank > *existing)
+                .unwrap_or(true)
+            {
+                winners.insert(member_id, (rank, Winner::Revoked(revocation)));
+            }
+        }
+
+        for (_, (_, winner)) in winners {
+            match winner {
+                Winner::Admin(admin) => self.admins.push(admin),
+                Winner::Revoked(revocation) => self.revoked.push(revocation),
+            }
+        }
     }
 }
 
@@ -322,12 +420,20 @@ impl AdminsV1 {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct AdminsSummary {
     pub records: BTreeMap<MemberId, AdminRecordState>,
+    /// Highest retained active admin `MemberId` when the peer is at
+    /// `max_admins`, preventing peers from repeatedly sending evicted entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_retention_floor: Option<MemberId>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AdminRecordState {
     pub generation: u64,
     pub revoked: bool,
+    #[serde(default)]
+    pub owner_epoch: u32,
+    #[serde(default)]
+    pub sig_tie_hash: [u8; 32],
 }
 
 #[derive(Serialize, Deserialize, Eq, PartialEq, Clone, Debug)]
@@ -706,5 +812,170 @@ mod revocation_tests {
         assert!(admins
             .apply_delta(&parent, &params, &Some(AdminsDelta::revocation(vec![fake])))
             .is_err());
+    }
+
+    #[test]
+    fn equal_generation_concurrent_grants_tie_break_commutatively() {
+        let owner = owner_key();
+        let admin_id = member_key().member_id();
+        let params = params(&owner);
+        let parent = parent(&owner);
+
+        let grant_t1 = AuthorizedAdmin::new(
+            Admin {
+                member_id: admin_id,
+                generation: 1,
+                signed_at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10),
+            },
+            &owner,
+        );
+        let grant_t2 = AuthorizedAdmin::new(
+            Admin {
+                member_id: admin_id,
+                generation: 1,
+                signed_at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(20),
+            },
+            &owner,
+        );
+
+        let mut a = AdminsV1::default();
+        a.apply_delta(
+            &parent,
+            &params,
+            &Some(AdminsDelta::new(vec![grant_t1.clone()])),
+        )
+        .unwrap();
+        a.apply_delta(
+            &parent,
+            &params,
+            &Some(AdminsDelta::new(vec![grant_t2.clone()])),
+        )
+        .unwrap();
+
+        let mut b = AdminsV1::default();
+        b.apply_delta(
+            &parent,
+            &params,
+            &Some(AdminsDelta::new(vec![grant_t2.clone()])),
+        )
+        .unwrap();
+        b.apply_delta(
+            &parent,
+            &params,
+            &Some(AdminsDelta::new(vec![grant_t1.clone()])),
+        )
+        .unwrap();
+
+        assert_eq!(a, b);
+        let expected_winner = if sig_tie_hash(&grant_t1.signature) < sig_tie_hash(&grant_t2.signature)
+        {
+            grant_t1
+        } else {
+            grant_t2
+        };
+        assert_eq!(a.admins, vec![expected_winner]);
+
+        // Summary/delta detects the winning tie-break when a peer holds the loser.
+        let mut peer_loser = AdminsV1::default();
+        let loser = if a.admins[0].admin.signed_at
+            == SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10)
+        {
+            AuthorizedAdmin::new(
+                Admin {
+                    member_id: admin_id,
+                    generation: 1,
+                    signed_at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(20),
+                },
+                &owner,
+            )
+        } else {
+            AuthorizedAdmin::new(
+                Admin {
+                    member_id: admin_id,
+                    generation: 1,
+                    signed_at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10),
+                },
+                &owner,
+            )
+        };
+        peer_loser.admins.push(loser);
+        let peer_summary = peer_loser.summarize(&parent, &params);
+        let delta = a
+            .delta(&parent, &params, &peer_summary)
+            .expect("winner must send tie-break delta to peer with loser");
+        peer_loser.apply_delta(&parent, &params, &Some(delta)).unwrap();
+        assert_eq!(peer_loser, a);
+    }
+
+    #[test]
+    fn max_admins_overflow_trims_deterministically_and_respects_epoch_conflicts() {
+        let owner = owner_key();
+        let params = params(&owner);
+        let mut parent = parent(&owner);
+        parent.configuration.configuration.max_admins = 2;
+
+        let m1 = ForaSigningKey::from_bytes(&[10u8; 32]).member_id();
+        let m2 = ForaSigningKey::from_bytes(&[11u8; 32]).member_id();
+        let m3 = ForaSigningKey::from_bytes(&[12u8; 32]).member_id();
+
+        let g1 = grant(m1, 1, &owner);
+        let g2 = grant(m2, 1, &owner);
+        let g3 = grant(m3, 1, &owner);
+
+        let mut a = AdminsV1::default();
+        a.apply_delta(
+            &parent,
+            &params,
+            &Some(AdminsDelta::new(vec![g1.clone(), g2.clone(), g3.clone()])),
+        )
+        .expect("overflow should trim deterministically instead of erroring");
+        assert_eq!(a.admins.len(), 2);
+
+        let mut b = AdminsV1::default();
+        b.apply_delta(
+            &parent,
+            &params,
+            &Some(AdminsDelta::new(vec![g3, g1, g2])),
+        )
+        .unwrap();
+        assert_eq!(a, b);
+
+        // Epoch-aware conflict resolution: higher epoch grant beats lower epoch revocation even with lower generation.
+        let new_owner = ForaSigningKey::from_bytes(&[20u8; 32]);
+        let t_transfer = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let t_before = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(50);
+        let t_after = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(200);
+        let transfer = crate::board_state::ownership::AuthorizedOwnerTransfer::new(
+            crate::board_state::ownership::OwnerTransferV1 {
+                generation: 1,
+                from: owner.member_id(),
+                to: new_owner.member_id(),
+                to_key: new_owner.verifying_key(),
+                transferred_at: t_transfer,
+                outgoing: crate::board_state::ownership::OutgoingOwnerAction::KeepAdmin,
+            },
+            &owner,
+        );
+        let ownership = OwnershipV1 {
+            transfers: vec![transfer],
+            ..Default::default()
+        };
+
+        let mut conflicting = AdminsV1 {
+            admins: vec![AuthorizedAdmin::new(
+                Admin {
+                    member_id: m1,
+                    generation: 1,
+                    signed_at: t_after,
+                },
+                &new_owner,
+            )],
+            revoked: vec![AuthorizedAdminRevocation::new_at(
+                m1, 9, t_before, &owner,
+            )],
+        };
+        conflicting.resolve_conflicts_with_ownership(&ownership);
+        assert_eq!(conflicting.admins.len(), 1);
+        assert!(conflicting.revoked.is_empty());
     }
 }

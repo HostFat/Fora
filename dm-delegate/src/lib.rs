@@ -66,7 +66,7 @@ fn load_state<S: SecretStore>(
         Some(mut bytes) => {
             let result = DmDelegateStateV1::decode_with_migration(&bytes)
                 .map_err(|error| DelegateError::Deser(error.to_string()));
-            state::wipe_bytes(&mut bytes);
+            fora_dm_core::wipe_bytes(&mut bytes);
             result
         }
         None => Ok((DmDelegateStateV1::default(), false)),
@@ -82,7 +82,7 @@ fn save_state<S: SecretStore>(
         .encode()
         .map_err(|error| DelegateError::Deser(error.to_string()))?;
     let stored = ctx.set_secret(key, &bytes);
-    state::wipe_bytes(&mut bytes);
+    fora_dm_core::wipe_bytes(&mut bytes);
     if ctx.fail_on_write_error() && !stored {
         return Err(DelegateError::Other(
             "failed to store the DM delegate state".to_string(),
@@ -93,15 +93,20 @@ fn save_state<S: SecretStore>(
 
 fn app_response(
     request_id: u64,
-    response: &DmDelegateResponseMsg,
+    response: DmDelegateResponseMsg,
 ) -> Result<OutboundDelegateMsg, DelegateError> {
-    let envelope = DmDelegateResponseEnvelope {
+    let mut envelope = DmDelegateResponseEnvelope {
         request_id,
-        response: response.clone(),
+        response,
     };
     let mut bytes = Vec::new();
-    ciborium::ser::into_writer(&envelope, &mut bytes)
-        .map_err(|error| DelegateError::Deser(format!("serialize response: {error}")))?;
+    let ser = ciborium::ser::into_writer(&envelope, &mut bytes)
+        .map_err(|error| DelegateError::Deser(format!("serialize response: {error}")));
+    envelope.response.wipe_secrets();
+    if let Err(error) = ser {
+        fora_dm_core::wipe_bytes(&mut bytes);
+        return Err(error);
+    }
     let message = ApplicationMessage::new(bytes)
         .with_context(DelegateContext::default())
         .processed(true);
@@ -130,17 +135,16 @@ fn process_with_store<S: SecretStore>(
     let envelope: DmDelegateEnvelope = {
         let decoded = ciborium::de::from_reader(app_msg.payload.as_slice())
             .map_err(|error| DelegateError::Deser(format!("decode request: {error}")));
-        state::wipe_bytes(&mut app_msg.payload);
+        fora_dm_core::wipe_bytes(&mut app_msg.payload);
         decoded?
     };
     let key = storage_key(&origin);
     let (mut state, migrated) = load_state(ctx, &key)?;
-    let prev_version = state.version;
-    let response = state.apply(envelope.request);
-    if migrated || state.version != prev_version {
+    let (response, dirty) = state.apply_with_dirty(envelope.request);
+    if migrated || dirty {
         save_state(ctx, &key, &state)?;
     }
-    Ok(vec![app_response(envelope.request_id, &response)?])
+    Ok(vec![app_response(envelope.request_id, response)?])
 }
 
 #[delegate]
@@ -478,6 +482,74 @@ mod tests {
             store.writes,
             writes_before + 1,
             "idempotent OpenConversationKey must not rewrite persisted state"
+        );
+    }
+
+    #[test]
+    fn idempotent_init_identity_skips_rewrite_and_u32_max_version_still_persists() {
+        use freenet_stdlib::prelude::ContractInstanceId;
+        use fora_dm_core::delegate::DmDelegateRequestMsg;
+
+        let mut store = MockSecretStore::default();
+        let origin = Some(MessageOrigin::WebApp(ContractInstanceId::new([9u8; 32])));
+        let seed = [51u8; 32];
+
+        send_with_store(
+            &mut store,
+            origin.clone(),
+            1,
+            DmDelegateRequestMsg::InitIdentity {
+                identity_seed: seed,
+            },
+        )
+        .unwrap();
+        let writes_after_first = store.writes;
+
+        // Re-initializing the already-active identity must NOT trigger a storage rewrite.
+        send_with_store(
+            &mut store,
+            origin.clone(),
+            2,
+            DmDelegateRequestMsg::InitIdentity {
+                identity_seed: seed,
+            },
+        )
+        .unwrap();
+        assert_eq!(store.writes, writes_after_first);
+
+        // Force stored version to u32::MAX; next mutating request must wrap and still persist.
+        let key = storage_key(ContractInstanceId::new([9u8; 32]).as_bytes());
+        let (mut persisted, _) =
+            DmDelegateStateV1::decode_with_migration(store.get_secret(&key).unwrap().as_slice())
+                .unwrap();
+        persisted.version = u32::MAX;
+        store.set_secret(&key, &persisted.encode().unwrap());
+        let writes_before_wrap = store.writes;
+
+        let resp = send_with_store(
+            &mut store,
+            origin,
+            3,
+            DmDelegateRequestMsg::BlockIdentity {
+                identity: identity_id_from_seed(&seed),
+                target: [0x77u8; 32],
+                blocked: true,
+            },
+        )
+        .unwrap();
+        assert!(matches!(resp.response, DmDelegateResponseMsg::Ok));
+        assert_eq!(
+            store.writes,
+            writes_before_wrap + 1,
+            "mutation at u32::MAX version must still persist via explicit dirty flag"
+        );
+        let (reloaded, _) =
+            DmDelegateStateV1::decode_with_migration(store.get_secret(&key).unwrap().as_slice())
+                .unwrap();
+        assert_eq!(reloaded.version, 0);
+        assert_eq!(
+            reloaded.identity(&identity_id_from_seed(&seed)).unwrap().blocked,
+            vec![[0x77u8; 32]]
         );
     }
 }

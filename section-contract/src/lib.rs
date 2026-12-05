@@ -180,13 +180,13 @@ impl ContractInterface for SectionContract {
         state: State<'static>,
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
+            .map_err(|e| ContractError::Deser(e.to_string()))?;
         let bytes = state.as_ref();
         if bytes.is_empty() {
             return Ok(ValidateResult::Valid);
         }
-        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
         validate_compact_page(&section_params, bytes)
     }
 
@@ -205,13 +205,13 @@ impl ContractInterface for SectionContract {
         parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let _section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
+            .map_err(|e| ContractError::Deser(e.to_string()))?;
         let state = state.as_ref();
         if state.is_empty() {
             return Ok(StateSummary::from(vec![]));
         }
-        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let _section_params = from_reader::<SectionParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
         summarize_compact_page(state)
     }
 

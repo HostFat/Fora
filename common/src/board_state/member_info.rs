@@ -3,7 +3,8 @@ use crate::board_state::privacy::SealedBytes;
 use crate::board_state::ChatBoardParametersV1;
 use crate::board_state::ChatBoardStateV1;
 use crate::crypto::{
-    sig_tie_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+    sig_tie_hash, sig_tie_u64, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet,
+    SIGNING_DOMAIN_BOARD,
 };
 use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use freenet_scaffold::ComposableState;
@@ -70,7 +71,7 @@ impl MemberInfoV1 {
 
 impl ComposableState for MemberInfoV1 {
     type ParentState = ChatBoardStateV1;
-    type Summary = BTreeMap<MemberId, u32>;
+    type Summary = BTreeMap<MemberId, (u32, u64)>;
     type Delta = Vec<AuthorizedMemberInfo>;
     type Parameters = ChatBoardParametersV1;
 
@@ -98,24 +99,42 @@ impl ComposableState for MemberInfoV1 {
     ) -> Self::Summary {
         self.member_info
             .iter()
-            .map(|info| (info.member_info.member_id, info.member_info.version))
+            .map(|info| {
+                (
+                    info.member_info.member_id,
+                    (info.member_info.version, sig_tie_u64(&info.signature)),
+                )
+            })
             .collect()
     }
 
     fn delta(
         &self,
-        _parent_state: &Self::ParentState,
-        _parameters: &Self::Parameters,
+        parent_state: &Self::ParentState,
+        parameters: &Self::Parameters,
         old_state_summary: &Self::Summary,
     ) -> Option<Self::Delta> {
+        let owner_id = parameters.owner_id();
+        let current_owner_id = parent_state.ownership.current_owner(parameters);
         let delta: Vec<AuthorizedMemberInfo> = self
             .member_info
             .iter()
             .filter(|info| {
-                // Include if member doesn't exist in old summary OR has a newer version
-                !old_state_summary.contains_key(&info.member_info.member_id)
-                    || info.member_info.version
-                        > *old_state_summary.get(&info.member_info.member_id).unwrap()
+                let id = info.member_info.member_id;
+                let is_owner = id == owner_id || id == current_owner_id;
+                match old_state_summary.get(&id).copied() {
+                    None => true,
+                    Some((old_ver, old_tie)) => {
+                        let local_tie = sig_tie_u64(&info.signature);
+                        if is_owner {
+                            info.member_info.version > old_ver
+                                || (info.member_info.version == old_ver && local_tie < old_tie)
+                        } else {
+                            info.member_info.version != old_ver
+                                || (info.member_info.version == old_ver && local_tie < old_tie)
+                        }
+                    }
+                }
             })
             .cloned()
             .collect();
@@ -191,12 +210,14 @@ impl ComposableState for MemberInfoV1 {
                         if take {
                             *existing_info = member_info.clone();
                         }
-                    } else if member_info.member_info.version == existing_info.member_info.version
-                        && sig_tie_hash(&member_info.signature)
-                            < sig_tie_hash(&existing_info.signature)
+                    } else if member_info.member_info.version < existing_info.member_info.version
+                        || (member_info.member_info.version == existing_info.member_info.version
+                            && sig_tie_hash(&member_info.signature)
+                                < sig_tie_hash(&existing_info.signature))
                     {
-                        // Deterministic tie-break for concurrent equal-version initial publishes;
-                        // higher-version self-rewrites by non-owners remain ignored.
+                        // Commutative non-owner rule: the earliest (lowest) version
+                        // wins, breaking equal-version ties by lowest `sig_tie_hash`.
+                        // Higher-version self-rewrites by non-owners remain ignored.
                         *existing_info = member_info.clone();
                     }
                 } else {
@@ -522,7 +543,7 @@ mod tests {
         let summary = member_info_v1.summarize(&parent_state, &parameters);
         assert_eq!(summary.len(), 1);
         assert!(summary.contains_key(&member_id));
-        assert_eq!(*summary.get(&member_id).unwrap(), 1); // Version should be 1
+        assert_eq!(summary.get(&member_id).unwrap().0, 1); // Version should be 1
     }
 
     #[test]
@@ -538,13 +559,15 @@ mod tests {
         let authorized_member_info2 = AuthorizedMemberInfo::new(member_info2, &owner_signing_key);
 
         let mut member_info_v1 = MemberInfoV1::default();
-        member_info_v1.member_info.push(authorized_member_info1);
+        member_info_v1
+            .member_info
+            .push(authorized_member_info1.clone());
         member_info_v1.member_info.push(authorized_member_info2);
 
         let (parent_state, parameters) = state_for_owner(&owner_signing_key);
 
         let mut old_summary = BTreeMap::new();
-        old_summary.insert(member_id1, 1);
+        old_summary.insert(member_id1, (1, sig_tie_u64(&authorized_member_info1.signature)));
 
         let delta = member_info_v1.delta(&parent_state, &parameters, &old_summary);
 
@@ -723,17 +746,28 @@ mod tests {
         assert_eq!(delta.unwrap().len(), 5);
 
         // Test when all members are old with same version
-        let old_summary: BTreeMap<MemberId, u32> = member_infos
+        let old_summary: BTreeMap<MemberId, (u32, u64)> = member_infos
             .iter()
-            .map(|info| (info.member_info.member_id, info.member_info.version))
+            .map(|info| {
+                (
+                    info.member_info.member_id,
+                    (info.member_info.version, sig_tie_u64(&info.signature)),
+                )
+            })
             .collect();
         let delta = member_info_v1.delta(&parent_state, &parameters, &old_summary);
         assert!(delta.is_none());
 
         // Test with a mix of new and old members
         let mut old_summary = BTreeMap::new();
-        old_summary.insert(member_infos[0].member_info.member_id, 1);
-        old_summary.insert(member_infos[1].member_info.member_id, 1);
+        old_summary.insert(
+            member_infos[0].member_info.member_id,
+            (1, sig_tie_u64(&member_infos[0].signature)),
+        );
+        old_summary.insert(
+            member_infos[1].member_info.member_id,
+            (1, sig_tie_u64(&member_infos[1].signature)),
+        );
         let delta = member_info_v1.delta(&parent_state, &parameters, &old_summary);
         assert_eq!(delta.unwrap().len(), 3);
 
@@ -786,7 +820,7 @@ mod tests {
 
         // Create summary with version 1
         let summary = member_info_state.summarize(&parent_state, &parameters);
-        assert_eq!(*summary.get(&member_id).unwrap(), 1);
+        assert_eq!(summary.get(&member_id).unwrap().0, 1);
 
         // Create delta with version 2
         let mut updated_state = MemberInfoV1::default();

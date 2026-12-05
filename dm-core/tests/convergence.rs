@@ -119,7 +119,7 @@ fn join(
         devices: vec![AuthorizedDmDevice::new(device, invitee_identity)],
         left_at: None,
         conversation_id: fixture.state.meta.conversation_id,
-        join_token: None,
+        join_proof: None,
     };
     let mut used = invite.clone();
     let creator_identity = fixture.creator_identity();
@@ -954,9 +954,10 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
         created_at: 1_200,
         revoked_at: None,
     };
+    let peer_id = identity_id(&peer_identity);
     let peer_member = AuthorizedDmMember::new(
         DmMember {
-            identity: identity_id(&peer_identity),
+            identity: peer_id,
             verifying_keys: peer_identity.verifying_keys(),
             version: 0,
             role: DmRole::Member,
@@ -964,7 +965,11 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
             devices: vec![AuthorizedDmDevice::new(peer_dev_rec, &peer_identity)],
             left_at: None,
             conversation_id: f.state.meta.conversation_id,
-            join_token: Some(token),
+            join_proof: Some(sign_dm_join_proof(
+                &token,
+                &f.state.meta.conversation_id,
+                &peer_id,
+            )),
         },
         &peer_identity,
     );
@@ -1003,8 +1008,8 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
         .expect("advance active part");
     assert_eq!(f.state.active_part(), 1);
 
-    // Create part 1 deterministically from conversation_id.
-    let part1_params = DmParamsV1::for_part(f.state.meta.conversation_id, 1);
+    // Create part 1 deterministically from (conversation_id, creator_identity).
+    let part1_params = DmParamsV1::for_part(f.state.meta.conversation_id, identity_id(&creator_id), 1);
     let mut part1_a = f.state.new_continuation_part();
     let mut part1_b = f.state.new_continuation_part();
     part1_a.verify(&part1_params).expect("part1 verifies");
@@ -1134,4 +1139,332 @@ fn verify_exact_rejects_extra_unrequested_signatures_and_invalid_kem_pk() {
     assert!(auth_bad
         .verify_with_identity(&creator_id.verifying_keys())
         .is_err());
+}
+
+#[test]
+fn part_secret_binds_creator_identity_preventing_part_squatting() {
+    let f = fixture();
+    let creator_id = identity_id(&f.creator_identity());
+    let part1_params = DmParamsV1::for_part(f.state.meta.conversation_id, creator_id, 1);
+    let part1 = f.state.new_continuation_part();
+    part1.verify(&part1_params).expect("honest part 1 verifies");
+
+    // An attacker knowing `conversation_id` cannot pre-squat part 1 with their own creator identity.
+    let attacker_id_sk = gen_signing_keys();
+    let attacker_dev_sk = gen_signing_keys();
+    let squatter_state = DmStateV1::new(
+        f.state.meta.conversation_id,
+        &attacker_id_sk,
+        &attacker_dev_sk,
+        gen_kem_pk(),
+        1_000,
+    );
+    assert!(
+        squatter_state.verify(&part1_params).is_err(),
+        "continuation part must reject a different creator identity"
+    );
+}
+
+#[test]
+fn invite_join_proof_binds_member_and_conversation_without_exposing_token() {
+    let mut f = fixture();
+    let token = [0xA7u8; 32];
+    let _inv = invite(&mut f, [55u8; 32], token, 1_100);
+
+    let bob_id_sk = gen_signing_keys();
+    let bob_dev_sk = gen_signing_keys();
+    let bob_id = identity_id(&bob_id_sk);
+    let bob_proof = sign_dm_join_proof(&token, &f.state.meta.conversation_id, &bob_id);
+
+    // An eavesdropper Charlie intercepts `bob_proof` in transit and tries to hijack the unbound invite.
+    let charlie_id_sk = gen_signing_keys();
+    let charlie_dev_sk = gen_signing_keys();
+    let charlie_id = identity_id(&charlie_id_sk);
+    let charlie_dev = DmDevice {
+        device_id: device_id(&charlie_dev_sk),
+        verifying_keys: charlie_dev_sk.verifying_keys(),
+        kem_pk: gen_kem_pk(),
+        created_at: 1_200,
+        revoked_at: None,
+    };
+    let charlie_hijack = AuthorizedDmMember::new(
+        DmMember {
+            identity: charlie_id,
+            verifying_keys: charlie_id_sk.verifying_keys(),
+            version: 0,
+            role: DmRole::Member,
+            joined_at: 1_200,
+            devices: vec![AuthorizedDmDevice::new(charlie_dev, &charlie_id_sk)],
+            left_at: None,
+            conversation_id: f.state.meta.conversation_id,
+            join_proof: Some(bob_proof),
+        },
+        &charlie_id_sk,
+    );
+    assert!(
+        f.state
+            .apply_delta(
+                &f.params,
+                &DmStateDeltaV1 {
+                    members: Some(vec![charlie_hijack]),
+                    ..Default::default()
+                },
+            )
+            .is_err(),
+        "hijacker must not be able to reuse Bob's join_proof for Charlie's identity"
+    );
+
+    // A join proof signed for a different conversation_id is also rejected.
+    let wrong_conv_proof = sign_dm_join_proof(&token, &[0xFFu8; 32], &bob_id);
+    let bob_dev = DmDevice {
+        device_id: device_id(&bob_dev_sk),
+        verifying_keys: bob_dev_sk.verifying_keys(),
+        kem_pk: gen_kem_pk(),
+        created_at: 1_200,
+        revoked_at: None,
+    };
+    let wrong_conv_member = AuthorizedDmMember::new(
+        DmMember {
+            identity: bob_id,
+            verifying_keys: bob_id_sk.verifying_keys(),
+            version: 0,
+            role: DmRole::Member,
+            joined_at: 1_200,
+            devices: vec![AuthorizedDmDevice::new(bob_dev.clone(), &bob_id_sk)],
+            left_at: None,
+            conversation_id: f.state.meta.conversation_id,
+            join_proof: Some(wrong_conv_proof),
+        },
+        &bob_id_sk,
+    );
+    assert!(f
+        .state
+        .apply_delta(
+            &f.params,
+            &DmStateDeltaV1 {
+                members: Some(vec![wrong_conv_member]),
+                ..Default::default()
+            },
+        )
+        .is_err());
+
+    // Bob joins cleanly with his bound proof, CBOR round-trips, and raw token never appears on wire.
+    let bob_member = AuthorizedDmMember::new(
+        DmMember {
+            identity: bob_id,
+            verifying_keys: bob_id_sk.verifying_keys(),
+            version: 0,
+            role: DmRole::Member,
+            joined_at: 1_200,
+            devices: vec![AuthorizedDmDevice::new(bob_dev, &bob_id_sk)],
+            left_at: None,
+            conversation_id: f.state.meta.conversation_id,
+            join_proof: Some(bob_proof),
+        },
+        &bob_id_sk,
+    );
+    f.state
+        .apply_delta(
+            &f.params,
+            &DmStateDeltaV1 {
+                members: Some(vec![bob_member]),
+                ..Default::default()
+            },
+        )
+        .expect("Bob joins with valid Ed25519 join_proof");
+    f.state.verify(&f.params).unwrap();
+
+    let wire = encode(&f.state).unwrap();
+    assert!(
+        !wire.windows(token.len()).any(|w| w == token),
+        "raw 32-byte invite token must never appear in serialized DM state"
+    );
+    let roundtrip = decode_state(&wire).unwrap();
+    assert_eq!(roundtrip, f.state);
+}
+
+#[test]
+fn merge_invites_evicts_excess_unused_oldest_while_preserving_member_invite() {
+    let mut f = fixture();
+    let creator_id = f.creator_identity();
+    // Create invite 0 (oldest) and join Bob using it.
+    let bob_token = [0x33u8; 32];
+    let bob_inv = invite(&mut f, [0u8; 32], bob_token, 1_100);
+    let bob_id_sk = gen_signing_keys();
+    let bob_dev_sk = gen_signing_keys();
+    let bob_id = identity_id(&bob_id_sk);
+    let bob_dev = DmDevice {
+        device_id: device_id(&bob_dev_sk),
+        verifying_keys: bob_dev_sk.verifying_keys(),
+        kem_pk: gen_kem_pk(),
+        created_at: 1_200,
+        revoked_at: None,
+    };
+    let bob_member = AuthorizedDmMember::new(
+        DmMember {
+            identity: bob_id,
+            verifying_keys: bob_id_sk.verifying_keys(),
+            version: 0,
+            role: DmRole::Member,
+            joined_at: 1_200,
+            devices: vec![AuthorizedDmDevice::new(bob_dev, &bob_id_sk)],
+            left_at: None,
+            conversation_id: f.state.meta.conversation_id,
+            join_proof: Some(sign_dm_join_proof(
+                &bob_token,
+                &f.state.meta.conversation_id,
+                &bob_id,
+            )),
+        },
+        &bob_id_sk,
+    );
+    f.state
+        .apply_delta(
+            &f.params,
+            &DmStateDeltaV1 {
+                members: Some(vec![bob_member]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Add MAX_INVITES + 2 newer unused invites (total > MAX_INVITES).
+    let mut extra = Vec::new();
+    for i in 1..=(MAX_INVITES + 2) {
+        let mut id = [0u8; 32];
+        id[0] = i as u8;
+        let mut tok = [0x50u8; 32];
+        tok[0] = i as u8;
+        extra.push(DmInvite::new(
+            id,
+            &creator_id,
+            &tok,
+            2_000 + i as i64 * 100,
+            20_000 + i as i64 * 100,
+            None,
+        ));
+    }
+    f.state
+        .apply_delta(
+            &f.params,
+            &DmStateDeltaV1 {
+                invites: Some(extra),
+                ..Default::default()
+            },
+        )
+        .expect("merge_invites must deterministically evict excess unused oldest invites");
+    assert_eq!(f.state.invites.invites.len(), MAX_INVITES);
+    assert!(
+        f.state
+            .invites
+            .invites
+            .iter()
+            .any(|i| i.invite_id == bob_inv.invite_id),
+        "invite backing existing member Bob must never be evicted"
+    );
+    f.state.verify(&f.params).unwrap();
+}
+
+#[test]
+fn merge_members_is_symmetric_across_concurrent_different_version_device_updates() {
+    let base = fixture();
+    let creator_id = base.creator_identity();
+    let d1_orig = base.state.members.members[0].member.devices[0].clone();
+
+    let d2_sk = gen_signing_keys();
+    let d2 = AuthorizedDmDevice::new(
+        DmDevice {
+            device_id: device_id(&d2_sk),
+            verifying_keys: d2_sk.verifying_keys(),
+            kem_pk: gen_kem_pk(),
+            created_at: 1_500,
+            revoked_at: None,
+        },
+        &creator_id,
+    );
+    let d3_sk = gen_signing_keys();
+    let d3 = AuthorizedDmDevice::new(
+        DmDevice {
+            device_id: device_id(&d3_sk),
+            verifying_keys: d3_sk.verifying_keys(),
+            kem_pk: gen_kem_pk(),
+            created_at: 1_600,
+            revoked_at: None,
+        },
+        &creator_id,
+    );
+    let mut d1_revoked_rec = d1_orig.device.clone();
+    d1_revoked_rec.revoked_at = Some(1_800);
+    let d1_revoked = AuthorizedDmDevice::new(d1_revoked_rec, &creator_id);
+
+    // Peer A: version 1 with [D1 (active), D2]
+    let mut peer_a = base.clone();
+    let mut mem_a = peer_a.state.members.members[0].member.clone();
+    mem_a.version = 1;
+    mem_a.devices = vec![d1_orig.clone(), d2.clone()];
+    peer_a
+        .state
+        .apply_delta(
+            &peer_a.params,
+            &DmStateDeltaV1 {
+                members: Some(vec![AuthorizedDmMember::new(mem_a, &creator_id)]),
+                ..Default::default()
+            },
+        )
+        .expect("peer A updates to v1");
+
+    // Peer B: version 2 with [D1 (revoked), D3] (concurrent: does not know about D2!)
+    let mut peer_b = base.clone();
+    let mut mem_b = peer_b.state.members.members[0].member.clone();
+    mem_b.version = 2;
+    mem_b.devices = vec![d1_revoked.clone(), d3.clone()];
+    peer_b
+        .state
+        .apply_delta(
+            &peer_b.params,
+            &DmStateDeltaV1 {
+                members: Some(vec![AuthorizedDmMember::new(mem_b, &creator_id)]),
+                ..Default::default()
+            },
+        )
+        .expect("peer B updates to v2");
+
+    // Merge in BOTH directions: must succeed and converge identically!
+    let mut ab = peer_a.state.clone();
+    ab.merge(&base.params, &peer_b.state).expect("merge(A, B)");
+    let mut ba = peer_b.state.clone();
+    ba.merge(&base.params, &peer_a.state).expect("merge(B, A)");
+    assert_eq!(ab, ba, "merge_members must be strictly symmetric");
+    ab.verify(&base.params).unwrap();
+
+    let merged_member = &ab.members.members[0].member;
+    assert_eq!(merged_member.version, 2);
+    assert_eq!(merged_member.devices.len(), 3);
+    assert_eq!(
+        ab.device(&merged_member.identity, &d1_orig.device.device_id)
+            .unwrap()
+            .revoked_at,
+        Some(1_800)
+    );
+    assert!(ab
+        .device(&merged_member.identity, &d2.device.device_id)
+        .is_some());
+    assert!(ab
+        .device(&merged_member.identity, &d3.device.device_id)
+        .is_some());
+
+    // Summary + delta exchange between peer_a and peer_b also converges to `ab`!
+    let delta_for_b = peer_a
+        .state
+        .delta(&peer_b.state.summarize())
+        .expect("peer_a emits delta carrying D2");
+    let delta_for_a = peer_b
+        .state
+        .delta(&peer_a.state.summarize())
+        .expect("peer_b emits delta carrying v2 + D1_revoked + D3");
+    peer_b.state.apply_delta(&base.params, &delta_for_b).unwrap();
+    peer_a.state.apply_delta(&base.params, &delta_for_a).unwrap();
+    assert_eq!(peer_a.state, ab);
+    assert_eq!(peer_b.state, ab);
+    assert!(peer_a.state.delta(&peer_b.state.summarize()).is_none());
 }

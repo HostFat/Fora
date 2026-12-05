@@ -171,6 +171,53 @@ impl JoinProof {
 /// Hard cap on invite tokens retained in the root board contract.
 pub const MAX_INVITE_TOKENS: usize = 64;
 
+fn token_created_ms(t: &AuthorizedInviteToken) -> i64 {
+    t.token
+        .created_at
+        .map(crate::board_state::rate_limit::system_time_ms)
+        .unwrap_or(0)
+}
+
+fn token_retention_rank(t: &AuthorizedInviteToken) -> (bool, i64, std::cmp::Reverse<TokenId>) {
+    (!t.token.deleted, token_created_ms(t), std::cmp::Reverse(t.token.id))
+}
+
+fn verify_single_token(
+    token: &AuthorizedInviteToken,
+    parent_state: &ChatBoardStateV1,
+    parameters: &ChatBoardParametersV1,
+    required_algs: &[AlgId],
+) -> Result<(), String> {
+    if token.token.verifying_key.get(AlgId::ED25519).is_none()
+        || token.token.verifying_key.get(AlgId::ML_DSA_65).is_none()
+    {
+        return Err("Invite token verifying key must include Ed25519 and ML-DSA-65".to_string());
+    }
+    let signer = token.signer_id(parameters);
+    let signing_key = crate::board_state::roles::resolve_signer_key(
+        parent_state,
+        parameters,
+        &signer,
+        token.signer_key.as_ref(),
+    )?;
+    token.verify_signature_with_algs(&signing_key, required_algs)?;
+    crate::board_state::roles::verify_manager_authority(
+        parent_state,
+        parameters,
+        &signer,
+        token.authority.as_deref(),
+        8,
+        token
+            .token
+            .created_at
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+    )?;
+    if token.token.label.chars().count() > MAX_INVITE_LABEL {
+        return Err("Invite link label is too long".to_string());
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct InviteTokensV1 {
     pub tokens: Vec<AuthorizedInviteToken>,
@@ -200,36 +247,7 @@ impl ComposableState for InviteTokensV1 {
         let required_algs = parent_state.required_sig_algs()?;
         let mut ids = std::collections::HashSet::new();
         for token in &self.tokens {
-            if token.token.verifying_key.get(AlgId::ED25519).is_none()
-                || token.token.verifying_key.get(AlgId::ML_DSA_65).is_none()
-            {
-                return Err(
-                    "Invite token verifying key must include Ed25519 and ML-DSA-65".to_string(),
-                );
-            }
-            let signer = token.signer_id(parameters);
-            let signing_key = crate::board_state::roles::resolve_signer_key(
-                parent_state,
-                parameters,
-                &signer,
-                token.signer_key.as_ref(),
-            )?;
-            token.verify_signature_with_algs(&signing_key, &required_algs)?;
-            crate::board_state::roles::verify_manager_authority(
-                parent_state,
-                parameters,
-                &signer,
-                token.authority.as_deref(),
-                8,
-                token
-                    .token
-                    .created_at
-                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
-            )?;
-            if token.token.label.chars().count() > MAX_INVITE_LABEL {
-                return Err("Invite link label is too long".to_string());
-            }
-
+            verify_single_token(token, parent_state, parameters, &required_algs)?;
             if !ids.insert(token.token.id) {
                 return Err("Duplicate invite token".to_string());
             }
@@ -256,9 +274,18 @@ impl ComposableState for InviteTokensV1 {
         let watermark = parent_state.deterministic_watermark_ms();
         let prune_cutoff_ms = (watermark > ChatBoardStateV1::EXPIRED_RECORD_RETENTION_MS)
             .then_some(watermark - ChatBoardStateV1::EXPIRED_RECORD_RETENTION_MS);
+        let retention_floor = if self.tokens.len() >= MAX_INVITE_TOKENS {
+            self.tokens
+                .iter()
+                .min_by_key(|t| token_retention_rank(t))
+                .map(|t| (!t.token.deleted, token_created_ms(t), t.token.id))
+        } else {
+            None
+        };
         InviteTokensSummary {
             states,
             prune_cutoff_ms,
+            retention_floor,
         }
     }
 
@@ -286,14 +313,19 @@ impl ComposableState for InviteTokensV1 {
                                     && sig_tie_u64(&t.signature) < s.sig_tie)))
                 }
                 None => {
+                    if let Some((floor_active, floor_ts, floor_id)) =
+                        old_state_summary.retention_floor
+                    {
+                        if token_retention_rank(t)
+                            < (floor_active, floor_ts, std::cmp::Reverse(floor_id))
+                        {
+                            return false;
+                        }
+                    }
                     if let Some(cutoff) = old_state_summary.prune_cutoff_ms {
                         if !referenced_by_self.contains(&t.token.id) {
                             if t.token.deleted {
-                                let created = t
-                                    .token
-                                    .created_at
-                                    .map(crate::board_state::rate_limit::system_time_ms)
-                                    .unwrap_or(0);
+                                let created = token_created_ms(t);
                                 if created < cutoff {
                                     return false;
                                 }
@@ -327,35 +359,7 @@ impl ComposableState for InviteTokensV1 {
         if let Some(delta) = delta {
             let required_algs = parent_state.required_sig_algs()?;
             for token in &delta.tokens {
-                if token.token.verifying_key.get(AlgId::ED25519).is_none()
-                    || token.token.verifying_key.get(AlgId::ML_DSA_65).is_none()
-                {
-                    return Err(
-                        "Invite token verifying key must include Ed25519 and ML-DSA-65".to_string(),
-                    );
-                }
-                let signer = token.signer_id(parameters);
-                let signing_key = crate::board_state::roles::resolve_signer_key(
-                    parent_state,
-                    parameters,
-                    &signer,
-                    token.signer_key.as_ref(),
-                )?;
-                token.verify_signature_with_algs(&signing_key, &required_algs)?;
-                crate::board_state::roles::verify_manager_authority(
-                    parent_state,
-                    parameters,
-                    &signer,
-                    token.authority.as_deref(),
-                    8,
-                    token
-                        .token
-                        .created_at
-                        .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
-                )?;
-                if token.token.label.chars().count() > MAX_INVITE_LABEL {
-                    return Err("Invite link label is too long".to_string());
-                }
+                verify_single_token(token, parent_state, parameters, &required_algs)?;
             }
 
             let mut combined = self.clone();
@@ -379,29 +383,7 @@ impl ComposableState for InviteTokensV1 {
                 }
             }
 
-            if combined.tokens.len() > MAX_INVITE_TOKENS {
-                // Keep active (non-deleted) tokens first, then newest by created_at, tie-break by id.
-                combined.tokens.sort_by(|a, b| {
-                    let a_active = !a.token.deleted;
-                    let b_active = !b.token.deleted;
-                    let a_ts = a
-                        .token
-                        .created_at
-                        .map(crate::board_state::rate_limit::system_time_ms)
-                        .unwrap_or(0);
-                    let b_ts = b
-                        .token
-                        .created_at
-                        .map(crate::board_state::rate_limit::system_time_ms)
-                        .unwrap_or(0);
-                    b_active
-                        .cmp(&a_active)
-                        .then_with(|| b_ts.cmp(&a_ts))
-                        .then_with(|| a.token.id.cmp(&b.token.id))
-                });
-                combined.tokens.truncate(MAX_INVITE_TOKENS);
-            }
-            combined.tokens.sort_by_key(|t| t.token.id);
+            combined.enforce_cap_and_sort();
             *self = combined;
         }
         Ok(())
@@ -409,6 +391,49 @@ impl ComposableState for InviteTokensV1 {
 }
 
 impl InviteTokensV1 {
+    fn enforce_cap_and_sort(&mut self) {
+        if self.tokens.len() > MAX_INVITE_TOKENS {
+            self.tokens
+                .sort_by(|a, b| token_retention_rank(b).cmp(&token_retention_rank(a)));
+            self.tokens.truncate(MAX_INVITE_TOKENS);
+        }
+        self.tokens.sort_by_key(|t| t.token.id);
+    }
+
+    /// Prune tokens that no longer pass verification (for example after an
+    /// admin or access manager is revoked without a valid historical proof),
+    /// deduplicate deterministically, and enforce the cap.
+    pub fn cleanup(&mut self, parent_state: &ChatBoardStateV1, parameters: &ChatBoardParametersV1) {
+        let Ok(required_algs) = parent_state.required_sig_algs() else {
+            return;
+        };
+        let mut best: BTreeMap<TokenId, AuthorizedInviteToken> = BTreeMap::new();
+        for token in self.tokens.drain(..) {
+            if verify_single_token(&token, parent_state, parameters, &required_algs).is_err() {
+                continue;
+            }
+            let id = token.token.id;
+            let replace = match best.get(&id) {
+                None => true,
+                Some(existing) => {
+                    (
+                        token.token.generation,
+                        token.token.deleted,
+                        std::cmp::Reverse(sig_tie_hash(&token.signature)),
+                    ) > (
+                        existing.token.generation,
+                        existing.token.deleted,
+                        std::cmp::Reverse(sig_tie_hash(&existing.signature)),
+                    )
+                }
+            };
+            if replace {
+                best.insert(id, token);
+            }
+        }
+        self.tokens = best.into_values().collect();
+        self.enforce_cap_and_sort();
+    }
     /// Active token, i.e. not deleted. Expiry is the client's business.
     pub fn token(&self, id: &TokenId) -> Option<&InviteToken> {
         self.tokens
@@ -467,6 +492,11 @@ pub struct InviteTokensSummary {
     /// pruned on arrival.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prune_cutoff_ms: Option<i64>,
+    /// Worst-priority retained token `(!deleted, created_at_ms, id)` when the
+    /// peer is at `MAX_INVITE_TOKENS`, preventing endless resends of evicted
+    /// tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_floor: Option<(bool, i64, TokenId)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]

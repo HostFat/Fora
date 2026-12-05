@@ -34,6 +34,8 @@ pub const MEMBER_SHARD_COUNT: u16 = 64;
 pub const MAX_MEMBERS_PER_SHARD: usize = 400;
 /// Maximum invite-chain depth accepted inside one shard entry.
 pub const MAX_MEMBER_INVITE_CHAIN: usize = 16;
+/// Unified cap on owner-signed admin records carried in standalone proof snapshots.
+pub const MAX_TRANSFER_ADMINS: usize = MAX_SUCCESSION_VOTES;
 /// Maximum nested authority proof depth when verifying delegated invite tokens
 /// inside a standalone shard contract.
 const MAX_SHARD_AUTHORITY_DEPTH: u8 = 8;
@@ -184,7 +186,7 @@ pub fn verify_ownership_epochs(
     if transfers.len() > MAX_OWNER_TRANSFERS {
         return Err("ownership transfer chain exceeds maximum length".to_string());
     }
-    if transfer_admins.len() > MAX_SUCCESSION_VOTES {
+    if transfer_admins.len() > MAX_TRANSFER_ADMINS {
         return Err("too many transfer admin records in standalone proof".to_string());
     }
     let mut epochs: Vec<OwnerEpoch> = vec![OwnerEpoch {
@@ -238,7 +240,66 @@ pub fn verify_ownership_epochs(
         last_time = at;
     }
 
+    // Verify every carried `transfer_admins` record against the verified owner
+    // epochs so unauthenticated/forged admin records can never be injected.
+    let mut seen_admins = HashSet::with_capacity(transfer_admins.len());
+    for admin in transfer_admins {
+        if !seen_admins.insert(admin.admin.id()) {
+            return Err("duplicate transfer admin record in standalone proof".to_string());
+        }
+        let at_ms = system_time_ms(admin.admin.signed_at);
+        let owner_key = owner_key_at_epochs(&epochs, at_ms);
+        admin
+            .verify_signature(&owner_key)
+            .map_err(|e| format!("invalid transfer admin signature in standalone proof: {e}"))?;
+    }
+
     Ok(epochs)
+}
+
+/// Deterministically merge incoming ownership transfer snapshots into `target`,
+/// deduplicating by generation (lowest `sig_tie_hash` wins) and capping at
+/// `MAX_OWNER_TRANSFERS`.
+pub fn merge_ownership_transfers(
+    target: &mut Vec<AuthorizedOwnerTransfer>,
+    incoming: &[AuthorizedOwnerTransfer],
+) {
+    for transfer in incoming {
+        match target
+            .iter_mut()
+            .find(|t| t.transfer.generation == transfer.transfer.generation)
+        {
+            Some(existing) => {
+                if sig_tie_hash(&transfer.signature) < sig_tie_hash(&existing.signature) {
+                    *existing = transfer.clone();
+                }
+            }
+            None => target.push(transfer.clone()),
+        }
+    }
+    target.sort_by_key(|t| t.transfer.generation);
+    target.truncate(MAX_OWNER_TRANSFERS);
+}
+
+/// Deterministically merge incoming `transfer_admins` snapshots into `target`,
+/// deduplicating by admin `MemberId` (highest generation, then lowest
+/// `sig_tie_hash`) and capping at `MAX_TRANSFER_ADMINS`.
+pub fn merge_transfer_admins(target: &mut Vec<AuthorizedAdmin>, incoming: &[AuthorizedAdmin]) {
+    for admin in incoming {
+        match target.iter_mut().find(|a| a.admin.id() == admin.admin.id()) {
+            Some(existing) => {
+                let take = admin.admin.generation > existing.admin.generation
+                    || (admin.admin.generation == existing.admin.generation
+                        && sig_tie_hash(&admin.signature) < sig_tie_hash(&existing.signature));
+                if take {
+                    *existing = admin.clone();
+                }
+            }
+            None => target.push(admin.clone()),
+        }
+    }
+    target.sort_by_key(|a| *a.admin.id().as_bytes());
+    target.truncate(MAX_TRANSFER_ADMINS);
 }
 
 /// Verify an ownership transfer chain starting at `founding_owner` and return
@@ -383,6 +444,78 @@ pub fn verify_member_moderation_proof_standalone_at(
         at_ms,
         |role| role.can_delete_posts || role.can_manage_trash,
         "member moderation",
+    )
+}
+
+/// Standalone verification that `signer` / `signer_key` is the board owner or
+/// an admin (used for board-level secret distribution).
+pub fn verify_admin_proof_standalone_at(
+    board_owner: &VerifyingKeySet,
+    signer: &MemberId,
+    signer_key: &VerifyingKeySet,
+    proof: Option<&AuthorityProof>,
+    ownership_transfers: &[AuthorizedOwnerTransfer],
+    transfer_admins: &[AuthorizedAdmin],
+    at_ms: Option<i64>,
+) -> Result<(), String> {
+    verify_role_proof_standalone_at(
+        board_owner,
+        signer,
+        signer_key,
+        proof,
+        ownership_transfers,
+        transfer_admins,
+        at_ms,
+        |_| false,
+        "board secret distribution",
+    )
+}
+
+/// Standalone verification that `signer` / `signer_key` can distribute Trash
+/// secrets (owner, admin, or role with `can_manage_trash`).
+pub fn verify_trash_proof_standalone_at(
+    board_owner: &VerifyingKeySet,
+    signer: &MemberId,
+    signer_key: &VerifyingKeySet,
+    proof: Option<&AuthorityProof>,
+    ownership_transfers: &[AuthorizedOwnerTransfer],
+    transfer_admins: &[AuthorizedAdmin],
+    at_ms: Option<i64>,
+) -> Result<(), String> {
+    verify_role_proof_standalone_at(
+        board_owner,
+        signer,
+        signer_key,
+        proof,
+        ownership_transfers,
+        transfer_admins,
+        at_ms,
+        |role| role.can_manage_trash,
+        "trash secret distribution",
+    )
+}
+
+/// Standalone verification that `signer` / `signer_key` can distribute
+/// category secrets (owner, admin, or role with `can_distribute_keys`).
+pub fn verify_category_distributor_proof_standalone_at(
+    board_owner: &VerifyingKeySet,
+    signer: &MemberId,
+    signer_key: &VerifyingKeySet,
+    proof: Option<&AuthorityProof>,
+    ownership_transfers: &[AuthorizedOwnerTransfer],
+    transfer_admins: &[AuthorizedAdmin],
+    at_ms: Option<i64>,
+) -> Result<(), String> {
+    verify_role_proof_standalone_at(
+        board_owner,
+        signer,
+        signer_key,
+        proof,
+        ownership_transfers,
+        transfer_admins,
+        at_ms,
+        |role| role.can_distribute_keys,
+        "category secret distribution",
     )
 }
 
@@ -842,6 +975,9 @@ impl MemberShardEntryV1 {
         member
             .verify_signature(&member.member.member_vk)
             .map_err(|error| format!("invalid token-joined member signature: {error}"))?;
+        if let Some(cred) = &member.member.open_join {
+            cred.verify_against_policy(&member.member.id(), 0, None, false)?;
+        }
 
         let token = invite_token
             .ok_or_else(|| "token-joined member shard entry requires its invite token".to_string())?;
@@ -1023,9 +1159,13 @@ impl MemberShardStateV1 {
                         continue;
                     }
                     entry.verify(params, owner_keys)?;
-                    if sig_tie_hash(&entry.member.signature)
-                        < sig_tie_hash(&existing.member.signature)
-                    {
+                    let entry_tie = |e: &MemberShardEntryV1| {
+                        let sig = sig_tie_hash(&e.member.signature);
+                        let mut bytes = Vec::new();
+                        let _ = ciborium::ser::into_writer(e, &mut bytes);
+                        (sig, *blake3::hash(&bytes).as_bytes())
+                    };
+                    if entry_tie(entry) < entry_tie(existing) {
                         by_id.insert(key, entry.clone());
                     }
                     continue;
@@ -1166,6 +1306,14 @@ pub fn merge_into_members<'a>(
             {
                 continue;
             }
+            if let Some(cred) = &entry.member.member.open_join {
+                if cred
+                    .verify_against_policy(&entry.member.member.id(), 0, None, false)
+                    .is_err()
+                {
+                    continue;
+                }
+            }
         } else if entry.member.member.invited_by == id {
             if let Some(open_join) = &entry.member.member.open_join {
                 // Valid open-join member: verify self-signature and credential
@@ -1183,6 +1331,13 @@ pub fn merge_into_members<'a>(
             } else if !board.ownership.was_owner(&id) {
                 // Self-registered former owner: only valid if this key actually
                 // owned the board before a transfer.
+                continue;
+            }
+        } else if let Some(cred) = &entry.member.member.open_join {
+            if cred
+                .verify_against_policy(&entry.member.member.id(), 0, None, false)
+                .is_err()
+            {
                 continue;
             }
         }
@@ -2145,5 +2300,146 @@ mod tests {
             &mut target_after_ban,
         );
         assert!(target_after_ban.members.is_empty());
+    }
+
+    #[test]
+    fn token_join_with_forged_open_join_credential_is_rejected() {
+        use crate::board_state::identity_proof::{GhostKeyProofV1, OpenJoinCredentialV1};
+
+        let owner = key(40);
+        let owner_vk = owner.verifying_key();
+        let owner_id = owner.member_id();
+        let alice = key(41);
+        let alice_id = alice.member_id();
+        let token_sk = key(42);
+        let role_id = [0xAAu8; 16];
+        let token_id = [0xBBu8; 16];
+
+        let invite_token = AuthorizedInviteToken::new(
+            InviteToken {
+                id: token_id,
+                verifying_key: token_sk.token_verifying_key(),
+                role_id,
+                max_uses: None,
+                not_after: None,
+                generation: 1,
+                deleted: false,
+                label: String::new(),
+                created_at: None,
+                includes_category_keys: false,
+            },
+            &owner,
+        );
+        let proof = JoinProof::new(
+            token_id,
+            &token_sk,
+            &join_message(&owner.key_set_id(), &alice_id),
+        );
+        let forged_cred = OpenJoinCredentialV1 {
+            pow: None,
+            viso: None,
+            ghostkey: Some(GhostKeyProofV1 {
+                scoped_payload: vec![1, 2, 3],
+                signature: ed25519_dalek::Signature::from_bytes(&[0u8; 64]),
+                certificate_pem: "-----BEGIN GHOSTKEY CERTIFICATE-----\nforged\n-----END GHOSTKEY CERTIFICATE-----".to_string(),
+            }),
+            joined_at: 1_000,
+        };
+        let member = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id,
+                invited_by: alice_id,
+                member_vk: alice.verifying_key(),
+                join_proof: Some(proof),
+                open_join: Some(forged_cred),
+            },
+            &alice,
+        );
+        let entry = MemberShardEntryV1 {
+            member,
+            invite_chain: Vec::new(),
+            invite_token: Some(invite_token.clone()),
+            ownership_transfers: Vec::new(),
+            transfer_admins: Vec::new(),
+            board_config: None,
+        };
+        let params = MemberShardParametersV1 {
+            owner: owner.key_set_id(),
+            bucket: member_shard_bucket(&alice_id),
+        };
+        assert!(
+            entry.verify(&params, &owner_vk).is_err(),
+            "token-joined member with forged GhostKey credential must fail shard verify"
+        );
+
+        let board_params = ChatBoardParametersV1 {
+            owner: owner.key_set_id(),
+        };
+        let mut board = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_vk),
+            ..Default::default()
+        };
+        board.roles.roles.push(AuthorizedRole::new(
+            Role {
+                id: role_id,
+                name: "member".to_string(),
+                generation: 1,
+                can_manage_access: false,
+                can_distribute_keys: false,
+                can_edit_posts: false,
+                can_delete_posts: false,
+                can_close_posts: false,
+                can_pin_posts: false,
+                can_move_posts: false,
+                can_manage_trash: false,
+                can_attach_images: false,
+                can_retire_images: false,
+                scope: Vec::new(),
+                deleted: false,
+                signed_at: SystemTime::UNIX_EPOCH,
+            },
+            &owner,
+        ));
+        board.invites.tokens.push(invite_token);
+        let mut target = MembersV1::default();
+        merge_into_members(std::iter::once(&entry), &board, &board_params, &mut target);
+        assert!(
+            target.members.is_empty(),
+            "merge_into_members must skip token-joined member carrying forged credential"
+        );
+    }
+
+    #[test]
+    fn verify_ownership_epochs_rejects_forged_transfer_admins_and_accepts_valid() {
+        use crate::board_state::admin::Admin;
+
+        let owner = key(50);
+        let owner_vk = owner.verifying_key();
+        let attacker = key(51);
+        let admin_sk = key(52);
+
+        let forged_admin = AuthorizedAdmin::new(
+            Admin {
+                member_id: admin_sk.member_id(),
+                generation: 1,
+                signed_at: SystemTime::UNIX_EPOCH,
+            },
+            &attacker,
+        );
+        assert!(
+            verify_ownership_epochs(&owner_vk, &[], &[forged_admin]).is_err(),
+            "unverified/forged transfer_admins must be rejected"
+        );
+
+        let valid_admin = AuthorizedAdmin::new(
+            Admin {
+                member_id: admin_sk.member_id(),
+                generation: 1,
+                signed_at: SystemTime::UNIX_EPOCH,
+            },
+            &owner,
+        );
+        verify_ownership_epochs(&owner_vk, &[], &[valid_admin])
+            .expect("owner-signed transfer_admins verifies cleanly");
     }
 }

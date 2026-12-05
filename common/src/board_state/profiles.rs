@@ -33,9 +33,6 @@ pub const MAX_PROFILES_PER_SHARD: usize = 400;
 /// Generous bound for a sealed nickname; the board configuration can be
 /// stricter and the client enforces it.
 pub const MAX_PROFILE_NICKNAME_BYTES: usize = 4_096;
-/// Maximum allowed version jump in a single delta update to prevent
-/// `version = u32::MAX` exhaustion attacks on a member's own profile slot.
-pub const MAX_PROFILE_VERSION_JUMP: u32 = 1024;
 /// Absolute upper bound on profile versions.
 pub const MAX_PROFILE_VERSION: u32 = 1_000_000;
 
@@ -258,7 +255,7 @@ pub struct ProfileSummaryV1 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_floor: Option<MemberId>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub mail_versions: BTreeMap<MemberId, (u32, u64)>,
+    pub mail_versions: BTreeMap<MemberId, (u32, i64, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail_retention_floor: Option<MemberId>,
 }
@@ -426,7 +423,16 @@ impl ProfileStateV1 {
             mail_versions: self
                 .mail_addresses
                 .iter()
-                .map(|entry| (entry.record.member_id, (entry.record.version, sig_tie(&entry.signature))))
+                .map(|entry| {
+                    (
+                        entry.record.member_id,
+                        (
+                            entry.record.version,
+                            entry.record.updated_at,
+                            sig_tie(&entry.signature),
+                        ),
+                    )
+                })
                 .collect(),
             mail_retention_floor,
         }
@@ -462,9 +468,12 @@ impl ProfileStateV1 {
             .iter()
             .filter(
                 |entry| match summary.mail_versions.get(&entry.record.member_id).copied() {
-                    Some((version, tie)) => {
+                    Some((version, updated_at, tie)) => {
                         entry.record.version > version
-                            || (entry.record.version == version && sig_tie(&entry.signature) < tie)
+                            || (entry.record.version == version
+                                && (entry.record.updated_at > updated_at
+                                    || (entry.record.updated_at == updated_at
+                                        && sig_tie(&entry.signature) < tie)))
                     }
                     None => {
                         if let Some(max_id) = summary.mail_retention_floor {
@@ -520,7 +529,9 @@ pub fn merge_into_mail_addresses(
         {
             if entry.record.version > existing.record.version
                 || (entry.record.version == existing.record.version
-                    && entry.record.updated_at > existing.record.updated_at)
+                    && (entry.record.updated_at > existing.record.updated_at
+                        || (entry.record.updated_at == existing.record.updated_at
+                            && sig_tie_hash(&entry.signature) < sig_tie_hash(&existing.signature))))
             {
                 *existing = entry;
             }
@@ -544,7 +555,10 @@ pub fn merge_into(
             .iter_mut()
             .find(|existing| existing.member_info.member_id == member_id)
         {
-            if entry.member_info.version > existing.member_info.version {
+            if entry.member_info.version > existing.member_info.version
+                || (entry.member_info.version == existing.member_info.version
+                    && sig_tie_hash(&entry.signature) < sig_tie_hash(&existing.signature))
+            {
                 *existing = entry;
             }
             continue;

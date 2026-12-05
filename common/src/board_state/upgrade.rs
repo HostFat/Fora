@@ -26,9 +26,33 @@ pub struct AuthorizedUpgradeV1 {
     pub signer_key: Option<VerifyingKeySet>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct UpgradeSummaryV1 {
+    pub epoch: u32,
+    pub version: u8,
+    pub created_at: i64,
+    pub sig_tie: [u8; 32],
+}
+
+fn upgrade_summary(u: &AuthorizedUpgradeV1, parent_state: &ChatBoardStateV1) -> UpgradeSummaryV1 {
+    let epoch = if u.upgrade.created_at > 0 {
+        parent_state
+            .ownership
+            .epoch_at(system_time_from_ms(u.upgrade.created_at))
+    } else {
+        parent_state.ownership.current_epoch()
+    };
+    UpgradeSummaryV1 {
+        epoch: u32::try_from(epoch).unwrap_or(u32::MAX),
+        version: u.upgrade.version,
+        created_at: u.upgrade.created_at,
+        sig_tie: sig_tie_hash(&u.signature),
+    }
+}
+
 impl ComposableState for OptionalUpgradeV1 {
     type ParentState = ChatBoardStateV1;
-    type Summary = Option<u8>;
+    type Summary = Option<UpgradeSummaryV1>;
     type Delta = AuthorizedUpgradeV1;
     type Parameters = ChatBoardParametersV1;
 
@@ -46,22 +70,22 @@ impl ComposableState for OptionalUpgradeV1 {
 
     fn summarize(
         &self,
-        _parent_state: &Self::ParentState,
+        parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
     ) -> Self::Summary {
-        self.0.as_ref().map(|u| u.upgrade.version)
+        self.0.as_ref().map(|u| upgrade_summary(u, parent_state))
     }
 
     fn delta(
         &self,
-        _parent_state: &Self::ParentState,
+        parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
         old_state_summary: &Self::Summary,
     ) -> Option<Self::Delta> {
         match &self.0 {
             Some(upgrade) => {
-                if old_state_summary.is_none_or(|old_version| upgrade.upgrade.version > old_version)
-                {
+                let local = upgrade_summary(upgrade, parent_state);
+                if old_state_summary.is_none_or(|old| local > old) {
                     Some(upgrade.clone())
                 } else {
                     None
@@ -79,25 +103,11 @@ impl ComposableState for OptionalUpgradeV1 {
     ) -> Result<(), String> {
         if let Some(delta) = delta {
             delta.verify_against(parent_state, parameters)?;
-            let rank = |u: &AuthorizedUpgradeV1| {
-                let epoch = if u.upgrade.created_at > 0 {
-                    parent_state
-                        .ownership
-                        .epoch_at(system_time_from_ms(u.upgrade.created_at))
-                } else {
-                    parent_state.ownership.current_epoch()
-                };
-                (
-                    epoch,
-                    u.upgrade.version,
-                    u.upgrade.created_at,
-                    sig_tie_hash(&u.signature),
-                )
-            };
+            let incoming = upgrade_summary(delta, parent_state);
             if self
                 .0
                 .as_ref()
-                .is_none_or(|existing| rank(delta) > rank(existing))
+                .is_none_or(|existing| incoming > upgrade_summary(existing, parent_state))
             {
                 *self = OptionalUpgradeV1(Some(delta.clone()));
             }
@@ -164,6 +174,9 @@ impl AuthorizedUpgradeV1 {
         parent_state: &ChatBoardStateV1,
         parameters: &ChatBoardParametersV1,
     ) -> Result<(), String> {
+        if self.upgrade.owner_member_id != parameters.owner_id() {
+            return Err("upgrade owner_member_id does not match board owner".to_string());
+        }
         let owner_key = if self.upgrade.created_at > 0 {
             parent_state.ownership.owner_key_at(
                 parent_state,
@@ -289,6 +302,17 @@ mod tests {
             "Upgrade signed by wrong key should fail verification"
         );
 
+        let mismatched_owner_upgrade = OptionalUpgradeV1(Some(AuthorizedUpgradeV1::new(
+            create_test_upgrade(key(4).member_id()),
+            &owner_signing_key,
+        )));
+        assert!(
+            mismatched_owner_upgrade
+                .verify(&parent_state, &parameters)
+                .is_err(),
+            "Upgrade targeting another board's owner_member_id should fail verification"
+        );
+
         let none_upgrade = OptionalUpgradeV1(None);
         assert!(none_upgrade.verify(&parent_state, &parameters).is_ok());
     }
@@ -298,6 +322,7 @@ mod tests {
         let signing_key = key(5);
         let upgrade = create_test_upgrade(signing_key.member_id());
         let authorized_upgrade = AuthorizedUpgradeV1::new(upgrade, &signing_key);
+        let expected_sig_tie = sig_tie_hash(&authorized_upgrade.signature);
 
         let optional_upgrade = OptionalUpgradeV1(Some(authorized_upgrade));
         let parent_state = ChatBoardStateV1 {
@@ -308,7 +333,15 @@ mod tests {
             owner: signing_key.key_set_id(),
         };
 
-        assert_eq!(optional_upgrade.summarize(&parent_state, &parameters), Some(1));
+        assert_eq!(
+            optional_upgrade.summarize(&parent_state, &parameters),
+            Some(UpgradeSummaryV1 {
+                epoch: 0,
+                version: 1,
+                created_at: 0,
+                sig_tie: expected_sig_tie,
+            })
+        );
         assert_eq!(OptionalUpgradeV1(None).summarize(&parent_state, &parameters), None);
     }
 

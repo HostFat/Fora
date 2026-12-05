@@ -57,6 +57,52 @@ fn page_state_bytes(state: &TopicPageStateV1) -> Result<Vec<u8>, ContractError> 
     Ok(bytes)
 }
 
+struct UpdateCtx<S> {
+    current: S,
+    initialized: bool,
+    full_verify: bool,
+}
+
+fn apply_updates<S, FState, FDelta>(
+    ctx: &mut UpdateCtx<S>,
+    data: Vec<UpdateData<'static>>,
+    mut apply_state: FState,
+    mut apply_delta: FDelta,
+) -> Result<(), ContractError>
+where
+    FState: FnMut(&mut UpdateCtx<S>, &[u8]) -> Result<(), ContractError>,
+    FDelta: FnMut(&mut UpdateCtx<S>, &[u8]) -> Result<(), ContractError>,
+{
+    for update in data {
+        match update {
+            UpdateData::State(new_state) => {
+                if !new_state.as_ref().is_empty() {
+                    apply_state(ctx, new_state.as_ref())?;
+                }
+            }
+            UpdateData::Delta(delta) => {
+                if !delta.as_ref().is_empty() {
+                    apply_delta(ctx, delta.as_ref())?;
+                }
+            }
+            UpdateData::StateAndDelta {
+                state: state_bytes,
+                delta: delta_bytes,
+            } => {
+                if !state_bytes.as_ref().is_empty() {
+                    apply_state(ctx, state_bytes.as_ref())?;
+                }
+                if !delta_bytes.as_ref().is_empty() {
+                    apply_delta(ctx, delta_bytes.as_ref())?;
+                }
+            }
+            UpdateData::RelatedState { .. } => {}
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[contract]
 impl ContractInterface for Contract {
     fn validate_state(
@@ -92,173 +138,111 @@ impl ContractInterface for Contract {
         let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         if params.part > 0 {
             let max_incoming = MAX_TOPIC_PAGE_BYTES * 2;
-            let mut initialized = !state.as_ref().is_empty();
-            let mut current = if initialized {
+            let initialized = !state.as_ref().is_empty();
+            let current = if initialized {
                 check_size(state.as_ref(), max_incoming, "topic page state")?;
                 decode_page_state(state.as_ref()).map_err(ContractError::Deser)?
             } else {
                 TopicPageStateV1::default()
             };
-            let mut full_verify = false;
-            for update in data {
-                match update {
-                    UpdateData::State(new_state) => {
-                        if new_state.as_ref().is_empty() {
-                            continue;
-                        }
-                        check_size(new_state.as_ref(), max_incoming, "incoming topic page state")?;
-                        let incoming =
-                            decode_page_state(new_state.as_ref()).map_err(ContractError::Deser)?;
-                        current.merge(&params, &incoming).map_err(contract_error)?;
-                        initialized = true;
-                        full_verify = true;
+            let mut ctx = UpdateCtx {
+                current,
+                initialized,
+                full_verify: false,
+            };
+            apply_updates(
+                &mut ctx,
+                data,
+                |ctx, bytes| {
+                    check_size(bytes, max_incoming, "incoming topic page state")?;
+                    let incoming = decode_page_state(bytes).map_err(ContractError::Deser)?;
+                    ctx.current
+                        .merge(&params, &incoming)
+                        .map_err(contract_error)?;
+                    ctx.initialized = true;
+                    ctx.full_verify = true;
+                    Ok(())
+                },
+                |ctx, bytes| {
+                    check_size(bytes, max_incoming, "topic page delta")?;
+                    let delta = decode_page_delta(bytes).map_err(ContractError::Deser)?;
+                    if !ctx.initialized
+                        || delta.header.is_some()
+                        || delta.board_owner_keys.is_some()
+                        || delta.authority.is_some()
+                    {
+                        ctx.full_verify = true;
                     }
-                    UpdateData::Delta(delta) => {
-                        if delta.as_ref().is_empty() {
-                            continue;
-                        }
-                        check_size(delta.as_ref(), max_incoming, "topic page delta")?;
-                        let delta =
-                            decode_page_delta(delta.as_ref()).map_err(ContractError::Deser)?;
-                        if !initialized
-                            || delta.header.is_some()
-                            || delta.board_owner_keys.is_some()
-                        {
-                            full_verify = true;
-                        }
-                        current
-                            .apply_delta_incremental(&params, &delta)
-                            .map_err(contract_error)?;
-                        initialized = true;
-                    }
-                    UpdateData::StateAndDelta {
-                        state: state_bytes,
-                        delta: delta_bytes,
-                    } => {
-                        if !state_bytes.as_ref().is_empty() {
-                            check_size(
-                                state_bytes.as_ref(),
-                                max_incoming,
-                                "incoming topic page state",
-                            )?;
-                            let incoming = decode_page_state(state_bytes.as_ref())
-                                .map_err(ContractError::Deser)?;
-                            current.merge(&params, &incoming).map_err(contract_error)?;
-                            initialized = true;
-                            full_verify = true;
-                        }
-                        if !delta_bytes.as_ref().is_empty() {
-                            check_size(delta_bytes.as_ref(), max_incoming, "topic page delta")?;
-                            let delta = decode_page_delta(delta_bytes.as_ref())
-                                .map_err(ContractError::Deser)?;
-                            if !initialized
-                                || delta.header.is_some()
-                                || delta.board_owner_keys.is_some()
-                            {
-                                full_verify = true;
-                            }
-                            current
-                                .apply_delta_incremental(&params, &delta)
-                                .map_err(contract_error)?;
-                            initialized = true;
-                        }
-                    }
-                    UpdateData::RelatedState { .. } => {}
-                    _ => {}
-                }
+                    ctx.current
+                        .apply_delta_incremental(&params, &delta)
+                        .map_err(contract_error)?;
+                    ctx.initialized = true;
+                    Ok(())
+                },
+            )?;
+            if ctx.full_verify {
+                ctx.current.verify(&params).map_err(contract_error)?;
             }
-            if full_verify {
-                current.verify(&params).map_err(contract_error)?;
-            }
-            let bytes = page_state_bytes(&current)?;
+            let bytes = page_state_bytes(&ctx.current)?;
             return Ok(UpdateModification::valid(bytes.into()));
         }
 
         let max_incoming = MAX_TOPIC_STATE_BYTES * 2;
-        let mut initialized = !state.as_ref().is_empty();
-        let mut current = if initialized {
+        let initialized = !state.as_ref().is_empty();
+        let current = if initialized {
             check_size(state.as_ref(), max_incoming, "topic state")?;
             decode_state(state.as_ref()).map_err(ContractError::Deser)?
         } else {
             TopicStateV1::default()
         };
+        let mut ctx = UpdateCtx {
+            current,
+            initialized,
+            full_verify: false,
+        };
+        apply_updates(
+            &mut ctx,
+            data,
+            |ctx, bytes| {
+                check_size(bytes, max_incoming, "incoming topic state")?;
+                let incoming = decode_state(bytes).map_err(ContractError::Deser)?;
+                ctx.current
+                    .merge(&params, &incoming)
+                    .map_err(contract_error)?;
+                ctx.initialized = true;
+                ctx.full_verify = true;
+                Ok(())
+            },
+            |ctx, bytes| {
+                check_size(bytes, max_incoming, "topic delta")?;
+                let delta = decode_delta(bytes).map_err(ContractError::Deser)?;
+                if !ctx.initialized
+                    || delta.header.is_some()
+                    || delta.board_owner_keys.is_some()
+                    || delta.authority.is_some()
+                    || delta.actions.iter().any(|a| {
+                        matches!(
+                            a.action.kind,
+                            TopicActionKind::Move
+                                | TopicActionKind::Close
+                                | TopicActionKind::SetPostPow
+                        )
+                    })
+                {
+                    ctx.full_verify = true;
+                }
+                ctx.current
+                    .apply_delta_incremental(&params, &delta)
+                    .map_err(contract_error)?;
+                ctx.initialized = true;
+                Ok(())
+            },
+        )?;
 
-        let mut full_verify = false;
-        for update in data {
-            match update {
-                UpdateData::State(new_state) => {
-                    if new_state.as_ref().is_empty() {
-                        continue;
-                    }
-                    check_size(new_state.as_ref(), max_incoming, "incoming topic state")?;
-                    let incoming =
-                        decode_state(new_state.as_ref()).map_err(ContractError::Deser)?;
-                    current.merge(&params, &incoming).map_err(contract_error)?;
-                    initialized = true;
-                    full_verify = true;
-                }
-                UpdateData::Delta(delta) => {
-                    if delta.as_ref().is_empty() {
-                        continue;
-                    }
-                    check_size(delta.as_ref(), max_incoming, "topic delta")?;
-                    let delta = decode_delta(delta.as_ref()).map_err(ContractError::Deser)?;
-                    if !initialized
-                        || delta.header.is_some()
-                        || delta.board_owner_keys.is_some()
-                        || delta
-                            .actions
-                            .iter()
-                            .any(|a| a.action.kind == TopicActionKind::Move)
-                    {
-                        full_verify = true;
-                    }
-                    current
-                        .apply_delta_incremental(&params, &delta)
-                        .map_err(contract_error)?;
-                    initialized = true;
-                }
-                UpdateData::StateAndDelta {
-                    state: state_bytes,
-                    delta: delta_bytes,
-                } => {
-                    if !state_bytes.as_ref().is_empty() {
-                        check_size(state_bytes.as_ref(), max_incoming, "incoming topic state")?;
-                        let incoming =
-                            decode_state(state_bytes.as_ref()).map_err(ContractError::Deser)?;
-                        current.merge(&params, &incoming).map_err(contract_error)?;
-                        initialized = true;
-                        full_verify = true;
-                    }
-                    if !delta_bytes.as_ref().is_empty() {
-                        check_size(delta_bytes.as_ref(), max_incoming, "topic delta")?;
-                        let delta =
-                            decode_delta(delta_bytes.as_ref()).map_err(ContractError::Deser)?;
-                        if !initialized
-                            || delta.header.is_some()
-                            || delta.board_owner_keys.is_some()
-                            || delta
-                                .actions
-                                .iter()
-                                .any(|a| a.action.kind == TopicActionKind::Move)
-                        {
-                            full_verify = true;
-                        }
-                        current
-                            .apply_delta_incremental(&params, &delta)
-                            .map_err(contract_error)?;
-                        initialized = true;
-                    }
-                }
-                UpdateData::RelatedState { .. } => {}
-                _ => {}
-            }
+        if ctx.full_verify {
+            ctx.current.verify(&params).map_err(contract_error)?;
         }
-
-        if full_verify {
-            current.verify(&params).map_err(contract_error)?;
-        }
-        let bytes = state_bytes(&current)?;
+        let bytes = state_bytes(&ctx.current)?;
         Ok(UpdateModification::valid(bytes.into()))
     }
 
@@ -514,5 +498,180 @@ mod tests {
         assert!(decoded_sealed.is_sealed());
         assert!(decoded_sealed.participants.is_empty());
         assert!(decoded_sealed.board_owner_keys.is_some());
+    }
+
+    #[test]
+    fn update_state_rejects_backdated_close_pow_and_authority_deltas_matching_validate_state() {
+        use fora_core::board_state::ban::{AuthorizedUserBan, UserBan};
+        use fora_core::board_state::rate_limit::system_time_from_ms;
+        use fora_topic_core::{
+            AuthorizedTopicActionV1, AuthorizedTopicHeaderV1, TopicActionV1, TopicDeltaV1,
+            TopicHeaderV1, TopicPowUpdateV1,
+        };
+
+        let owner_sk = owner();
+        let member_sk = member();
+        let params = TopicParamsV1::new(owner_sk.key_set_id(), [9u8; 32], 0);
+        let params_bytes = Parameters::from(encode(&params).unwrap());
+
+        let member_record = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_sk.member_id(),
+                invited_by: owner_sk.member_id(),
+                member_vk: member_sk.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &owner_sk,
+        );
+        let participant = AuthorizedParticipantV1::new(
+            ParticipantRecordV1 {
+                member_id: member_sk.member_id(),
+                member_vk: member_sk.verifying_key(),
+                certificate: ParticipantCertificateV1 {
+                    member: member_record,
+                    chain: Vec::new(),
+                    token: None,
+                    join_proof: None,
+                    board_config: None,
+                },
+                joined_at: 100,
+            },
+            &member_sk,
+        );
+        let mut policy = TopicPolicyV1::default();
+        policy.updated_at = 100;
+        let header = TopicHeaderV1 {
+            topic_id: [9u8; 32],
+            author: owner_sk.member_id(),
+            author_key: owner_sk.verifying_key(),
+            section: None,
+            section_chain: Vec::new(),
+            title: SealedBytes::public(b"Title".to_vec()),
+            body: SealedBytes::public(b"Body".to_vec()),
+            images: Vec::new(),
+            auto_moderated: true,
+            initial_post_pow_bits: 0,
+            post_pow_nonce: None,
+            created_at: 200,
+            nonce: [1u8; 16],
+        };
+        let target = header.id();
+        let reply = AuthorizedTopicPostV1::new(
+            TopicPostV1 {
+                author: member_sk.member_id(),
+                parent: None,
+                content: SealedBytes::public(b"member reply".to_vec()),
+                images: Vec::new(),
+                created_at: 500,
+                nonce: [2u8; 16],
+                post_pow_nonce: None,
+            },
+            &member_sk,
+        );
+        let mut initial = TopicStateV1 {
+            version: PROTOCOL_VERSION,
+            board_owner_keys: Some(owner_sk.verifying_key()),
+            header: Some(AuthorizedTopicHeaderV1::new(header, &owner_sk)),
+            authority: TopicAuthorityV1 {
+                policy: Some(AuthorizedTopicPolicyV1::new(policy, &owner_sk)),
+                ..Default::default()
+            },
+            participants: vec![participant],
+            ..Default::default()
+        };
+        initial.posts.insert(reply.id(), reply);
+        initial.normalize();
+        let initial_state = State::from(encode(&initial).unwrap());
+        assert_eq!(
+            Contract::validate_state(
+                params_bytes.clone(),
+                initial_state.clone(),
+                RelatedContracts::default(),
+            )
+            .unwrap(),
+            ValidateResult::Valid
+        );
+
+        // 1) Backdated Close (t=400 <= reply t=500) must be rejected by update_state.
+        let backdated_close = AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Close,
+                target,
+                payload: SealedBytes::public(Vec::new()),
+                generation: 1,
+                created_at: 400,
+                signer: owner_sk.member_id(),
+            },
+            &owner_sk,
+            None,
+        );
+        assert!(Contract::update_state(
+            params_bytes.clone(),
+            initial_state.clone(),
+            vec![UpdateData::Delta(StateDelta::from(
+                encode(&TopicDeltaV1 {
+                    actions: vec![backdated_close],
+                    ..Default::default()
+                })
+                .unwrap(),
+            ))],
+        )
+        .is_err());
+
+        // 2) Backdated SetPostPow(8) (t=400 <= reply t=500) must be rejected by update_state.
+        let backdated_pow = AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::SetPostPow,
+                target,
+                payload: SealedBytes::public(encode(&TopicPowUpdateV1 { pow_bits: 8 }).unwrap()),
+                generation: 1,
+                created_at: 400,
+                signer: owner_sk.member_id(),
+            },
+            &owner_sk,
+            None,
+        );
+        assert!(Contract::update_state(
+            params_bytes.clone(),
+            initial_state.clone(),
+            vec![UpdateData::Delta(StateDelta::from(
+                encode(&TopicDeltaV1 {
+                    actions: vec![backdated_pow],
+                    ..Default::default()
+                })
+                .unwrap(),
+            ))],
+        )
+        .is_err());
+
+        // 3) Backdated authority ban (t=400 <= reply t=500) must be rejected by update_state.
+        let mut banned_auth = initial.authority.clone();
+        banned_auth.bans.0.push(AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: owner_sk.member_id(),
+                banned_at: system_time_from_ms(400),
+                banned_user: member_sk.member_id(),
+                expires_at: None,
+                target_member: None,
+                invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
+            },
+            owner_sk.member_id(),
+            &owner_sk,
+        ));
+        assert!(Contract::update_state(
+            params_bytes,
+            initial_state,
+            vec![UpdateData::Delta(StateDelta::from(
+                encode(&TopicDeltaV1 {
+                    authority: Some(banned_auth),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ))],
+        )
+        .is_err());
     }
 }

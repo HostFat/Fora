@@ -20,3 +20,10 @@ description = "Pre-PQ Ed25519+ml-kem DM delegate before freenet-crypto 0.1.1 mig
 date = "2026-12-04"
 delegate_key = "af8740ce15b0adb0cb42db0160688de5ed7b113a60f56d397f56517c73a6ea02"
 code_hash = "6b93ff458cfb7820710d6aa13bbd8e940b8c99102ea6abf6f422acf06c55acbd"
+
+[[entry]]
+version = "V3"
+description = "Pre-Phase-4 PQ DM delegate before revocation and join-proof hardening"
+date = "2026-12-05"
+delegate_key = "5481bc537b8dcfd7d648119414198f1419baee4a1ef5293ab6c64cf28e3445b6"
+code_hash = "c20326dd5d2b92acfbcc7629a046c91097859eda0a88ce45d074fef362a793d2"

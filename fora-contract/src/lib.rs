@@ -36,17 +36,16 @@ impl ContractInterface for Contract {
         state: State<'static>,
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, freenet_stdlib::prelude::ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())
+            .map_err(|e| ContractError::Deser(e.to_string()))?;
         let bytes = state.as_ref();
         // allow empty board_state
         if bytes.is_empty() {
             return Ok(ValidateResult::Valid);
         }
         check_size(bytes, MAX_STATE_BYTES, "state")?;
-        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let chat_state = from_reader::<ChatBoardStateV1, &[u8]>(bytes)
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
-
-        let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
 
         chat_state
@@ -229,14 +228,14 @@ impl ContractInterface for Contract {
         parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, freenet_stdlib::prelude::ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())
+            .map_err(|e| ContractError::Deser(e.to_string()))?;
         let state = state.as_ref();
         if state.is_empty() {
             return Ok(StateSummary::from(vec![]));
         }
-        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         check_size(state, MAX_STATE_BYTES, "state")?;
-        let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
         let state = from_reader::<ChatBoardStateV1, &[u8]>(state)
             .map_err(|e| ContractError::Deser(e.to_string()))?;
         let summary = state.summarize(&state, &parameters);
@@ -251,15 +250,15 @@ impl ContractInterface for Contract {
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, freenet_stdlib::prelude::ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())
+            .map_err(|e| ContractError::Deser(e.to_string()))?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(vec![]));
         }
-        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         check_size(state.as_ref(), MAX_STATE_BYTES, "state")?;
         check_size(summary.as_ref(), MAX_STATE_BYTES, "summary")?;
         let chat_state = from_reader::<ChatBoardStateV1, &[u8]>(state.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
-        let parameters = from_reader::<ChatBoardParametersV1, &[u8]>(parameters.as_ref())
             .map_err(|e| ContractError::Deser(e.to_string()))?;
         let summary = if summary.as_ref().is_empty() {
             let empty = ChatBoardStateV1::default();

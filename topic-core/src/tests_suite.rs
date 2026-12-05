@@ -2427,3 +2427,552 @@ mod pq_crypto_tests {
         state.verify(&params()).unwrap();
     }
 }
+
+#[cfg(test)]
+mod phase4c_security_tests {
+    use super::tests::*;
+    use super::*;
+    use fora_core::board_state::admin::{Admin, AuthorizedAdmin, AuthorizedAdminRevocation};
+    use fora_core::board_state::ban::{AuthorizedUserBan, UserBan};
+    use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+    use fora_core::board_state::identity_proof::grind_post_pow_sync;
+    use fora_core::board_state::invites::{
+        join_message, AuthorizedInviteToken, InviteToken, JoinProof,
+    };
+    use fora_core::board_state::member::{AuthorizedMember, Member};
+    use fora_core::board_state::ownership::{
+        AuthorizedOwnerTransfer, OutgoingOwnerAction, OwnerTransferV1,
+    };
+    use fora_core::board_state::roles::{
+        AuthorizedRole, AuthorizedRoleAssignment, Role, RoleAssignment,
+    };
+
+    fn make_role(id: [u8; 16], generation: u64, deleted: bool, signed_at_ms: i64) -> Role {
+        Role {
+            id,
+            name: "test-role".to_string(),
+            generation,
+            can_manage_access: false,
+            can_distribute_keys: false,
+            can_edit_posts: false,
+            can_delete_posts: false,
+            can_close_posts: false,
+            can_pin_posts: false,
+            can_move_posts: false,
+            can_manage_trash: false,
+            can_attach_images: false,
+            can_retire_images: false,
+            scope: Vec::new(),
+            deleted,
+            signed_at: at(signed_at_ms),
+        }
+    }
+
+    #[test]
+    fn incremental_rejects_backdated_close_pow_and_ban_authority() {
+        // #14 High: apply_delta_incremental must never accept a delta that fails full verify().
+        let mut state = base_state();
+        let mut hdr = state.header.as_ref().unwrap().header.clone();
+        hdr.auto_moderated = true;
+        state.header = Some(AuthorizedTopicHeaderV1::new(hdr, &owner()));
+        let p = post(&member(), "posted at 500", 500, 1);
+        state.posts.insert(p.id(), p);
+        state.normalize();
+        state.verify(&params()).unwrap();
+
+        let target = state.header.as_ref().unwrap().header.id();
+
+        // 1) Backdated Close at t=400 invalidates existing post at t=500 -> rejected!
+        let backdated_close = AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Close,
+                target,
+                payload: SealedBytes::public(Vec::new()),
+                generation: 1,
+                created_at: 400,
+                signer: owner_id(),
+            },
+            &owner(),
+            None,
+        );
+        assert!(state
+            .clone()
+            .apply_delta_incremental(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![backdated_close],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        // 2) Backdated SetPostPow(8) at t=400 invalidates existing 0-PoW post at t=500 -> rejected!
+        let backdated_pow = AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::SetPostPow,
+                target,
+                payload: SealedBytes::public(encode(&TopicPowUpdateV1 { pow_bits: 8 }).unwrap()),
+                generation: 1,
+                created_at: 400,
+                signer: owner_id(),
+            },
+            &owner(),
+            None,
+        );
+        assert!(state
+            .clone()
+            .apply_delta_incremental(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![backdated_pow],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        // 3) Backdated authority ban at t=400 invalidates existing post at t=500 -> rejected!
+        let mut auth = state.authority.clone();
+        auth.bans.0.push(AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: owner_id(),
+                banned_at: at(400),
+                banned_user: member_id(),
+                expires_at: None,
+                target_member: None,
+                invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
+            },
+            owner_id(),
+            &owner(),
+        ));
+        assert!(state
+            .clone()
+            .apply_delta_incremental(
+                &params(),
+                &TopicDeltaV1 {
+                    authority: Some(auth),
+                    ..Default::default()
+                },
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn cross_board_and_invalid_source_configuration_are_rejected() {
+        // #15 High: source_configuration must match board owner_member_id and pass validate().
+        let mut cross_board = base_state();
+        let other_board_owner = other().member_id();
+        let foreign_cfg = Configuration {
+            owner_member_id: other_board_owner,
+            updated_at: at(10),
+            ..Default::default()
+        };
+        cross_board.authority.policy = None;
+        cross_board.authority.source_configuration =
+            Some(AuthorizedConfigurationV1::new(foreign_cfg, &owner()));
+        assert!(cross_board.verify(&params()).is_err());
+
+        let mut invalid_cfg_state = base_state();
+        let invalid_cfg = Configuration {
+            owner_member_id: owner_id(),
+            updated_at: at(10),
+            max_message_size: 0,
+            ..Default::default()
+        };
+        invalid_cfg_state.authority.policy = None;
+        invalid_cfg_state.authority.source_configuration =
+            Some(AuthorizedConfigurationV1::new(invalid_cfg, &owner()));
+        assert!(invalid_cfg_state.verify(&params()).is_err());
+    }
+
+    #[test]
+    fn purged_header_and_post_enforce_canonical_erased_shape_and_commute() {
+        // #16 High: forged erased metadata is rejected by verify(), and merge(A, B) == merge(B, A).
+        let mut base = base_state();
+        let mut hdr = base.header.as_ref().unwrap().header.clone();
+        hdr.auto_moderated = true;
+        base.header = Some(AuthorizedTopicHeaderV1::new(hdr, &owner()));
+        let hdr_id = base.header.as_ref().unwrap().header.id();
+        let p = post(&member(), "secret post", 100, 1);
+        let p_id = p.id();
+        base.posts.insert(p_id, p);
+        // Include author Delete on post and SetPostPow on header before purging.
+        base.actions
+            .push(action(&member(), TopicActionKind::Delete, p_id, 1));
+        base.actions.push(AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::SetPostPow,
+                target: hdr_id,
+                payload: SealedBytes::public(encode(&TopicPowUpdateV1 { pow_bits: 0 }).unwrap()),
+                generation: 1,
+                created_at: 120,
+                signer: owner_id(),
+            },
+            &owner(),
+            None,
+        ));
+        base.normalize();
+        base.verify(&params()).unwrap();
+
+        let mut canonical = base.clone();
+        canonical
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![
+                        action(&owner(), TopicActionKind::Purge, p_id, 2),
+                        action(&owner(), TopicActionKind::Purge, hdr_id, 3),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        canonical.verify(&params()).unwrap();
+        assert!(canonical.posts.get(&p_id).unwrap().is_canonical_erased(p_id));
+
+        // Forged erased post with altered author/created_at is rejected by verify().
+        let mut forged_post_state = canonical.clone();
+        let fp = forged_post_state.posts.get_mut(&p_id).unwrap();
+        fp.post.author = member_id();
+        fp.post.created_at = 999_999;
+        assert!(forged_post_state.verify(&params()).is_err());
+
+        // Forged erased header with altered title is rejected by verify().
+        let mut forged_hdr_state = canonical.clone();
+        forged_hdr_state.header.as_mut().unwrap().header.title =
+            SealedBytes::public(b"FORGED TITLE".to_vec());
+        assert!(forged_hdr_state.verify(&params()).is_err());
+
+        // Merging canonical and forged states is commutative and converges to canonical!
+        let mut ab = canonical.clone();
+        ab.merge(&params(), &forged_post_state).unwrap();
+        let mut ba = forged_post_state.clone();
+        ba.merge(&params(), &canonical).unwrap();
+        assert_eq!(ab, ba);
+        assert_eq!(ab, canonical);
+
+        let mut hab = canonical.clone();
+        hab.merge(&params(), &forged_hdr_state).unwrap();
+        let mut hba = forged_hdr_state.clone();
+        hba.merge(&params(), &canonical).unwrap();
+        assert_eq!(hab, hba);
+        assert_eq!(hab, canonical);
+    }
+
+    #[test]
+    fn enforce_caps_protects_react_signers_from_participant_truncation() {
+        // #17 High: React/Unreact/Vote signers survive MAX_PARTICIPANTS truncation.
+        let mut state = base_state();
+        let p = post(&owner(), "topic post", 100, 1);
+        let p_id = p.id();
+        state.posts.insert(p_id, p);
+
+        // Give `member()` the newest joined_at so it would be evicted first if unprotected.
+        state.participants = vec![participant(&member(), 999_999)];
+        state.actions.push(action(&member(), TopicActionKind::React, p_id, 1));
+
+        // Add MAX_PARTICIPANTS older filler participants.
+        let template = participant(&other(), 1);
+        for i in 0..MAX_PARTICIPANTS {
+            let mut filler = template.clone();
+            let mut id_bytes = [0u8; 32];
+            id_bytes[..8].copy_from_slice(&(i as u64 + 100).to_le_bytes());
+            filler.record.member_id = MemberId::from_bytes(id_bytes);
+            filler.record.joined_at = i as i64 + 1;
+            state.participants.push(filler);
+        }
+        assert!(state.participants.len() > MAX_PARTICIPANTS);
+        state.enforce_caps();
+        assert_eq!(state.participants.len(), MAX_PARTICIPANTS);
+        assert!(
+            state
+                .participants
+                .iter()
+                .any(|entry| entry.record.member_id == member_id()),
+            "React signer must stay protected during participant cap truncation"
+        );
+    }
+
+    #[test]
+    fn temporal_role_admin_and_token_revocations_do_not_brick_historical_records() {
+        // #18 High: revoking admin/role or deleting a role after historical actions keeps state valid,
+        // while rejecting new posts/joins at or after the revocation/deletion timestamp.
+        let section = MessageId::from_bytes([9u8; 32]);
+        let role_id = [5u8; 16];
+        let mod_role_id = [6u8; 16];
+        let snapshot = SectionSnapshotV1 {
+            section,
+            parent: None,
+            chain: vec![section],
+            allowed_roles: vec![role_id],
+            sealed_name: None,
+            hidden: false,
+            images_allowed: true,
+            auto_moderated_topics: None,
+            generation: 1,
+            signed_at: 1,
+        };
+        let mut state = base_state();
+        let mut policy = TopicPolicyV1::default();
+        policy.min_post_pow_bits = 8;
+        policy.updated_at = 50;
+        state.authority.policy = Some(AuthorizedTopicPolicyV1::new(policy, &owner()));
+        state.header = Some(header(&owner(), Some(section)));
+        state.section = Some(AuthorizedSectionSnapshotV1::new(snapshot, &owner(), None));
+
+        // Member held `role_id` (section ACL) and `mod_role_id` (Delete mod -> PoW exempt),
+        // then BOTH were revoked/deleted at t = 500!
+        state.authority.roles.roles.push(AuthorizedRole::new(
+            make_role(role_id, 2, true, 500),
+            &owner(),
+        ));
+        let mut mod_role = make_role(mod_role_id, 2, true, 500);
+        mod_role.can_delete_posts = true;
+        state
+            .authority
+            .roles
+            .roles
+            .push(AuthorizedRole::new(mod_role, &owner()));
+        state
+            .authority
+            .roles
+            .assignments
+            .push(AuthorizedRoleAssignment::new(
+                RoleAssignment {
+                    role_id,
+                    member_id: member_id(),
+                    generation: 2,
+                    revoked: true,
+                    signed_at: at(500),
+                },
+                &owner(),
+            ));
+        state
+            .authority
+            .roles
+            .assignments
+            .push(AuthorizedRoleAssignment::new(
+                RoleAssignment {
+                    role_id: mod_role_id,
+                    member_id: member_id(),
+                    generation: 2,
+                    revoked: true,
+                    signed_at: at(500),
+                },
+                &owner(),
+            ));
+
+        // Also add a token-joined participant (`other`) who joined at t=200 BEFORE `role_id` deletion at t=500.
+        let token_sk = ForaSigningKey::from_bytes(&[44u8; 32]);
+        let token = AuthorizedInviteToken::new(
+            InviteToken {
+                id: [7u8; 16],
+                verifying_key: token_sk.token_verifying_key(),
+                role_id,
+                max_uses: None,
+                not_after: None,
+                generation: 1,
+                deleted: false,
+                label: String::new(),
+                created_at: Some(at(100)),
+                includes_category_keys: false,
+            },
+            &owner(),
+        );
+        let other_sk = other();
+        let other_id = other_sk.member_id();
+        let proof = JoinProof::new(
+            [7u8; 16],
+            &token_sk,
+            &join_message(&owner().key_set_id(), &other_id),
+        );
+        let other_member = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_id(),
+                invited_by: other_id,
+                member_vk: other_sk.verifying_key(),
+                join_proof: Some(proof.clone()),
+                open_join: None,
+            },
+            &other_sk,
+        );
+        state.participants.push(AuthorizedParticipantV1::new(
+            ParticipantRecordV1 {
+                member_id: other_id,
+                member_vk: other_sk.verifying_key(),
+                certificate: ParticipantCertificateV1 {
+                    member: other_member,
+                    chain: Vec::new(),
+                    token: Some(token),
+                    join_proof: Some(proof),
+                    board_config: None,
+                },
+                joined_at: 200,
+            },
+            &other_sk,
+        ));
+        // Revoked admin (`other`) appointed at t=100, revoked at t=500 -> allowed in restricted section at t=250.
+        state
+            .authority
+            .admins
+            .revoked
+            .push(AuthorizedAdminRevocation::new_at_with_appointment(
+                other_id,
+                2,
+                at(500),
+                Some(at(100)),
+                &owner(),
+            ));
+
+        // Historical posts at t=200 (mod role PoW exempt + section ACL) and t=250 (revoked admin) MUST verify!
+        let hist_member = post(&member(), "historical mod post", 200, 1);
+        let hist_admin = post(&other_sk, "historical admin post", 250, 2);
+        state.posts.insert(hist_member.id(), hist_member);
+        state.posts.insert(hist_admin.id(), hist_admin);
+        state.normalize();
+        state.verify(&params()).unwrap();
+
+        // Post AFTER revocation at t=600 (even with PoW) MUST be rejected!
+        let nonce = [3u8; 16];
+        let pow = grind_post_pow_sync(
+            &params().board_owner,
+            &params().topic_id,
+            &member_id(),
+            600,
+            &nonce,
+            8,
+        );
+        let post_after = AuthorizedTopicPostV1::new(
+            TopicPostV1 {
+                author: member_id(),
+                parent: None,
+                content: SealedBytes::public(b"after revocation".to_vec()),
+                images: Vec::new(),
+                post_pow_nonce: Some(pow),
+                created_at: 600,
+                nonce,
+            },
+            &member(),
+        );
+        assert!(state
+            .clone()
+            .apply_delta(
+                &params(),
+                &TopicDeltaV1 {
+                    posts: vec![post_after],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn unsealed_size_based_close_remains_valid_after_purge() {
+        // #48 Medium: purging content after an unsealed close shrinks bytes below 3/4 capacity,
+        // and verify_shape must still accept the closed state.
+        let mut state = base_state();
+        let p = post(&member(), "large body before purge", 100, 1);
+        let p_id = p.id();
+        state.posts.insert(p_id, p);
+        let proof = AuthorizedTopicCloseV1::new(
+            TopicCloseV1 {
+                topic_id: params().topic_id,
+                part: 0,
+                next_part: 1,
+                signer: member_id(),
+            },
+            &member(),
+        );
+        state.generation = TopicGenerationV1 {
+            part: 0,
+            closed_at: Some(state.deterministic_closed_at()),
+            next_part: Some(1),
+            previous_hash: None,
+            close_proof: Some(proof),
+        };
+        // Without a Purge and below capacity, verify() rejects the premature close.
+        assert!(state.verify(&params()).is_err());
+
+        // With a valid Purge action present, verify() accepts the closed state!
+        state
+            .actions
+            .push(action(&owner(), TopicActionKind::Purge, p_id, 1));
+        state.normalize();
+        state.verify(&params()).unwrap();
+    }
+
+    #[test]
+    fn policy_binding_and_ownership_epoch_precedence() {
+        // #51 Medium: effective_policy compares ownership epoch first, and board_owner/topic_id bindings are enforced.
+        let mut state = base_state();
+        let bound_ok = TopicPolicyV1 {
+            updated_at: 10,
+            board_owner: Some(params().board_owner),
+            topic_id: Some(MessageId::from_bytes(params().topic_id)),
+            ..Default::default()
+        };
+        state.authority.policy = Some(AuthorizedTopicPolicyV1::new(bound_ok, &owner()));
+        state.verify(&params()).unwrap();
+
+        let wrong_board = TopicPolicyV1 {
+            updated_at: 10,
+            board_owner: Some(other().key_set_id()),
+            topic_id: None,
+            ..Default::default()
+        };
+        let mut bad_board = state.clone();
+        bad_board.authority.policy = Some(AuthorizedTopicPolicyV1::new(wrong_board, &owner()));
+        assert!(bad_board.verify(&params()).is_err());
+
+        let wrong_topic = TopicPolicyV1 {
+            updated_at: 10,
+            board_owner: Some(params().board_owner),
+            topic_id: Some(MessageId::from_bytes([0xee; 32])),
+            ..Default::default()
+        };
+        let mut bad_topic = state.clone();
+        bad_topic.authority.policy = Some(AuthorizedTopicPolicyV1::new(wrong_topic, &owner()));
+        assert!(bad_topic.verify(&params()).is_err());
+
+        // Ownership transfer at t=500: new owner's source_configuration (epoch 1, updated_at=600)
+        // must beat old owner's policy (epoch 0, updated_at=400, generation=999).
+        let new_owner = other();
+        let mut auth = TopicAuthorityV1::default();
+        auth.admins.admins.push(AuthorizedAdmin::new(
+            Admin {
+                member_id: new_owner.member_id(),
+                generation: 1,
+                signed_at: at(10),
+            },
+            &owner(),
+        ));
+        auth.ownership.transfers.push(AuthorizedOwnerTransfer::new(
+            OwnerTransferV1 {
+                from: owner_id(),
+                to: new_owner.member_id(),
+                to_key: new_owner.verifying_key(),
+                generation: 1,
+                transferred_at: at(500),
+                outgoing: OutgoingOwnerAction::Member,
+            },
+            &owner(),
+        ));
+        let old_policy = TopicPolicyV1 {
+            read_only: false,
+            generation: 999,
+            updated_at: 400,
+            ..Default::default()
+        };
+        let new_cfg = Configuration {
+            owner_member_id: owner_id(),
+            read_only: true,
+            configuration_version: 1,
+            updated_at: at(600),
+            ..Default::default()
+        };
+        auth.policy = Some(AuthorizedTopicPolicyV1::new(old_policy, &owner()));
+        auth.source_configuration = Some(AuthorizedConfigurationV1::new(new_cfg, &new_owner));
+        assert!(auth.effective_policy().read_only);
+    }
+}

@@ -20,7 +20,7 @@ use crate::board_state::admin::AdminsV1;
 use crate::board_state::invites::AuthorizedInviteToken;
 use crate::board_state::member::{AuthorizedMember, MemberId, MembersV1};
 use crate::board_state::member_shards::{merge_owner_keys, verify_owner_keys_binding};
-use crate::board_state::ownership::OwnershipV1;
+use crate::board_state::ownership::{OwnershipV1, MAX_OWNER_TRANSFERS, MAX_SUCCESSION_VOTES};
 use crate::board_state::pages::{
     AuthorizedTopicPageListV1, TopicPageListV1, MAX_TOPICS_PER_PAGE, MAX_TOPIC_PAGE_SIZE,
 };
@@ -33,7 +33,8 @@ use crate::board_state::roles::{
 };
 use crate::board_state::sections::{SectionId, SectionParametersV1, SectionsV1};
 use crate::board_state::topics::{
-    AuthorizedTopicEntryV1, AuthorizedTopicFlagV1, TopicFlagKind, TopicId, MAX_TOPIC_PARTS,
+    AuthorizedTopicEntryV1, AuthorizedTopicFlagV1, TopicFlagKind, TopicId,
+    MAX_NON_MODERATOR_PART_FLAGS, MAX_TOPIC_PARTS,
 };
 use crate::board_state::{ChatBoardParametersV1, OwnerKeysV1};
 use crate::crypto::{
@@ -75,6 +76,7 @@ fn merge_ownership_into(target: &mut OwnershipV1, incoming: &OwnershipV1) -> boo
         }
     }
     target.transfers.sort_by_key(|t| t.transfer.generation);
+    target.transfers.truncate(MAX_OWNER_TRANSFERS);
 
     for deactivation in &incoming.deactivations {
         match target.deactivations.iter_mut().find(|d| {
@@ -104,6 +106,12 @@ fn merge_ownership_into(target: &mut OwnershipV1, incoming: &OwnershipV1) -> boo
             }
             None => target.succession_votes.push(vote.clone()),
         }
+    }
+    if target.succession_votes.len() > MAX_SUCCESSION_VOTES {
+        target
+            .succession_votes
+            .sort_by_key(|v| (Reverse(v.vote.generation), v.vote.voter.0 .0));
+        target.succession_votes.truncate(MAX_SUCCESSION_VOTES);
     }
     target
         .succession_votes
@@ -431,6 +439,14 @@ fn sort_entries(entries: &mut [AuthorizedTopicEntryV1]) {
     entries.sort_by_key(|entry| (entry.entry.topic_id.0 .0, entry.entry.generation));
 }
 
+fn header_wins(
+    incoming: &AuthorizedSectionPageHeaderV1,
+    existing: &AuthorizedSectionPageHeaderV1,
+) -> bool {
+    (incoming.header.created_at, sig_tie_hash(&incoming.signature))
+        < (existing.header.created_at, sig_tie_hash(&existing.signature))
+}
+
 fn seal_wins(incoming: &AuthorizedSectionPageSealV1, existing: &AuthorizedSectionPageSealV1) -> bool {
     incoming.seal.sealed_at > existing.seal.sealed_at
         || (incoming.seal.sealed_at == existing.seal.sealed_at
@@ -466,9 +482,115 @@ fn sort_flags(flags: &mut [AuthorizedTopicFlagV1]) {
     flags.sort_by_key(|f| (f.flag.topic_id.0 .0, f.flag.kind, f.flag.generation));
 }
 
-fn cap_flags(flags: &mut Vec<AuthorizedTopicFlagV1>) {
+fn is_privileged_flag_parts(
+    flag: &AuthorizedTopicFlagV1,
+    founding_owner: Option<MemberId>,
+    current_owner: Option<MemberId>,
+    admin: &AdminsV1,
+    roles: &[AuthorizedRole],
+    role_assignments: &[AuthorizedRoleAssignment],
+) -> bool {
+    if flag.flag.kind != TopicFlagKind::Part {
+        return true;
+    }
+    let Some(signer) = flag.signer.or(founding_owner) else {
+        return false;
+    };
+    if Some(signer) == founding_owner || Some(signer) == current_owner {
+        return true;
+    }
+    if admin.admins.iter().any(|a| a.admin.id() == signer) {
+        return true;
+    }
+    role_assignments.iter().any(|a| {
+        a.assignment.member_id == signer
+            && !a.assignment.revoked
+            && roles.iter().any(|r| {
+                r.role.id == a.assignment.role_id && !r.role.deleted && r.role.can_move_posts
+            })
+    })
+}
+
+fn enforce_part_flag_caps(
+    flags: &mut Vec<AuthorizedTopicFlagV1>,
+    founding_owner: Option<MemberId>,
+    current_owner: Option<MemberId>,
+    admin: &AdminsV1,
+    roles: &[AuthorizedRole],
+    role_assignments: &[AuthorizedRoleAssignment],
+) {
+    let mut by_member: BTreeMap<MemberId, Vec<AuthorizedTopicFlagV1>> = BTreeMap::new();
+    let mut kept = Vec::with_capacity(flags.len());
+    for flag in std::mem::take(flags) {
+        if is_privileged_flag_parts(
+            &flag,
+            founding_owner,
+            current_owner,
+            admin,
+            roles,
+            role_assignments,
+        ) {
+            kept.push(flag);
+        } else if let Some(signer) = flag.signer.or(founding_owner) {
+            by_member.entry(signer).or_default().push(flag);
+        }
+    }
+    for mut list in by_member.into_values() {
+        list.sort_by_key(|f| (f.flag.created_at, f.flag.topic_id, f.flag.kind));
+        let mut window_kept = Vec::with_capacity(list.len());
+        let mut accepted_times: Vec<i64> = Vec::new();
+        for flag in list {
+            let t = flag.flag.created_at;
+            let in_window = accepted_times
+                .iter()
+                .filter(|&&prev| t.saturating_sub(prev) < TOPIC_RATE_WINDOW_MS)
+                .count();
+            if in_window < MAX_TOPICS_PER_WINDOW {
+                accepted_times.push(t);
+                window_kept.push(flag);
+            }
+        }
+        if window_kept.len() > MAX_NON_MODERATOR_PART_FLAGS {
+            window_kept.sort_by(|a, b| {
+                (b.flag.created_at, b.flag.topic_id, b.flag.kind)
+                    .cmp(&(a.flag.created_at, a.flag.topic_id, a.flag.kind))
+            });
+            window_kept.truncate(MAX_NON_MODERATOR_PART_FLAGS);
+        }
+        kept.extend(window_kept);
+    }
+    *flags = kept;
+}
+
+fn cap_flags(
+    flags: &mut Vec<AuthorizedTopicFlagV1>,
+    founding_owner: Option<MemberId>,
+    current_owner: Option<MemberId>,
+    admin: &AdminsV1,
+    roles: &[AuthorizedRole],
+    role_assignments: &[AuthorizedRoleAssignment],
+) {
     if flags.len() > MAX_SECTION_FLAGS {
-        flags.sort_by_key(|f| (Reverse(f.flag.created_at), f.flag.topic_id.0 .0, f.flag.kind));
+        flags.sort_by(|a, b| {
+            let a_priv = is_privileged_flag_parts(
+                a,
+                founding_owner,
+                current_owner,
+                admin,
+                roles,
+                role_assignments,
+            );
+            let b_priv = is_privileged_flag_parts(
+                b,
+                founding_owner,
+                current_owner,
+                admin,
+                roles,
+                role_assignments,
+            );
+            (b_priv, b.flag.created_at, b.flag.topic_id, b.flag.kind)
+                .cmp(&(a_priv, a.flag.created_at, a.flag.topic_id, a.flag.kind))
+        });
         flags.truncate(MAX_SECTION_FLAGS);
     }
 }
@@ -593,6 +715,8 @@ pub struct SectionPageSummaryV1 {
     pub topic_pages: Option<(i64, [u8; 32])>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub flags: BTreeMap<(TopicId, TopicFlagKind), (u64, bool, i64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag_retention_floor: Option<(bool, i64, TopicId, TopicFlagKind)>,
     pub entries: BTreeMap<TopicId, (u64, i64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub entry_edits: BTreeMap<TopicId, (u64, i64)>,
@@ -605,9 +729,9 @@ pub struct SectionPageSummaryV1 {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub invites: BTreeMap<[u8; 16], (u64, bool, u64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub admins: BTreeMap<MemberId, (u64, u64)>,
+    pub admins: BTreeMap<MemberId, (u32, u64, u64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub revoked_admins: BTreeMap<MemberId, (u64, u64)>,
+    pub revoked_admins: BTreeMap<MemberId, (u32, u64, u64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub roles: BTreeMap<RoleId, (u64, bool, u64)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -624,6 +748,13 @@ pub fn ownership_referenced_members(ownership: &OwnershipV1) -> HashSet<MemberId
         for approval in &transfer.succession_approvals {
             ids.insert(approval.vote.voter);
         }
+    }
+    for deactivation in &ownership.deactivations {
+        ids.insert(deactivation.deactivation.member);
+    }
+    for vote in &ownership.succession_votes {
+        ids.insert(vote.vote.voter);
+        ids.insert(vote.vote.to);
     }
     ids
 }
@@ -774,7 +905,7 @@ impl SectionPageStateV1 {
         self.roles.clear();
         self.role_assignments.clear();
         let admin_signers = self.retained_admin_signers(params);
-        if self.ownership.transfers.is_empty() {
+        if self.ownership.is_empty() {
             if admin_signers.is_empty() {
                 self.admin = AdminsV1::default();
             } else {
@@ -1082,6 +1213,70 @@ impl SectionPageStateV1 {
         )
     }
 
+    fn founding_and_current_owner(&self) -> (Option<MemberId>, Option<MemberId>) {
+        let founding = self
+            .owner_keys
+            .as_ref()
+            .map(MemberId::from)
+            .or_else(|| self.header.as_ref().map(|h| MemberId::from(&h.header.board)));
+        let current = self
+            .ownership
+            .transfers
+            .last()
+            .map(|t| t.transfer.to)
+            .or(founding);
+        (founding, current)
+    }
+
+    fn verify_part_flag_caps(
+        &self,
+        params: &SectionParametersV1,
+        board: &ChatBoardStateV1,
+    ) -> Result<(), String> {
+        let board_params = ChatBoardParametersV1 {
+            owner: params.owner,
+        };
+        let founding_owner = board_params.owner_id();
+        let current_owner = self.ownership.current_owner(&board_params);
+        let mut counts: HashMap<MemberId, usize> = HashMap::new();
+        let mut non_mod_events = Vec::new();
+        for flag in &self.flags {
+            if flag.flag.kind != TopicFlagKind::Part {
+                continue;
+            }
+            let signer = flag.signer.unwrap_or(founding_owner);
+            let is_privileged = signer == founding_owner
+                || signer == current_owner
+                || is_board_admin(board, &signer)
+                || board
+                    .roles
+                    .active_roles_of(&signer)
+                    .iter()
+                    .any(|r| r.can_move_posts);
+            if is_privileged {
+                continue;
+            }
+            let count = counts.entry(signer).or_insert(0);
+            *count += 1;
+            if *count > MAX_NON_MODERATOR_PART_FLAGS {
+                return Err(format!(
+                    "member {signer} exceeded non-moderator continuation flag cap ({MAX_NON_MODERATOR_PART_FLAGS})"
+                ));
+            }
+            non_mod_events.push((signer, flag.flag.created_at));
+        }
+        if let Some(member) = exceeding_member(
+            non_mod_events.into_iter(),
+            TOPIC_RATE_WINDOW_MS,
+            MAX_TOPICS_PER_WINDOW,
+        ) {
+            return Err(format!(
+                "too many continuation flags from {member} in the window"
+            ));
+        }
+        Ok(())
+    }
+
     /// Full verification of the page state.
     ///
     /// When `self.seal` is `Some`, entry verification takes O(1) hybrid sig + O(N)
@@ -1154,8 +1349,9 @@ impl SectionPageStateV1 {
 
         if let Some(seal) = &self.seal {
             let admin_signers = self.retained_admin_signers(params);
-            // Verify ownership chain (and/or retained admin signer records) if present.
-            if !self.ownership.transfers.is_empty() {
+            // Verify ownership state (transfers, deactivations, succession_votes)
+            // and/or retained admin signer records whenever present.
+            if !self.ownership.is_empty() {
                 let board = self.verification_board();
                 board.admin.verify(&board, &board_params)?;
                 board.invites.verify(&board, &board_params)?;
@@ -1203,6 +1399,7 @@ impl SectionPageStateV1 {
                 for flag in &self.flags {
                     self.verify_flag_against(params, owner_keys, &board, header, flag)?;
                 }
+                self.verify_part_flag_caps(params, &board)?;
             }
 
             // Verify any edits against the sealed original entries.
@@ -1223,7 +1420,7 @@ impl SectionPageStateV1 {
 
         let board = self.verification_board();
         board.admin.verify(&board, &board_params)?;
-        if !self.ownership.transfers.is_empty() {
+        if !self.ownership.is_empty() {
             board.ownership.verify(&board, &board_params)?;
         }
         board.roles.verify(&board, &board_params)?;
@@ -1239,6 +1436,7 @@ impl SectionPageStateV1 {
         for flag in &self.flags {
             self.verify_flag_against(params, owner_keys, &board, header, flag)?;
         }
+        self.verify_part_flag_caps(params, &board)?;
         if exceeding_member(
             self.entries
                 .iter()
@@ -1428,15 +1626,28 @@ impl SectionPageStateV1 {
             }
         }
 
-        // 2. Initialize header if missing (header is immutable once set).
+        // 2. Initialize or deterministically tie-break concurrent valid headers
+        // (earliest `created_at`, lowest `sig_tie_hash`) so concurrent page-creation
+        // merges converge instead of failing.
+        let owner_keys = next
+            .owner_keys
+            .clone()
+            .ok_or("section page delta requires founding owner_keys")?;
         if let Some(incoming_header) = &delta.header {
             match &next.header {
                 None => {
                     next.header = Some(incoming_header.clone());
                 }
+                Some(existing) if existing == incoming_header => {}
                 Some(existing) => {
-                    if existing != incoming_header {
-                        return Err("section page header is immutable".to_string());
+                    incoming_header.verify_with_admins(
+                        params,
+                        &owner_keys,
+                        &next.ownership,
+                        &next.admin,
+                    )?;
+                    if header_wins(incoming_header, existing) {
+                        next.header = Some(incoming_header.clone());
                     }
                 }
             }
@@ -1445,10 +1656,6 @@ impl SectionPageStateV1 {
             .header
             .clone()
             .ok_or("section page delta requires an initialized header")?;
-        let owner_keys = next
-            .owner_keys
-            .clone()
-            .ok_or("section page delta requires founding owner_keys")?;
 
         // 3. Handle seal transition or already-sealed page.
         if let Some(incoming_seal) = &delta.seal {
@@ -1475,7 +1682,7 @@ impl SectionPageStateV1 {
                 }
                 sort_entries(&mut next.entries);
                 // Merge any authors/invites needed for ownership verification if
-                // ownership has transfers.
+                // ownership has records.
                 for author in &delta.authors {
                     if !next
                         .authors
@@ -1493,10 +1700,10 @@ impl SectionPageStateV1 {
                 let board = next.verification_board();
                 if !next.admin.admins.is_empty()
                     || !next.admin.revoked.is_empty()
-                    || !next.ownership.transfers.is_empty()
+                    || !next.ownership.is_empty()
                 {
                     board.admin.verify(&board, &board_params)?;
-                    if !next.ownership.transfers.is_empty() {
+                    if !next.ownership.is_empty() {
                         board.invites.verify(&board, &board_params)?;
                         board.members.verify(&board, &board_params)?;
                         board.ownership.verify(&board, &board_params)?;
@@ -1518,6 +1725,8 @@ impl SectionPageStateV1 {
                 if ownership_or_admin_changed {
                     board.admin.verify(&board, &board_params)?;
                     if !next.ownership.is_empty() {
+                        board.invites.verify(&board, &board_params)?;
+                        board.members.verify(&board, &board_params)?;
                         board.ownership.verify(&board, &board_params)?;
                     }
                 }
@@ -1543,7 +1752,7 @@ impl SectionPageStateV1 {
             // remain updatable.
             let page0_meta_incoming = delta.topic_pages.is_some() || !delta.flags.is_empty();
             if ownership_or_admin_changed || page0_meta_incoming {
-                if !next.ownership.transfers.is_empty() {
+                if !next.ownership.is_empty() {
                     for author in &delta.authors {
                         if !next
                             .authors
@@ -1563,10 +1772,8 @@ impl SectionPageStateV1 {
                 if ownership_or_admin_changed {
                     board.admin.verify(&board, &board_params)?;
                     if !next.ownership.is_empty() {
-                        if !next.ownership.transfers.is_empty() {
-                            board.invites.verify(&board, &board_params)?;
-                            board.members.verify(&board, &board_params)?;
-                        }
+                        board.invites.verify(&board, &board_params)?;
+                        board.members.verify(&board, &board_params)?;
                         board.ownership.verify(&board, &board_params)?;
                     }
                     header.verify_with_admins(params, &owner_keys, &next.ownership, &next.admin)?;
@@ -1700,7 +1907,7 @@ impl SectionPageStateV1 {
 
         if ownership_or_admin_changed || delta.header.is_some() {
             board.admin.verify(&board, &board_params)?;
-            if !next.ownership.transfers.is_empty() {
+            if !next.ownership.is_empty() {
                 board.ownership.verify(&board, &board_params)?;
             }
             header.verify_with_admins(params, &owner_keys, &next.ownership, &next.admin)?;
@@ -1865,7 +2072,23 @@ impl SectionPageStateV1 {
             self.verify_flag_against(params, owner_keys, board, header, flag)?;
             self.upsert_flag(flag.clone());
         }
-        cap_flags(&mut self.flags);
+        let (founding, current) = self.founding_and_current_owner();
+        enforce_part_flag_caps(
+            &mut self.flags,
+            founding,
+            current,
+            &self.admin,
+            &self.roles,
+            &self.role_assignments,
+        );
+        cap_flags(
+            &mut self.flags,
+            founding,
+            current,
+            &self.admin,
+            &self.roles,
+            &self.role_assignments,
+        );
         Ok(())
     }
 
@@ -1944,7 +2167,46 @@ impl SectionPageStateV1 {
                     target.upsert_flag(flag.clone());
                 }
             }
-            cap_flags(&mut target.flags);
+            let (founding, current) = target.founding_and_current_owner();
+            enforce_part_flag_caps(
+                &mut target.flags,
+                founding,
+                current,
+                &target.admin,
+                &target.roles,
+                &target.role_assignments,
+            );
+            cap_flags(
+                &mut target.flags,
+                founding,
+                current,
+                &target.admin,
+                &target.roles,
+                &target.role_assignments,
+            );
+        };
+
+        let copy_ownership_closure = |candidate: &mut Self, source: &Self| {
+            if !candidate.ownership.is_empty() {
+                for author in &source.authors {
+                    if !candidate
+                        .authors
+                        .iter()
+                        .any(|m| m.member.id() == author.member.id())
+                    {
+                        candidate.authors.push(author.clone());
+                    }
+                }
+                for token in &source.invites {
+                    if !candidate
+                        .invites
+                        .iter()
+                        .any(|t| t.token.id == token.token.id)
+                    {
+                        candidate.invites.push(token.clone());
+                    }
+                }
+            }
         };
 
         match (&self.seal, &other.seal) {
@@ -1963,26 +2225,7 @@ impl SectionPageStateV1 {
                     changed = true;
                 }
                 if changed {
-                    if !candidate.ownership.transfers.is_empty() {
-                        for author in &loser.authors {
-                            if !candidate
-                                .authors
-                                .iter()
-                                .any(|m| m.member.id() == author.member.id())
-                            {
-                                candidate.authors.push(author.clone());
-                            }
-                        }
-                        for token in &loser.invites {
-                            if !candidate
-                                .invites
-                                .iter()
-                                .any(|t| t.token.id == token.token.id)
-                            {
-                                candidate.invites.push(token.clone());
-                            }
-                        }
-                    }
+                    copy_ownership_closure(&mut candidate, &loser);
                     merge_page0_meta(&mut candidate, &loser);
                     candidate.compact_for_seal(params);
                     if candidate.verify(params).is_ok() {
@@ -2013,6 +2256,7 @@ impl SectionPageStateV1 {
                     changed = true;
                 }
                 if changed {
+                    copy_ownership_closure(&mut candidate, self);
                     merge_page0_meta(&mut candidate, self);
                     candidate.compact_for_seal(params);
                     if candidate.verify(params).is_ok() {
@@ -2048,6 +2292,7 @@ impl SectionPageStateV1 {
                     changed = true;
                 }
                 if changed {
+                    copy_ownership_closure(&mut candidate, other);
                     merge_page0_meta(&mut candidate, other);
                     candidate.compact_for_seal(params);
                     if candidate.verify(params).is_ok() {
@@ -2109,6 +2354,25 @@ impl SectionPageStateV1 {
         } else {
             None
         };
+        let (founding, current) = self.founding_and_current_owner();
+        let flag_retention_floor = if self.flags.len() >= MAX_SECTION_FLAGS {
+            self.flags
+                .iter()
+                .map(|f| {
+                    let is_priv = is_privileged_flag_parts(
+                        f,
+                        founding,
+                        current,
+                        &self.admin,
+                        &self.roles,
+                        &self.role_assignments,
+                    );
+                    (is_priv, f.flag.created_at, f.flag.topic_id, f.flag.kind)
+                })
+                .min()
+        } else {
+            None
+        };
         SectionPageSummaryV1 {
             has_owner_keys: self.owner_keys.is_some(),
             has_header: self.header.is_some(),
@@ -2148,6 +2412,7 @@ impl SectionPageStateV1 {
                     )
                 })
                 .collect(),
+            flag_retention_floor,
             entries: self
                 .entries
                 .iter()
@@ -2175,13 +2440,31 @@ impl SectionPageStateV1 {
                 .admin
                 .admins
                 .iter()
-                .map(|a| (a.admin.id(), (a.admin.generation, sig_tie(&a.signature))))
+                .map(|a| {
+                    (
+                        a.admin.id(),
+                        (
+                            self.ownership.epoch_at(a.admin.signed_at) as u32,
+                            a.admin.generation,
+                            sig_tie(&a.signature),
+                        ),
+                    )
+                })
                 .collect(),
             revoked_admins: self
                 .admin
                 .revoked
                 .iter()
-                .map(|r| (r.id(), (r.revocation.generation, sig_tie(&r.signature))))
+                .map(|r| {
+                    (
+                        r.id(),
+                        (
+                            self.ownership.epoch_at(r.revocation.signed_at) as u32,
+                            r.revocation.generation,
+                            sig_tie(&r.signature),
+                        ),
+                    )
+                })
                 .collect(),
             roles: self
                 .roles
@@ -2245,11 +2528,12 @@ impl SectionPageStateV1 {
             .admin
             .admins
             .iter()
-            .filter(|a| match summary.admins.get(&a.admin.id()).copied() {
-                None => true,
-                Some((gen, tie)) => {
-                    a.admin.generation > gen
-                        || (a.admin.generation == gen && sig_tie(&a.signature) < tie)
+            .filter(|a| {
+                let my_epoch = self.ownership.epoch_at(a.admin.signed_at) as u32;
+                let my_rank = (my_epoch, a.admin.generation, Reverse(sig_tie(&a.signature)));
+                match summary.admins.get(&a.admin.id()).copied() {
+                    None => true,
+                    Some((epoch, gen, tie)) => my_rank > (epoch, gen, Reverse(tie)),
                 }
             })
             .cloned()
@@ -2258,11 +2542,16 @@ impl SectionPageStateV1 {
             .admin
             .revoked
             .iter()
-            .filter(|r| match summary.revoked_admins.get(&r.id()).copied() {
-                None => true,
-                Some((gen, tie)) => {
-                    r.revocation.generation > gen
-                        || (r.revocation.generation == gen && sig_tie(&r.signature) < tie)
+            .filter(|r| {
+                let my_epoch = self.ownership.epoch_at(r.revocation.signed_at) as u32;
+                let my_rank = (
+                    my_epoch,
+                    r.revocation.generation,
+                    Reverse(sig_tie(&r.signature)),
+                );
+                match summary.revoked_admins.get(&r.id()).copied() {
+                    None => true,
+                    Some((epoch, gen, tie)) => my_rank > (epoch, gen, Reverse(tie)),
                 }
             })
             .cloned()
@@ -2296,11 +2585,28 @@ impl SectionPageStateV1 {
                 delta.topic_pages = Some(list.clone());
             }
         }
+        let (founding, current) = self.founding_and_current_owner();
         delta.flags = self
             .flags
             .iter()
             .filter(|f| match summary.flags.get(&(f.flag.topic_id, f.flag.kind)) {
-                None => true,
+                None => {
+                    if let Some(floor) = summary.flag_retention_floor {
+                        let is_priv = is_privileged_flag_parts(
+                            f,
+                            founding,
+                            current,
+                            &self.admin,
+                            &self.roles,
+                            &self.role_assignments,
+                        );
+                        let rank = (is_priv, f.flag.created_at, f.flag.topic_id, f.flag.kind);
+                        if rank < floor {
+                            return false;
+                        }
+                    }
+                    true
+                }
                 Some(&(gen, val, digest)) => {
                     f.flag.generation > gen
                         || (f.flag.generation == gen && !f.flag.value && val)
@@ -3178,5 +3484,299 @@ mod tests {
         page1.topic_pages = TopicPageListV1::default();
         page1.flags.push(flag);
         assert!(page1.verify(&params).is_err());
+    }
+
+    #[test]
+    fn forged_deactivation_or_succession_vote_without_transfers_is_rejected() {
+        use crate::board_state::ownership::{
+            AuthorizedKeyDeactivation, AuthorizedSuccessionVoteV1, KeyDeactivationV1,
+            SuccessionVoteV1,
+        };
+
+        let owner_sk = owner();
+        let attacker = member_sk(9);
+        let params = page_params(1);
+        let mut page = make_open_page(1, 2);
+
+        let forged_deact = AuthorizedKeyDeactivation {
+            deactivation: KeyDeactivationV1 {
+                member: owner_sk.member_id(),
+                key: owner_sk.verifying_key(),
+                generation: 1,
+                deactivated_at: system_time_from_ms(2_000),
+            },
+            signature: attacker.sign_governance_cbor(
+                crate::crypto::SIGNING_DOMAIN_GOVERNANCE,
+                &KeyDeactivationV1 {
+                    member: owner_sk.member_id(),
+                    key: owner_sk.verifying_key(),
+                    generation: 1,
+                    deactivated_at: system_time_from_ms(2_000),
+                },
+            ),
+        };
+        let forged_vote = AuthorizedSuccessionVoteV1::new(
+            SuccessionVoteV1 {
+                from: owner_sk.member_id(),
+                to: attacker.member_id(),
+                to_key: attacker.verifying_key(),
+                generation: 1,
+                voter: attacker.member_id(),
+                voter_key: attacker.verifying_key(),
+                signed_at: system_time_from_ms(2_000),
+            },
+            &attacker,
+        );
+
+        // Unsealed apply_delta & verify must reject forged deactivation/vote even with no transfers.
+        assert!(page
+            .apply_delta(
+                &params,
+                &SectionPageDeltaV1 {
+                    ownership: Some(OwnershipV1 {
+                        transfers: Vec::new(),
+                        deactivations: vec![forged_deact.clone()],
+                        succession_votes: Vec::new(),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .is_err());
+        assert!(page
+            .apply_delta(
+                &params,
+                &SectionPageDeltaV1 {
+                    ownership: Some(OwnershipV1 {
+                        transfers: Vec::new(),
+                        deactivations: Vec::new(),
+                        succession_votes: vec![forged_vote.clone()],
+                    }),
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        let mut bad_unsealed = page.clone();
+        bad_unsealed.ownership.deactivations.push(forged_deact.clone());
+        assert!(bad_unsealed.verify(&params).is_err());
+
+        let mut bad_unsealed_vote = page.clone();
+        bad_unsealed_vote.ownership.succession_votes.push(forged_vote.clone());
+        assert!(bad_unsealed_vote.verify(&params).is_err());
+
+        // Sealed verify & apply_delta must also reject forged deactivation/vote with no transfers.
+        let seal = AuthorizedSectionPageSealV1::new(&params, &page.entries, &owner_sk, 5_000).unwrap();
+        page.apply_delta(
+            &params,
+            &SectionPageDeltaV1 {
+                seal: Some(seal),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut bad_sealed = page.clone();
+        bad_sealed.ownership.deactivations.push(forged_deact);
+        assert!(bad_sealed.verify(&params).is_err());
+
+        let mut bad_sealed_vote = page;
+        bad_sealed_vote.ownership.succession_votes.push(forged_vote);
+        assert!(bad_sealed_vote.verify(&params).is_err());
+    }
+
+    #[test]
+    fn part_flags_are_capped_and_moderator_flags_win_priority() {
+        use crate::board_state::topics::TopicFlagV1;
+
+        let owner_sk = owner();
+        let alice = member_sk(2);
+        let owner_id = owner_sk.member_id();
+        let alice_id = alice.member_id();
+        let params = page_params(0);
+        let mut page0 = make_open_page(0, 10);
+
+        // Give page0 an extra page so flags targeting remote topics verify.
+        let pages = AuthorizedTopicPageListV1::new(section_id(), vec![1], 10, &owner_sk, 2_000);
+        page0
+            .apply_delta(
+                &params,
+                &SectionPageDeltaV1 {
+                    authors: vec![make_member(&alice)],
+                    topic_pages: Some(pages),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Owner pins an older topic (created_at = 100); Alice submits > MAX_NON_MODERATOR_PART_FLAGS
+        // continuation flags spaced across rate windows.
+        let pin_val = TopicFlagV1 {
+            topic_id: MessageId::from_bytes([0xFFu8; 32]),
+            kind: TopicFlagKind::Pinned,
+            value: true,
+            destination: None,
+            section: None,
+            section_chain: Vec::new(),
+            destination_sections: Vec::new(),
+            part: None,
+            scope_chain: vec![section_id()],
+            generation: 1,
+            created_at: 100,
+        };
+        let pin_flag = AuthorizedTopicFlagV1 {
+            signature: sign_struct(&pin_val, &owner_sk),
+            flag: pin_val,
+            signer: Some(owner_id),
+            signer_key: Some(owner_sk.verifying_key()),
+            authority: None,
+            proof: None,
+        };
+        let mut flags = vec![pin_flag.clone()];
+        for i in 0..(MAX_NON_MODERATOR_PART_FLAGS + 5) {
+            let mut tid = [0u8; 32];
+            tid[0] = (i & 0xff) as u8;
+            tid[1] = 1;
+            let val = TopicFlagV1 {
+                topic_id: MessageId::from_bytes(tid),
+                kind: TopicFlagKind::Part,
+                value: true,
+                destination: None,
+                section: None,
+                section_chain: Vec::new(),
+                destination_sections: Vec::new(),
+                part: Some(1),
+                scope_chain: vec![section_id()],
+                generation: 1,
+                created_at: 10_000 + (i as i64) * (TOPIC_RATE_WINDOW_MS + 1_000),
+            };
+            flags.push(AuthorizedTopicFlagV1 {
+                signature: sign_struct(&val, &alice),
+                flag: val,
+                signer: Some(alice_id),
+                signer_key: Some(alice.verifying_key()),
+                authority: None,
+                proof: None,
+            });
+        }
+        page0
+            .apply_delta(
+                &params,
+                &SectionPageDeltaV1 {
+                    flags,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        // 1 owner pin + at most MAX_NON_MODERATOR_PART_FLAGS from Alice.
+        assert_eq!(page0.flags.len(), 1 + MAX_NON_MODERATOR_PART_FLAGS);
+        assert!(page0.flags.iter().any(|f| f.flag.kind == TopicFlagKind::Pinned));
+        page0.verify(&params).unwrap();
+
+        // Raw over-cap non-mod Part flags must be rejected by verify().
+        let extra_val = TopicFlagV1 {
+            topic_id: MessageId::from_bytes([0xFEu8; 32]),
+            kind: TopicFlagKind::Part,
+            value: true,
+            destination: None,
+            section: None,
+            section_chain: Vec::new(),
+            destination_sections: Vec::new(),
+            part: Some(1),
+            scope_chain: vec![section_id()],
+            generation: 1,
+            created_at: 999_999_999,
+        };
+        let mut bad = page0.clone();
+        bad.flags.push(AuthorizedTopicFlagV1 {
+            signature: sign_struct(&extra_val, &alice),
+            flag: extra_val,
+            signer: Some(alice_id),
+            signer_key: Some(alice.verifying_key()),
+            authority: None,
+            proof: None,
+        });
+        assert!(bad.verify(&params).is_err());
+
+        // cap_flags preserves moderator flags even when older than newer Part flags.
+        let mut mixed = vec![pin_flag];
+        for i in 0..MAX_SECTION_FLAGS {
+            let mut tid = [0u8; 32];
+            tid[0] = (i & 0xff) as u8;
+            tid[1] = ((i >> 8) & 0xff) as u8 + 2;
+            let val = TopicFlagV1 {
+                topic_id: MessageId::from_bytes(tid),
+                kind: TopicFlagKind::Part,
+                value: true,
+                destination: None,
+                section: None,
+                section_chain: Vec::new(),
+                destination_sections: Vec::new(),
+                part: Some(1),
+                scope_chain: vec![section_id()],
+                generation: 1,
+                created_at: 100_000 + i as i64,
+            };
+            mixed.push(AuthorizedTopicFlagV1 {
+                signature: sign_struct(&val, &alice),
+                flag: val,
+                signer: Some(alice_id),
+                signer_key: Some(alice.verifying_key()),
+                authority: None,
+                proof: None,
+            });
+        }
+        let (founding, current) = page0.founding_and_current_owner();
+        cap_flags(&mut mixed, founding, current, &page0.admin, &page0.roles, &page0.role_assignments);
+        assert_eq!(mixed.len(), MAX_SECTION_FLAGS);
+        assert!(
+            mixed.iter().any(|f| f.flag.kind == TopicFlagKind::Pinned),
+            "moderator pin flag must not be evicted by newer non-moderator Part flags"
+        );
+    }
+
+    #[test]
+    fn concurrent_valid_headers_converge_commutatively() {
+        let owner_sk = owner();
+        let params = page_params(1);
+        let h_early = AuthorizedSectionPageHeaderV1::new(
+            SectionPageHeaderV1 {
+                board: owner_sk.key_set_id(),
+                section: params.section,
+                section_chain: vec![params.section],
+                page: 1,
+                page_size: 80,
+                allowed_roles: Vec::new(),
+                created_at: 1_000,
+            },
+            &owner_sk,
+        );
+        let h_late = AuthorizedSectionPageHeaderV1::new(
+            SectionPageHeaderV1 {
+                board: owner_sk.key_set_id(),
+                section: params.section,
+                section_chain: vec![params.section],
+                page: 1,
+                page_size: 80,
+                allowed_roles: Vec::new(),
+                created_at: 2_000,
+            },
+            &owner_sk,
+        );
+        let a = SectionPageStateV1 {
+            owner_keys: Some(owner_sk.verifying_key()),
+            header: Some(h_early.clone()),
+            ..Default::default()
+        };
+        let b = SectionPageStateV1 {
+            owner_keys: Some(owner_sk.verifying_key()),
+            header: Some(h_late),
+            ..Default::default()
+        };
+        let mut ab = a.clone();
+        ab.merge(&params, &b).expect("merge a <- b succeeds");
+        let mut ba = b.clone();
+        ba.merge(&params, &a).expect("merge b <- a succeeds");
+        assert_eq!(ab, ba);
+        assert_eq!(ab.header.as_ref().unwrap().header.created_at, h_early.header.created_at);
+        ab.verify(&params).unwrap();
     }
 }

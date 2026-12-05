@@ -992,6 +992,8 @@ pub(super) fn authority_from_board(
             .configuration
             .ghostkey_bypass_min_usd
             .unwrap_or(0),
+        board_owner: Some(board.owner_vk),
+        topic_id: None,
     };
     let (policy, source_configuration) = if is_owner {
         (

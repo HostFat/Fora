@@ -170,9 +170,13 @@ impl ContractInterface for Contract {
                     .map_err(|e| ContractError::Deser(e.to_string()))?,
             )
         };
-        if known.as_ref() == Some(&current)
-            || (known.as_ref().is_some_and(|k| k.retired) && !state.retired)
-        {
+        if known.as_ref().is_some_and(|k| {
+            *k == current
+                || (k.retired && !state.retired)
+                || (k.sha256 == current.sha256
+                    && k.retired == state.retired
+                    && k.state_hash <= current.state_hash)
+        }) {
             return Ok(StateDelta::from(Vec::new()));
         }
         let mut bytes = Vec::new();
@@ -322,11 +326,60 @@ mod tests {
         // A live node seeing a peer summary that is already retired must return
         // an empty delta rather than resending live blob bytes.
         let live_to_retired_delta = Contract::get_state_delta(
-            Parameters::from(params_bytes),
+            Parameters::from(params_bytes.clone()),
             State::from(encode(&state)),
             summary,
         )
         .expect("delta from live to retired peer");
         assert!(live_to_retired_delta.as_ref().is_empty());
+
+        // When two distinct valid retired states exist, the losing (higher state_hash)
+        // peer must emit an empty delta toward the winning (lower state_hash) peer.
+        let founding_sk = SigningKeySet::from_seed(&[2u8; 32], HYBRID_DEFAULT).expect("founding");
+        let founding_vks = SigningKeySet::from_seed(&[2u8; 32], OWNER_ALGS)
+            .expect("founding full")
+            .verifying_keys();
+        let retired_owner = state
+            .retire(&params, founding_vks, &founding_sk)
+            .expect("owner retire");
+        let h_uploader = canonical_blob_hash(&retired);
+        let h_owner = canonical_blob_hash(&retired_owner);
+        assert_ne!(h_uploader, h_owner);
+        let (winner, loser) = if h_uploader < h_owner {
+            (retired, retired_owner)
+        } else {
+            (retired_owner, retired)
+        };
+        let winner_summary = Contract::summarize_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(encode(&winner)),
+        )
+        .expect("winner summary");
+        let loser_summary = Contract::summarize_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(encode(&loser)),
+        )
+        .expect("loser summary");
+
+        let loser_to_winner = Contract::get_state_delta(
+            Parameters::from(params_bytes.clone()),
+            State::from(encode(&loser)),
+            winner_summary,
+        )
+        .expect("loser to winner delta");
+        assert!(
+            loser_to_winner.as_ref().is_empty(),
+            "losing peer with higher state_hash must emit empty delta"
+        );
+        let winner_to_loser = Contract::get_state_delta(
+            Parameters::from(params_bytes),
+            State::from(encode(&winner)),
+            loser_summary,
+        )
+        .expect("winner to loser delta");
+        assert!(
+            !winner_to_loser.as_ref().is_empty(),
+            "winning peer with lower state_hash must emit delta"
+        );
     }
 }

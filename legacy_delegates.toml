@@ -28,3 +28,10 @@ description = "Pre-PQ Ed25519 board delegate before freenet-crypto 0.1.1 migrati
 date = "2026-12-04"
 delegate_key = "662cf9a1ea21fff793362a9ad2db985a5d4667fb97b08ad61d84d1cb85247e3a"
 code_hash = "f2055391ac17cc3ae79441fb58cec2f1542a1499d6f0870a62edf1eea8a539d5"
+
+[[entry]]
+version = "V3"
+description = "Pre-Phase-4 PQ board delegate before handler hardening"
+date = "2026-12-05"
+delegate_key = "97164d95b31f2c483c9f1168f49a3fa817d08b018ac927c123306440e97cb10d"
+code_hash = "f14879f27dc38cdeaaf25649375f81e4e8381894867a5039fa9b9722c3b30a5d"

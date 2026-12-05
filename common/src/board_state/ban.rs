@@ -2,7 +2,8 @@ use crate::board_state::id::BoardId;
 use crate::board_state::member::{AuthorizedMember, MemberId};
 use crate::board_state::ChatBoardParametersV1;
 use crate::crypto::{
-    payload_id_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+    payload_id_hash, sig_tie_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet,
+    SIGNING_DOMAIN_BOARD,
 };
 use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
@@ -129,6 +130,9 @@ pub enum BanValidationError {
     /// A non-admin ban attached a GhostKey fingerprint or Viso public key that
     /// does not belong to the banned member
     ExternalCredentialMismatch,
+
+    /// The banning member's key was deactivated at or before the ban timestamp
+    BannerDeactivated(MemberId),
 }
 
 impl fmt::Display for BanValidationError {
@@ -168,6 +172,9 @@ impl fmt::Display for BanValidationError {
                     f,
                     "Non-admin ban cannot ban a GhostKey or Viso identity that does not match the banned member"
                 )
+            }
+            BanValidationError::BannerDeactivated(id) => {
+                write!(f, "Banning member {:?} is deactivated", id)
             }
         }
     }
@@ -311,6 +318,10 @@ impl BansV1 {
             || ban.ban.banned_user == ownership.current_owner(parameters)
         {
             invalid_bans.insert(ban.id(), BanValidationError::TargetIsOwner);
+            return;
+        }
+        if ownership.is_deactivated_at(&ban.banned_by, ban.ban.banned_at) {
+            invalid_bans.insert(ban.id(), BanValidationError::BannerDeactivated(ban.banned_by));
             return;
         }
 
@@ -1085,6 +1096,17 @@ pub struct BanRevocationsV1 {
     pub revocations: Vec<AuthorizedBanRevocation>,
 }
 
+/// Compact summary for incremental ban revocation sync: known lifted ban IDs
+/// plus an eviction retention floor `(revoked_at_ms, ban_id)` when at
+/// `MAX_BAN_REVOCATIONS`.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+pub struct BanRevocationsSummaryV1 {
+    #[serde(default)]
+    pub ids: BTreeSet<BanId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_floor: Option<(i64, BanId)>,
+}
+
 fn verify_revocation(
     state: &ChatBoardStateV1,
     parameters: &ChatBoardParametersV1,
@@ -1092,6 +1114,12 @@ fn verify_revocation(
 ) -> Result<(), String> {
     let required_algs = state.required_sig_algs()?;
     let signer = entry.signer_id(parameters);
+    if state
+        .ownership
+        .is_deactivated_at(&signer, entry.revocation.revoked_at)
+    {
+        return Err("Deactivated key cannot lift a ban".to_string());
+    }
     let key = crate::board_state::roles::resolve_signer_key(
         state,
         parameters,
@@ -1110,6 +1138,20 @@ fn verify_revocation(
     Ok(())
 }
 
+fn revocation_dedup_rank(entry: &AuthorizedBanRevocation) -> (i64, std::cmp::Reverse<[u8; 32]>) {
+    (
+        crate::board_state::rate_limit::system_time_ms(entry.revocation.revoked_at),
+        std::cmp::Reverse(sig_tie_hash(&entry.signature)),
+    )
+}
+
+fn revocation_retention_rank(entry: &AuthorizedBanRevocation) -> (i64, std::cmp::Reverse<BanId>) {
+    (
+        crate::board_state::rate_limit::system_time_ms(entry.revocation.revoked_at),
+        std::cmp::Reverse(entry.revocation.ban_id.clone()),
+    )
+}
+
 impl BanRevocationsV1 {
     pub fn revoked(&self, ban_id: &BanId) -> bool {
         self.revocations
@@ -1117,35 +1159,39 @@ impl BanRevocationsV1 {
             .any(|entry| entry.revocation.ban_id == *ban_id)
     }
 
+    fn dedup_and_cap(&mut self) {
+        let mut by_id: BTreeMap<BanId, AuthorizedBanRevocation> = BTreeMap::new();
+        for entry in self.revocations.drain(..) {
+            let id = entry.revocation.ban_id.clone();
+            let replace = match by_id.get(&id) {
+                None => true,
+                Some(existing) => revocation_dedup_rank(&entry) > revocation_dedup_rank(existing),
+            };
+            if replace {
+                by_id.insert(id, entry);
+            }
+        }
+        self.revocations = by_id.into_values().collect();
+        if self.revocations.len() > MAX_BAN_REVOCATIONS {
+            // Retain the newest revocations deterministically by (revoked_at desc, ban_id asc).
+            self.revocations
+                .sort_by(|a, b| revocation_retention_rank(b).cmp(&revocation_retention_rank(a)));
+            self.revocations.truncate(MAX_BAN_REVOCATIONS);
+        }
+        self.revocations
+            .sort_by_key(|entry| entry.revocation.ban_id.0 .0);
+    }
+
     pub fn cleanup(&mut self, state: &ChatBoardStateV1, parameters: &ChatBoardParametersV1) {
         self.revocations
             .retain(|entry| verify_revocation(state, parameters, entry).is_ok());
-        self.revocations.sort_by_key(|entry| {
-            (
-                entry.revocation.ban_id.0 .0,
-                entry.signer_id(parameters).0 .0,
-            )
-        });
-        self.revocations
-            .dedup_by_key(|entry| entry.revocation.ban_id.clone());
-        if self.revocations.len() > MAX_BAN_REVOCATIONS {
-            // Retain the newest revocations deterministically by (revoked_at desc, ban_id asc).
-            self.revocations.sort_by(|a, b| {
-                b.revocation
-                    .revoked_at
-                    .cmp(&a.revocation.revoked_at)
-                    .then_with(|| a.revocation.ban_id.0 .0.cmp(&b.revocation.ban_id.0 .0))
-            });
-            self.revocations.truncate(MAX_BAN_REVOCATIONS);
-            self.revocations
-                .sort_by_key(|entry| entry.revocation.ban_id.0 .0);
-        }
+        self.dedup_and_cap();
     }
 }
 
 impl ComposableState for BanRevocationsV1 {
     type ParentState = ChatBoardStateV1;
-    type Summary = BTreeSet<BanId>;
+    type Summary = BanRevocationsSummaryV1;
     type Delta = Vec<AuthorizedBanRevocation>;
     type Parameters = ChatBoardParametersV1;
 
@@ -1176,10 +1222,27 @@ impl ComposableState for BanRevocationsV1 {
         _parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
     ) -> Self::Summary {
-        self.revocations
-            .iter()
-            .map(|entry| entry.revocation.ban_id.clone())
-            .collect()
+        let retention_floor = if self.revocations.len() >= MAX_BAN_REVOCATIONS {
+            self.revocations
+                .iter()
+                .min_by_key(|e| revocation_retention_rank(e))
+                .map(|e| {
+                    (
+                        crate::board_state::rate_limit::system_time_ms(e.revocation.revoked_at),
+                        e.revocation.ban_id.clone(),
+                    )
+                })
+        } else {
+            None
+        };
+        BanRevocationsSummaryV1 {
+            ids: self
+                .revocations
+                .iter()
+                .map(|entry| entry.revocation.ban_id.clone())
+                .collect(),
+            retention_floor,
+        }
     }
 
     fn delta(
@@ -1191,7 +1254,19 @@ impl ComposableState for BanRevocationsV1 {
         let delta: Vec<AuthorizedBanRevocation> = self
             .revocations
             .iter()
-            .filter(|entry| !old_state.contains(&entry.revocation.ban_id))
+            .filter(|entry| {
+                if old_state.ids.contains(&entry.revocation.ban_id) {
+                    return false;
+                }
+                if let Some((floor_ms, ref floor_id)) = old_state.retention_floor {
+                    if revocation_retention_rank(entry)
+                        < (floor_ms, std::cmp::Reverse(floor_id.clone()))
+                    {
+                        return false;
+                    }
+                }
+                true
+            })
             .cloned()
             .collect();
         if delta.is_empty() {
@@ -1212,21 +1287,9 @@ impl ComposableState for BanRevocationsV1 {
         };
         for entry in delta {
             verify_revocation(parent_state, parameters, entry)?;
-            if !self.revoked(&entry.revocation.ban_id) {
-                self.revocations.push(entry.clone());
-            }
+            self.revocations.push(entry.clone());
         }
-        if self.revocations.len() > MAX_BAN_REVOCATIONS {
-            self.revocations.sort_by(|a, b| {
-                b.revocation
-                    .revoked_at
-                    .cmp(&a.revocation.revoked_at)
-                    .then_with(|| a.revocation.ban_id.0 .0.cmp(&b.revocation.ban_id.0 .0))
-            });
-            self.revocations.truncate(MAX_BAN_REVOCATIONS);
-        }
-        self.revocations
-            .sort_by_key(|entry| entry.revocation.ban_id.0 .0);
+        self.dedup_and_cap();
         Ok(())
     }
 }
@@ -2457,5 +2520,133 @@ mod revocation_tests {
             .apply_delta(&base, &params, &Some(vec![owner_ban]))
             .expect("owner can ban arbitrary GhostKey/Viso credentials");
         assert_eq!(by_owner.bans.0.len(), 1);
+    }
+
+    #[test]
+    fn slim_root_retains_admin_issued_bans_and_blocks_deactivated_banners() {
+        use crate::board_state::admin::{Admin, AuthorizedAdmin};
+        use crate::board_state::configuration::Configuration;
+        use crate::board_state::ownership::{AuthorizedKeyDeactivation, KeyDeactivationV1};
+
+        let owner_sk = ForaSigningKey::from_bytes(&[1u8; 32]);
+        let admin_sk = ForaSigningKey::from_bytes(&[2u8; 32]);
+        let target_sk = ForaSigningKey::from_bytes(&[3u8; 32]);
+        let owner_id = owner_sk.member_id();
+        let admin_id = admin_sk.member_id();
+        let target_id = target_sk.member_id();
+        let params = ChatBoardParametersV1 {
+            owner: owner_sk.key_set_id(),
+        };
+
+        // Slim-root state: `members.members` is EMPTY, admin is registered in `admin.admins`.
+        let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
+            configuration: AuthorizedConfigurationV1::new(
+                Configuration {
+                    owner_member_id: owner_id,
+                    ..Default::default()
+                },
+                &owner_sk,
+            ),
+            ..Default::default()
+        };
+        state.admin.admins.push(AuthorizedAdmin::new(
+            Admin {
+                member_id: admin_id,
+                generation: 1,
+                signed_at: SystemTime::UNIX_EPOCH,
+            },
+            &owner_sk,
+        ));
+        assert!(state.members.members.is_empty());
+
+        let t_ban = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let admin_ban = AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: owner_id,
+                banned_at: t_ban,
+                banned_user: target_id,
+                expires_at: None,
+                target_member: None,
+                invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
+            },
+            admin_id,
+            &admin_sk,
+        );
+        let base = state.clone();
+        state
+            .apply_delta(
+                &base,
+                &params,
+                &Some(crate::board_state::ChatBoardStateV1Delta {
+                    bans: Some(vec![admin_ban.clone()]),
+                    ..Default::default()
+                }),
+            )
+            .expect("admin ban on slim-root must succeed");
+        assert_eq!(
+            state.bans.0.len(),
+            1,
+            "slim-root post_apply_cleanup must retain admin-issued bans"
+        );
+        state.verify(&state, &params).unwrap();
+
+        // A ban dated at/after the admin's deactivation is rejected.
+        let t_deact = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
+        let deact = AuthorizedKeyDeactivation::new(
+            KeyDeactivationV1 {
+                member: admin_id,
+                key: admin_sk.verifying_key(),
+                generation: 1,
+                deactivated_at: t_deact,
+            },
+            &admin_sk,
+        );
+        state.ownership.deactivations.push(deact);
+        let post_deact_ban = AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: owner_id,
+                banned_at: t_deact + Duration::from_secs(10),
+                banned_user: ForaSigningKey::from_bytes(&[4u8; 32]).member_id(),
+                expires_at: None,
+                target_member: None,
+                invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
+            },
+            admin_id,
+            &admin_sk,
+        );
+        let mut attempt = state.clone();
+        assert!(attempt
+            .bans
+            .apply_delta(&state, &params, &Some(vec![post_deact_ban]))
+            .is_err());
+
+        // Ban revocation signed by deactivated owner is also rejected.
+        let owner_deact = AuthorizedKeyDeactivation::new(
+            KeyDeactivationV1 {
+                member: owner_id,
+                key: owner_sk.verifying_key(),
+                generation: 1,
+                deactivated_at: t_deact,
+            },
+            &owner_sk,
+        );
+        state.ownership.deactivations.push(owner_deact);
+        let post_deact_rev = AuthorizedBanRevocation::new(
+            BanRevocationV1 {
+                ban_id: admin_ban.id(),
+                banned_user: target_id,
+                revoked_at: t_deact + Duration::from_secs(5),
+            },
+            &owner_sk,
+        );
+        assert!(state
+            .ban_revocations
+            .apply_delta(&state.clone(), &params, &Some(vec![post_deact_rev]))
+            .is_err());
     }
 }

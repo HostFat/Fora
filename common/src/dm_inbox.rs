@@ -11,7 +11,7 @@ use crate::crypto::{
     VerifyingKeySet, HYBRID_DEFAULT, SIGNING_DOMAIN_DM_INBOX,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const DM_INBOX_PROTOCOL_VERSION: u16 = 1;
 pub const MAX_DM_INBOX_ENTRIES: usize = 48;
@@ -617,7 +617,7 @@ pub struct DmInboxSummaryV1 {
     #[serde(default)]
     pub entry_ids: Vec<[u8; 32]>,
     #[serde(default)]
-    pub dismissed_ids: Vec<[u8; 32]>,
+    pub dismissed: BTreeMap<[u8; 32], (i64, [u8; 32])>,
     /// Minimum retained `(created_at, id)` when `entries` is at `MAX_DM_INBOX_ENTRIES`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entries_horizon: Option<(i64, [u8; 32])>,
@@ -669,9 +669,6 @@ impl DmInboxStateV1 {
 
         if self.entries.len() > MAX_DM_INBOX_ENTRIES {
             return Err("too many dm inbox entries".to_string());
-        }
-        if self.dismissed.len() > MAX_DM_INBOX_DISMISSED {
-            return Err("too many dm inbox dismissals".to_string());
         }
         let mut seen_dismissed = HashSet::new();
         for (idx, d) in self.dismissed.iter().enumerate() {
@@ -891,7 +888,11 @@ impl DmInboxStateV1 {
         DmInboxSummaryV1 {
             has_recipient_keys: self.recipient_keys.is_some(),
             entry_ids: self.entries.iter().map(|e| e.id).collect(),
-            dismissed_ids: self.dismissed.iter().map(|d| d.entry_id).collect(),
+            dismissed: self
+                .dismissed
+                .iter()
+                .map(|d| (d.entry_id, (d.dismissed_at, sig_tie_hash(&d.signature))))
+                .collect(),
             entries_horizon,
             dismissed_horizon,
             policy: self.policy.as_ref().map(|p| (p.generation, p.digest())),
@@ -905,14 +906,13 @@ impl DmInboxStateV1 {
             None
         };
         let known_entries: HashSet<[u8; 32]> = summary.entry_ids.iter().copied().collect();
-        let known_dismissed: HashSet<[u8; 32]> = summary.dismissed_ids.iter().copied().collect();
         let dismissed_floor_ts = summary.dismissed_horizon.map(|(ts, _)| ts);
         let entries: Vec<_> = self
             .entries
             .iter()
             .filter(|e| {
                 !known_entries.contains(&e.id)
-                    && !known_dismissed.contains(&e.id)
+                    && !summary.dismissed.contains_key(&e.id)
                     && !summary
                         .entries_horizon
                         .is_some_and(|horizon| (e.created_at, e.id) < horizon)
@@ -923,11 +923,14 @@ impl DmInboxStateV1 {
         let dismissed: Vec<_> = self
             .dismissed
             .iter()
-            .filter(|d| {
-                !known_dismissed.contains(&d.entry_id)
-                    && !summary
-                        .dismissed_horizon
-                        .is_some_and(|horizon| (d.dismissed_at, d.entry_id) < horizon)
+            .filter(|d| match summary.dismissed.get(&d.entry_id) {
+                Some(&(peer_at, peer_tie)) => {
+                    (d.dismissed_at, std::cmp::Reverse(sig_tie_hash(&d.signature)))
+                        > (peer_at, std::cmp::Reverse(peer_tie))
+                }
+                None => !summary
+                    .dismissed_horizon
+                    .is_some_and(|horizon| (d.dismissed_at, d.entry_id) < horizon),
             })
             .cloned()
             .collect();

@@ -9,7 +9,8 @@ use crate::board_state::privacy::SealedBytes;
 use crate::board_state::ChatBoardParametersV1;
 use crate::board_state::ChatBoardStateV1;
 use crate::crypto::{
-    sig_tie_hash, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD,
+    sig_tie_hash, sig_tie_u64, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet,
+    SIGNING_DOMAIN_BOARD,
 };
 use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use freenet_scaffold::ComposableState;
@@ -120,7 +121,7 @@ impl MailAddressesV1 {
 
 impl ComposableState for MailAddressesV1 {
     type ParentState = ChatBoardStateV1;
-    type Summary = BTreeMap<MemberId, u32>;
+    type Summary = BTreeMap<MemberId, (u32, i64, u64)>;
     type Delta = Vec<AuthorizedMailAddress>;
     type Parameters = ChatBoardParametersV1;
 
@@ -153,7 +154,16 @@ impl ComposableState for MailAddressesV1 {
     ) -> Self::Summary {
         self.records
             .iter()
-            .map(|authorized| (authorized.record.member_id, authorized.record.version))
+            .map(|authorized| {
+                (
+                    authorized.record.member_id,
+                    (
+                        authorized.record.version,
+                        authorized.record.updated_at,
+                        sig_tie_u64(&authorized.signature),
+                    ),
+                )
+            })
             .collect()
     }
 
@@ -166,12 +176,18 @@ impl ComposableState for MailAddressesV1 {
         let records: Vec<_> = self
             .records
             .iter()
-            .filter(|authorized| {
-                old_state_summary
-                    .get(&authorized.record.member_id)
-                    .map(|version| authorized.record.version > *version)
-                    .unwrap_or(true)
-            })
+            .filter(
+                |authorized| match old_state_summary.get(&authorized.record.member_id).copied() {
+                    None => true,
+                    Some((version, updated_at, tie)) => {
+                        authorized.record.version > version
+                            || (authorized.record.version == version
+                                && (authorized.record.updated_at > updated_at
+                                    || (authorized.record.updated_at == updated_at
+                                        && sig_tie_u64(&authorized.signature) < tie)))
+                    }
+                },
+            )
             .cloned()
             .collect();
         if records.is_empty() {
@@ -202,9 +218,10 @@ impl ComposableState for MailAddressesV1 {
                 {
                     if authorized.record.version > existing.record.version
                         || (authorized.record.version == existing.record.version
-                            && authorized.record != existing.record
-                            && sig_tie_hash(&authorized.signature)
-                                < sig_tie_hash(&existing.signature))
+                            && (authorized.record.updated_at > existing.record.updated_at
+                                || (authorized.record.updated_at == existing.record.updated_at
+                                    && sig_tie_hash(&authorized.signature)
+                                        < sig_tie_hash(&existing.signature))))
                     {
                         *existing = authorized.clone();
                     }

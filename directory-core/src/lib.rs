@@ -71,6 +71,9 @@ pub const MAX_GHOSTKEY_SCOPED_PAYLOAD_BYTES: usize = 4 * 1024;
 pub const ACTIVITY_WINDOW_DAYS: u32 = 30;
 /// Short-term rolling window in UTC days (for 7d display & tie-breaking).
 pub const ACTIVITY_SHORT_WINDOW_DAYS: u32 = 7;
+/// Maximum UTC days a ping may be dated ahead of its parent listing's `updated_at`
+/// (~5 years), rejecting Year-3000 ping attacks targeting real listings.
+pub const MAX_PING_AHEAD_OF_LISTING_DAYS: u32 = 365 * 5;
 
 /// Minimum leading zero bits required for owner listing creation/update PoW (~262k hashes).
 pub const LISTING_POW_BITS: u32 = 18;
@@ -370,7 +373,8 @@ impl DirectoryGhostKeyProofV1 {
 /// Owner-signed public board listing (or delist tombstone).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DirectoryListingV1 {
-    /// 32-byte `KeySetId` derived via `key_set_id(b"fora-v2-board-owner", &board_owner_keys)`.
+    /// 32-byte `KeySetId` derived via `board_owner_key_set_id(&board_owner_keys)`
+    /// (`BOARD_OWNER_KEY_DOMAIN` = `b"fora-v2-identity"`).
     pub board_owner: [u8; 32],
     /// Full board owner [`VerifyingKeySet`] (typically `[ED25519, ML_DSA_65, SLH_DSA_SHA2_128S]`).
     pub board_owner_keys: VerifyingKeySet,
@@ -403,9 +407,10 @@ fn listing_sig_bytes(
     updated_at: i64,
     generation: u64,
     delisted: bool,
+    pow_nonce: u64,
     ghostkey_proof: Option<&DirectoryGhostKeyProofV1>,
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(288);
+    let mut out = Vec::with_capacity(296);
     out.extend_from_slice(LISTING_SIG_DOMAIN);
     out.extend_from_slice(&(namespace.len() as u32).to_le_bytes());
     out.extend_from_slice(namespace.as_bytes());
@@ -420,6 +425,7 @@ fn listing_sig_bytes(
     out.extend_from_slice(&updated_at.to_le_bytes());
     out.extend_from_slice(&generation.to_le_bytes());
     out.push(u8::from(delisted));
+    out.extend_from_slice(&pow_nonce.to_le_bytes());
     if let Some(gk) = ghostkey_proof {
         out.push(1);
         out.extend_from_slice(&gk.proof_digest());
@@ -461,6 +467,7 @@ impl DirectoryListingV1 {
             self.updated_at,
             self.generation,
             self.delisted,
+            self.pow_nonce,
             self.ghostkey_proof.as_ref(),
         )
     }
@@ -476,11 +483,8 @@ impl DirectoryListingV1 {
         )
     }
 
-    /// Leading zero bits achieved by `self.pow_nonce` for this listing.
+    /// Leading zero bits achieved by `self.pow_nonce` for this listing or delist tombstone.
     pub fn pow_bits(&self, params: &DirectoryParametersV1) -> u32 {
-        if self.delisted {
-            return 0;
-        }
         leading_zero_bits(&self.pow_hash(&params.namespace, self.pow_nonce))
     }
 
@@ -582,29 +586,25 @@ impl DirectoryListingV1 {
         let tag = tag.trim().to_string();
         let ghostkey_proof = if delisted { None } else { ghostkey_proof };
         let target_bits = min_pow_bits.clamp(LISTING_POW_BITS, MAX_LISTING_POW_BITS);
-        let mut pow_nonce = 0u64;
-        if !delisted {
-            if let Some(premined) = pow_nonce_override {
-                pow_nonce = premined;
-            } else {
-                let mut nonce = 0u64;
-                loop {
-                    let digest = listing_pow_hash(
-                        &params.namespace,
-                        &board_owner,
-                        generation,
-                        updated_at,
-                        delisted,
-                        nonce,
-                    );
-                    if leading_zero_bits(&digest) >= target_bits {
-                        pow_nonce = nonce;
-                        break;
-                    }
-                    nonce = nonce.wrapping_add(1);
+        let pow_nonce = if let Some(premined) = pow_nonce_override {
+            premined
+        } else {
+            let mut nonce = 0u64;
+            loop {
+                let digest = listing_pow_hash(
+                    &params.namespace,
+                    &board_owner,
+                    generation,
+                    updated_at,
+                    delisted,
+                    nonce,
+                );
+                if leading_zero_bits(&digest) >= target_bits {
+                    break nonce;
                 }
+                nonce = nonce.wrapping_add(1);
             }
-        }
+        };
         let payload = listing_sig_bytes(
             &params.namespace,
             &board_owner,
@@ -615,6 +615,7 @@ impl DirectoryListingV1 {
             updated_at,
             generation,
             delisted,
+            pow_nonce,
             ghostkey_proof.as_ref(),
         );
         let signature = owner_sk
@@ -677,11 +678,11 @@ impl DirectoryListingV1 {
         if self.delisted && self.ghostkey_proof.is_some() {
             return Err("delist tombstone must not carry ghostkey_proof".into());
         }
+        let digest = self.pow_hash(&params.namespace, self.pow_nonce);
+        if leading_zero_bits(&digest) < LISTING_POW_BITS {
+            return Err("listing PoW does not meet difficulty".into());
+        }
         if !self.delisted {
-            let digest = self.pow_hash(&params.namespace, self.pow_nonce);
-            if leading_zero_bits(&digest) < LISTING_POW_BITS {
-                return Err("listing PoW does not meet difficulty".into());
-            }
             if let Some(ref gk) = self.ghostkey_proof {
                 let expected = ghostkey_listing_bind_message(&params.namespace, &self.board_owner);
                 gk.verify_for_payload_with_master_key(&expected, master_key)?;
@@ -711,12 +712,13 @@ impl DirectoryListingV1 {
     }
 
     /// Strict total ordering for choosing the winning listing for the same board.
-    fn version_key(&self) -> (u64, i64, bool, [u8; 8], [u8; 32]) {
+    fn version_key(&self) -> (u64, i64, bool, [u8; 8], u64, [u8; 32]) {
         (
             self.generation,
             self.updated_at,
             self.delisted,
             self.sig_hash(),
+            self.pow_nonce,
             self.sig_digest(),
         )
     }
@@ -931,42 +933,85 @@ impl DirectoryBoardEntryV1 {
             .fold(self.listing.updated_at, i64::max)
     }
 
-    /// Count of unique `(day, author_tag)` pings within the last 30 days relative to `ref_day`.
+    /// Count of unique `(day, author_tag)` pings within `[ref_day - 29, ref_day]`.
     pub fn score_30d(&self, ref_day: u32) -> usize {
         let min_day = ref_day.saturating_sub(ACTIVITY_WINDOW_DAYS.saturating_sub(1));
         self.recent_pings
             .iter()
-            .filter(|p| p.day >= min_day)
+            .filter(|p| p.day >= min_day && p.day <= ref_day)
             .count()
     }
 
-    /// Count of unique `(day, author_tag)` pings within the last 7 days relative to `ref_day`.
+    /// Count of unique `(day, author_tag)` pings within `[ref_day - 6, ref_day]`.
     pub fn score_7d(&self, ref_day: u32) -> usize {
         let min_day = ref_day.saturating_sub(ACTIVITY_SHORT_WINDOW_DAYS.saturating_sub(1));
         self.recent_pings
             .iter()
-            .filter(|p| p.day >= min_day)
+            .filter(|p| p.day >= min_day && p.day <= ref_day)
             .count()
     }
 
-    /// Number of distinct UTC days with at least one recorded activity ping.
+    /// End day of the highest-scoring 30-day window `[end - 29, end]` across
+    /// `recent_pings` (tie-breaking on more active days, then latest `end`),
+    /// so a single isolated future-dated ping can never zero out a board's
+    /// honest activity.
+    pub fn best_30d_window_end(&self) -> u32 {
+        let mut best: Option<(usize, usize, u32)> = None;
+        let mut seen_ends = HashSet::new();
+        for ping in &self.recent_pings {
+            let end = ping.day;
+            if !seen_ends.insert(end) {
+                continue;
+            }
+            let min_day = end.saturating_sub(ACTIVITY_WINDOW_DAYS.saturating_sub(1));
+            let mut count = 0usize;
+            let mut days = HashSet::new();
+            for p in &self.recent_pings {
+                if p.day >= min_day && p.day <= end {
+                    count += 1;
+                    days.insert(p.day);
+                }
+            }
+            let candidate = (count, days.len(), end);
+            if best.is_none_or(|b| candidate > b) {
+                best = Some(candidate);
+            }
+        }
+        best.map(|(_, _, end)| end).unwrap_or(0)
+    }
+
+    /// Number of distinct UTC days with at least one recorded activity ping
+    /// within this board's best 30-day window.
     pub fn active_days(&self) -> usize {
-        let days: HashSet<u32> = self.recent_pings.iter().map(|p| p.day).collect();
+        if self.recent_pings.is_empty() {
+            return 0;
+        }
+        let end = self.best_30d_window_end();
+        let min_day = end.saturating_sub(ACTIVITY_WINDOW_DAYS.saturating_sub(1));
+        let days: HashSet<u32> = self
+            .recent_pings
+            .iter()
+            .filter(|p| p.day >= min_day && p.day <= end)
+            .map(|p| p.day)
+            .collect();
         days.len()
     }
 
-    fn max_ping_day(&self) -> u32 {
-        self.recent_pings.iter().map(|p| p.day).max().unwrap_or(0)
-    }
-
-    /// Count of unique `(day, author_tag)` pings within this board's own rolling 30-day window.
+    /// Count of unique `(day, author_tag)` pings within this board's best 30-day window.
     pub fn own_score_30d(&self) -> usize {
-        self.score_30d(self.max_ping_day())
+        if self.recent_pings.is_empty() {
+            return 0;
+        }
+        self.score_30d(self.best_30d_window_end())
     }
 
-    /// Count of unique `(day, author_tag)` pings within this board's own rolling 7-day window.
+    /// Count of unique `(day, author_tag)` pings within the trailing 7 days of
+    /// this board's best 30-day window.
     pub fn own_score_7d(&self) -> usize {
-        self.score_7d(self.max_ping_day())
+        if self.recent_pings.is_empty() {
+            return 0;
+        }
+        self.score_7d(self.best_30d_window_end())
     }
 
     /// Pure per-entry ranking key for `Active Now` (prioritizes boards with
@@ -1048,7 +1093,15 @@ fn ping_digest(ping: &DirectoryActivityPingV1) -> [u8; 16] {
     hasher.update(&ping.author_tag);
     hasher.update(&ping.timestamp_ms.to_le_bytes());
     hasher.update(&ping.pow_nonce.to_le_bytes());
-    hasher.update(&[u8::from(ping.ghostkey_proof.is_some())]);
+    match &ping.ghostkey_proof {
+        Some(gk) => {
+            hasher.update(&[1u8]);
+            hasher.update(&gk.proof_digest());
+        }
+        None => {
+            hasher.update(&[0u8]);
+        }
+    }
     let d = hasher.finalize();
     let mut out = [0u8; 16];
     out.copy_from_slice(&d.as_bytes()[..16]);
@@ -1081,11 +1134,17 @@ impl DirectoryStateV1 {
         refs
     }
 
-    /// Deterministically prune expired pings, cap per-board pings, cap delist
+    /// Deterministically prune out-of-range pings, cap per-board pings, cap delist
     /// tombstones, and retain the exact union of the `Active Now` (50) and
     /// `Top (30d)` (50) buckets.
     pub fn compact(&mut self) {
-        // 1. Canonicalize delisted tombstones and cap to newest MAX_DELISTED_TOMBSTONES.
+        self.compact_with_params(None);
+    }
+
+    /// Deterministically compact directory state using `params` (when available)
+    /// to prioritize higher-PoW pings and delist tombstones during eviction.
+    pub fn compact_with_params(&mut self, params: Option<&DirectoryParametersV1>) {
+        // 1. Canonicalize delisted tombstones and cap to MAX_DELISTED_TOMBSTONES.
         let mut delisted_map: BTreeMap<[u8; 32], DirectoryListingV1> = BTreeMap::new();
         for tomb in self.delisted.drain(..) {
             if !tomb.delisted {
@@ -1132,22 +1191,18 @@ impl DirectoryStateV1 {
             }
         }
 
-        // 3. Deduplicate, filter each board's pings relative to THAT board's own newest
-        //    ping day (so a year-3000 ping on one board can never wipe other boards' history),
-        //    and cap pings per board.
+        // 3. Reject pings dated too far ahead of their parent listing, deduplicate
+        //    per `(day, author_tag)` commutatively, and only evict oldest/lower-priority
+        //    pings when `recent_pings.len() > MAX_PINGS_PER_BOARD` so a single
+        //    future-dated ping can never wipe a board's honest activity.
         for entry in active_map.values_mut() {
-            let board_max_day = entry
-                .recent_pings
-                .iter()
-                .filter(|p| p.board_owner == entry.listing.board_owner)
-                .map(|p| p.day)
-                .max()
-                .unwrap_or(0);
-            let board_horizon_day =
-                board_max_day.saturating_sub(ACTIVITY_WINDOW_DAYS.saturating_sub(1));
+            let listing_day = utc_day_from_ms(entry.listing.updated_at).unwrap_or(0);
+            let max_allowed_ping_day = listing_day.saturating_add(MAX_PING_AHEAD_OF_LISTING_DAYS);
             let mut deduped: HashMap<(u32, [u8; 16]), DirectoryActivityPingV1> = HashMap::new();
             for ping in entry.recent_pings.drain(..) {
-                if ping.board_owner != entry.listing.board_owner || ping.day < board_horizon_day {
+                if ping.board_owner != entry.listing.board_owner
+                    || ping.day > max_allowed_ping_day
+                {
                     continue;
                 }
                 let key = ping.dedupe_key();
@@ -1155,6 +1210,9 @@ impl DirectoryStateV1 {
                     ping.ghostkey_proof.is_some(),
                     ping.timestamp_ms,
                     ping.pow_nonce,
+                    ping.ghostkey_proof
+                        .as_ref()
+                        .map(DirectoryGhostKeyProofV1::proof_digest),
                 );
                 match deduped.get(&key) {
                     Some(existing)
@@ -1162,6 +1220,10 @@ impl DirectoryStateV1 {
                             existing.ghostkey_proof.is_some(),
                             existing.timestamp_ms,
                             existing.pow_nonce,
+                            existing
+                                .ghostkey_proof
+                                .as_ref()
+                                .map(DirectoryGhostKeyProofV1::proof_digest),
                         ) >= incoming_rank => {}
                     _ => {
                         deduped.insert(key, ping);
@@ -1169,13 +1231,40 @@ impl DirectoryStateV1 {
                 }
             }
             let mut pings: Vec<DirectoryActivityPingV1> = deduped.into_values().collect();
+            if pings.len() > MAX_PINGS_PER_BOARD {
+                pings.sort_by(|a, b| {
+                    let rank = |p: &DirectoryActivityPingV1| {
+                        let gk_usd = p
+                            .ghostkey_proof
+                            .as_ref()
+                            .and_then(|g| g.unverified_fingerprint_and_usd())
+                            .map(|(_, u)| u)
+                            .unwrap_or(0);
+                        let pow = params.map(|pr| p.pow_bits(pr)).unwrap_or(0);
+                        (
+                            p.ghostkey_proof.is_some(),
+                            gk_usd,
+                            pow,
+                            p.day,
+                            p.timestamp_ms,
+                            p.author_tag,
+                            p.ghostkey_proof
+                                .as_ref()
+                                .map(DirectoryGhostKeyProofV1::proof_digest),
+                        )
+                    };
+                    rank(b).cmp(&rank(a))
+                });
+                pings.truncate(MAX_PINGS_PER_BOARD);
+            }
+            // Canonical deterministic storage order (independent of GhostKey stripping below
+            // so compact_with_params is an exact fixpoint).
             pings.sort_by(|a, b| {
                 b.day
                     .cmp(&a.day)
                     .then_with(|| b.timestamp_ms.cmp(&a.timestamp_ms))
                     .then_with(|| b.author_tag.cmp(&a.author_tag))
             });
-            pings.truncate(MAX_PINGS_PER_BOARD);
             // Bound embedded GhostKey certificates per board to MAX_GHOSTKEY_PINGS_PER_BOARD,
             // retaining the newest/highest-value proofs and keeping older entries as lightweight PoW pings.
             let gk_indices: Vec<usize> = pings
@@ -1184,7 +1273,7 @@ impl DirectoryStateV1 {
                 .filter_map(|(idx, p)| p.ghostkey_proof.as_ref().map(|_| idx))
                 .collect();
             if gk_indices.len() > MAX_GHOSTKEY_PINGS_PER_BOARD {
-                let mut ranked_gk: Vec<(usize, (u32, i64, u32, [u8; 16]))> = gk_indices
+                let mut ranked_gk: Vec<(usize, (u32, i64, u32, [u8; 16], [u8; 32]))> = gk_indices
                     .into_iter()
                     .map(|idx| {
                         let p = &pings[idx];
@@ -1194,7 +1283,12 @@ impl DirectoryStateV1 {
                             .and_then(|g| g.unverified_fingerprint_and_usd())
                             .map(|(_, u)| u)
                             .unwrap_or(0);
-                        (idx, (p.day, p.timestamp_ms, usd, p.author_tag))
+                        let digest = p
+                            .ghostkey_proof
+                            .as_ref()
+                            .map(DirectoryGhostKeyProofV1::proof_digest)
+                            .unwrap_or([0u8; 32]);
+                        (idx, (p.day, p.timestamp_ms, usd, p.author_tag, digest))
                     })
                     .collect();
                 ranked_gk.sort_by(|a, b| b.1.cmp(&a.1));
@@ -1273,15 +1367,20 @@ impl DirectoryStateV1 {
         kept.sort_by(|a, b| a.listing.board_owner.cmp(&b.listing.board_owner));
         self.entries = kept;
 
-        // 6. Cap delisted tombstones (keep newest by updated_at, generation, board_owner).
+        // 6. Cap delisted tombstones (prefer higher PoW difficulty, then newest updated_at,
+        //    generation, board_owner, sig_digest so low-PoW Year-3000 tombstones cannot
+        //    permanently squat slots).
         let mut delisted_vec: Vec<DirectoryListingV1> = delisted_map.into_values().collect();
-        delisted_vec.sort_by(|a, b| {
-            b.updated_at
-                .cmp(&a.updated_at)
-                .then_with(|| b.generation.cmp(&a.generation))
-                .then_with(|| b.board_owner.cmp(&a.board_owner))
-        });
-        delisted_vec.truncate(MAX_DELISTED_TOMBSTONES);
+        if delisted_vec.len() > MAX_DELISTED_TOMBSTONES {
+            delisted_vec.sort_by(|a, b| {
+                let rank = |l: &DirectoryListingV1| {
+                    let pow = params.map(|p| l.pow_bits(p)).unwrap_or(0);
+                    (pow, l.updated_at, l.generation, l.board_owner, l.sig_digest())
+                };
+                rank(b).cmp(&rank(a))
+            });
+            delisted_vec.truncate(MAX_DELISTED_TOMBSTONES);
+        }
         delisted_vec.sort_by(|a, b| a.board_owner.cmp(&b.board_owner));
         self.delisted = delisted_vec;
     }
@@ -1330,7 +1429,7 @@ impl DirectoryStateV1 {
             }
         }
 
-        self.compact();
+        self.compact_with_params(Some(params));
         Ok(())
     }
 
@@ -1370,12 +1469,17 @@ impl DirectoryStateV1 {
                 return Err("delisted board cannot appear in active entries".into());
             }
             entry.listing.verify(params)?;
+            let listing_day = utc_day_from_ms(entry.listing.updated_at)?;
+            let max_allowed_ping_day = listing_day.saturating_add(MAX_PING_AHEAD_OF_LISTING_DAYS);
             if entry.recent_pings.len() > MAX_PINGS_PER_BOARD {
                 return Err("board exceeds max pings cap".into());
             }
             for ping in &entry.recent_pings {
                 if ping.board_owner != entry.listing.board_owner {
                     return Err("ping board_owner does not match parent entry".into());
+                }
+                if ping.day > max_allowed_ping_day {
+                    return Err("ping day exceeds max allowed offset ahead of listing".into());
                 }
                 ping.verify(params)?;
             }
@@ -1389,7 +1493,7 @@ impl DirectoryStateV1 {
 
         // Fixpoint check: canonical compaction must leave a valid state unchanged.
         let mut canonical = self.clone();
-        canonical.compact();
+        canonical.compact_with_params(Some(params));
         if &canonical != self {
             return Err("directory state is not canonical/compacted".into());
         }
@@ -2507,5 +2611,345 @@ mod tests {
             .filter(|p| p.ghostkey_proof.is_some())
             .count();
         assert_eq!(kept_gk, MAX_GHOSTKEY_PINGS_PER_BOARD);
+    }
+
+    #[test]
+    fn year_3000_and_three_year_future_pings_cannot_wipe_board_activity() {
+        let params = DirectoryParametersV1::default();
+        let honest = owner_from_seed(140);
+        let u1 = author_id_from_seed(141);
+        let u2 = author_id_from_seed(142);
+        let u3 = author_id_from_seed(143);
+        let attacker = author_id_from_seed(144);
+
+        let base_day = 20_000i64;
+        let base_ms = base_day * MS_PER_DAY;
+        let listing = DirectoryListingV1::new_signed(
+            &params,
+            honest.vks.clone(),
+            &honest.hybrid_sk,
+            "Honest Community".into(),
+            "Active board".into(),
+            "tech".into(),
+            base_ms,
+            base_ms,
+            1,
+            false,
+        )
+        .unwrap();
+
+        let honest_pings = vec![
+            DirectoryActivityPingV1::mine(&params, listing.board_owner, &u1, base_ms + 1_000)
+                .unwrap(),
+            DirectoryActivityPingV1::mine(
+                &params,
+                listing.board_owner,
+                &u2,
+                base_ms + MS_PER_DAY + 1_000,
+            )
+            .unwrap(),
+            DirectoryActivityPingV1::mine(
+                &params,
+                listing.board_owner,
+                &u3,
+                base_ms + 2 * MS_PER_DAY + 1_000,
+            )
+            .unwrap(),
+        ];
+
+        // 1. Year-3000 ping targeting the honest listing is dropped during compact/apply_delta
+        //    and explicitly rejected by verify().
+        let y3k_ping = DirectoryActivityPingV1::mine(
+            &params,
+            listing.board_owner,
+            &attacker,
+            MAX_TIMESTAMP_MS,
+        )
+        .unwrap();
+
+        let mut direct_bad = DirectoryStateV1 {
+            entries: vec![DirectoryBoardEntryV1 {
+                listing: listing.clone(),
+                recent_pings: vec![y3k_ping.clone()],
+            }],
+            delisted: Vec::new(),
+        };
+        assert!(
+            direct_bad.verify(&params).is_err(),
+            "verify() must reject a Year-3000 ping ahead of listing.updated_at"
+        );
+        direct_bad.compact_with_params(Some(&params));
+        assert!(
+            direct_bad.entries[0].recent_pings.is_empty(),
+            "compact must drop Year-3000 ping targeting honest listing"
+        );
+
+        let mut state = DirectoryStateV1::default();
+        state
+            .apply_delta(
+                &params,
+                &DirectoryDeltaV1 {
+                    listings: vec![listing.clone()],
+                    pings: [honest_pings.clone(), vec![y3k_ping]].concat(),
+                },
+            )
+            .unwrap();
+        state.verify(&params).unwrap();
+        assert_eq!(state.entries[0].recent_pings.len(), 3);
+        assert_eq!(state.entries[0].own_score_30d(), 3);
+        assert_eq!(state.entries[0].active_days(), 3);
+
+        // 2. A +3-year ping (within MAX_PING_AHEAD_OF_LISTING_DAYS) MUST NOT wipe older pings
+        //    or zero out the board's honest 30-day window / active_days.
+        let plus_3y_ms = base_ms + (365 * 3) * MS_PER_DAY;
+        let plus_3y_ping =
+            DirectoryActivityPingV1::mine(&params, listing.board_owner, &attacker, plus_3y_ms)
+                .unwrap();
+        state
+            .apply_delta(
+                &params,
+                &DirectoryDeltaV1 {
+                    listings: Vec::new(),
+                    pings: vec![plus_3y_ping],
+                },
+            )
+            .unwrap();
+        state.verify(&params).unwrap();
+        assert_eq!(
+            state.entries[0].recent_pings.len(),
+            4,
+            "honest pings must remain retained alongside a single +3y outlier ping"
+        );
+        assert_eq!(
+            state.entries[0].own_score_30d(),
+            3,
+            "best 30d window must reflect the 3 honest pings, not the single +3y outlier"
+        );
+        assert_eq!(state.entries[0].active_days(), 3);
+    }
+
+    #[test]
+    fn delist_tombstone_requires_pow_and_higher_pow_evicts_year_3000_squatters() {
+        let params = DirectoryParametersV1::default();
+        let owner = owner_from_seed(150);
+        let ts = 20_000 * MS_PER_DAY;
+
+        let valid_delist = DirectoryListingV1::new_signed(
+            &params,
+            owner.vks.clone(),
+            &owner.hybrid_sk,
+            String::new(),
+            String::new(),
+            String::new(),
+            ts,
+            ts + 1_000,
+            2,
+            true,
+        )
+        .expect("delist with mined PoW succeeds");
+        assert!(valid_delist.pow_bits(&params) >= LISTING_POW_BITS);
+        valid_delist.verify(&params).expect("valid delist verifies");
+
+        // Zero-PoW delist tombstone (even with valid owner signature over pow_nonce=0) must fail.
+        let mut zero_pow_nonce = 0u64;
+        while leading_zero_bits(&listing_pow_hash(
+            &params.namespace,
+            &valid_delist.board_owner,
+            2,
+            MAX_TIMESTAMP_MS,
+            true,
+            zero_pow_nonce,
+        )) >= LISTING_POW_BITS
+        {
+            zero_pow_nonce += 1;
+        }
+        let payload = listing_sig_bytes(
+            &params.namespace,
+            &valid_delist.board_owner,
+            "",
+            "",
+            "",
+            ts,
+            MAX_TIMESTAMP_MS,
+            2,
+            true,
+            zero_pow_nonce,
+            None,
+        );
+        let zero_pow_sig = owner.hybrid_sk.sign(LISTING_SIG_DOMAIN, &payload).unwrap();
+        let zero_pow_tomb = DirectoryListingV1 {
+            board_owner: valid_delist.board_owner,
+            board_owner_keys: owner.vks.clone(),
+            name: String::new(),
+            description: String::new(),
+            tag: String::new(),
+            first_listed_at: ts,
+            updated_at: MAX_TIMESTAMP_MS,
+            generation: 2,
+            delisted: true,
+            pow_nonce: zero_pow_nonce,
+            ghostkey_proof: None,
+            signature: zero_pow_sig,
+        };
+        assert!(
+            zero_pow_tomb.verify(&params).is_err(),
+            "zero-PoW Year-3000 delist tombstone must be rejected"
+        );
+
+        // Higher-PoW delist tombstone beats low-PoW Year-3000 squatters at MAX_DELISTED_TOMBSTONES.
+        let (dummy_vks, dummy_sig) = dummy_keys_and_sig();
+        let mut state = DirectoryStateV1::default();
+        for i in 0..MAX_DELISTED_TOMBSTONES {
+            let sq_owner = synthetic_owner_id(2000 + i as u16);
+            // Pick a nonce with < 18 leading zero bits (synthetic squatter with low PoW).
+            let mut low_nonce = 0u64;
+            while leading_zero_bits(&listing_pow_hash(
+                &params.namespace,
+                &sq_owner,
+                1,
+                MAX_TIMESTAMP_MS,
+                true,
+                low_nonce,
+            )) >= LISTING_POW_BITS
+            {
+                low_nonce += 1;
+            }
+            state.delisted.push(DirectoryListingV1 {
+                board_owner: sq_owner,
+                board_owner_keys: dummy_vks.clone(),
+                name: String::new(),
+                description: String::new(),
+                tag: String::new(),
+                first_listed_at: MAX_TIMESTAMP_MS,
+                updated_at: MAX_TIMESTAMP_MS,
+                generation: 1,
+                delisted: true,
+                pow_nonce: low_nonce,
+                ghostkey_proof: None,
+                signature: dummy_sig.clone(),
+            });
+        }
+        state.delisted.push(valid_delist.clone());
+        state.compact_with_params(Some(&params));
+        assert_eq!(state.delisted.len(), MAX_DELISTED_TOMBSTONES);
+        assert!(
+            state
+                .delisted
+                .iter()
+                .any(|t| t.board_owner == valid_delist.board_owner),
+            "higher-PoW tombstone must evict a lower-PoW Year-3000 squatter"
+        );
+    }
+
+    #[test]
+    fn listing_signature_binds_pow_nonce() {
+        let params = DirectoryParametersV1::default();
+        let owner = owner_from_seed(160);
+        let ts = 21_000 * MS_PER_DAY;
+        let listing = DirectoryListingV1::new_signed(
+            &params,
+            owner.vks.clone(),
+            &owner.hybrid_sk,
+            "PoW Bound Board".into(),
+            "Desc".into(),
+            "tech".into(),
+            ts,
+            ts,
+            1,
+            false,
+        )
+        .unwrap();
+        listing.verify(&params).expect("original listing verifies");
+
+        // Find a DIFFERENT valid PoW nonce for the same listing metadata.
+        let (alt_nonce, _) = DirectoryListingV1::grind_pow_chunk(
+            &params.namespace,
+            &listing.board_owner,
+            listing.generation,
+            listing.updated_at,
+            listing.delisted,
+            LISTING_POW_BITS,
+            listing.pow_nonce.wrapping_add(1),
+            10_000_000,
+        )
+        .expect("find alternate valid PoW nonce");
+        assert_ne!(alt_nonce, listing.pow_nonce);
+
+        let mut swapped = listing.clone();
+        swapped.pow_nonce = alt_nonce;
+        assert!(
+            swapped.verify(&params).is_err(),
+            "swapping pow_nonce without re-signing must fail verification"
+        );
+    }
+
+    #[test]
+    fn ping_dedup_and_digest_are_commutative_across_distinct_ghostkey_proofs() {
+        let params = DirectoryParametersV1::default();
+        let owner = owner_from_seed(170);
+        let author = author_id_from_seed(171);
+        let ts = 22_000 * MS_PER_DAY;
+
+        let listing = DirectoryListingV1::new_signed(
+            &params,
+            owner.vks.clone(),
+            &owner.hybrid_sk,
+            "Commutative Ping Board".into(),
+            String::new(),
+            String::new(),
+            ts,
+            ts,
+            1,
+            false,
+        )
+        .unwrap();
+        let base_ping =
+            DirectoryActivityPingV1::mine(&params, listing.board_owner, &author, ts + 5_000)
+                .unwrap();
+
+        let proof_a = DirectoryGhostKeyProofV1 {
+            scoped_payload: vec![1u8; 8],
+            signature: Ed25519Signature::from_bytes(&[0x11u8; 64]),
+            certificate_pem: "cert-a".to_string(),
+        };
+        let proof_b = DirectoryGhostKeyProofV1 {
+            scoped_payload: vec![2u8; 8],
+            signature: Ed25519Signature::from_bytes(&[0x22u8; 64]),
+            certificate_pem: "cert-b".to_string(),
+        };
+
+        let mut ping_a = base_ping.clone();
+        ping_a.ghostkey_proof = Some(proof_a);
+        let mut ping_b = base_ping;
+        ping_b.ghostkey_proof = Some(proof_b);
+
+        assert_ne!(
+            ping_digest(&ping_a),
+            ping_digest(&ping_b),
+            "ping_digest must distinguish distinct ghostkey_proof payloads"
+        );
+
+        let mut ab = DirectoryStateV1 {
+            entries: vec![DirectoryBoardEntryV1 {
+                listing: listing.clone(),
+                recent_pings: vec![ping_a.clone(), ping_b.clone()],
+            }],
+            delisted: Vec::new(),
+        };
+        ab.compact_with_params(Some(&params));
+
+        let mut ba = DirectoryStateV1 {
+            entries: vec![DirectoryBoardEntryV1 {
+                listing,
+                recent_pings: vec![ping_b, ping_a],
+            }],
+            delisted: Vec::new(),
+        };
+        ba.compact_with_params(Some(&params));
+
+        assert_eq!(
+            ab, ba,
+            "ping deduplication with distinct ghostkey proofs must be commutative"
+        );
     }
 }

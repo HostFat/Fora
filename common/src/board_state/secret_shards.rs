@@ -13,9 +13,10 @@ use crate::board_state::admin::AuthorizedAdmin;
 use crate::board_state::category_secrets::CategorySecretSet;
 use crate::board_state::member::MemberId;
 use crate::board_state::member_shards::{
-    member_shard_bucket, merge_owner_keys, verify_distributor_proof_standalone_at,
-    verify_member_proof, verify_owner_keys_binding, verify_ownership_epochs, MemberProofV1,
-    MEMBER_SHARD_COUNT,
+    member_shard_bucket, merge_owner_keys, merge_ownership_transfers, merge_transfer_admins,
+    verify_admin_proof_standalone_at, verify_category_distributor_proof_standalone_at,
+    verify_member_proof, verify_owner_keys_binding, verify_ownership_epochs,
+    verify_trash_proof_standalone_at, MemberProofV1, MAX_TRANSFER_ADMINS, MEMBER_SHARD_COUNT,
 };
 use crate::board_state::message::MessageId;
 use crate::board_state::ownership::{AuthorizedOwnerTransfer, MAX_OWNER_TRANSFERS};
@@ -43,8 +44,6 @@ pub const MAX_CATEGORY_SECRETS_PER_SHARD: usize = 4_096;
 pub const MAX_PQ_KEYS_PER_SHARD: usize = 250;
 /// Maximum PQ sealed sets retained in a single shard.
 pub const MAX_PQ_SETS_PER_SHARD: usize = 64;
-/// Maximum admin records carried inside an ownership transfer proof snapshot.
-const MAX_TRANSFER_ADMINS: usize = 128;
 
 /// Deterministic bucket index for a member's secrets (identical to `member_shard_bucket`).
 pub fn secret_shard_bucket(member_id: &MemberId) -> u16 {
@@ -103,6 +102,9 @@ impl SecretShardPqKeyEntryV1 {
                 secret_shard_bucket(&member_id),
                 params.bucket
             ));
+        }
+        if self.entry.key.version == 0 {
+            return Err("PQ member key version must be positive".to_string());
         }
         self.entry.key.validate_kem_key()?;
         let signer = self.entry.signer.unwrap_or(member_id);
@@ -204,6 +206,16 @@ pub struct SecretShardSummaryV1 {
     pub pq_member_keys: BTreeMap<MemberId, (u64, u64)>,
     #[serde(default)]
     pub pq_sets: BTreeMap<PqScope, (u32, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_versions_floor: Option<SecretVersion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_secrets_floor: Option<(SecretVersion, MemberId)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_sets_floor: Option<MessageId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_keys_floor: Option<MemberId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_sets_floor: Option<PqScope>,
 }
 
 fn sig_tie(signature: &SignatureSet) -> u64 {
@@ -213,7 +225,11 @@ fn sig_tie(signature: &SignatureSet) -> u64 {
 fn verify_owner_version_record(
     record: &AuthorizedSecretVersionRecord,
     owner_keys: &[VerifyingKeySet],
+    expected_category: Option<MessageId>,
 ) -> Result<(), String> {
+    if record.record.category_id != expected_category {
+        return Err("secret version record category_id does not match scope".to_string());
+    }
     for key in owner_keys {
         if record.verify_signature(key).is_ok() {
             return Ok(());
@@ -242,12 +258,8 @@ fn verify_encrypted_blob_standalone(
     if blob.secret.ciphertext.is_empty() || blob.secret.ciphertext.len() > 4096 {
         return Err("secret blob ciphertext length is invalid".to_string());
     }
-    if let Some(cat) = expected_category {
-        if let Some(bound) = blob.secret.category_id {
-            if bound != cat {
-                return Err("category secret blob belongs to another category".to_string());
-            }
-        }
+    if blob.secret.category_id != expected_category {
+        return Err("secret blob category_id does not match scope".to_string());
     }
 
     // Check owner epochs first (handles legacy blobs without explicit signer/signer_key).
@@ -256,7 +268,8 @@ fn verify_encrypted_blob_standalone(
             return Ok(());
         }
     }
-    // Otherwise require distributor/admin authority proof.
+    // Otherwise require scope-specific authority proof matching `pq_secrets.rs`:
+    // board secrets -> owner/admin only; category secrets -> owner/admin/can_distribute_keys.
     let signer = blob.signer_id(&crate::board_state::ChatBoardParametersV1 {
         owner: params.owner,
     });
@@ -265,15 +278,27 @@ fn verify_encrypted_blob_standalone(
         .as_ref()
         .ok_or_else(|| "non-owner secret blob is missing signer_key".to_string())?;
     blob.verify_signature_with(signer_key)?;
-    verify_distributor_proof_standalone_at(
-        founding_owner_keys,
-        &signer,
-        signer_key,
-        blob.authority.as_deref(),
-        ownership_transfers,
-        transfer_admins,
-        None,
-    )
+    if expected_category.is_some() {
+        verify_category_distributor_proof_standalone_at(
+            founding_owner_keys,
+            &signer,
+            signer_key,
+            blob.authority.as_deref(),
+            ownership_transfers,
+            transfer_admins,
+            None,
+        )
+    } else {
+        verify_admin_proof_standalone_at(
+            founding_owner_keys,
+            &signer,
+            signer_key,
+            blob.authority.as_deref(),
+            ownership_transfers,
+            transfer_admins,
+            None,
+        )
+    }
 }
 
 fn verify_pq_set_standalone(
@@ -284,6 +309,9 @@ fn verify_pq_set_standalone(
     ownership_transfers: &[AuthorizedOwnerTransfer],
     transfer_admins: &[AuthorizedAdmin],
 ) -> Result<(), String> {
+    if entry.set.version == 0 {
+        return Err("PQ secret set version must be positive".to_string());
+    }
     let mut seen_members = HashSet::new();
     for secret in &entry.set.secrets {
         if secret_shard_bucket(&secret.member_id) != params.bucket {
@@ -313,54 +341,35 @@ fn verify_pq_set_standalone(
         .ok_or_else(|| "non-owner PQ secret set is missing signer_key".to_string())?;
     entry.verify_signature_with(signer_key)?;
     let at_ms = (entry.set.signed_at > 0).then_some(entry.set.signed_at);
-    verify_distributor_proof_standalone_at(
-        founding_owner_keys,
-        &signer,
-        signer_key,
-        entry.authority.as_deref(),
-        ownership_transfers,
-        transfer_admins,
-        at_ms,
-    )
-}
-
-fn merge_ownership_transfers(
-    target: &mut Vec<AuthorizedOwnerTransfer>,
-    incoming: &[AuthorizedOwnerTransfer],
-) {
-    for transfer in incoming {
-        match target
-            .iter_mut()
-            .find(|t| t.transfer.generation == transfer.transfer.generation)
-        {
-            Some(existing) => {
-                if sig_tie_hash(&transfer.signature) < sig_tie_hash(&existing.signature) {
-                    *existing = transfer.clone();
-                }
-            }
-            None => target.push(transfer.clone()),
-        }
+    match &entry.set.scope {
+        PqScope::Board => verify_admin_proof_standalone_at(
+            founding_owner_keys,
+            &signer,
+            signer_key,
+            entry.authority.as_deref(),
+            ownership_transfers,
+            transfer_admins,
+            at_ms,
+        ),
+        PqScope::Trash => verify_trash_proof_standalone_at(
+            founding_owner_keys,
+            &signer,
+            signer_key,
+            entry.authority.as_deref(),
+            ownership_transfers,
+            transfer_admins,
+            at_ms,
+        ),
+        PqScope::Category(_) => verify_category_distributor_proof_standalone_at(
+            founding_owner_keys,
+            &signer,
+            signer_key,
+            entry.authority.as_deref(),
+            ownership_transfers,
+            transfer_admins,
+            at_ms,
+        ),
     }
-    target.sort_by_key(|t| t.transfer.generation);
-    target.truncate(MAX_OWNER_TRANSFERS);
-}
-
-fn merge_transfer_admins(target: &mut Vec<AuthorizedAdmin>, incoming: &[AuthorizedAdmin]) {
-    for admin in incoming {
-        match target
-            .iter_mut()
-            .find(|a| a.admin.id() == admin.admin.id())
-        {
-            Some(existing) => {
-                if sig_tie_hash(&admin.signature) < sig_tie_hash(&existing.signature) {
-                    *existing = admin.clone();
-                }
-            }
-            None => target.push(admin.clone()),
-        }
-    }
-    target.sort_by_key(|a| *a.admin.id().as_bytes());
-    target.truncate(MAX_TRANSFER_ADMINS);
 }
 
 fn retain_newest_versions(
@@ -440,7 +449,7 @@ impl SecretShardStateV1 {
 
         let mut seen_bv = HashSet::new();
         for v in &self.board_versions {
-            verify_owner_version_record(v, &owner_keys)?;
+            verify_owner_version_record(v, &owner_keys, None)?;
             if !seen_bv.insert(v.record.version) {
                 return Err("duplicate board secret version".to_string());
             }
@@ -463,6 +472,9 @@ impl SecretShardStateV1 {
 
         let mut seen_cats = HashSet::new();
         for set in &self.category_secrets {
+            if set.versions.is_empty() && set.encrypted_secrets.is_empty() {
+                return Err("empty category secret set is not allowed in shard".to_string());
+            }
             if !seen_cats.insert(set.category_id) {
                 return Err("duplicate category secret set".to_string());
             }
@@ -472,12 +484,28 @@ impl SecretShardStateV1 {
             if set.encrypted_secrets.len() > MAX_CATEGORY_SECRETS_PER_SHARD {
                 return Err("too many category secret blobs in shard".to_string());
             }
+            let expected_current = set
+                .versions
+                .iter()
+                .map(|v| v.record.version)
+                .max()
+                .unwrap_or(0);
+            if set.current_version != expected_current {
+                return Err("category secret current_version does not match versions".to_string());
+            }
             let mut seen_cv = HashSet::new();
             for v in &set.versions {
-                verify_owner_version_record(v, &owner_keys)?;
+                verify_owner_version_record(v, &owner_keys, Some(set.category_id))?;
                 if !seen_cv.insert(v.record.version) {
                     return Err("duplicate category secret version".to_string());
                 }
+            }
+            if set
+                .versions
+                .windows(2)
+                .any(|pair| pair[0].record.version >= pair[1].record.version)
+            {
+                return Err("category secret versions are not in canonical order".to_string());
             }
             let mut seen_cs = HashSet::new();
             for blob in &set.encrypted_secrets {
@@ -493,6 +521,12 @@ impl SecretShardStateV1 {
                 if !seen_cs.insert((blob.secret.secret_version, blob.secret.member_id)) {
                     return Err("duplicate category secret blob".to_string());
                 }
+            }
+            if set.encrypted_secrets.windows(2).any(|pair| {
+                (pair[0].secret.secret_version, pair[0].secret.member_id.0 .0)
+                    >= (pair[1].secret.secret_version, pair[1].secret.member_id.0 .0)
+            }) {
+                return Err("category secret blobs are not in canonical order".to_string());
             }
         }
 
@@ -517,6 +551,55 @@ impl SecretShardStateV1 {
             if !seen_pq_scopes.insert(set.set.scope.clone()) {
                 return Err("duplicate PQ secret set scope in shard".to_string());
             }
+        }
+
+        if self
+            .ownership_transfers
+            .windows(2)
+            .any(|pair| pair[0].transfer.generation >= pair[1].transfer.generation)
+        {
+            return Err("ownership transfers are not in canonical order".to_string());
+        }
+        if self
+            .transfer_admins
+            .windows(2)
+            .any(|pair| pair[0].admin.id().as_bytes() >= pair[1].admin.id().as_bytes())
+        {
+            return Err("transfer admins are not in canonical order".to_string());
+        }
+        if self
+            .board_versions
+            .windows(2)
+            .any(|pair| pair[0].record.version >= pair[1].record.version)
+        {
+            return Err("board secret versions are not in canonical order".to_string());
+        }
+        if self.board_secrets.windows(2).any(|pair| {
+            (pair[0].secret.secret_version, pair[0].secret.member_id.0 .0)
+                >= (pair[1].secret.secret_version, pair[1].secret.member_id.0 .0)
+        }) {
+            return Err("board secret blobs are not in canonical order".to_string());
+        }
+        if self
+            .category_secrets
+            .windows(2)
+            .any(|pair| pair[0].category_id.0 .0 >= pair[1].category_id.0 .0)
+        {
+            return Err("category secret sets are not in canonical order".to_string());
+        }
+        if self
+            .pq_member_keys
+            .windows(2)
+            .any(|pair| pair[0].member_id().as_bytes() >= pair[1].member_id().as_bytes())
+        {
+            return Err("PQ member keys are not in canonical order".to_string());
+        }
+        if self
+            .pq_secrets
+            .windows(2)
+            .any(|pair| pair[0].set.scope >= pair[1].set.scope)
+        {
+            return Err("PQ secret sets are not in canonical order".to_string());
         }
 
         Ok(())
@@ -556,7 +639,7 @@ impl SecretShardStateV1 {
 
         // Board versions
         for v in &delta.board_versions {
-            verify_owner_version_record(v, &owner_keys)?;
+            verify_owner_version_record(v, &owner_keys, None)?;
             match next
                 .board_versions
                 .iter_mut()
@@ -604,8 +687,11 @@ impl SecretShardStateV1 {
 
         // Category secret sets
         for incoming_set in &delta.category_secrets {
+            if incoming_set.versions.is_empty() && incoming_set.encrypted_secrets.is_empty() {
+                return Err("empty category secret set is not allowed in delta".to_string());
+            }
             for v in &incoming_set.versions {
-                verify_owner_version_record(v, &owner_keys)?;
+                verify_owner_version_record(v, &owner_keys, Some(incoming_set.category_id))?;
             }
             for blob in &incoming_set.encrypted_secrets {
                 verify_encrypted_blob_standalone(
@@ -677,6 +763,8 @@ impl SecretShardStateV1 {
                 .max()
                 .unwrap_or(0);
         }
+        next.category_secrets
+            .retain(|s| !s.versions.is_empty() || !s.encrypted_secrets.is_empty());
         next.category_secrets.sort_by_key(|s| s.category_id.0 .0);
         next.category_secrets.truncate(MAX_CATEGORY_SETS_PER_SHARD);
 
@@ -743,6 +831,40 @@ impl SecretShardStateV1 {
     }
 
     pub fn summarize(&self) -> SecretShardSummaryV1 {
+        let board_versions_floor = if self.board_versions.len() >= MAX_RETAINED_SECRET_VERSIONS {
+            self.board_versions.iter().map(|v| v.record.version).min()
+        } else {
+            None
+        };
+        let board_secrets_floor = if self.board_secrets.len() >= MAX_BOARD_SECRETS_PER_SHARD {
+            self.board_secrets
+                .iter()
+                .map(|b| (b.secret.secret_version, b.secret.member_id))
+                .min_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1 .0 .0.cmp(&a.1 .0 .0)))
+        } else {
+            None
+        };
+        let category_sets_floor = if self.category_secrets.len() >= MAX_CATEGORY_SETS_PER_SHARD {
+            self.category_secrets
+                .iter()
+                .map(|c| c.category_id)
+                .max_by_key(|id| id.0 .0)
+        } else {
+            None
+        };
+        let pq_keys_floor = if self.pq_member_keys.len() >= MAX_PQ_KEYS_PER_SHARD {
+            self.pq_member_keys
+                .iter()
+                .map(SecretShardPqKeyEntryV1::member_id)
+                .max_by_key(|id| *id.as_bytes())
+        } else {
+            None
+        };
+        let pq_sets_floor = if self.pq_secrets.len() >= MAX_PQ_SETS_PER_SHARD {
+            self.pq_secrets.iter().map(|s| s.set.scope.clone()).max()
+        } else {
+            None
+        };
         SecretShardSummaryV1 {
             has_owner_keys: self.owner_keys.is_some(),
             ownership_transfer_gens: self
@@ -793,6 +915,11 @@ impl SecretShardStateV1 {
                 .iter()
                 .map(|s| (s.set.scope.clone(), (s.set.version, sig_tie(&s.signature))))
                 .collect(),
+            board_versions_floor,
+            board_secrets_floor,
+            category_sets_floor,
+            pq_keys_floor,
+            pq_sets_floor,
         }
     }
 
@@ -816,16 +943,38 @@ impl SecretShardStateV1 {
         let board_versions: Vec<AuthorizedSecretVersionRecord> = self
             .board_versions
             .iter()
-            .filter(|v| !summary.board_versions.contains(&v.record.version))
+            .filter(|v| {
+                !summary.board_versions.contains(&v.record.version)
+                    && summary
+                        .board_versions_floor
+                        .is_none_or(|min_v| v.record.version >= min_v)
+            })
             .cloned()
             .collect();
         let board_secrets: Vec<AuthorizedEncryptedSecretForMember> = self
             .board_secrets
             .iter()
             .filter(|b| {
-                !summary
+                if summary
                     .board_secrets
                     .contains(&(b.secret.secret_version, b.secret.member_id))
+                {
+                    return false;
+                }
+                if let Some(min_v) = summary.board_versions_floor {
+                    if b.secret.secret_version < min_v {
+                        return false;
+                    }
+                }
+                if let Some((floor_v, floor_m)) = summary.board_secrets_floor {
+                    if b.secret.secret_version < floor_v
+                        || (b.secret.secret_version == floor_v
+                            && b.secret.member_id.0 .0 > floor_m.0 .0)
+                    {
+                        return false;
+                    }
+                }
+                true
             })
             .cloned()
             .collect();
@@ -834,6 +983,13 @@ impl SecretShardStateV1 {
         for set in &self.category_secrets {
             let known_v = summary.category_versions.get(&set.category_id);
             let known_s = summary.category_secrets.get(&set.category_id);
+            if known_v.is_none() && known_s.is_none() {
+                if let Some(max_cat) = summary.category_sets_floor {
+                    if set.category_id.0 .0 > max_cat.0 .0 {
+                        continue;
+                    }
+                }
+            }
             let missing_v: Vec<AuthorizedSecretVersionRecord> = set
                 .versions
                 .iter()
@@ -868,7 +1024,9 @@ impl SecretShardStateV1 {
                     e.entry.key.version > ver
                         || (e.entry.key.version == ver && sig_tie(&e.entry.signature) < tie)
                 }
-                None => true,
+                None => summary
+                    .pq_keys_floor
+                    .is_none_or(|max_id| e.member_id().as_bytes() <= max_id.as_bytes()),
             })
             .cloned()
             .collect();
@@ -880,7 +1038,10 @@ impl SecretShardStateV1 {
                 Some((ver, tie)) => {
                     s.set.version > ver || (s.set.version == ver && sig_tie(&s.signature) < tie)
                 }
-                None => true,
+                None => summary
+                    .pq_sets_floor
+                    .as_ref()
+                    .is_none_or(|max_scope| s.set.scope <= *max_scope),
             })
             .cloned()
             .collect();
@@ -1150,6 +1311,334 @@ mod tests {
                 &params,
                 &SecretShardDeltaV1 {
                     board_secrets: vec![bad_blob],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn empty_category_secret_set_is_rejected_in_verify_and_apply_delta() {
+        let owner = owner_sk();
+        let owner_vk = owner.verifying_key();
+        let (bucket, m1, _, _) = two_keys_same_bucket(10);
+        let params = SecretShardParametersV1 {
+            owner: owner.key_set_id(),
+            bucket,
+        };
+        let empty_set = CategorySecretSet {
+            category_id: MessageId::from_bytes([0x01u8; 32]),
+            current_version: 0,
+            versions: Vec::new(),
+            encrypted_secrets: Vec::new(),
+        };
+        let mut shard = SecretShardStateV1::default();
+        assert!(
+            shard
+                .apply_delta(
+                    &params,
+                    &SecretShardDeltaV1 {
+                        owner_keys: Some(owner_vk.clone()),
+                        category_secrets: vec![empty_set.clone()],
+                        ..Default::default()
+                    },
+                )
+                .is_err(),
+            "apply_delta must reject empty CategorySecretSet"
+        );
+
+        let invalid_state = SecretShardStateV1 {
+            owner_keys: Some(owner_vk),
+            category_secrets: vec![empty_set],
+            ..Default::default()
+        };
+        assert!(
+            invalid_state.verify(&params).is_err(),
+            "verify must reject empty CategorySecretSet"
+        );
+        let _ = m1;
+    }
+
+    #[test]
+    fn scope_specific_roles_and_category_id_binding_are_enforced() {
+        use crate::board_state::pq_secrets::PqSecretSet;
+        use crate::board_state::roles::{
+            AuthorityProof, AuthorizedRole, AuthorizedRoleAssignment, Role, RoleAssignment,
+            RoleGrantProof,
+        };
+
+        let owner = owner_sk();
+        let owner_vk = owner.verifying_key();
+        let (bucket, m1, _, _) = two_keys_same_bucket(30);
+        let dist_sk = key_with_seed(900);
+        let trash_sk = key_with_seed(901);
+        let params = SecretShardParametersV1 {
+            owner: owner.key_set_id(),
+            bucket,
+        };
+        let cat_a = MessageId::from_bytes([0xAAu8; 32]);
+        let cat_b = MessageId::from_bytes([0xBBu8; 32]);
+
+        let make_role_proof = |role_id: [u8; 16],
+                               holder: &ForaSigningKey,
+                               can_dist: bool,
+                               can_trash: bool|
+         -> AuthorityProof {
+            let role = AuthorizedRole::new(
+                Role {
+                    id: role_id,
+                    name: "role".to_string(),
+                    generation: 1,
+                    can_manage_access: false,
+                    can_distribute_keys: can_dist,
+                    can_edit_posts: false,
+                    can_delete_posts: false,
+                    can_close_posts: false,
+                    can_pin_posts: false,
+                    can_move_posts: false,
+                    can_manage_trash: can_trash,
+                    can_attach_images: false,
+                    can_retire_images: false,
+                    scope: Vec::new(),
+                    deleted: false,
+                    signed_at: SystemTime::UNIX_EPOCH,
+                },
+                &owner,
+            );
+            let assignment = AuthorizedRoleAssignment::new(
+                RoleAssignment {
+                    role_id,
+                    member_id: holder.member_id(),
+                    generation: 1,
+                    revoked: false,
+                    signed_at: SystemTime::UNIX_EPOCH,
+                },
+                &owner,
+            );
+            AuthorityProof {
+                admin: None,
+                grant: Some(Box::new(RoleGrantProof { role, assignment })),
+            }
+        };
+
+        let dist_proof = make_role_proof([1u8; 16], &dist_sk, true, false);
+        let trash_proof = make_role_proof([2u8; 16], &trash_sk, false, true);
+
+        // Distributor role (can_distribute_keys) CANNOT publish board_secrets.
+        let board_blob_by_dist = AuthorizedEncryptedSecretForMember::signed_by(
+            EncryptedSecretForMemberV1 {
+                member_id: m1.member_id(),
+                secret_version: 1,
+                ciphertext: vec![1, 2, 3],
+                nonce: [1u8; 12],
+                sender_ephemeral_public_key: [2u8; 32],
+                provider: dist_sk.member_id(),
+                category_id: None,
+            },
+            dist_sk.member_id(),
+            &dist_sk,
+        )
+        .with_optional_authority(Some(dist_proof.clone()));
+        let mut shard = SecretShardStateV1::default();
+        assert!(shard
+            .apply_delta(
+                &params,
+                &SecretShardDeltaV1 {
+                    owner_keys: Some(owner_vk.clone()),
+                    board_secrets: vec![board_blob_by_dist],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        // Trash manager role CANNOT publish category_secrets or PqScope::Board.
+        let cat_blob_by_trash = AuthorizedEncryptedSecretForMember::signed_by(
+            EncryptedSecretForMemberV1 {
+                member_id: m1.member_id(),
+                secret_version: 1,
+                ciphertext: vec![1, 2, 3],
+                nonce: [1u8; 12],
+                sender_ephemeral_public_key: [2u8; 32],
+                provider: trash_sk.member_id(),
+                category_id: Some(cat_a),
+            },
+            trash_sk.member_id(),
+            &trash_sk,
+        )
+        .with_optional_authority(Some(trash_proof.clone()));
+        assert!(shard
+            .apply_delta(
+                &params,
+                &SecretShardDeltaV1 {
+                    owner_keys: Some(owner_vk.clone()),
+                    category_secrets: vec![CategorySecretSet {
+                        category_id: cat_a,
+                        current_version: 0,
+                        versions: Vec::new(),
+                        encrypted_secrets: vec![cat_blob_by_trash],
+                    }],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        // Distributor role CAN publish category_secrets with matching category_id,
+        // and CANNOT publish a blob whose category_id is None or mismatched.
+        let cat_blob_ok = AuthorizedEncryptedSecretForMember::signed_by(
+            EncryptedSecretForMemberV1 {
+                member_id: m1.member_id(),
+                secret_version: 1,
+                ciphertext: vec![4, 5, 6],
+                nonce: [3u8; 12],
+                sender_ephemeral_public_key: [4u8; 32],
+                provider: dist_sk.member_id(),
+                category_id: Some(cat_a),
+            },
+            dist_sk.member_id(),
+            &dist_sk,
+        )
+        .with_optional_authority(Some(dist_proof.clone()));
+        let cat_blob_unbound = AuthorizedEncryptedSecretForMember::signed_by(
+            EncryptedSecretForMemberV1 {
+                member_id: m1.member_id(),
+                secret_version: 1,
+                ciphertext: vec![4, 5, 6],
+                nonce: [3u8; 12],
+                sender_ephemeral_public_key: [4u8; 32],
+                provider: dist_sk.member_id(),
+                category_id: None,
+            },
+            dist_sk.member_id(),
+            &dist_sk,
+        )
+        .with_optional_authority(Some(dist_proof.clone()));
+        assert!(shard
+            .apply_delta(
+                &params,
+                &SecretShardDeltaV1 {
+                    owner_keys: Some(owner_vk.clone()),
+                    category_secrets: vec![CategorySecretSet {
+                        category_id: cat_a,
+                        current_version: 0,
+                        versions: Vec::new(),
+                        encrypted_secrets: vec![cat_blob_unbound],
+                    }],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        // Mismatched version record category_id is rejected.
+        let wrong_cat_ver = AuthorizedSecretVersionRecord::new(
+            SecretVersionRecordV1 {
+                version: 1,
+                cipher_spec: BoardCipherSpec::Aes256Gcm,
+                created_at: SystemTime::UNIX_EPOCH,
+                category_id: Some(cat_b),
+            },
+            &owner,
+        );
+        assert!(shard
+            .apply_delta(
+                &params,
+                &SecretShardDeltaV1 {
+                    owner_keys: Some(owner_vk.clone()),
+                    category_secrets: vec![CategorySecretSet {
+                        category_id: cat_a,
+                        current_version: 1,
+                        versions: vec![wrong_cat_ver],
+                        encrypted_secrets: Vec::new(),
+                    }],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+
+        // Valid category secret distribution succeeds.
+        let valid_cat_ver = AuthorizedSecretVersionRecord::new(
+            SecretVersionRecordV1 {
+                version: 1,
+                cipher_spec: BoardCipherSpec::Aes256Gcm,
+                created_at: SystemTime::UNIX_EPOCH,
+                category_id: Some(cat_a),
+            },
+            &owner,
+        );
+        shard
+            .apply_delta(
+                &params,
+                &SecretShardDeltaV1 {
+                    owner_keys: Some(owner_vk.clone()),
+                    category_secrets: vec![CategorySecretSet {
+                        category_id: cat_a,
+                        current_version: 1,
+                        versions: vec![valid_cat_ver],
+                        encrypted_secrets: vec![cat_blob_ok],
+                    }],
+                    ..Default::default()
+                },
+            )
+            .expect("distributor can publish matching category secret");
+        shard.verify(&params).unwrap();
+
+        // PqScope::Trash accepts trash_proof, rejects dist_proof, and rejects version 0.
+        let trash_pq = AuthorizedPqSecretSet::new(
+            PqSecretSet {
+                scope: PqScope::Trash,
+                secret_version: 1,
+                version: 1,
+                secrets: Vec::new(),
+                signed_at: 1_000,
+            },
+            &trash_sk,
+        )
+        .with_optional_authority(Some(trash_proof));
+        let trash_pq_by_dist = AuthorizedPqSecretSet::new(
+            PqSecretSet {
+                scope: PqScope::Trash,
+                secret_version: 1,
+                version: 1,
+                secrets: Vec::new(),
+                signed_at: 1_000,
+            },
+            &dist_sk,
+        )
+        .with_optional_authority(Some(dist_proof));
+        assert!(shard
+            .apply_delta(
+                &params,
+                &SecretShardDeltaV1 {
+                    pq_secrets: vec![trash_pq_by_dist],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+        shard
+            .apply_delta(
+                &params,
+                &SecretShardDeltaV1 {
+                    pq_secrets: vec![trash_pq],
+                    ..Default::default()
+                },
+            )
+            .expect("trash manager can publish PqScope::Trash");
+        shard.verify(&params).unwrap();
+
+        let zero_ver_pq = AuthorizedPqSecretSet::new(
+            PqSecretSet {
+                scope: PqScope::Board,
+                secret_version: 1,
+                version: 0,
+                secrets: Vec::new(),
+                signed_at: 1_000,
+            },
+            &owner,
+        );
+        assert!(shard
+            .apply_delta(
+                &params,
+                &SecretShardDeltaV1 {
+                    pq_secrets: vec![zero_ver_pq],
                     ..Default::default()
                 },
             )

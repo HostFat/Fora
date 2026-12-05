@@ -976,14 +976,16 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
         image_sha256(&state.data)
     };
 
-    let (signing_key, role) = resolve_retirement_signer(&instance, &state.uploader)?;
+    let (signing_key, role, owner_founding, owner_current) =
+        resolve_retirement_signer(&instance, &state.uploader)?;
+    let params = BlobParametersV1::new(content, state.uploader, owner_founding, owner_current);
 
     let signer_keys = signing_key.verifying_key();
     let signer_hybrid_sk = SigningKeySet::from_seed(signing_key.as_bytes(), HYBRID_DEFAULT)
         .map_err(|e| format!("Failed to derive blob retirement signing key: {e}"))?;
     let retired = BlobStateV1::retired_by(
         &state,
-        content,
+        &params,
         signer_keys.clone(),
         &signer_hybrid_sk,
         role,
@@ -1005,9 +1007,15 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
                 continue;
             }
             let chunk_content = image_sha256(&chunk_state.data);
+            let chunk_params = BlobParametersV1::new(
+                chunk_content,
+                params.uploader,
+                params.owner_founding,
+                params.owner_current,
+            );
             let retired = BlobStateV1::retired_by(
                 &chunk_state,
-                chunk_content,
+                &chunk_params,
                 signer_keys.clone(),
                 &signer_hybrid_sk,
                 role,
@@ -1023,35 +1031,16 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
     Ok(())
 }
 
-/// Find a local signing key authorized to retire `instance` (matching the
-/// blob's uploader across all joined boards/profiles, or the board owner from
-/// owned-image parameters or the currently selected board). This lets
-/// `retire_unused` succeed from Home, Explore, or another board.
+/// Find a local signing key and board owner parameters authorized to retire
+/// `instance` (matching the blob's uploader across all joined boards/profiles,
+/// or the board owner from owned-image parameters or the currently selected
+/// board). This lets `retire_unused` succeed from Home, Explore, or another board.
 fn resolve_retirement_signer(
     instance: &[u8; 32],
     state_uploader: &[u8; 32],
-) -> Result<(ForaSigningKey, RetirementRole), String> {
+) -> Result<(ForaSigningKey, RetirementRole, [u8; 32], [u8; 32]), String> {
     let boards = BOARDS.read();
 
-    // 1. Prefer an uploader key match across all joined boards and saved profiles.
-    for board in boards.map.values() {
-        if board.self_sk.key_set_id().to_bytes() == *state_uploader {
-            return Ok((board.self_sk.clone(), RetirementRole::Uploader));
-        }
-        if let Some(ref owner_sk) = board.owner_sk {
-            if owner_sk.key_set_id().to_bytes() == *state_uploader {
-                return Ok((owner_sk.clone(), RetirementRole::Uploader));
-            }
-        }
-    }
-    for profile in &boards.profiles {
-        if profile.signing_key.key_set_id().to_bytes() == *state_uploader {
-            return Ok((profile.signing_key.clone(), RetirementRole::Uploader));
-        }
-    }
-
-    // 2. If this device recorded the blob's parameters, match its founding or
-    //    current board owner across all boards in `BOARDS`.
     let owned_params = boards
         .owned_images
         .iter()
@@ -1066,14 +1055,60 @@ fn resolve_retirement_signer(
         .and_then(|entry| {
             ciborium::de::from_reader::<BlobParametersV1, &[u8]>(&entry.parameters[..]).ok()
         });
+
+    let current_board_owners = CURRENT_BOARD
+        .read()
+        .owner_key
+        .and_then(|key| boards.map.get(&key))
+        .map(|b| (b.owner_vk.to_bytes(), b.current_owner_key().to_bytes()));
+
+    // 1. Prefer an uploader key match across all joined boards and saved profiles.
+    for board in boards.map.values() {
+        let (of, oc) = owned_params
+            .as_ref()
+            .map(|p| (p.owner_founding, p.owner_current))
+            .unwrap_or_else(|| (board.owner_vk.to_bytes(), board.current_owner_key().to_bytes()));
+        if board.self_sk.key_set_id().to_bytes() == *state_uploader {
+            return Ok((board.self_sk.clone(), RetirementRole::Uploader, of, oc));
+        }
+        if let Some(ref owner_sk) = board.owner_sk {
+            if owner_sk.key_set_id().to_bytes() == *state_uploader {
+                return Ok((owner_sk.clone(), RetirementRole::Uploader, of, oc));
+            }
+        }
+    }
+    for profile in &boards.profiles {
+        if profile.signing_key.key_set_id().to_bytes() == *state_uploader {
+            if let Some((of, oc)) = owned_params
+                .as_ref()
+                .map(|p| (p.owner_founding, p.owner_current))
+                .or(current_board_owners)
+            {
+                return Ok((profile.signing_key.clone(), RetirementRole::Uploader, of, oc));
+            }
+        }
+    }
+
+    // 2. If this device recorded the blob's parameters, match its founding or
+    //    current board owner across all boards in `BOARDS`.
     if let Some(params) = owned_params {
         for board in boards.map.values() {
             let owner_bytes = board.owner_key().key_set_id().to_bytes();
             if owner_bytes == params.owner_founding {
-                return Ok((board.owner_key().clone(), RetirementRole::OwnerFounding));
+                return Ok((
+                    board.owner_key().clone(),
+                    RetirementRole::OwnerFounding,
+                    params.owner_founding,
+                    params.owner_current,
+                ));
             }
             if owner_bytes == params.owner_current {
-                return Ok((board.owner_key().clone(), RetirementRole::OwnerCurrent));
+                return Ok((
+                    board.owner_key().clone(),
+                    RetirementRole::OwnerCurrent,
+                    params.owner_founding,
+                    params.owner_current,
+                ));
             }
         }
     }
@@ -1082,12 +1117,24 @@ fn resolve_retirement_signer(
     //    retiring another member's upload while viewing that board).
     if let Some(board_key) = CURRENT_BOARD.read().owner_key {
         if let Some(board) = boards.map.get(&board_key) {
+            let of = board.owner_vk.to_bytes();
+            let oc = board.current_owner_key().to_bytes();
             let owner_id = board.owner_key().key_set_id();
             if owner_id == board.owner_vk {
-                return Ok((board.owner_key().clone(), RetirementRole::OwnerFounding));
+                return Ok((
+                    board.owner_key().clone(),
+                    RetirementRole::OwnerFounding,
+                    of,
+                    oc,
+                ));
             }
             if owner_id == board.current_owner_key() {
-                return Ok((board.owner_key().clone(), RetirementRole::OwnerCurrent));
+                return Ok((
+                    board.owner_key().clone(),
+                    RetirementRole::OwnerCurrent,
+                    of,
+                    oc,
+                ));
             }
         }
     }

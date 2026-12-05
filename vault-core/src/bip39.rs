@@ -43,9 +43,9 @@ pub fn encode_24_words_with_wordlist(
         ));
     }
     let checksum = Sha256::digest(entropy)[0];
-    let mut bits = [0u8; 33];
-    bits[..32].copy_from_slice(entropy);
-    bits[32] = checksum;
+    let mut bits = crate::ZeroizeArray([0u8; 33]);
+    bits.0[..32].copy_from_slice(entropy);
+    bits.0[32] = checksum;
 
     let mut out: [String; WORD_COUNT_24] = std::array::from_fn(|_| String::new());
     for (word_idx, slot) in out.iter_mut().enumerate() {
@@ -53,7 +53,7 @@ pub fn encode_24_words_with_wordlist(
         let mut val: u16 = 0;
         for b in 0..11 {
             let pos = bit_offset + b;
-            let byte = bits[pos / 8];
+            let byte = bits.0[pos / 8];
             let bit = (byte >> (7 - (pos % 8))) & 1;
             val = (val << 1) | u16::from(bit);
         }
@@ -127,7 +127,7 @@ pub fn decode_24_words_with_wordlist(
         ));
     }
 
-    let mut bits = [0u8; 33];
+    let mut bits = crate::ZeroizeArray([0u8; 33]);
     for (word_idx, word) in words.iter().enumerate() {
         let idx = wordlist
             .iter()
@@ -139,15 +139,16 @@ pub fn decode_24_words_with_wordlist(
             let bit = ((val >> (10 - b)) & 1) as u8;
             let pos = bit_offset + b;
             if bit != 0 {
-                bits[pos / 8] |= 1 << (7 - (pos % 8));
+                bits.0[pos / 8] |= 1 << (7 - (pos % 8));
             }
         }
     }
 
     let mut entropy = [0u8; 32];
-    entropy.copy_from_slice(&bits[..32]);
+    entropy.copy_from_slice(&bits.0[..32]);
     let expected_checksum = Sha256::digest(&entropy)[0];
-    if bits[32] != expected_checksum {
+    if bits.0[32] != expected_checksum {
+        crate::wipe_bytes(&mut entropy);
         return Err(
             "Invalid recovery phrase checksum — check for a typo or swapped words.".to_string(),
         );

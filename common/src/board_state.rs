@@ -770,9 +770,13 @@ impl ChatBoardStateV1 {
         self.enforce_invite_caps();
 
         // 5. Clean orphaned bans: keep only bans whose banner is still available
-        // to sign/verify them.
+        // to sign/verify them (including active admins, historical owners, and
+        // banners carrying an authority proof so slim-root boards with empty
+        // `members` retain admin bans).
         let current_member_ids: HashSet<MemberId> =
             self.members.members.iter().map(|m| m.member.id()).collect();
+        let active_admin_ids: HashSet<MemberId> =
+            self.admin.admins.iter().map(|a| a.admin.id()).collect();
 
         let current_owner = self.ownership.current_owner(parameters);
         self.bans.0.retain(|ban| {
@@ -780,6 +784,9 @@ impl ChatBoardStateV1 {
                 && ban.ban.banned_user != current_owner
                 && (ban.banned_by == owner_id
                     || ban.banned_by == current_owner
+                    || ban.banned_by == self.ownership.owner_at(parameters, ban.ban.banned_at)
+                    || active_admin_ids.contains(&ban.banned_by)
+                    || ban.authority.is_some()
                     || current_member_ids.contains(&ban.banned_by))
         });
 
@@ -807,7 +814,12 @@ impl ChatBoardStateV1 {
 
         // 5c. Revocations win over admin records, so drop any admin the owner
         // has revoked. Running it here keeps merged states normalized.
-        self.admin.resolve_conflicts();
+        self.admin.resolve_conflicts_with_ownership(&self.ownership);
+        let max_admins = self.configuration.configuration.max_admins;
+        if self.admin.admins.len() > max_admins {
+            self.admin.admins.sort_by_key(|a| a.admin.id());
+            self.admin.admins.truncate(max_admins);
+        }
 
         // The current owner has every admin power implicitly. A later signed
         // revocation (written after a self-handover) makes the old admin
@@ -850,6 +862,10 @@ impl ChatBoardStateV1 {
         let mut roles = std::mem::take(&mut self.roles);
         roles.cleanup(self, parameters);
         self.roles = roles;
+
+        let mut invites = std::mem::take(&mut self.invites);
+        invites.cleanup(self, parameters);
+        self.invites = invites;
 
         // 5d. Category key blobs only make sense for current members, signed
         // by the owner or by a current key-distribution role. Dropping the

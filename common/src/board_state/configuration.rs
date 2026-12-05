@@ -48,6 +48,13 @@ impl ComposableState for AuthorizedConfigurationV1 {
         parent_state: &Self::ParentState,
         parameters: &Self::Parameters,
     ) -> Result<(), String> {
+        if self.configuration.owner_member_id != MemberId::from_bytes([0u8; 32])
+            && self.configuration.owner_member_id != parameters.owner_id()
+        {
+            return Err(
+                "Configuration owner_member_id does not match board parameters".to_string(),
+            );
+        }
         let owner_key = parent_state.ownership.owner_key_at(
             parent_state,
             parameters,
@@ -115,6 +122,33 @@ impl ComposableState for AuthorizedConfigurationV1 {
             let current_algs = self.configuration.required_sig_algs()?;
             let next_algs = delta.configuration.required_sig_algs()?;
 
+            // Prevent a deposed former owner from overwriting a newer owner's
+            // configuration, and treat genuinely signed strictly older epochs
+            // or older versions as idempotent no-ops BEFORE enforcing monotonic
+            // algorithm transitions (so stale pre-upgrade peer states merge cleanly).
+            let incoming_epoch = parent_state
+                .ownership
+                .epoch_at(delta.configuration.updated_at);
+            let current_epoch = parent_state
+                .ownership
+                .epoch_at(self.configuration.updated_at);
+            let is_stale = incoming_epoch < current_epoch
+                || (incoming_epoch == current_epoch
+                    && delta.configuration.configuration_version
+                        < self.configuration.configuration_version);
+            if is_stale {
+                delta.verify_signature_with_required(&owner_key, &next_algs)?;
+                if delta.configuration.owner_member_id != self.configuration.owner_member_id {
+                    return Err("Cannot change the owner_member_id".to_string());
+                }
+                let enforce_encrypted_name = delta.configuration.configuration_version > 1
+                    || delta.configuration.updated_at != SystemTime::UNIX_EPOCH;
+                delta
+                    .configuration
+                    .validate_with_mode(enforce_encrypted_name)?;
+                return Ok(());
+            }
+
             // Changing `required_sig_algs` is an irreversible governance action:
             // it must satisfy monotonic PQ rules (never drop a PQ family) AND
             // carry an SLH-DSA-backed governance signature under the current set.
@@ -138,24 +172,6 @@ impl ComposableState for AuthorizedConfigurationV1 {
                 return Err("Cannot change the owner_member_id".to_string());
             }
 
-            // Prevent a deposed former owner from overwriting a newer owner's
-            // configuration by backdating `updated_at`, while treating genuinely
-            // signed strictly older epochs as idempotent no-ops during sync/merge.
-            let incoming_epoch = parent_state
-                .ownership
-                .epoch_at(delta.configuration.updated_at);
-            let current_epoch = parent_state
-                .ownership
-                .epoch_at(self.configuration.updated_at);
-            if incoming_epoch < current_epoch {
-                let enforce_encrypted_name = delta.configuration.configuration_version > 1
-                    || delta.configuration.updated_at != SystemTime::UNIX_EPOCH;
-                delta
-                    .configuration
-                    .validate_with_mode(enforce_encrypted_name)?;
-                return Ok(());
-            }
-
             // Shared bounds and private-mode validation.
             let enforce_encrypted_name = delta.configuration.configuration_version > 1
                 || delta.configuration.updated_at != SystemTime::UNIX_EPOCH;
@@ -164,12 +180,6 @@ impl ComposableState for AuthorizedConfigurationV1 {
                 .validate_with_mode(enforce_encrypted_name)?;
 
             if incoming_epoch == current_epoch {
-                if delta.configuration.configuration_version
-                    < self.configuration.configuration_version
-                {
-                    // Strictly older config version in the same epoch: idempotent no-op.
-                    return Ok(());
-                }
                 if !parent_state.ownership.transfers.is_empty()
                     && delta.configuration.updated_at == std::time::SystemTime::UNIX_EPOCH
                 {
@@ -271,11 +281,14 @@ impl AuthorizedConfigurationV1 {
         owner_verifying_key: &VerifyingKeySet,
         required: &[AlgId],
     ) -> Result<(), String> {
-        if self.signature.get(AlgId::SLH_DSA_SHA2_128S).is_some()
-            && !required.contains(&AlgId::SLH_DSA_SHA2_128S)
-        {
+        if self.signature.get(AlgId::SLH_DSA_SHA2_128S).is_some() {
             let gov_algs = governance_required_algs(required);
-            return self.verify_governance_signature(owner_verifying_key, &gov_algs);
+            if self
+                .verify_governance_signature(owner_verifying_key, &gov_algs)
+                .is_ok()
+            {
+                return Ok(());
+            }
         }
         verify_struct_with_algs(
             SIGNING_DOMAIN_BOARD,
@@ -1042,12 +1055,31 @@ mod tests {
         let strong_upgrade =
             AuthorizedConfigurationV1::new_governance(upgraded_cfg.clone(), &owner_sk);
         current
-            .apply_delta(&parent_state, &params, &Some(strong_upgrade))
+            .apply_delta(&parent_state, &params, &Some(strong_upgrade.clone()))
             .expect("SLH-DSA governance upgrade applies");
         assert_eq!(
             current.configuration.required_sig_algs,
             upgraded_cfg.required_sig_algs
         );
+
+        // Upgraded config signed with SIGNING_DOMAIN_GOVERNANCE must pass verify()
+        // even though SLH_DSA_SHA2_128S is now in required_sig_algs.
+        let upgraded_state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
+            configuration: current.clone(),
+            ..Default::default()
+        };
+        current
+            .verify(&upgraded_state, &params)
+            .expect("governance-signed upgraded config verifies");
+
+        // Merging a stale pre-upgrade v1 config onto the upgraded v2 config is
+        // an idempotent no-op instead of failing algorithm transition validation.
+        let stale_v1 = AuthorizedConfigurationV1::new(base_cfg, &owner_sk);
+        current
+            .apply_delta(&upgraded_state, &params, &Some(stale_v1))
+            .expect("stale pre-upgrade v1 is an idempotent no-op");
+        assert_eq!(current, strong_upgrade);
 
         // Attempting to drop SLH-DSA afterwards is rejected even with SLH-DSA signature.
         let mut downgrade_cfg = upgraded_cfg;
@@ -1055,8 +1087,17 @@ mod tests {
         downgrade_cfg.required_sig_algs = vec![AlgId::ED25519.0, AlgId::ML_DSA_65.0];
         let downgrade = AuthorizedConfigurationV1::new_governance(downgrade_cfg, &owner_sk);
         assert!(current
-            .apply_delta(&parent_state, &params, &Some(downgrade))
+            .apply_delta(&upgraded_state, &params, &Some(downgrade))
             .is_err());
+
+        // Mismatched non-zero owner_member_id is rejected by verify().
+        let other_board_cfg = Configuration {
+            owner_member_id: MemberId::from_bytes([99u8; 32]),
+            configuration_version: 1,
+            ..Default::default()
+        };
+        let other_board_auth = AuthorizedConfigurationV1::new(other_board_cfg, &owner_sk);
+        assert!(other_board_auth.verify(&parent_state, &params).is_err());
     }
 
     #[test]

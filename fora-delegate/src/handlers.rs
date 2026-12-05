@@ -63,10 +63,50 @@ pub(crate) fn handle_application_message<S: SecretStore>(
         ChatDelegateRequestMsg::SignMessage {
             board_key,
             request_id,
-            message_bytes,
+            message_bytes: payload,
+        }
+        | ChatDelegateRequestMsg::SignMember {
+            board_key,
+            request_id,
+            member_bytes: payload,
+        }
+        | ChatDelegateRequestMsg::SignBan {
+            board_key,
+            request_id,
+            ban_bytes: payload,
+        }
+        | ChatDelegateRequestMsg::SignConfig {
+            board_key,
+            request_id,
+            config_bytes: payload,
+        }
+        | ChatDelegateRequestMsg::SignMemberInfo {
+            board_key,
+            request_id,
+            member_info_bytes: payload,
+        }
+        | ChatDelegateRequestMsg::SignSecretVersion {
+            board_key,
+            request_id,
+            record_bytes: payload,
+        }
+        | ChatDelegateRequestMsg::SignEncryptedSecret {
+            board_key,
+            request_id,
+            secret_bytes: payload,
+        }
+        | ChatDelegateRequestMsg::SignUpgrade {
+            board_key,
+            request_id,
+            upgrade_bytes: payload,
+        }
+        | ChatDelegateRequestMsg::SignAdmin {
+            board_key,
+            request_id,
+            admin_bytes: payload,
         } => {
             logging::info(
-                format!("Delegate received SignMessage for board: {board_key:?}").as_str(),
+                format!("Delegate received board sign request for board: {board_key:?}").as_str(),
             );
             handle_sign_request(
                 ctx,
@@ -75,147 +115,7 @@ pub(crate) fn handle_application_message<S: SecretStore>(
                 request_id,
                 SIGNING_DOMAIN_BOARD,
                 false,
-                message_bytes,
-            )
-        }
-        ChatDelegateRequestMsg::SignMember {
-            board_key,
-            request_id,
-            member_bytes,
-        } => {
-            logging::info(
-                format!("Delegate received SignMember for board: {board_key:?}").as_str(),
-            );
-            handle_sign_request(
-                ctx,
-                origin,
-                board_key,
-                request_id,
-                SIGNING_DOMAIN_BOARD,
-                false,
-                member_bytes,
-            )
-        }
-        ChatDelegateRequestMsg::SignBan {
-            board_key,
-            request_id,
-            ban_bytes,
-        } => {
-            logging::info(format!("Delegate received SignBan for board: {board_key:?}").as_str());
-            handle_sign_request(
-                ctx,
-                origin,
-                board_key,
-                request_id,
-                SIGNING_DOMAIN_BOARD,
-                false,
-                ban_bytes,
-            )
-        }
-        ChatDelegateRequestMsg::SignConfig {
-            board_key,
-            request_id,
-            config_bytes,
-        } => {
-            logging::info(
-                format!("Delegate received SignConfig for board: {board_key:?}").as_str(),
-            );
-            handle_sign_request(
-                ctx,
-                origin,
-                board_key,
-                request_id,
-                SIGNING_DOMAIN_BOARD,
-                false,
-                config_bytes,
-            )
-        }
-        ChatDelegateRequestMsg::SignMemberInfo {
-            board_key,
-            request_id,
-            member_info_bytes,
-        } => {
-            logging::info(
-                format!("Delegate received SignMemberInfo for board: {board_key:?}").as_str(),
-            );
-            handle_sign_request(
-                ctx,
-                origin,
-                board_key,
-                request_id,
-                SIGNING_DOMAIN_BOARD,
-                false,
-                member_info_bytes,
-            )
-        }
-        ChatDelegateRequestMsg::SignSecretVersion {
-            board_key,
-            request_id,
-            record_bytes,
-        } => {
-            logging::info(
-                format!("Delegate received SignSecretVersion for board: {board_key:?}").as_str(),
-            );
-            handle_sign_request(
-                ctx,
-                origin,
-                board_key,
-                request_id,
-                SIGNING_DOMAIN_BOARD,
-                false,
-                record_bytes,
-            )
-        }
-        ChatDelegateRequestMsg::SignEncryptedSecret {
-            board_key,
-            request_id,
-            secret_bytes,
-        } => {
-            logging::info(
-                format!("Delegate received SignEncryptedSecret for board: {board_key:?}").as_str(),
-            );
-            handle_sign_request(
-                ctx,
-                origin,
-                board_key,
-                request_id,
-                SIGNING_DOMAIN_BOARD,
-                false,
-                secret_bytes,
-            )
-        }
-        ChatDelegateRequestMsg::SignUpgrade {
-            board_key,
-            request_id,
-            upgrade_bytes,
-        } => {
-            logging::info(
-                format!("Delegate received SignUpgrade for board: {board_key:?}").as_str(),
-            );
-            handle_sign_request(
-                ctx,
-                origin,
-                board_key,
-                request_id,
-                SIGNING_DOMAIN_BOARD,
-                false,
-                upgrade_bytes,
-            )
-        }
-        ChatDelegateRequestMsg::SignAdmin {
-            board_key,
-            request_id,
-            admin_bytes,
-        } => {
-            logging::info(format!("Delegate received SignAdmin for board: {board_key:?}").as_str());
-            handle_sign_request(
-                ctx,
-                origin,
-                board_key,
-                request_id,
-                SIGNING_DOMAIN_BOARD,
-                false,
-                admin_bytes,
+                payload,
             )
         }
         ChatDelegateRequestMsg::SignRequest {
@@ -300,6 +200,14 @@ fn handle_store_request<S: SecretStore>(
             result: Err(format!(
                 "Key length must be between 1 and {MAX_KEY_BYTES} bytes"
             )),
+            value_size: 0,
+        };
+        return Ok(vec![create_app_response(&response)?]);
+    }
+    if key.as_bytes().starts_with(SIGNING_KEY_EXPORT_PREFIX) {
+        let response = ChatDelegateResponseMsg::StoreResponse {
+            key,
+            result: Err("Key prefix 'signing_key:' is reserved for signing key exports".to_string()),
             value_size: 0,
         };
         return Ok(vec![create_app_response(&response)?]);
@@ -411,12 +319,15 @@ fn handle_delete_request<S: SecretStore>(
     let secret_key = create_origin_key(origin, &key);
     let index_key = create_index_key(origin);
 
+    // Load and validate the key index BEFORE removing the secret so index
+    // corruption fails cleanly without leaving an orphaned deletion.
+    let mut key_index = get_key_index(ctx, &index_key)?;
+
     // Remove the secret via host function
     ctx.remove_secret(&secret_key);
     logging::info("Removed secret");
 
     // Update the key index
-    let mut key_index = get_key_index(ctx, &index_key)?;
     key_index.keys.retain(|k| k != &key);
     set_key_index(ctx, &index_key, &key_index)?;
     logging::info(&format!(
@@ -1734,5 +1645,98 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn store_request_rejects_reserved_signing_key_export_prefix() {
+        let mut store = MockSecretStore::default();
+        let origin = Some(MessageOrigin::WebApp(ContractInstanceId::new([55u8; 32])));
+        let mut reserved_key = SIGNING_KEY_EXPORT_PREFIX.to_vec();
+        reserved_key.extend_from_slice(&[7u8; 32]);
+
+        let resp = send_with_store(
+            &mut store,
+            origin.clone(),
+            ChatDelegateRequestMsg::StoreRequest {
+                key: ChatDelegateKey(reserved_key.clone()),
+                value: b"forged".to_vec(),
+            },
+        )
+        .unwrap();
+
+        match resp {
+            ChatDelegateResponseMsg::StoreResponse {
+                result: Err(msg),
+                value_size,
+                ..
+            } => {
+                assert_eq!(value_size, 0);
+                assert!(msg.contains("signing_key:"), "unexpected error: {msg}");
+            }
+            other => panic!("Expected Err StoreResponse for reserved prefix, got {other:?}"),
+        }
+
+        let get_resp = send_with_store(
+            &mut store,
+            origin,
+            ChatDelegateRequestMsg::GetRequest {
+                key: ChatDelegateKey(reserved_key),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            get_resp,
+            ChatDelegateResponseMsg::GetResponse { value: None, .. }
+        ));
+    }
+
+    #[test]
+    fn delete_request_validates_key_index_before_removing_secret() {
+        let mut store = MockSecretStore::default();
+        let origin = Some(MessageOrigin::WebApp(ContractInstanceId::new([66u8; 32])));
+        let caller_origin = check_origin(origin.clone(), "test").unwrap();
+        let key = ChatDelegateKey(b"user_secret".to_vec());
+
+        let store_resp = send_with_store(
+            &mut store,
+            origin.clone(),
+            ChatDelegateRequestMsg::StoreRequest {
+                key: key.clone(),
+                value: b"important-value".to_vec(),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            store_resp,
+            ChatDelegateResponseMsg::StoreResponse { result: Ok(()), .. }
+        ));
+
+        // Corrupt the per-origin key index so `get_key_index` fails.
+        let index_key = create_index_key(&caller_origin);
+        store.set_secret(&index_key, b"\xff\xff\xff");
+
+        let delete_res = send_with_store(
+            &mut store,
+            origin.clone(),
+            ChatDelegateRequestMsg::DeleteRequest { key: key.clone() },
+        );
+        assert!(
+            delete_res.is_err(),
+            "corrupted key index must fail DeleteRequest"
+        );
+
+        // Secret must still exist because index validation ran BEFORE `remove_secret`.
+        let get_resp = send_with_store(
+            &mut store,
+            origin,
+            ChatDelegateRequestMsg::GetRequest { key },
+        )
+        .unwrap();
+        match get_resp {
+            ChatDelegateResponseMsg::GetResponse {
+                value: Some(bytes), ..
+            } => assert_eq!(bytes, b"important-value"),
+            other => panic!("Expected preserved secret after failed delete, got {other:?}"),
+        }
     }
 }

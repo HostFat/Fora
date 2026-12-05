@@ -84,57 +84,53 @@ impl ContractInterface for Contract {
             DmStateV1::default()
         };
 
+        let apply_state = |current: &mut DmStateV1,
+                           initialized: &mut bool,
+                           bytes: &[u8]|
+         -> Result<(), ContractError> {
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            check_size(bytes, "incoming state")?;
+            let incoming = decode_state(bytes).map_err(ContractError::Deser)?;
+            if !*initialized {
+                *current = incoming;
+                *initialized = true;
+            } else {
+                current.merge(&params, &incoming).map_err(contract_error)?;
+            }
+            Ok(())
+        };
+        let apply_delta = |current: &mut DmStateV1,
+                           initialized: &mut bool,
+                           bytes: &[u8]|
+         -> Result<(), ContractError> {
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            check_size(bytes, "delta")?;
+            let delta = decode_delta(bytes).map_err(ContractError::Deser)?;
+            current
+                .apply_delta(&params, &delta)
+                .map_err(contract_error)?;
+            *initialized = true;
+            Ok(())
+        };
+
         for update in data {
             match update {
                 UpdateData::State(new_state) => {
-                    if new_state.as_ref().is_empty() {
-                        continue;
-                    }
-                    check_size(new_state.as_ref(), "incoming state")?;
-                    let incoming =
-                        decode_state(new_state.as_ref()).map_err(ContractError::Deser)?;
-                    if !initialized {
-                        current = incoming;
-                        initialized = true;
-                    } else {
-                        current.merge(&params, &incoming).map_err(contract_error)?;
-                    }
+                    apply_state(&mut current, &mut initialized, new_state.as_ref())?;
                 }
                 UpdateData::Delta(delta) => {
-                    if delta.as_ref().is_empty() {
-                        continue;
-                    }
-                    check_size(delta.as_ref(), "delta")?;
-                    let delta = decode_delta(delta.as_ref()).map_err(ContractError::Deser)?;
-                    current
-                        .apply_delta(&params, &delta)
-                        .map_err(contract_error)?;
-                    initialized = true;
+                    apply_delta(&mut current, &mut initialized, delta.as_ref())?;
                 }
                 UpdateData::StateAndDelta {
                     state: state_bytes,
                     delta: delta_bytes,
                 } => {
-                    if !state_bytes.as_ref().is_empty() {
-                        check_size(state_bytes.as_ref(), "incoming state")?;
-                        let incoming =
-                            decode_state(state_bytes.as_ref()).map_err(ContractError::Deser)?;
-                        if !initialized {
-                            current = incoming;
-                            initialized = true;
-                        } else {
-                            current.merge(&params, &incoming).map_err(contract_error)?;
-                        }
-                    }
-                    if !delta_bytes.as_ref().is_empty() {
-                        check_size(delta_bytes.as_ref(), "delta")?;
-                        let delta =
-                            decode_delta(delta_bytes.as_ref()).map_err(ContractError::Deser)?;
-                        current
-                            .apply_delta(&params, &delta)
-                            .map_err(contract_error)?;
-                        initialized = true;
-                    }
+                    apply_state(&mut current, &mut initialized, state_bytes.as_ref())?;
+                    apply_delta(&mut current, &mut initialized, delta_bytes.as_ref())?;
                 }
                 UpdateData::RelatedState { .. } => {}
                 _ => {}
@@ -373,7 +369,7 @@ mod tests {
             1_000,
         );
 
-        let part1_params = DmParamsV1::for_part(conv_id, 1);
+        let part1_params = DmParamsV1::for_part(conv_id, identity_id(&creator_id_sk), 1);
         let part1_params_bytes = encode(&part1_params).unwrap();
         let mut part1_state = root_state.new_continuation_part();
         let msg = AuthorizedDmMessage::new(

@@ -408,7 +408,7 @@ pub fn parse_required_sig_algs(raw: &[u16]) -> Result<Vec<AlgId>, String> {
         }
         prev = Some(id);
         let alg = AlgId(id);
-        if !alg.is_supported() {
+        if !(0x0001..=0x00ff).contains(&alg.0) || !alg.is_supported() {
             return Err(format!("unsupported signature algorithm 0x{id:04x}"));
         }
         algs.push(alg);
@@ -588,6 +588,19 @@ mod tests {
         assert!(validate_required_alg_transition(&default, &upgraded).is_ok());
         assert!(validate_required_alg_transition(&upgraded, &default).is_err());
         assert!(parse_required_sig_algs(&[AlgId::ED25519.0]).is_err());
+        // KEM AlgIds must never be accepted in required_sig_algs.
+        assert!(parse_required_sig_algs(&[
+            AlgId::ED25519.0,
+            AlgId::ML_DSA_65.0,
+            AlgId::X25519_ML_KEM_768.0,
+        ])
+        .is_err());
+        assert!(parse_required_sig_algs(&[
+            AlgId::ED25519.0,
+            AlgId::ML_DSA_65.0,
+            AlgId::X25519_ML_KEM_1024.0,
+        ])
+        .is_err());
     }
 
     #[test]

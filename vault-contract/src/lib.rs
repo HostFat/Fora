@@ -75,68 +75,57 @@ impl ContractInterface for VaultContract {
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
 
+        let apply_state =
+            |vault: &mut VaultContractStateV1, bytes: &[u8]| -> Result<(), ContractError> {
+                if bytes.is_empty() {
+                    return Ok(());
+                }
+                check_size(bytes, MAX_VAULT_STATE_BYTES, "incoming state")?;
+                let next = from_reader::<VaultContractStateV1, &[u8]>(bytes)
+                    .map_err(|error| ContractError::Deser(error.to_string()))?;
+                vault.merge_state(&params, &next).map_err(|error| {
+                    ContractError::InvalidUpdateWithInfo {
+                        reason: format!("vault state does not verify: {error}"),
+                    }
+                })?;
+                Ok(())
+            };
+        let apply_delta =
+            |vault: &mut VaultContractStateV1, bytes: &[u8]| -> Result<(), ContractError> {
+                if bytes.is_empty() {
+                    return Ok(());
+                }
+                check_size(bytes, MAX_VAULT_STATE_BYTES, "delta")?;
+                let delta = from_reader::<VaultDeltaV1, &[u8]>(bytes)
+                    .map_err(|error| ContractError::Deser(error.to_string()))?;
+                vault.apply_delta(&params, &delta).map_err(|error| {
+                    ContractError::InvalidUpdateWithInfo {
+                        reason: format!("vault delta does not verify: {error}"),
+                    }
+                })?;
+                Ok(())
+            };
+
         for update in data {
             match update {
-                UpdateData::State(bytes) => {
-                    if bytes.as_ref().is_empty() {
-                        continue;
-                    }
-                    check_size(bytes.as_ref(), MAX_VAULT_STATE_BYTES, "incoming state")?;
-                    let next = from_reader::<VaultContractStateV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
-                    vault.merge_state(&params, &next).map_err(|error| {
-                        ContractError::InvalidUpdateWithInfo {
-                            reason: format!("vault state does not verify: {error}"),
-                        }
-                    })?;
-                }
-                UpdateData::Delta(bytes) => {
-                    if bytes.as_ref().is_empty() {
-                        continue;
-                    }
-                    check_size(bytes.as_ref(), MAX_VAULT_STATE_BYTES, "delta")?;
-                    let delta = from_reader::<VaultDeltaV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
-                    vault.apply_delta(&params, &delta).map_err(|error| {
-                        ContractError::InvalidUpdateWithInfo {
-                            reason: format!("vault delta does not verify: {error}"),
-                        }
-                    })?;
-                }
+                UpdateData::State(bytes) => apply_state(&mut vault, bytes.as_ref())?,
+                UpdateData::Delta(bytes) => apply_delta(&mut vault, bytes.as_ref())?,
                 UpdateData::StateAndDelta {
                     state: state_bytes,
                     delta: delta_bytes,
                 } => {
-                    if !state_bytes.as_ref().is_empty() {
-                        check_size(
-                            state_bytes.as_ref(),
-                            MAX_VAULT_STATE_BYTES,
-                            "incoming state",
-                        )?;
-                        let next =
-                            from_reader::<VaultContractStateV1, &[u8]>(state_bytes.as_ref())
-                                .map_err(|error| ContractError::Deser(error.to_string()))?;
-                        vault.merge_state(&params, &next).map_err(|error| {
-                            ContractError::InvalidUpdateWithInfo {
-                                reason: format!("vault state does not verify: {error}"),
-                            }
-                        })?;
-                    }
-                    if !delta_bytes.as_ref().is_empty() {
-                        check_size(delta_bytes.as_ref(), MAX_VAULT_STATE_BYTES, "delta")?;
-                        let delta = from_reader::<VaultDeltaV1, &[u8]>(delta_bytes.as_ref())
-                            .map_err(|error| ContractError::Deser(error.to_string()))?;
-                        vault.apply_delta(&params, &delta).map_err(|error| {
-                            ContractError::InvalidUpdateWithInfo {
-                                reason: format!("vault delta does not verify: {error}"),
-                            }
-                        })?;
-                    }
+                    apply_state(&mut vault, state_bytes.as_ref())?;
+                    apply_delta(&mut vault, delta_bytes.as_ref())?;
                 }
                 _ => {}
             }
         }
 
+        vault
+            .verify(&params)
+            .map_err(|error| ContractError::InvalidUpdateWithInfo {
+                reason: format!("vault state does not verify: {error}"),
+            })?;
         let mut encoded = Vec::new();
         into_writer(&vault, &mut encoded)
             .map_err(|error| ContractError::Other(error.to_string()))?;
@@ -267,7 +256,17 @@ mod tests {
         let sum2 =
             VaultContract::summarize_state(params_bytes.clone(), merged_bytes.clone()).unwrap();
         let empty_delta =
-            VaultContract::get_state_delta(params_bytes, merged_bytes, sum2).unwrap();
+            VaultContract::get_state_delta(params_bytes.clone(), merged_bytes, sum2).unwrap();
         assert!(empty_delta.as_ref().is_empty());
+
+        // Tampered existing state must be rejected by update_state before encoding.
+        let mut tampered = state1;
+        tampered.snapshot.as_mut().unwrap().ciphertext[0] ^= 0xff;
+        assert!(VaultContract::update_state(
+            params_bytes,
+            State::from(cbor(&tampered)),
+            Vec::new(),
+        )
+        .is_err());
     }
 }

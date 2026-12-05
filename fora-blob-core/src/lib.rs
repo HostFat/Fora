@@ -76,12 +76,12 @@ pub fn key_set_id_for_role(role: RetirementRole, keys: &VerifyingKeySet) -> [u8;
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct BlobParametersV1 {
     pub sha256: [u8; 32],
-    /// Uploader's 32-byte KeySetId (`key_set_id(b"fora-v2-member", &uploader_keys)`).
+    /// Uploader's 32-byte KeySetId (`uploader_key_set_id(&uploader_keys)`, domain `UPLOADER_KEY_DOMAIN`).
     pub uploader: [u8; 32],
-    /// Founding owner of the board the image was uploaded to (`b"fora-v2-board-owner"`).
+    /// Founding owner of the board the image was uploaded to (`board_owner_key_set_id`, domain `BOARD_OWNER_KEY_DOMAIN`).
     /// A permanent emergency key, even after an ownership transfer.
     pub owner_founding: [u8; 32],
-    /// Owner of the board at the time of the upload (`b"fora-v2-board-owner"`).
+    /// Owner of the board at the time of the upload (`board_owner_key_set_id`, domain `BOARD_OWNER_KEY_DOMAIN`).
     pub owner_current: [u8; 32],
 }
 
@@ -180,10 +180,27 @@ pub enum RetirementRole {
     OwnerCurrent,
 }
 
-/// Payload covered by the retirement signature.
+/// Payload covered by the retirement signature, binding the retirement strictly
+/// to the specific blob contract parameters and signer role.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct RetirementV1 {
     pub sha256: [u8; 32],
+    pub uploader: [u8; 32],
+    pub owner_founding: [u8; 32],
+    pub owner_current: [u8; 32],
+    pub role: RetirementRole,
+}
+
+impl RetirementV1 {
+    pub fn from_parameters(parameters: &BlobParametersV1, role: RetirementRole) -> Self {
+        Self {
+            sha256: parameters.sha256,
+            uploader: parameters.uploader,
+            owner_founding: parameters.owner_founding,
+            owner_current: parameters.owner_current,
+            role,
+        }
+    }
 }
 
 /// Digest of an image payload.
@@ -252,9 +269,7 @@ pub fn blob_verify_retirement(
     if &key_set_id_for_role(proof.role, &proof.signer_keys) != expected_id {
         return Err("Retirement signer keys do not match the claimed role".to_string());
     }
-    let payload = RetirementV1 {
-        sha256: parameters.sha256,
-    };
+    let payload = RetirementV1::from_parameters(parameters, proof.role);
     let bytes = encode_cbor(&payload)?;
     proof
         .signer_keys
@@ -404,7 +419,9 @@ impl BlobStateV1 {
         if self.chunks.is_empty() {
             self.data.len()
         } else {
-            self.chunks.iter().map(|chunk| chunk.bytes as usize).sum()
+            self.chunks
+                .iter()
+                .fold(0usize, |acc, chunk| acc.saturating_add(chunk.bytes as usize))
         }
     }
 
@@ -525,24 +542,22 @@ impl BlobStateV1 {
         Ok(())
     }
 
-    /// Build the retired state given the content hash and a signer whose role
-    /// the caller knows. The contract verifies the role against its
-    /// parameters; this is what lets a client retire a blob it did not upload
-    /// without knowing the full parameter set.
+    /// Build the retired state given the blob contract parameters and a signer
+    /// whose role the caller knows. The signature binds `(sha256, uploader,
+    /// owner_founding, owner_current, role)` so retirement proofs cannot be
+    /// replayed across contracts or roles.
     ///
     /// `signer_keys` is the signer's full [`VerifyingKeySet`] (e.g. 3-alg for
     /// board owners), while `signer_sk` must be the matching [`HYBRID_DEFAULT`]
     /// [`SigningKeySet`].
     pub fn retired_by(
         template: &BlobStateV1,
-        content_sha256: [u8; 32],
+        parameters: &BlobParametersV1,
         signer_keys: VerifyingKeySet,
         signer_sk: &SigningKeySet,
         role: RetirementRole,
     ) -> BlobStateV1 {
-        let payload = RetirementV1 {
-            sha256: content_sha256,
-        };
+        let payload = RetirementV1::from_parameters(parameters, role);
         let signature = blob_retirement_sign(&payload, signer_sk)
             .expect("signing blob retirement should not fail");
         BlobStateV1 {
@@ -576,9 +591,7 @@ impl BlobStateV1 {
         let role = parameters
             .role_of(&signer_keys)
             .ok_or("This key is not allowed to retire the blob")?;
-        let payload = RetirementV1 {
-            sha256: parameters.sha256,
-        };
+        let payload = RetirementV1::from_parameters(parameters, role);
         let signature = blob_retirement_sign(&payload, signer_sk)?;
         Ok(Self {
             uploader: self.uploader,
@@ -781,7 +794,13 @@ mod tests {
         restored.retirement = Some(RetirementProof {
             signer_keys: signers[0].vks.clone(),
             signature: blob_retirement_sign(
-                &RetirementV1 { sha256: [9u8; 32] },
+                &RetirementV1 {
+                    sha256: [9u8; 32],
+                    uploader: parameters.uploader,
+                    owner_founding: parameters.owner_founding,
+                    owner_current: parameters.owner_current,
+                    role: RetirementRole::Uploader,
+                },
                 &signers[0].hybrid_sk,
             )
             .unwrap(),
@@ -951,7 +970,7 @@ mod tests {
         let (parameters, state, signers) = setup();
         let retired = BlobStateV1::retired_by(
             &state,
-            parameters.sha256,
+            &parameters,
             signers[0].vks.clone(),
             &signers[0].hybrid_sk,
             RetirementRole::Uploader,
@@ -962,7 +981,7 @@ mod tests {
 
         let wrong_role = BlobStateV1::retired_by(
             &state,
-            parameters.sha256,
+            &parameters,
             signers[0].vks.clone(),
             &signers[0].hybrid_sk,
             RetirementRole::OwnerCurrent,
@@ -1038,7 +1057,7 @@ mod tests {
         // retired_by also normalizes mime/width/height.
         let client_retired = BlobStateV1::retired_by(
             &state,
-            parameters.sha256,
+            &parameters,
             signers[1].vks.clone(),
             &signers[1].hybrid_sk,
             RetirementRole::OwnerFounding,
@@ -1099,5 +1118,58 @@ mod tests {
         .sign_live(&m_params, &uploader.hybrid_sk);
         m_state.validate(&m_params).expect("chunked manifest passes");
         assert_eq!(m_state.stored_len(), MAX_BLOB_BYTES + 1);
+    }
+
+    #[test]
+    fn retirement_proof_is_bound_to_parameters_and_role() {
+        let (params_a, state_a, signers) = setup();
+        let other_board_owner = owner_id(9);
+        let params_b = BlobParametersV1::new(
+            params_a.sha256,
+            params_a.uploader,
+            board_owner_key_set_id(&other_board_owner.vks),
+            board_owner_key_set_id(&other_board_owner.vks),
+        );
+
+        let retired_a = state_a
+            .retire(&params_a, signers[0].vks.clone(), &signers[0].hybrid_sk)
+            .expect("retire on board A");
+        retired_a.validate(&params_a).expect("valid on board A");
+        assert!(
+            retired_a.validate(&params_b).is_err(),
+            "retirement signed for board A must not replay onto board B with same sha256 & uploader"
+        );
+
+        // Even when the same key is both uploader and founding owner, a retirement signed
+        // for Uploader cannot be replayed with proof.role mutated to OwnerFounding.
+        let dual_params = BlobParametersV1::new(
+            params_a.sha256,
+            uploader_key_set_id(&signers[1].vks),
+            board_owner_key_set_id(&signers[1].vks),
+            params_a.owner_current,
+        );
+        let dual_live = BlobStateV1::live(
+            &dual_params,
+            "image/webp".to_string(),
+            10,
+            10,
+            b"fake image bytes".to_vec(),
+        )
+        .sign_live_with_keys(&dual_params, signers[1].vks.clone(), &signers[1].hybrid_sk);
+        let mut dual_retired = BlobStateV1::retired_by(
+            &dual_live,
+            &dual_params,
+            signers[1].vks.clone(),
+            &signers[1].hybrid_sk,
+            RetirementRole::Uploader,
+        );
+        dual_retired
+            .validate(&dual_params)
+            .expect("valid uploader retirement");
+        dual_retired.retirement.as_mut().unwrap().role = RetirementRole::OwnerFounding;
+        assert!(
+            dual_retired.validate(&dual_params).is_err(),
+            "role field must be cryptographically bound by RetirementV1"
+        );
     }
 }

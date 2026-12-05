@@ -387,6 +387,8 @@ fn build_seeded_topic(
         min_post_pow_bits: 0,
         ghostkey_bypasses_post_pow: false,
         ghostkey_bypass_min_usd: board_config.ghostkey_bypass_min_usd.unwrap_or(0),
+        board_owner: Some(owner_sk.key_set_id()),
+        topic_id: Some(topic_id),
     };
     let authority = TopicAuthorityV1 {
         policy: Some(AuthorizedTopicPolicyV1::new(policy, owner_sk)),

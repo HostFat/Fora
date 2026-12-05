@@ -73,78 +73,54 @@ impl ContractInterface for DmInboxContract {
             from_reader::<DmInboxStateV1, &[u8]>(state.as_ref())
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
+        let apply_state =
+            |inbox: &mut DmInboxStateV1, bytes: &[u8]| -> Result<(), ContractError> {
+                if bytes.is_empty() {
+                    return Ok(());
+                }
+                check_size(bytes, MAX_DM_INBOX_STATE_BYTES, "incoming state")?;
+                let next = from_reader::<DmInboxStateV1, &[u8]>(bytes)
+                    .map_err(|error| ContractError::Deser(error.to_string()))?;
+                inbox
+                    .apply_delta(
+                        &params,
+                        &DmInboxDeltaV1 {
+                            recipient_keys: next.recipient_keys,
+                            entries: next.entries,
+                            dismissed: next.dismissed,
+                            policy: next.policy,
+                        },
+                    )
+                    .map_err(|error| ContractError::InvalidUpdateWithInfo {
+                        reason: format!("dm inbox state does not verify: {error}"),
+                    })?;
+                Ok(())
+            };
+        let apply_delta =
+            |inbox: &mut DmInboxStateV1, bytes: &[u8]| -> Result<(), ContractError> {
+                if bytes.is_empty() {
+                    return Ok(());
+                }
+                check_size(bytes, MAX_DM_INBOX_STATE_BYTES, "delta")?;
+                let delta = from_reader::<DmInboxDeltaV1, &[u8]>(bytes)
+                    .map_err(|error| ContractError::Deser(error.to_string()))?;
+                inbox.apply_delta(&params, &delta).map_err(|error| {
+                    ContractError::InvalidUpdateWithInfo {
+                        reason: format!("dm inbox delta does not verify: {error}"),
+                    }
+                })?;
+                Ok(())
+            };
         for update in data {
             match update {
-                UpdateData::State(bytes) => {
-                    if bytes.as_ref().is_empty() {
-                        continue;
-                    }
-                    check_size(bytes.as_ref(), MAX_DM_INBOX_STATE_BYTES, "incoming state")?;
-                    let next = from_reader::<DmInboxStateV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
-                    inbox
-                        .apply_delta(
-                            &params,
-                            &DmInboxDeltaV1 {
-                                recipient_keys: next.recipient_keys,
-                                entries: next.entries,
-                                dismissed: next.dismissed,
-                                policy: next.policy,
-                            },
-                        )
-                        .map_err(|error| ContractError::InvalidUpdateWithInfo {
-                            reason: format!("dm inbox state does not verify: {error}"),
-                        })?;
-                }
-                UpdateData::Delta(bytes) => {
-                    if bytes.as_ref().is_empty() {
-                        continue;
-                    }
-                    check_size(bytes.as_ref(), MAX_DM_INBOX_STATE_BYTES, "delta")?;
-                    let delta = from_reader::<DmInboxDeltaV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
-                    inbox.apply_delta(&params, &delta).map_err(|error| {
-                        ContractError::InvalidUpdateWithInfo {
-                            reason: format!("dm inbox delta does not verify: {error}"),
-                        }
-                    })?;
-                }
+                UpdateData::State(bytes) => apply_state(&mut inbox, bytes.as_ref())?,
+                UpdateData::Delta(bytes) => apply_delta(&mut inbox, bytes.as_ref())?,
                 UpdateData::StateAndDelta {
                     state: state_bytes,
                     delta: delta_bytes,
                 } => {
-                    if !state_bytes.as_ref().is_empty() {
-                        check_size(
-                            state_bytes.as_ref(),
-                            MAX_DM_INBOX_STATE_BYTES,
-                            "incoming state",
-                        )?;
-                        let next = from_reader::<DmInboxStateV1, &[u8]>(state_bytes.as_ref())
-                            .map_err(|error| ContractError::Deser(error.to_string()))?;
-                        inbox
-                            .apply_delta(
-                                &params,
-                                &DmInboxDeltaV1 {
-                                    recipient_keys: next.recipient_keys,
-                                    entries: next.entries,
-                                    dismissed: next.dismissed,
-                                    policy: next.policy,
-                                },
-                            )
-                            .map_err(|error| ContractError::InvalidUpdateWithInfo {
-                                reason: format!("dm inbox state does not verify: {error}"),
-                            })?;
-                    }
-                    if !delta_bytes.as_ref().is_empty() {
-                        check_size(delta_bytes.as_ref(), MAX_DM_INBOX_STATE_BYTES, "delta")?;
-                        let delta = from_reader::<DmInboxDeltaV1, &[u8]>(delta_bytes.as_ref())
-                            .map_err(|error| ContractError::Deser(error.to_string()))?;
-                        inbox.apply_delta(&params, &delta).map_err(|error| {
-                            ContractError::InvalidUpdateWithInfo {
-                                reason: format!("dm inbox delta does not verify: {error}"),
-                            }
-                        })?;
-                    }
+                    apply_state(&mut inbox, state_bytes.as_ref())?;
+                    apply_delta(&mut inbox, delta_bytes.as_ref())?;
                 }
                 _ => {}
             }

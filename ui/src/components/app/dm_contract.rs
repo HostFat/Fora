@@ -463,13 +463,19 @@ pub async fn ensure_part_loaded(
     if part == 0 || part > fora_dm_core::MAX_DM_PARTS {
         return Ok(());
     }
-    let conversation_id = DM_CONVERSATIONS
+    let (conversation_id, creator_id) = DM_CONVERSATIONS
         .peek()
         .get(&root_id)
-        .map(|c| c.state.meta.conversation_id)
-        .filter(|id| *id != [0u8; 32])
+        .and_then(|c| {
+            let id = c.state.meta.conversation_id;
+            if id == [0u8; 32] {
+                return None;
+            }
+            let creator = c.state.creator_identity()?;
+            Some((id, creator))
+        })
         .ok_or_else(|| "DM conversation metadata not synced yet".to_string())?;
-    let part_params = DmParamsV1::for_part(conversation_id, part);
+    let part_params = DmParamsV1::for_part(conversation_id, creator_id, part);
     let part_key = contract_key_for(&part_params);
     let part_id = *part_key.id();
 
@@ -906,12 +912,12 @@ pub async fn accept_invite(
         .get(&contract_id)
         .map(|conversation| conversation.state.clone())
         .ok_or_else(|| "unknown DM conversation".to_string())?;
-    let expected = fora_dm_core::token_hash(&token);
+    let expected = fora_dm_core::invite_verifying_key(&token);
     if !state
         .invites
         .invites
         .iter()
-        .any(|invite| invite.token_hash == expected && invite.used_at.is_none())
+        .any(|invite| invite.invite_verifying_key == expected && invite.used_at.is_none())
     {
         return Err("invite token is missing, expired or already used".to_string());
     }
@@ -996,7 +1002,7 @@ pub async fn join_from_link_with_meta(
     dm_delegate::ensure_device_for_identity(identity).await?;
     dioxus::logger::tracing::info!("DM join: registering the conversation");
     join_conversation_with_meta(contract_id, identity, key_version, key, peer, title).await?;
-    let expected_hash = fora_dm_core::token_hash(&token);
+    let expected_vk = fora_dm_core::invite_verifying_key(&token);
     for attempt in 0..80u32 {
         let ready = DM_CONVERSATIONS
             .read()
@@ -1013,7 +1019,7 @@ pub async fn join_from_link_with_meta(
                         .invites
                         .invites
                         .iter()
-                        .any(|i| i.token_hash == expected_hash && i.used_at.is_none())
+                        .any(|i| i.invite_verifying_key == expected_vk && i.used_at.is_none())
             })
             .unwrap_or(false);
         if ready {
@@ -1190,7 +1196,11 @@ async fn publish_message_with_rotation(
 
     if needs_rotation {
         let next_part = active_part + 1;
-        let part_params = DmParamsV1::for_part(root_state.meta.conversation_id, next_part);
+        let creator_id = root_state
+            .creator_identity()
+            .ok_or_else(|| "DM conversation creator not synced yet".to_string())?;
+        let part_params =
+            DmParamsV1::for_part(root_state.meta.conversation_id, creator_id, next_part);
         let part_key = contract_key_for(&part_params);
         let part_id = *part_key.id();
         let mut part_state = root_state.new_continuation_part();
@@ -1269,7 +1279,11 @@ async fn publish_message_with_rotation(
 
     // Active part > 0: publish directly to the continuation part contract, syncing
     // any newer member/device records from `part 0` alongside the message.
-    let part_params = DmParamsV1::for_part(root_state.meta.conversation_id, active_part);
+    let creator_id = root_state
+        .creator_identity()
+        .ok_or_else(|| "DM conversation creator not synced yet".to_string())?;
+    let part_params =
+        DmParamsV1::for_part(root_state.meta.conversation_id, creator_id, active_part);
     let part_key = contract_key_for(&part_params);
     let part_id = *part_key.id();
     let (next_state, delta_bytes) = {

@@ -3,7 +3,7 @@
 use crate::types::*;
 use crate::{
     value_hash, verify_topic_struct_with_algs, AuthorizedAuthorityRootV1, MemberStatusProofV1,
-    AUTHORITY_ROOT_VERSION, MAX_JOIN_DEPTH, MAX_POSTS, MAX_POST_BYTES,
+    SectionId, AUTHORITY_ROOT_VERSION, MAX_JOIN_DEPTH, MAX_POSTS, MAX_POST_BYTES,
 };
 use ed25519_dalek::VerifyingKey as Ed25519VerifyingKey;
 use freenet_scaffold::ComposableState;
@@ -17,7 +17,8 @@ use fora_core::board_state::message::MessageId;
 use fora_core::board_state::ownership::OwnershipV1;
 use fora_core::board_state::rate_limit::{system_time_from_ms, system_time_ms};
 use fora_core::board_state::roles::{
-    resolve_signer_key, AuthorityProof, AuthorizedRole, AuthorizedRoleAssignment, RoleId, RolesV1,
+    resolve_signer_key, verify_moderation_authority, AuthorityProof, AuthorizedRole,
+    AuthorizedRoleAssignment, ModerationPower, Role, RoleAssignment, RoleId, RolesV1,
 };
 use fora_core::board_state::{ChatBoardParametersV1, OwnerKeysV1};
 use fora_core::crypto::{
@@ -65,6 +66,73 @@ pub(crate) fn is_owner_or_admin_at(
                 .appointed_at
                 .is_none_or(|appointed| system_time_ms(appointed) <= at_ms)
     })
+}
+
+/// Whether `role` was active (not yet deleted) at `at_ms`.
+pub(crate) fn role_active_at(role: &Role, at_ms: i64) -> bool {
+    if !role.deleted {
+        return true;
+    }
+    role.signed_at != SystemTime::UNIX_EPOCH && system_time_ms(role.signed_at) > at_ms
+}
+
+/// Whether `assignment` was active (not yet revoked) at `at_ms`.
+pub(crate) fn assignment_active_at(assignment: &RoleAssignment, at_ms: i64) -> bool {
+    if !assignment.revoked {
+        return true;
+    }
+    assignment.signed_at != SystemTime::UNIX_EPOCH && system_time_ms(assignment.signed_at) > at_ms
+}
+
+/// Roles held by `member_id` at `at_ms`, honoring post-dated role deletions
+/// and assignment revocations so historical records stay verifiable.
+pub(crate) fn active_roles_of_at<'a>(
+    roles: &'a RolesV1,
+    member_id: &MemberId,
+    at_ms: i64,
+) -> Vec<&'a Role> {
+    let mut result = Vec::new();
+    for assignment in &roles.assignments {
+        if assignment.assignment.member_id != *member_id
+            || !assignment_active_at(&assignment.assignment, at_ms)
+        {
+            continue;
+        }
+        if let Some(role) = roles
+            .roles
+            .iter()
+            .find(|r| r.role.id == assignment.assignment.role_id)
+        {
+            if role_active_at(&role.role, at_ms) {
+                result.push(&role.role);
+            }
+        }
+    }
+    result
+}
+
+/// Whether `member_id` held `power` over `scope_chain` at `at_ms`.
+pub(crate) fn has_moderation_power_at(
+    roles: &RolesV1,
+    member_id: &MemberId,
+    power: ModerationPower,
+    scope_chain: &[MessageId],
+    at_ms: i64,
+) -> bool {
+    active_roles_of_at(roles, member_id, at_ms)
+        .iter()
+        .any(|role| {
+            let enabled = match power {
+                ModerationPower::Edit => role.can_edit_posts,
+                ModerationPower::Delete => role.can_delete_posts,
+                ModerationPower::Close => role.can_close_posts,
+                ModerationPower::Pin => role.can_pin_posts,
+                ModerationPower::Move => role.can_move_posts,
+            };
+            enabled
+                && (role.scope.is_empty()
+                    || role.scope.iter().any(|scope_id| scope_chain.contains(scope_id)))
+        })
 }
 
 pub(crate) fn build_board_view(
@@ -197,14 +265,14 @@ fn verify_board_config_snapshot(
 ) -> Result<(), String> {
     let cfg = &auth_cfg.configuration;
     if cfg.owner_member_id != owner_id {
-        return Err("open-join configuration belongs to another board".to_string());
+        return Err("board configuration belongs to another board".to_string());
     }
     let cfg_owner_key = authority
         .ownership
         .owner_key_at(view, board_params, cfg.updated_at)?;
     auth_cfg
         .verify_signature(&cfg_owner_key)
-        .map_err(|error| format!("invalid open-join configuration signature: {error}"))?;
+        .map_err(|error| format!("invalid board configuration signature: {error}"))?;
     cfg.validate()
 }
 
@@ -376,10 +444,14 @@ pub(crate) fn verify_participant_certificate(
                 return Err("the invite token had expired".to_string());
             }
         }
-        authority
+        if !view
             .roles
-            .role(&token.token.role_id)
-            .ok_or("the invite token grants a role that no longer exists")?;
+            .roles
+            .iter()
+            .any(|r| r.role.id == token.token.role_id && role_active_at(&r.role, joined_at))
+        {
+            return Err("the invite token grants a role that did not exist when joined".to_string());
+        }
         proof
             .verify(
                 &token.token.verifying_key,
@@ -510,13 +582,19 @@ pub(crate) fn verify_token_manager_for(
     board_params: &ChatBoardParametersV1,
     at: SystemTime,
 ) -> Result<(), String> {
+    let at_ms = system_time_ms(at);
     if *signer == authority.ownership.owner_at(board_params, at) {
         return Ok(());
     }
-    if verify_owner_or_admin(view, board_params, signer, token.authority.as_deref(), at).is_ok() {
+    if verify_owner_or_admin(view, board_params, signer, token.authority.as_deref(), at).is_ok()
+        || is_owner_or_admin_at(view, board_params, signer, at_ms)
+    {
         return Ok(());
     }
-    if view.roles.can_manage_access(signer) {
+    if active_roles_of_at(&view.roles, signer, at_ms)
+        .iter()
+        .any(|role| role.can_manage_access)
+    {
         return Ok(());
     }
     if let Some(proof) = token.authority.as_deref() {
@@ -554,15 +632,20 @@ pub(crate) fn verify_token_manager_for(
                     .assignment
                     .verify_signature_with_algs(&assignment_key, &required)
                     .map_err(|error| format!("invalid role assignment signature: {error}"))?;
+                let assign_at = grant.assignment.assignment.signed_at;
+                let assign_at_ms = system_time_ms(assign_at);
                 if verify_owner_or_admin(
                     view,
                     board_params,
                     &assignment_signer,
                     grant.assignment.authority.as_deref(),
-                    grant.assignment.assignment.signed_at,
+                    assign_at,
                 )
                 .is_ok()
-                    || view.roles.can_manage_access(&assignment_signer)
+                    || is_owner_or_admin_at(view, board_params, &assignment_signer, assign_at_ms)
+                    || active_roles_of_at(&view.roles, &assignment_signer, assign_at_ms)
+                        .iter()
+                        .any(|role| role.can_manage_access)
                 {
                     return Ok(());
                 }
@@ -576,6 +659,7 @@ pub(crate) fn verify_authority_records(
     authority: &TopicAuthorityV1,
     view: &ChatBoardStateV1,
     board_params: &ChatBoardParametersV1,
+    params: &TopicParamsV1,
 ) -> Result<(), String> {
     authority.ownership.verify(view, board_params)?;
     authority.admins.verify(view, board_params)?;
@@ -664,17 +748,25 @@ pub(crate) fn verify_authority_records(
         return Err("the topic has no policy".to_string());
     }
     if let Some(source) = &authority.source_configuration {
-        let at_ms = system_time_ms(source.configuration.updated_at);
-        let owner_key = authority.ownership.owner_key_at(
+        verify_board_config_snapshot(
+            authority,
             view,
             board_params,
-            system_time_from_ms(at_ms),
+            board_params.owner_id(),
+            source,
         )?;
-        source
-            .verify_signature(&owner_key)
-            .map_err(|error| format!("invalid source configuration signature: {error}"))?;
     }
     if let Some(policy) = &authority.policy {
+        if let Some(bound_owner) = policy.policy.board_owner {
+            if bound_owner != params.board_owner {
+                return Err("topic policy belongs to another board".to_string());
+            }
+        }
+        if let Some(bound_topic) = policy.policy.topic_id {
+            if bound_topic != MessageId::from_bytes(params.topic_id) {
+                return Err("topic policy belongs to another topic".to_string());
+            }
+        }
         let at_ms = policy.policy.updated_at;
         let owner_key = authority.ownership.owner_key_at(
             view,
@@ -1424,7 +1516,7 @@ pub(crate) fn verify_posts_rate_limit_state(
     let limit = policy.max_posts_per_window as usize;
     let mut by_author: BTreeMap<MemberId, Vec<i64>> = BTreeMap::new();
     for post in posts.values() {
-        if policy_applies_at(&policy, post.post.created_at) {
+        if !post.is_erased() && policy_applies_at(&policy, post.post.created_at) {
             by_author
                 .entry(post.post.author)
                 .or_default()
@@ -1453,7 +1545,7 @@ pub(crate) fn enforce_posts_rate_limit_and_cap(
             BTreeMap::new();
         let mut kept: BTreeMap<MessageId, AuthorizedTopicPostV1> = BTreeMap::new();
         for (id, post) in std::mem::take(posts) {
-            if policy_applies_at(&policy, post.post.created_at) {
+            if !post.is_erased() && policy_applies_at(&policy, post.post.created_at) {
                 by_author.entry(post.post.author).or_default().push((id, post));
             } else {
                 kept.insert(id, post);
@@ -1651,4 +1743,224 @@ pub(crate) fn merge_generation(
     };
     chosen.close_proof = close_proof;
     chosen
+}
+
+pub(crate) fn merge_post_entry(
+    posts: &mut BTreeMap<MessageId, AuthorizedTopicPostV1>,
+    post: &AuthorizedTopicPostV1,
+) {
+    let id = post.id();
+    match posts.get_mut(&id) {
+        Some(existing) => {
+            if post.is_erased()
+                && (!existing.is_erased()
+                    || (existing.purged_id == post.purged_id
+                        && (post.hash(), sig_tie_hash(&post.signature))
+                            < (existing.hash(), sig_tie_hash(&existing.signature))))
+            {
+                *existing = post.clone();
+            }
+        }
+        None => {
+            posts.insert(id, post.clone());
+        }
+    }
+}
+
+pub(crate) fn resolve_author_key(
+    authority: &TopicAuthorityV1,
+    participants: &[AuthorizedParticipantV1],
+    author: MemberId,
+    view: &ChatBoardStateV1,
+    board_params: &ChatBoardParametersV1,
+    at: i64,
+    params: &TopicParamsV1,
+) -> Result<VerifyingKeySet, String> {
+    let owner_at_key =
+        authority
+            .ownership
+            .owner_key_at(view, board_params, system_time_from_ms(at))?;
+    if author == MemberId::from(&owner_at_key) {
+        return Ok(owner_at_key);
+    }
+    if author == params.owner_id() {
+        return view.founding_owner_keys(board_params);
+    }
+    if let Some(participant) = participants
+        .iter()
+        .find(|p| p.record.member_id == author)
+    {
+        return Ok(participant.record.member_vk.clone());
+    }
+    resolve_signer_key(view, board_params, &author, None)
+}
+
+pub(crate) fn verify_trust_records(
+    trust: &[AuthorizedTrustV1],
+    participants: &[AuthorizedParticipantV1],
+    section_chain: &[SectionId],
+    view: &ChatBoardStateV1,
+    board_params: &ChatBoardParametersV1,
+) -> Result<(), String> {
+    let required = view.required_sig_algs()?;
+    for entry in trust {
+        if !participants
+            .iter()
+            .any(|p| p.record.member_id == entry.trust.member_id)
+        {
+            return Err("trust targets a non-participant".to_string());
+        }
+        if entry.trust.generation == 0 {
+            return Err("trust generation must be positive".to_string());
+        }
+        let signer = entry.trust.signed_by;
+        let key = resolve_signer_key(view, board_params, &signer, entry.signer_key.as_ref())?;
+        verify_topic_struct_with_algs(&entry.trust, &entry.signature, &key, &required)
+            .map_err(|error| format!("invalid trust signature: {error}"))?;
+        verify_moderation_authority(
+            view,
+            board_params,
+            &signer,
+            ModerationPower::Delete,
+            section_chain,
+            entry.authority.as_deref(),
+            system_time_from_ms(entry.trust.created_at),
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_approval_record_common(
+    entry: &AuthorizedTopicApprovalV1,
+    target_exists: bool,
+    section_chain: &[SectionId],
+    view: &ChatBoardStateV1,
+    board_params: &ChatBoardParametersV1,
+) -> Result<(), String> {
+    let approval = &entry.approval;
+    if !target_exists {
+        return Err("approval targets a missing post".to_string());
+    }
+    if approval.generation == 0 {
+        return Err("approval generation must be positive".to_string());
+    }
+    if let Some(scope) = approval.scope {
+        if !section_chain.contains(&scope) {
+            return Err("approval scope is not the topic section".to_string());
+        }
+    }
+    let signer = approval.signed_by;
+    let key = resolve_signer_key(view, board_params, &signer, entry.signer_key.as_ref())?;
+    let required = view.required_sig_algs()?;
+    verify_topic_struct_with_algs(approval, &entry.signature, &key, &required)
+        .map_err(|error| format!("invalid approval signature: {error}"))?;
+    verify_moderation_authority(
+        view,
+        board_params,
+        &signer,
+        ModerationPower::Delete,
+        section_chain,
+        entry.authority.as_deref(),
+        system_time_from_ms(approval.created_at),
+    )?;
+    Ok(())
+}
+
+pub(crate) fn normalize_participants(participants: &mut Vec<AuthorizedParticipantV1>) {
+    let mut dedup = Vec::with_capacity(participants.len());
+    for p in std::mem::take(participants) {
+        merge_participant(&mut dedup, &p);
+    }
+    dedup.sort_by_key(|p| p.record.member_id.0 .0);
+    *participants = dedup;
+}
+
+pub(crate) fn normalize_trust(trust: &mut Vec<AuthorizedTrustV1>) {
+    let mut dedup = Vec::with_capacity(trust.len());
+    for t in std::mem::take(trust) {
+        merge_trust(&mut dedup, &t);
+    }
+    dedup.sort_by_key(|t| {
+        (
+            t.trust.member_id.0 .0,
+            t.trust.generation,
+            t.trust.signed_by.0 .0,
+        )
+    });
+    *trust = dedup;
+}
+
+pub(crate) fn normalize_approvals(approvals: &mut Vec<AuthorizedTopicApprovalV1>) {
+    let mut dedup = Vec::with_capacity(approvals.len());
+    for a in std::mem::take(approvals) {
+        merge_approval(&mut dedup, &a);
+    }
+    dedup.sort_by_key(|a| {
+        (
+            a.approval.target.0 .0,
+            a.approval.generation,
+            a.approval.signed_by.0 .0,
+        )
+    });
+    *approvals = dedup;
+}
+
+pub(crate) fn summarize_participants(
+    participants: &[AuthorizedParticipantV1],
+) -> BTreeMap<MemberId, [u8; 32]> {
+    let mut map = BTreeMap::new();
+    for participant in participants {
+        map.insert(participant.record.member_id, participant.hash());
+    }
+    map
+}
+
+pub(crate) fn summarize_trust(
+    trust: &[AuthorizedTrustV1],
+) -> BTreeMap<MemberId, (u64, bool, u64)> {
+    let mut map = BTreeMap::new();
+    for entry in trust {
+        let candidate = (
+            entry.trust.generation,
+            entry.trust.trusted,
+            trust_tie_u64(entry),
+        );
+        let replace = match map.get(&entry.trust.member_id).copied() {
+            None => true,
+            Some((gen, trusted, tie)) => {
+                candidate.0 > gen
+                    || (candidate.0 == gen && !candidate.1 && trusted)
+                    || (candidate.0 == gen && candidate.1 == trusted && candidate.2 < tie)
+            }
+        };
+        if replace {
+            map.insert(entry.trust.member_id, candidate);
+        }
+    }
+    map
+}
+
+pub(crate) fn summarize_approvals(
+    approvals: &[AuthorizedTopicApprovalV1],
+) -> BTreeMap<MessageId, (u64, bool, u64)> {
+    let mut map = BTreeMap::new();
+    for entry in approvals {
+        let candidate = (
+            entry.approval.generation,
+            entry.approval.approved,
+            approval_tie_u64(entry),
+        );
+        let replace = match map.get(&entry.approval.target).copied() {
+            None => true,
+            Some((gen, approved, tie)) => {
+                candidate.0 > gen
+                    || (candidate.0 == gen && !candidate.1 && approved)
+                    || (candidate.0 == gen && candidate.1 == approved && candidate.2 < tie)
+            }
+        };
+        if replace {
+            map.insert(entry.approval.target, candidate);
+        }
+    }
+    map
 }

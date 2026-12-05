@@ -426,28 +426,290 @@ pub struct VerifiedGhostKey {
     pub notary_info: String,
 }
 
+/// Strict, dependency-free JSON scanner used to extract a top-level unsigned
+/// integer `"amount"` field without being fooled by nested objects, escaped
+/// string contents, or malformed JSON.
+struct StrictJsonCursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> StrictJsonCursor<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            bytes: input.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_string(&mut self) -> Option<String> {
+        if self.peek() != Some(b'"') {
+            return None;
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while let Some(&b) = self.bytes.get(self.pos) {
+            self.pos += 1;
+            match b {
+                b'"' => return Some(out),
+                b'\\' => {
+                    let esc = *self.bytes.get(self.pos)?;
+                    self.pos += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let hex = self.bytes.get(self.pos..self.pos + 4)?;
+                            let hex_str = std::str::from_utf8(hex).ok()?;
+                            let code = u16::from_str_radix(hex_str, 16).ok()?;
+                            self.pos += 4;
+                            if let Some(ch) = char::from_u32(u32::from(code)) {
+                                out.push(ch);
+                            } else {
+                                out.push('\u{FFFD}');
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+                0x00..=0x1F => return None,
+                _ => {
+                    // Advance through valid UTF-8 scalar from `self.pos - 1`.
+                    let start = self.pos - 1;
+                    let rest = std::str::from_utf8(&self.bytes[start..]).ok()?;
+                    let ch = rest.chars().next()?;
+                    out.push(ch);
+                    self.pos = start + ch.len_utf8();
+                }
+            }
+        }
+        None
+    }
+
+    fn skip_number(&mut self) -> Option<()> {
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek()? {
+            b'0' => self.pos += 1,
+            b'1'..=b'9' => {
+                while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                    self.pos += 1;
+                }
+            }
+            _ => return None,
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                self.pos += 1;
+            }
+        }
+        Some(())
+    }
+
+    fn parse_u32_integer(&mut self) -> Option<u32> {
+        let start = self.pos;
+        match self.peek()? {
+            b'0' => self.pos += 1,
+            b'1'..=b'9' => {
+                while self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                    self.pos += 1;
+                }
+            }
+            _ => return None,
+        }
+        // Reject fractional, scientific, or malformed trailing number tokens.
+        if matches!(self.peek(), Some(b'.' | b'e' | b'E' | b'0'..=b'9')) {
+            return None;
+        }
+        let slice = std::str::from_utf8(&self.bytes[start..self.pos]).ok()?;
+        slice.parse::<u32>().ok()
+    }
+
+    fn skip_value(&mut self, depth: u8) -> Option<()> {
+        if depth == 0 {
+            return None;
+        }
+        self.skip_ws();
+        match self.peek()? {
+            b'"' => {
+                self.parse_string()?;
+                Some(())
+            }
+            b'{' => {
+                self.pos += 1;
+                self.skip_ws();
+                if self.peek() == Some(b'}') {
+                    self.pos += 1;
+                    return Some(());
+                }
+                loop {
+                    self.skip_ws();
+                    self.parse_string()?;
+                    self.skip_ws();
+                    if self.peek() != Some(b':') {
+                        return None;
+                    }
+                    self.pos += 1;
+                    self.skip_value(depth - 1)?;
+                    self.skip_ws();
+                    match self.peek()? {
+                        b',' => self.pos += 1,
+                        b'}' => {
+                            self.pos += 1;
+                            return Some(());
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            b'[' => {
+                self.pos += 1;
+                self.skip_ws();
+                if self.peek() == Some(b']') {
+                    self.pos += 1;
+                    return Some(());
+                }
+                loop {
+                    self.skip_value(depth - 1)?;
+                    self.skip_ws();
+                    match self.peek()? {
+                        b',' => self.pos += 1,
+                        b']' => {
+                            self.pos += 1;
+                            return Some(());
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            b't' => {
+                if self.bytes.get(self.pos..self.pos + 4) == Some(b"true") {
+                    self.pos += 4;
+                    Some(())
+                } else {
+                    None
+                }
+            }
+            b'f' => {
+                if self.bytes.get(self.pos..self.pos + 5) == Some(b"false") {
+                    self.pos += 5;
+                    Some(())
+                } else {
+                    None
+                }
+            }
+            b'n' => {
+                if self.bytes.get(self.pos..self.pos + 4) == Some(b"null") {
+                    self.pos += 4;
+                    Some(())
+                } else {
+                    None
+                }
+            }
+            b'-' | b'0'..=b'9' => self.skip_number(),
+            _ => None,
+        }
+    }
+
+    fn extract_top_level_amount(&mut self) -> Option<u32> {
+        self.skip_ws();
+        if self.peek() != Some(b'{') {
+            return None;
+        }
+        self.pos += 1;
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            self.skip_ws();
+            return None;
+        }
+        let mut amount: Option<u32> = None;
+        let mut saw_amount = false;
+        loop {
+            self.skip_ws();
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return None;
+            }
+            self.pos += 1;
+            self.skip_ws();
+            if key == "amount" {
+                if saw_amount {
+                    return None;
+                }
+                saw_amount = true;
+                amount = Some(self.parse_u32_integer()?);
+            } else {
+                self.skip_value(32)?;
+            }
+            self.skip_ws();
+            match self.peek()? {
+                b',' => self.pos += 1,
+                b'}' => {
+                    self.pos += 1;
+                    self.skip_ws();
+                    return if self.pos == self.bytes.len() {
+                        amount
+                    } else {
+                        None
+                    };
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
 /// Extract the USD donation amount from a GhostKey notary `info` string
 /// (matching `freenet/ghostkeys` delegate's `extract_amount` parser).
 pub fn extract_ghostkey_donation_usd(info: &str) -> Option<u32> {
     let trimmed = info.trim();
     if trimmed.starts_with('{') {
-        let key_pos = trimmed.find("\"amount\"")?;
-        let after_key = &trimmed[key_pos + "\"amount\"".len()..];
-        let colon = after_key.find(':')?;
-        let after_colon = after_key[colon + 1..].trim_start();
-        let digits: String = after_colon
-            .chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
-        if digits.is_empty() {
-            None
-        } else {
-            digits.parse().ok()
-        }
+        StrictJsonCursor::new(trimmed).extract_top_level_amount()
     } else {
         trimmed
             .strip_prefix("donation_amount:")
-            .and_then(|s| s.trim().parse().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse().ok())
     }
 }
 
@@ -746,6 +1008,29 @@ mod tests {
             extract_ghostkey_donation_usd(r#"{"amount": 1}"#),
             Some(1)
         );
+        assert_eq!(
+            extract_ghostkey_donation_usd(r#"{"note": "\"amount\": 99999", "amount": 5}"#),
+            Some(5)
+        );
+        assert_eq!(
+            extract_ghostkey_donation_usd(r#"{"nested": {"amount": 99999}, "amount": 7}"#),
+            Some(7)
+        );
+        assert_eq!(
+            extract_ghostkey_donation_usd(r#"{"note": "\"amount\": 99999"}"#),
+            None
+        );
+        assert_eq!(
+            extract_ghostkey_donation_usd(r#"{"nested": {"amount": 99999}}"#),
+            None
+        );
+        assert_eq!(
+            extract_ghostkey_donation_usd(r#"{"amount": 5, "amount": 10}"#),
+            None
+        );
+        assert_eq!(extract_ghostkey_donation_usd(r#"{"amount": 5} trailing"#), None);
+        assert_eq!(extract_ghostkey_donation_usd(r#"{"amount": -5}"#), None);
+        assert_eq!(extract_ghostkey_donation_usd(r#"{"amount": 5.5}"#), None);
         assert_eq!(extract_ghostkey_donation_usd("donation_amount:5"), Some(5));
         assert_eq!(extract_ghostkey_donation_usd("{}"), None);
     }

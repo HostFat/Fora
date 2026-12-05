@@ -21,6 +21,10 @@ use std::time::SystemTime;
 pub const MAX_SECTIONS: usize = 150;
 pub const MAX_SECTION_NAME: usize = 200;
 pub const MAX_SECTION_DESCRIPTION: usize = 2_000;
+pub const MAX_SECTION_ICON: usize = 64;
+pub const MAX_SECTION_COLOR: usize = 32;
+pub const MAX_SECTION_ALLOWED_ROLES: usize = 64;
+pub const MAX_SECTION_SEALED_NAME_BYTES: usize = 512;
 pub const MAX_SECTION_CHAIN: usize = 64;
 
 pub type SectionId = MessageId;
@@ -113,6 +117,26 @@ impl SectionV1 {
         {
             return Err("section description is too long".to_string());
         }
+        if self
+            .icon
+            .as_ref()
+            .is_some_and(|value| value.chars().count() > MAX_SECTION_ICON)
+        {
+            return Err("section icon is too long".to_string());
+        }
+        if self.color.chars().count() > MAX_SECTION_COLOR {
+            return Err("section color is too long".to_string());
+        }
+        if self.allowed_roles.len() > MAX_SECTION_ALLOWED_ROLES {
+            return Err("section allowed_roles exceeds limit".to_string());
+        }
+        if self
+            .sealed_name
+            .as_ref()
+            .is_some_and(|value| value.declared_len() > MAX_SECTION_SEALED_NAME_BYTES)
+        {
+            return Err("section sealed_name is too long".to_string());
+        }
         if self.parent == Some(self.id) {
             return Err("a section cannot be its own parent".to_string());
         }
@@ -174,6 +198,12 @@ pub struct SectionState {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct SectionsSummary {
     pub sections: BTreeMap<SectionId, SectionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_floor: Option<(bool, SectionId)>,
+}
+
+fn section_retention_rank(entry: &AuthorizedSectionV1) -> (bool, std::cmp::Reverse<SectionId>) {
+    (!entry.section.deleted, std::cmp::Reverse(entry.section.id))
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -287,6 +317,15 @@ impl SectionsV1 {
             .sort_by_key(|entry| (entry.section.id.0 .0, entry.section.generation));
     }
 
+    fn enforce_cap_and_sort(&mut self) {
+        if self.sections.len() > MAX_SECTIONS {
+            self.sections
+                .sort_by(|a, b| section_retention_rank(b).cmp(&section_retention_rank(a)));
+            self.sections.truncate(MAX_SECTIONS);
+        }
+        self.sort();
+    }
+
     fn retain_valid(
         &mut self,
         state: &ChatBoardStateV1,
@@ -302,7 +341,7 @@ impl SectionsV1 {
             )
         });
         self.sections.dedup_by_key(|entry| entry.section.id);
-        self.sort();
+        self.enforce_cap_and_sort();
     }
 }
 
@@ -327,11 +366,12 @@ impl ComposableState for SectionsV1 {
             }
             self.verify_entry(parent_state, parameters, entry)?;
         }
-        // Parent links must not form a cycle.
+        // Parent links must not form a cycle (walk up to all sections so cycles
+        // longer than MAX_SECTION_CHAIN cannot slip through).
         for entry in &self.sections {
             let mut seen = HashSet::new();
             let mut current = entry.section.parent;
-            for _ in 0..MAX_SECTION_CHAIN {
+            for _ in 0..self.sections.len() {
                 let Some(id) = current else {
                     break;
                 };
@@ -354,6 +394,14 @@ impl ComposableState for SectionsV1 {
         _parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
     ) -> Self::Summary {
+        let retention_floor = if self.sections.len() >= MAX_SECTIONS {
+            self.sections
+                .iter()
+                .min_by_key(|entry| section_retention_rank(entry))
+                .map(|entry| (!entry.section.deleted, entry.section.id))
+        } else {
+            None
+        };
         SectionsSummary {
             sections: self
                 .sections
@@ -369,6 +417,7 @@ impl ComposableState for SectionsV1 {
                     )
                 })
                 .collect(),
+            retention_floor,
         }
     }
 
@@ -387,11 +436,19 @@ impl ComposableState for SectionsV1 {
                     deleted: entry.section.deleted,
                     digest: entry.digest(),
                 };
-                old_state_summary
-                    .sections
-                    .get(&entry.section.id)
-                    .map(|known| *known != state)
-                    .unwrap_or(true)
+                match old_state_summary.sections.get(&entry.section.id) {
+                    Some(known) => *known != state,
+                    None => {
+                        if let Some((floor_active, floor_id)) = old_state_summary.retention_floor {
+                            if section_retention_rank(entry)
+                                < (floor_active, std::cmp::Reverse(floor_id))
+                            {
+                                return false;
+                            }
+                        }
+                        true
+                    }
+                }
             })
             .cloned()
             .collect();
@@ -431,11 +488,9 @@ impl ComposableState for SectionsV1 {
                 }
             }
         }
-        if self.sections.len() > MAX_SECTIONS {
-            return Err("too many sections".to_string());
-        }
         self.sort();
         self.sections.dedup_by_key(|entry| entry.section.id);
+        self.enforce_cap_and_sort();
         Ok(())
     }
 }

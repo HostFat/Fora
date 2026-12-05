@@ -386,6 +386,37 @@ impl OwnershipV1 {
             .map(|member| member.member.member_vk.clone())
     }
 
+    /// Verify that `embedded` is the verifying key set of `member_id`. On
+    /// slim-root `fora-contract` states (`state.members.members.is_empty()`),
+    /// where the member roster lives in sharded `member-contract` buckets,
+    /// fall back to direct cryptographic identity binding (`MemberId::from(embedded) == *member_id`)
+    /// while callers still enforce `admin.admins` membership where required.
+    fn verify_member_key(
+        state: &ChatBoardStateV1,
+        parameters: &ChatBoardParametersV1,
+        known_owner_keys: &std::collections::HashMap<MemberId, VerifyingKeySet>,
+        member_id: &MemberId,
+        embedded: &VerifyingKeySet,
+        not_found_err: &str,
+        mismatch_err: &str,
+    ) -> Result<(), String> {
+        match Self::resolve_key(state, parameters, known_owner_keys, member_id) {
+            Some(expected) => {
+                if expected != *embedded {
+                    return Err(mismatch_err.to_string());
+                }
+                Ok(())
+            }
+            None if state.members.members.is_empty() => {
+                if MemberId::from(embedded) != *member_id {
+                    return Err(mismatch_err.to_string());
+                }
+                Ok(())
+            }
+            None => Err(not_found_err.to_string()),
+        }
+    }
+
     /// Active admins at `at` (excluding `current_owner` and deactivated keys).
     pub fn active_admins_at(
         &self,
@@ -485,18 +516,24 @@ impl OwnershipV1 {
         for entry in &self.transfers {
             known_owner_keys.insert(entry.transfer.to, entry.transfer.to_key.clone());
         }
-        let expected_voter_key =
-            Self::resolve_key(state, parameters, &known_owner_keys, &vote.vote.voter)
-                .ok_or_else(|| "Succession voter key not found".to_string())?;
-        if expected_voter_key != vote.vote.voter_key {
-            return Err("Succession voter key does not match the member".to_string());
-        }
-        let expected_to_key =
-            Self::resolve_key(state, parameters, &known_owner_keys, &vote.vote.to)
-                .ok_or_else(|| "Succession target key not found".to_string())?;
-        if expected_to_key != vote.vote.to_key {
-            return Err("Succession target key does not match the member".to_string());
-        }
+        Self::verify_member_key(
+            state,
+            parameters,
+            &known_owner_keys,
+            &vote.vote.voter,
+            &vote.vote.voter_key,
+            "Succession voter key not found",
+            "Succession voter key does not match the member",
+        )?;
+        Self::verify_member_key(
+            state,
+            parameters,
+            &known_owner_keys,
+            &vote.vote.to,
+            &vote.vote.to_key,
+            "Succession target key not found",
+            "Succession target key does not match the member",
+        )?;
         Ok(())
     }
 
@@ -556,6 +593,28 @@ impl OwnershipV1 {
                     .succession_timelock_secs
                     .min(max_timelock_secs) as i64)
                     .saturating_mul(1_000);
+                let config_ms = system_time_ms(state.configuration.configuration.updated_at);
+                // Enforce the current configuration's timelock for transfers at or
+                // after `configuration.updated_at` (and for backdated transfers
+                // where the config is NOT validly signed by the post-transfer owner
+                // at `configuration.updated_at`), so raising `succession_timelock_secs`
+                // later never retroactively invalidates completed historical successions.
+                let enforce_timelock = if at >= config_ms {
+                    true
+                } else {
+                    !self
+                        .owner_key_at(
+                            state,
+                            parameters,
+                            state.configuration.configuration.updated_at,
+                        )
+                        .is_ok_and(|cfg_owner| {
+                            state
+                                .configuration
+                                .verify_signature_with_required(&cfg_owner, &required_algs)
+                                .is_ok()
+                        })
+                };
                 let mut voters = std::collections::HashSet::new();
                 let mut matured_voters = 0usize;
                 let mut valid_keys = Vec::new();
@@ -604,14 +663,15 @@ impl OwnershipV1 {
                             );
                         }
                     }
-                    let expected_key =
-                        Self::resolve_key(state, parameters, &known_owner_keys, &vote.voter)
-                            .ok_or_else(|| "Succession voter key is unknown".to_string())?;
-                    if expected_key != vote.voter_key {
-                        return Err(
-                            "Succession voter key does not match the member".to_string()
-                        );
-                    }
+                    Self::verify_member_key(
+                        state,
+                        parameters,
+                        &known_owner_keys,
+                        &vote.voter,
+                        &vote.voter_key,
+                        "Succession voter key is unknown",
+                        "Succession voter key does not match the member",
+                    )?;
                     if at >= vote_ms.saturating_add(timelock_ms) {
                         matured_voters += 1;
                     }
@@ -624,7 +684,7 @@ impl OwnershipV1 {
                         quorum
                     ));
                 }
-                if timelock_ms > 0 && matured_voters < quorum {
+                if enforce_timelock && timelock_ms > 0 && matured_voters < quorum {
                     return Err(format!(
                         "Succession timelock has not elapsed for enough admin votes: {} < {}",
                         matured_voters, quorum
@@ -646,11 +706,15 @@ impl OwnershipV1 {
             // as a member even after cleanup drops its record: once it owns the
             // board again the owner is implicit, and a return transfer names
             // exactly it.
-            let member_key = Self::resolve_key(state, parameters, &known_owner_keys, &transfer.to)
-                .ok_or_else(|| "Owner transfer target is not a member".to_string())?;
-            if member_key != transfer.to_key {
-                return Err("Owner transfer target key does not match the member".to_string());
-            }
+            Self::verify_member_key(
+                state,
+                parameters,
+                &known_owner_keys,
+                &transfer.to,
+                &transfer.to_key,
+                "Owner transfer target is not a member",
+                "Owner transfer target key does not match the member",
+            )?;
             let admin_signed_at = match state
                 .admin
                 .admins
@@ -705,13 +769,15 @@ impl OwnershipV1 {
             if entry.deactivation.member == from {
                 return Err("The current owner cannot deactivate its key".to_string());
             }
-            let expected =
-                Self::resolve_key(state, parameters, &known_owner_keys, &entry.deactivation.member);
-            match expected {
-                Some(key) if key == entry.deactivation.key => {}
-                Some(_) => return Err("Deactivation key does not match the member".to_string()),
-                None => return Err("Deactivation targets an unknown key".to_string()),
-            }
+            Self::verify_member_key(
+                state,
+                parameters,
+                &known_owner_keys,
+                &entry.deactivation.member,
+                &entry.deactivation.key,
+                "Deactivation targets an unknown key",
+                "Deactivation key does not match the member",
+            )?;
         }
 
         // Pending succession votes target the next generation and must be
@@ -730,23 +796,42 @@ impl OwnershipV1 {
         Ok(())
     }
 
-    /// Keep one transfer per generation (lowest digest wins, so concurrent
-    /// transfers converge), drop the tail that no longer verifies, keep the
-    /// latest deactivation per member, and keep only valid current-generation
+    /// Keep one valid transfer per sequential generation (lowest canonical
+    /// digest wins, verifying signatures/quorums BEFORE deduplicating so forged
+    /// candidates can never shadow valid transfers), keep the latest valid
+    /// deactivation per member, and keep only valid current-generation
     /// succession votes (latest per voter).
     pub fn cleanup(&mut self, state: &ChatBoardStateV1, parameters: &ChatBoardParametersV1) {
         let pending_votes = std::mem::take(&mut self.succession_votes);
+        let mut pending_deactivations = std::mem::take(&mut self.deactivations);
+        let mut candidate_transfers = std::mem::take(&mut self.transfers);
 
-        self.transfers
-            .sort_by_key(|entry| (entry.transfer.generation, entry.transfer.digest()));
-        self.transfers
-            .dedup_by_key(|entry| entry.transfer.generation);
-        self.transfers.truncate(MAX_OWNER_TRANSFERS);
-        while !self.transfers.is_empty() && self.verify(state, parameters).is_err() {
-            self.transfers.pop();
+        candidate_transfers.sort_by_key(|entry| {
+            (
+                entry.transfer.generation,
+                entry.transfer.digest(),
+                sig_tie_hash(&entry.signature),
+            )
+        });
+        for generation in 1..=(MAX_OWNER_TRANSFERS as u64) {
+            let mut accepted = false;
+            for entry in candidate_transfers
+                .iter()
+                .filter(|entry| entry.transfer.generation == generation)
+            {
+                self.transfers.push(entry.clone());
+                if self.verify(state, parameters).is_ok() {
+                    accepted = true;
+                    break;
+                }
+                self.transfers.pop();
+            }
+            if !accepted {
+                break;
+            }
         }
 
-        self.deactivations.sort_by(|a, b| {
+        pending_deactivations.sort_by(|a, b| {
             a.deactivation
                 .member
                 .0
@@ -755,15 +840,17 @@ impl OwnershipV1 {
                 .then(b.deactivation.generation.cmp(&a.deactivation.generation))
                 .then_with(|| sig_tie_hash(&a.signature).cmp(&sig_tie_hash(&b.signature)))
         });
-        self.deactivations
-            .dedup_by_key(|entry| entry.deactivation.member);
 
-        let all = std::mem::take(&mut self.deactivations);
         let mut kept = Vec::new();
-        for entry in all {
+        let mut seen_deactivated = std::collections::HashSet::new();
+        for entry in pending_deactivations {
+            if seen_deactivated.contains(&entry.deactivation.member) {
+                continue;
+            }
             self.deactivations = kept.clone();
             self.deactivations.push(entry.clone());
             if self.verify(state, parameters).is_ok() {
+                seen_deactivated.insert(entry.deactivation.member);
                 kept.push(entry);
             }
         }
@@ -2309,6 +2396,217 @@ mod tests {
         let mut trial2 = fixture.state.ownership.clone();
         trial2.deactivations.push(weak_deactivation);
         assert!(trial2.verify(&fixture.state, &fixture.parameters).is_err());
+    }
+
+    #[test]
+    fn slim_root_empty_members_allows_admin_transfer_succession_and_deactivation() {
+        let mut fixture = fixture();
+        let (admin2_sk, admin2_id) = add_admin(&mut fixture, 3);
+        let outsider_sk = ForaSigningKey::from_bytes(&[99u8; 32]);
+        // Simulate slim-root `fora-contract` where members live in sharded contracts.
+        fixture.state.members.members.clear();
+
+        // Non-admin target must still be rejected even on slim-root.
+        let non_admin_transfer = transfer(
+            fixture.owner_id,
+            outsider_sk.member_id(),
+            outsider_sk.verifying_key(),
+            1,
+            fixture.now,
+            &fixture.owner_sk,
+        );
+        let mut bad_trial = fixture.state.ownership.clone();
+        bad_trial.transfers.push(non_admin_transfer);
+        assert!(bad_trial.verify(&fixture.state, &fixture.parameters).is_err());
+
+        // Pending succession vote by an active admin verifies on slim-root.
+        let vote1 = succession_vote(
+            fixture.owner_id,
+            admin2_id,
+            admin2_sk.verifying_key(),
+            1,
+            &fixture.admin_sk,
+            fixture.now,
+        );
+        fixture
+            .state
+            .ownership
+            .verify_pending_vote(&vote1, &fixture.state, &fixture.parameters)
+            .expect("slim-root active admin pending vote verifies");
+
+        // Admin-quorum succession + deactivation of an outgoing key verify on slim-root.
+        let vote2 = succession_vote(
+            fixture.owner_id,
+            admin2_id,
+            admin2_sk.verifying_key(),
+            1,
+            &admin2_sk,
+            fixture.now + std::time::Duration::from_secs(1),
+        );
+        let succ = AuthorizedOwnerTransfer::new_by_succession(
+            OwnerTransferV1 {
+                from: fixture.owner_id,
+                to: admin2_id,
+                to_key: admin2_sk.verifying_key(),
+                generation: 1,
+                transferred_at: fixture.now + std::time::Duration::from_secs(2),
+                outgoing: OutgoingOwnerAction::Member,
+            },
+            vec![vote1, vote2],
+            &admin2_sk,
+        );
+        let deact = AuthorizedKeyDeactivation::new(
+            KeyDeactivationV1 {
+                member: fixture.admin_id,
+                key: fixture.admin_sk.verifying_key(),
+                generation: 1,
+                deactivated_at: fixture.now + std::time::Duration::from_secs(3),
+            },
+            &fixture.admin_sk,
+        );
+        apply(
+            &mut fixture.state,
+            &fixture.parameters,
+            OwnershipDelta {
+                transfers: vec![succ],
+                deactivations: vec![deact],
+                succession_votes: Vec::new(),
+            },
+        );
+        assert_eq!(
+            fixture.state.ownership.current_owner(&fixture.parameters),
+            admin2_id
+        );
+        assert_eq!(fixture.state.ownership.deactivations.len(), 1);
+        fixture
+            .state
+            .verify(&fixture.state.clone(), &fixture.parameters)
+            .expect("slim-root board verifies after succession and deactivation");
+    }
+
+    #[test]
+    fn cleanup_isolates_bad_deactivation_and_forged_lower_digest_transfer() {
+        let fixture = fixture();
+        let valid_transfer = transfer(
+            fixture.owner_id,
+            fixture.admin_id,
+            fixture.admin_sk.verifying_key(),
+            1,
+            fixture.now,
+            &fixture.owner_sk,
+        );
+        // Find a forged generation-1 transfer (signed by non-owner) with strictly lower digest.
+        let mut secs = 1u64;
+        let forged_transfer = loop {
+            let candidate = transfer(
+                fixture.owner_id,
+                fixture.admin_id,
+                fixture.admin_sk.verifying_key(),
+                1,
+                fixture.now + std::time::Duration::from_secs(secs),
+                &fixture.admin_sk,
+            );
+            if candidate.transfer.digest() < valid_transfer.transfer.digest() {
+                break candidate;
+            }
+            secs += 1;
+        };
+        let invalid_deact = AuthorizedKeyDeactivation {
+            deactivation: KeyDeactivationV1 {
+                member: fixture.admin_id,
+                key: fixture.admin_sk.verifying_key(),
+                generation: 1,
+                deactivated_at: fixture.now,
+            },
+            signature: fixture.owner_sk.sign_governance_cbor(
+                SIGNING_DOMAIN_GOVERNANCE,
+                &KeyDeactivationV1 {
+                    member: fixture.admin_id,
+                    key: fixture.admin_sk.verifying_key(),
+                    generation: 1,
+                    deactivated_at: fixture.now,
+                },
+            ),
+        };
+
+        let mut ownership = OwnershipV1 {
+            transfers: vec![forged_transfer, valid_transfer.clone()],
+            deactivations: vec![invalid_deact],
+            succession_votes: Vec::new(),
+        };
+        ownership.cleanup(&fixture.state, &fixture.parameters);
+        assert_eq!(ownership.transfers, vec![valid_transfer]);
+        assert!(ownership.deactivations.is_empty());
+        ownership
+            .verify(&fixture.state, &fixture.parameters)
+            .expect("cleaned ownership verifies");
+    }
+
+    #[test]
+    fn raising_timelock_after_succession_does_not_invalidate_historical_transfer() {
+        let mut fixture = fixture();
+        let (admin2_sk, admin2_id) = add_admin(&mut fixture, 3);
+        let vote_time = fixture.now;
+        let transferred_at = vote_time + std::time::Duration::from_secs(5);
+        let vote1 = succession_vote(
+            fixture.owner_id,
+            admin2_id,
+            admin2_sk.verifying_key(),
+            1,
+            &fixture.admin_sk,
+            vote_time,
+        );
+        let vote2 = succession_vote(
+            fixture.owner_id,
+            admin2_id,
+            admin2_sk.verifying_key(),
+            1,
+            &admin2_sk,
+            vote_time,
+        );
+        let succ = AuthorizedOwnerTransfer::new_by_succession(
+            OwnerTransferV1 {
+                from: fixture.owner_id,
+                to: admin2_id,
+                to_key: admin2_sk.verifying_key(),
+                generation: 1,
+                transferred_at,
+                outgoing: OutgoingOwnerAction::Member,
+            },
+            vec![vote1, vote2],
+            &admin2_sk,
+        );
+        apply(
+            &mut fixture.state,
+            &fixture.parameters,
+            OwnershipDelta {
+                transfers: vec![succ],
+                deactivations: Vec::new(),
+                succession_votes: Vec::new(),
+            },
+        );
+
+        // New owner later raises succession_timelock_secs to 24 hours.
+        let mut cfg = fixture.state.configuration.configuration.clone();
+        cfg.configuration_version += 1;
+        cfg.succession_timelock_secs = 86_400;
+        cfg.updated_at = transferred_at + std::time::Duration::from_secs(60);
+        let parent = fixture.state.clone();
+        fixture
+            .state
+            .apply_delta(
+                &parent,
+                &fixture.parameters,
+                &Some(ChatBoardStateV1Delta {
+                    configuration: Some(AuthorizedConfigurationV1::new(cfg, &admin2_sk)),
+                    ..Default::default()
+                }),
+            )
+            .expect("new owner raises timelock after historical succession");
+        fixture
+            .state
+            .verify(&fixture.state.clone(), &fixture.parameters)
+            .expect("historical succession still verifies after timelock raise");
     }
 }
 

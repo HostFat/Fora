@@ -22,7 +22,7 @@ use fora_core::board_state::member_moderation::SuspensionsV1;
 use fora_core::board_state::message::MessageId;
 use fora_core::board_state::ownership::OwnershipV1;
 use fora_core::board_state::privacy::SealedBytes;
-use fora_core::board_state::rate_limit::system_time_ms;
+use fora_core::board_state::rate_limit::{system_time_from_ms, system_time_ms};
 use fora_core::board_state::roles::{AuthorityProof, ModerationPower, RoleId, RolesV1};
 use fora_core::board_state::ChatBoardParametersV1;
 use fora_core::crypto::{
@@ -33,6 +33,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 const ACTION_ID_DOMAIN: &[u8] = b"fora-topic-action-v2";
+
+pub(crate) fn empty_signature_set() -> SignatureSet {
+    SignatureSet::new(Vec::new()).expect("empty signature set")
+}
 
 /// Contract parameters. They never change, so the key is derivable by anyone.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -200,13 +204,53 @@ impl AuthorizedTopicHeaderV1 {
         .map_err(|error| format!("invalid topic header signature: {error}"))
     }
 
+    pub fn canonical_erased(
+        topic_id: [u8; 32],
+        owner_keys: &VerifyingKeySet,
+        section: Option<&SectionSnapshotV1>,
+    ) -> Self {
+        Self {
+            header: TopicHeaderV1 {
+                topic_id,
+                author: MemberId::from(owner_keys),
+                author_key: owner_keys.clone(),
+                section: section.map(|s| s.section),
+                section_chain: section.map(|s| s.chain.clone()).unwrap_or_default(),
+                title: SealedBytes::public(Vec::new()),
+                body: SealedBytes::public(Vec::new()),
+                images: Vec::new(),
+                auto_moderated: false,
+                initial_post_pow_bits: 0,
+                post_pow_nonce: None,
+                created_at: 0,
+                nonce: [0u8; 16],
+            },
+            signature: empty_signature_set(),
+        }
+    }
+
     pub fn is_erased(&self) -> bool {
-        self.header.body == SealedBytes::public(Vec::new()) && self.header.images.is_empty()
+        self.header.title == SealedBytes::public(Vec::new())
+            && self.header.body == SealedBytes::public(Vec::new())
+            && self.header.images.is_empty()
+            && !self.header.auto_moderated
+            && self.header.initial_post_pow_bits == 0
+            && self.header.post_pow_nonce.is_none()
+            && self.header.created_at == 0
+            && self.header.nonce == [0u8; 16]
+            && self.signature == empty_signature_set()
     }
 
     pub fn erase_content(&mut self) {
+        self.header.title = SealedBytes::public(Vec::new());
         self.header.body = SealedBytes::public(Vec::new());
         self.header.images.clear();
+        self.header.auto_moderated = false;
+        self.header.initial_post_pow_bits = 0;
+        self.header.post_pow_nonce = None;
+        self.header.created_at = 0;
+        self.header.nonce = [0u8; 16];
+        self.signature = empty_signature_set();
     }
 
     pub fn same_identity(&self, other: &Self) -> bool {
@@ -319,6 +363,14 @@ pub struct TopicPolicyV1 {
     pub ghostkey_bypass_min_usd: u32,
     pub generation: u64,
     pub updated_at: i64,
+    /// Optional board binding (`TopicParamsV1.board_owner`). When set, the
+    /// contract rejects replaying this policy onto another board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_owner: Option<KeySetId>,
+    /// Optional topic binding (`MessageId::from_bytes(TopicParamsV1.topic_id)`).
+    /// When set, the contract rejects replaying this policy onto another topic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_id: Option<MessageId>,
 }
 
 impl Default for TopicPolicyV1 {
@@ -337,6 +389,8 @@ impl Default for TopicPolicyV1 {
             ghostkey_bypass_min_usd: 0,
             generation: 1,
             updated_at: 0,
+            board_owner: None,
+            topic_id: None,
         }
     }
 }
@@ -443,8 +497,17 @@ impl TopicAuthorityV1 {
         match (&self.source_configuration, &self.policy) {
             (Some(source), Some(policy)) => {
                 let from_config = policy_from_configuration(&source.configuration);
-                let config_rank = (from_config.updated_at, from_config.generation);
-                let policy_rank = (policy.policy.updated_at, policy.policy.generation);
+                let config_rank = (
+                    self.ownership.epoch_at(source.configuration.updated_at),
+                    from_config.updated_at,
+                    from_config.generation,
+                );
+                let policy_rank = (
+                    self.ownership
+                        .epoch_at(system_time_from_ms(policy.policy.updated_at)),
+                    policy.policy.updated_at,
+                    policy.policy.generation,
+                );
                 if policy_rank >= config_rank {
                     policy.policy.clone()
                 } else {
@@ -508,6 +571,8 @@ pub(crate) fn policy_from_configuration(configuration: &Configuration) -> TopicP
         ghostkey_bypass_min_usd: configuration.ghostkey_bypass_min_usd.unwrap_or(0),
         generation: configuration.configuration_version as u64,
         updated_at: system_time_ms(configuration.updated_at),
+        board_owner: None,
+        topic_id: None,
     }
 }
 
@@ -672,16 +737,38 @@ impl AuthorizedTopicPostV1 {
         self.purged_id.unwrap_or_else(|| self.post.id())
     }
 
+    pub fn canonical_erased(original_id: MessageId) -> Self {
+        Self {
+            post: TopicPostV1 {
+                author: MemberId::from_bytes([0u8; 32]),
+                parent: None,
+                content: SealedBytes::public(Vec::new()),
+                images: Vec::new(),
+                post_pow_nonce: None,
+                created_at: 0,
+                nonce: [0u8; 16],
+            },
+            signature: empty_signature_set(),
+            purged_id: Some(original_id),
+        }
+    }
+
+    pub fn is_canonical_erased(&self, original_id: MessageId) -> bool {
+        *self == Self::canonical_erased(original_id)
+    }
+
     pub fn is_erased(&self) -> bool {
         self.purged_id.is_some()
             && self.post.content == SealedBytes::public(Vec::new())
             && self.post.images.is_empty()
+            && self.post.post_pow_nonce.is_none()
     }
 
     pub fn erase_content(&mut self, original_id: MessageId) {
         self.purged_id = Some(original_id);
         self.post.content = SealedBytes::public(Vec::new());
         self.post.images.clear();
+        self.post.post_pow_nonce = None;
     }
 
     pub fn same_identity(&self, other: &Self) -> bool {
@@ -689,7 +776,6 @@ impl AuthorizedTopicPostV1 {
             && self.post.parent == other.post.parent
             && self.post.created_at == other.post.created_at
             && self.post.nonce == other.post.nonce
-            && self.post.post_pow_nonce == other.post.post_pow_nonce
             && self.signature == other.signature
     }
 

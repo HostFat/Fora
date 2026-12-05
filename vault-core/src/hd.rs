@@ -11,10 +11,10 @@ const CTX_VAULT_SIGN_SEED: &str = "fora-hd-v1/vault-sign-seed-v1";
 const CTX_VAULT_ENC_KEY: &str = "fora-hd-v1/vault-enc-key-v1";
 
 fn derive_indexed(context: &str, master_seed: &[u8; 32], index: u32) -> [u8; 32] {
-    let mut input = [0u8; 36];
-    input[..32].copy_from_slice(master_seed);
-    input[32..].copy_from_slice(&index.to_le_bytes());
-    blake3::derive_key(context, &input)
+    let mut input = crate::ZeroizeArray([0u8; 36]);
+    input.0[..32].copy_from_slice(master_seed);
+    input.0[32..].copy_from_slice(&index.to_le_bytes());
+    blake3::derive_key(context, &input.0)
 }
 
 /// Derive the 32-byte `ForaSigningKey` seed for HD identity profile `#index`.
@@ -47,10 +47,12 @@ pub fn pad_vault_plaintext(plaintext: &[u8]) -> Result<Vec<u8>, String> {
         .checked_add(plaintext.len())
         .ok_or_else(|| "vault plaintext length overflow".to_string())?;
     let blocks = total_needed.div_ceil(VAULT_PAD_BLOCK_BYTES).max(1);
-    let padded_len = blocks * VAULT_PAD_BLOCK_BYTES;
+    let padded_len = blocks
+        .checked_mul(VAULT_PAD_BLOCK_BYTES)
+        .ok_or_else(|| "vault padded length overflow".to_string())?;
     let mut out = vec![0u8; padded_len];
     out[..4].copy_from_slice(&len_u32.to_le_bytes());
-    out[4..4 + plaintext.len()].copy_from_slice(plaintext);
+    out[4..total_needed].copy_from_slice(plaintext);
     Ok(out)
 }
 
@@ -60,10 +62,13 @@ pub fn unpad_vault_plaintext(padded: &[u8]) -> Result<Vec<u8>, String> {
         return Err("padded vault plaintext is too short".to_string());
     }
     let len = u32::from_le_bytes([padded[0], padded[1], padded[2], padded[3]]) as usize;
-    if 4 + len > padded.len() {
+    let end = 4usize
+        .checked_add(len)
+        .ok_or_else(|| "padded vault plaintext length overflow".to_string())?;
+    if end > padded.len() {
         return Err("padded vault plaintext has invalid length prefix".to_string());
     }
-    Ok(padded[4..4 + len].to_vec())
+    Ok(padded[4..end].to_vec())
 }
 
 #[cfg(test)]
@@ -98,5 +103,16 @@ mod tests {
             let unpadded = unpad_vault_plaintext(&padded).unwrap();
             assert_eq!(unpadded, data);
         }
+    }
+
+    #[test]
+    fn unpad_rejects_u32_max_length_prefix_without_overflow() {
+        let mut max_len = vec![0u8; 16];
+        max_len[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(unpad_vault_plaintext(&max_len).is_err());
+
+        let mut near_max = vec![0u8; 16];
+        near_max[..4].copy_from_slice(&(u32::MAX - 3).to_le_bytes());
+        assert!(unpad_vault_plaintext(&near_max).is_err());
     }
 }

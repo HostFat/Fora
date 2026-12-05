@@ -7,15 +7,25 @@ use crate::board_state::admin::AuthorizedAdmin;
 use crate::board_state::member::MemberId;
 use crate::board_state::message::MessageId;
 use crate::board_state::ChatBoardParametersV1;
-use crate::crypto::{AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet, SIGNING_DOMAIN_BOARD};
+use crate::crypto::{
+    sig_tie_hash, sig_tie_u64, AlgId, ForaSigningKey, SignatureSet, VerifyingKeySet,
+    SIGNING_DOMAIN_BOARD,
+};
 use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::time::SystemTime;
 
 pub type RoleId = [u8; 16];
+
+/// Hard caps on role definitions and assignments in the root board contract.
+pub const MAX_ROLES: usize = 128;
+pub const MAX_ROLE_ASSIGNMENTS: usize = 2_048;
+pub const MAX_ROLE_NAME_BYTES: usize = 100;
+pub const MAX_ROLE_SCOPE_SECTIONS: usize = 64;
 
 /// Resolve the key that signed a management record: the owner, or a member of
 /// the board.
@@ -164,18 +174,19 @@ pub fn admin_authority_proof(
         })
 }
 
-/// Proof for a signer who currently manages access through a role.
-pub fn manager_authority_proof(
+/// Shared builder for role-backed authority proofs matching `predicate`.
+fn role_authority_proof(
     state: &ChatBoardStateV1,
     signer: &MemberId,
+    predicate: impl Fn(&Role) -> bool,
 ) -> Option<AuthorityProof> {
     let assignment = state.roles.assignments.iter().find(|entry| {
         entry.assignment.member_id == *signer
             && !entry.assignment.revoked
             && state.roles.roles.iter().any(|role| {
                 role.role.id == entry.assignment.role_id
-                    && role.role.can_manage_access
                     && !role.role.deleted
+                    && predicate(&role.role)
             })
     })?;
     let role = state
@@ -190,6 +201,14 @@ pub fn manager_authority_proof(
             assignment: assignment.clone(),
         })),
     })
+}
+
+/// Proof for a signer who currently manages access through a role.
+pub fn manager_authority_proof(
+    state: &ChatBoardStateV1,
+    signer: &MemberId,
+) -> Option<AuthorityProof> {
+    role_authority_proof(state, signer, |role| role.can_manage_access)
 }
 
 pub(crate) fn verify_admin_authority(
@@ -458,27 +477,7 @@ pub fn image_attach_authority_proof(
     state: &ChatBoardStateV1,
     signer: &MemberId,
 ) -> Option<AuthorityProof> {
-    let assignment = state.roles.assignments.iter().find(|entry| {
-        entry.assignment.member_id == *signer
-            && !entry.assignment.revoked
-            && state.roles.roles.iter().any(|role| {
-                role.role.id == entry.assignment.role_id
-                    && role.role.can_attach_images
-                    && !role.role.deleted
-            })
-    })?;
-    let role = state
-        .roles
-        .roles
-        .iter()
-        .find(|role| role.role.id == assignment.assignment.role_id)?;
-    Some(AuthorityProof {
-        admin: None,
-        grant: Some(Box::new(RoleGrantProof {
-            role: role.clone(),
-            assignment: assignment.clone(),
-        })),
-    })
+    role_authority_proof(state, signer, |role| role.can_attach_images)
 }
 
 /// Proof for a signer who may retire images through a role.
@@ -486,27 +485,7 @@ pub fn image_retire_authority_proof(
     state: &ChatBoardStateV1,
     signer: &MemberId,
 ) -> Option<AuthorityProof> {
-    let assignment = state.roles.assignments.iter().find(|entry| {
-        entry.assignment.member_id == *signer
-            && !entry.assignment.revoked
-            && state.roles.roles.iter().any(|role| {
-                role.role.id == entry.assignment.role_id
-                    && role.role.can_retire_images
-                    && !role.role.deleted
-            })
-    })?;
-    let role = state
-        .roles
-        .roles
-        .iter()
-        .find(|role| role.role.id == assignment.assignment.role_id)?;
-    Some(AuthorityProof {
-        admin: None,
-        grant: Some(Box::new(RoleGrantProof {
-            role: role.clone(),
-            assignment: assignment.clone(),
-        })),
-    })
+    role_authority_proof(state, signer, |role| role.can_retire_images)
 }
 
 /// Verify that the signer held the category key-distribution permission.
@@ -574,26 +553,8 @@ pub fn moderation_authority_proof(
     power: ModerationPower,
     scope_chain: &[MessageId],
 ) -> Option<AuthorityProof> {
-    let assignment = state.roles.assignments.iter().find(|entry| {
-        entry.assignment.member_id == *signer
-            && !entry.assignment.revoked
-            && state.roles.roles.iter().any(|role| {
-                role.role.id == entry.assignment.role_id
-                    && !role.role.deleted
-                    && role_grants_power(&role.role, power, scope_chain)
-            })
-    })?;
-    let role = state
-        .roles
-        .roles
-        .iter()
-        .find(|role| role.role.id == assignment.assignment.role_id)?;
-    Some(AuthorityProof {
-        admin: None,
-        grant: Some(Box::new(RoleGrantProof {
-            role: role.clone(),
-            assignment: assignment.clone(),
-        })),
+    role_authority_proof(state, signer, |role| {
+        role_grants_power(role, power, scope_chain)
     })
 }
 
@@ -602,27 +563,7 @@ pub fn distributor_authority_proof(
     state: &ChatBoardStateV1,
     signer: &MemberId,
 ) -> Option<AuthorityProof> {
-    let assignment = state.roles.assignments.iter().find(|entry| {
-        entry.assignment.member_id == *signer
-            && !entry.assignment.revoked
-            && state.roles.roles.iter().any(|role| {
-                role.role.id == entry.assignment.role_id
-                    && role.role.can_distribute_keys
-                    && !role.role.deleted
-            })
-    })?;
-    let role = state
-        .roles
-        .roles
-        .iter()
-        .find(|role| role.role.id == assignment.assignment.role_id)?;
-    Some(AuthorityProof {
-        admin: None,
-        grant: Some(Box::new(RoleGrantProof {
-            role: role.clone(),
-            assignment: assignment.clone(),
-        })),
-    })
+    role_authority_proof(state, signer, |role| role.can_distribute_keys)
 }
 
 /// Proof for a signer who may publish Trash key sets through a role.
@@ -630,27 +571,7 @@ pub fn trash_authority_proof(
     state: &ChatBoardStateV1,
     signer: &MemberId,
 ) -> Option<AuthorityProof> {
-    let assignment = state.roles.assignments.iter().find(|entry| {
-        entry.assignment.member_id == *signer
-            && !entry.assignment.revoked
-            && state.roles.roles.iter().any(|role| {
-                role.role.id == entry.assignment.role_id
-                    && role.role.can_manage_trash
-                    && !role.role.deleted
-            })
-    })?;
-    let role = state
-        .roles
-        .roles
-        .iter()
-        .find(|role| role.role.id == assignment.assignment.role_id)?;
-    Some(AuthorityProof {
-        admin: None,
-        grant: Some(Box::new(RoleGrantProof {
-            role: role.clone(),
-            assignment: assignment.clone(),
-        })),
-    })
+    role_authority_proof(state, signer, |role| role.can_manage_trash)
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -842,14 +763,40 @@ pub struct RolesV1 {
     pub assignments: Vec<AuthorizedRoleAssignment>,
 }
 
+fn role_retention_rank(r: &AuthorizedRole) -> (bool, Reverse<RoleId>) {
+    (!r.role.deleted, Reverse(r.role.id))
+}
+
+fn assignment_retention_rank(a: &AuthorizedRoleAssignment) -> (bool, Reverse<(RoleId, MemberId)>) {
+    (
+        !a.assignment.revoked,
+        Reverse((a.assignment.role_id, a.assignment.member_id)),
+    )
+}
+
 impl RolesV1 {
-    /// Drop records that a revoked admin proof no longer supports. The state
-    /// cleanup takes this field out before calling, so verify against a
-    /// snapshot that still has the roles in place.
-    pub fn cleanup(&mut self, state: &ChatBoardStateV1, parameters: &ChatBoardParametersV1) {
-        if state.admin.revoked.is_empty() {
-            return;
+    fn enforce_caps_and_sort(&mut self) {
+        if self.roles.len() > MAX_ROLES {
+            self.roles
+                .sort_by(|a, b| role_retention_rank(b).cmp(&role_retention_rank(a)));
+            self.roles.truncate(MAX_ROLES);
         }
+        self.roles.sort_by_key(|role| role.role.id);
+
+        if self.assignments.len() > MAX_ROLE_ASSIGNMENTS {
+            self.assignments
+                .sort_by(|a, b| assignment_retention_rank(b).cmp(&assignment_retention_rank(a)));
+            self.assignments.truncate(MAX_ROLE_ASSIGNMENTS);
+        }
+        self.assignments
+            .sort_by_key(|a| (a.assignment.role_id, a.assignment.member_id));
+    }
+
+    /// Drop records that a revoked admin/manager proof or key deactivation no
+    /// longer supports, and enforce deterministic caps. The state cleanup takes
+    /// this field out before calling, so verify against a snapshot that still
+    /// has the roles in place.
+    pub fn cleanup(&mut self, state: &ChatBoardStateV1, parameters: &ChatBoardParametersV1) {
         let mut snapshot = state.clone();
         snapshot.roles = self.clone();
         self.roles
@@ -857,9 +804,7 @@ impl RolesV1 {
         snapshot.roles = self.clone();
         self.assignments
             .retain(|assignment| verify_assignment_record(&snapshot, parameters, assignment).is_ok());
-        self.roles.sort_by_key(|role| role.role.id);
-        self.assignments
-            .sort_by_key(|a| (a.assignment.role_id, a.assignment.member_id));
+        self.enforce_caps_and_sort();
     }
 }
 
@@ -868,6 +813,18 @@ fn verify_role_record(
     parameters: &ChatBoardParametersV1,
     role: &AuthorizedRole,
 ) -> Result<(), String> {
+    if role.role.name.len() > MAX_ROLE_NAME_BYTES {
+        return Err(format!(
+            "Role name exceeds {} bytes",
+            MAX_ROLE_NAME_BYTES
+        ));
+    }
+    if role.role.scope.len() > MAX_ROLE_SCOPE_SECTIONS {
+        return Err(format!(
+            "Role scope exceeds {} sections",
+            MAX_ROLE_SCOPE_SECTIONS
+        ));
+    }
     let required = state.required_sig_algs()?;
     let signer = role.signer_id(parameters);
     let signing_key =
@@ -923,6 +880,20 @@ impl ComposableState for RolesV1 {
         parent_state: &Self::ParentState,
         parameters: &Self::Parameters,
     ) -> Result<(), String> {
+        if self.roles.len() > MAX_ROLES {
+            return Err(format!(
+                "Role count {} exceeds limit {}",
+                self.roles.len(),
+                MAX_ROLES
+            ));
+        }
+        if self.assignments.len() > MAX_ROLE_ASSIGNMENTS {
+            return Err(format!(
+                "Role assignment count {} exceeds limit {}",
+                self.assignments.len(),
+                MAX_ROLE_ASSIGNMENTS
+            ));
+        }
         let mut role_ids = std::collections::HashSet::new();
         for role in &self.roles {
             // Owner and board admins may define roles. Managers cannot, so a
@@ -967,6 +938,7 @@ impl ComposableState for RolesV1 {
                     generation: role.role.generation,
                     deleted: role.role.deleted,
                     digest: record_digest(&role.role),
+                    sig_tie: sig_tie_u64(&role.signature),
                 },
             );
         }
@@ -981,10 +953,38 @@ impl ComposableState for RolesV1 {
                     generation: assignment.assignment.generation,
                     revoked: assignment.assignment.revoked,
                     digest: record_digest(&assignment.assignment),
+                    sig_tie: sig_tie_u64(&assignment.signature),
                 },
             );
         }
-        RolesSummary { roles, assignments }
+        let roles_retention_floor = if self.roles.len() >= MAX_ROLES {
+            self.roles
+                .iter()
+                .min_by_key(|r| role_retention_rank(r))
+                .map(|r| (!r.role.deleted, r.role.id))
+        } else {
+            None
+        };
+        let assignments_retention_floor = if self.assignments.len() >= MAX_ROLE_ASSIGNMENTS {
+            self.assignments
+                .iter()
+                .min_by_key(|a| assignment_retention_rank(a))
+                .map(|a| {
+                    (
+                        !a.assignment.revoked,
+                        a.assignment.role_id,
+                        a.assignment.member_id,
+                    )
+                })
+        } else {
+            None
+        };
+        RolesSummary {
+            roles,
+            assignments,
+            roles_retention_floor,
+            assignments_retention_floor,
+        }
     }
 
     fn delta(
@@ -996,16 +996,26 @@ impl ComposableState for RolesV1 {
         let roles = self
             .roles
             .iter()
-            .filter(|r| {
-                old_state_summary
-                    .roles
-                    .get(&r.role.id)
-                    .map(|s| {
-                        s.generation < r.role.generation
-                            || (s.generation == r.role.generation
-                                && s.digest != record_digest(&r.role))
-                    })
-                    .unwrap_or(true)
+            .filter(|r| match old_state_summary.roles.get(&r.role.id) {
+                Some(s) => {
+                    let digest = record_digest(&r.role);
+                    let tie = sig_tie_u64(&r.signature);
+                    s.generation < r.role.generation
+                        || (s.generation == r.role.generation
+                            && ((!s.deleted && r.role.deleted)
+                                || (s.deleted == r.role.deleted
+                                    && (digest < s.digest
+                                        || (digest == s.digest && tie < s.sig_tie)))))
+                }
+                None => {
+                    if let Some((floor_active, floor_id)) = old_state_summary.roles_retention_floor
+                    {
+                        if role_retention_rank(r) < (floor_active, Reverse(floor_id)) {
+                            return false;
+                        }
+                    }
+                    true
+                }
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -1013,15 +1023,33 @@ impl ComposableState for RolesV1 {
             .assignments
             .iter()
             .filter(|a| {
-                old_state_summary
+                match old_state_summary
                     .assignments
                     .get(&(a.assignment.role_id, a.assignment.member_id))
-                    .map(|s| {
+                {
+                    Some(s) => {
+                        let digest = record_digest(&a.assignment);
+                        let tie = sig_tie_u64(&a.signature);
                         s.generation < a.assignment.generation
                             || (s.generation == a.assignment.generation
-                                && s.digest != record_digest(&a.assignment))
-                    })
-                    .unwrap_or(true)
+                                && ((!s.revoked && a.assignment.revoked)
+                                    || (s.revoked == a.assignment.revoked
+                                        && (digest < s.digest
+                                            || (digest == s.digest && tie < s.sig_tie)))))
+                    }
+                    None => {
+                        if let Some((floor_active, floor_role, floor_member)) =
+                            old_state_summary.assignments_retention_floor
+                        {
+                            if assignment_retention_rank(a)
+                                < (floor_active, Reverse((floor_role, floor_member)))
+                            {
+                                return false;
+                            }
+                        }
+                        true
+                    }
+                }
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -1053,8 +1081,13 @@ impl ComposableState for RolesV1 {
                             || (existing.role.generation == role.role.generation
                                 && ((existing.role.deleted && !role.role.deleted)
                                     || (existing.role.deleted == role.role.deleted
-                                        && record_digest(&existing.role)
-                                            <= record_digest(&role.role)))) => {}
+                                        && (
+                                            record_digest(&existing.role),
+                                            sig_tie_hash(&existing.signature),
+                                        ) <= (
+                                            record_digest(&role.role),
+                                            sig_tie_hash(&role.signature),
+                                        )))) => {}
                     _ => {
                         combined.roles.retain(|r| r.role.id != role.role.id);
                         combined.roles.push(role.clone());
@@ -1091,8 +1124,13 @@ impl ComposableState for RolesV1 {
                                 && ((existing.assignment.revoked && !assignment.assignment.revoked)
                                     || (existing.assignment.revoked
                                         == assignment.assignment.revoked
-                                        && record_digest(&existing.assignment)
-                                            <= record_digest(&assignment.assignment)))) => {}
+                                        && (
+                                            record_digest(&existing.assignment),
+                                            sig_tie_hash(&existing.signature),
+                                        ) <= (
+                                            record_digest(&assignment.assignment),
+                                            sig_tie_hash(&assignment.signature),
+                                        )))) => {}
                     _ => {
                         combined
                             .assignments
@@ -1102,9 +1140,7 @@ impl ComposableState for RolesV1 {
                 }
             }
 
-            combined
-                .assignments
-                .sort_by_key(|a| (a.assignment.role_id, a.assignment.member_id));
+            combined.enforce_caps_and_sort();
             *self = combined;
         }
 
@@ -1260,6 +1296,10 @@ impl RolesV1 {
 pub struct RolesSummary {
     pub roles: BTreeMap<RoleId, RoleState>,
     pub assignments: BTreeMap<(RoleId, MemberId), AssignmentState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles_retention_floor: Option<(bool, RoleId)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignments_retention_floor: Option<(bool, RoleId, MemberId)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -1268,6 +1308,8 @@ pub struct RoleState {
     pub deleted: bool,
     #[serde(default)]
     pub digest: i64,
+    #[serde(default)]
+    pub sig_tie: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -1276,6 +1318,8 @@ pub struct AssignmentState {
     pub revoked: bool,
     #[serde(default)]
     pub digest: i64,
+    #[serde(default)]
+    pub sig_tie: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]

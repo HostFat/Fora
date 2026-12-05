@@ -66,77 +66,72 @@ impl ContractInterface for DirectoryContract {
         params
             .verify()
             .map_err(|error| ContractError::InvalidUpdateWithInfo { reason: error })?;
-        let mut dir = if state.as_ref().is_empty() {
+        let is_initial = state.as_ref().is_empty();
+        let mut dir = if is_initial {
             DirectoryStateV1::default()
         } else {
             check_size(state.as_ref(), MAX_DIRECTORY_STATE_BYTES, "state")?;
             from_reader::<DirectoryStateV1, &[u8]>(state.as_ref())
                 .map_err(|error| ContractError::Deser(error.to_string()))?
         };
+        let apply_state =
+            |dir: &mut DirectoryStateV1, bytes: &[u8]| -> Result<bool, ContractError> {
+                if bytes.is_empty() {
+                    return Ok(false);
+                }
+                check_size(bytes, MAX_DIRECTORY_STATE_BYTES, "incoming state")?;
+                let next = from_reader::<DirectoryStateV1, &[u8]>(bytes)
+                    .map_err(|error| ContractError::Deser(error.to_string()))?;
+                dir.merge_state(&params, &next).map_err(|error| {
+                    ContractError::InvalidUpdateWithInfo {
+                        reason: format!("directory state does not verify: {error}"),
+                    }
+                })?;
+                Ok(true)
+            };
+        let apply_delta =
+            |dir: &mut DirectoryStateV1, bytes: &[u8]| -> Result<bool, ContractError> {
+                if bytes.is_empty() {
+                    return Ok(false);
+                }
+                check_size(bytes, MAX_DIRECTORY_STATE_BYTES, "delta")?;
+                let delta = from_reader::<DirectoryDeltaV1, &[u8]>(bytes)
+                    .map_err(|error| ContractError::Deser(error.to_string()))?;
+                dir.apply_delta(&params, &delta).map_err(|error| {
+                    ContractError::InvalidUpdateWithInfo {
+                        reason: format!("directory delta does not verify: {error}"),
+                    }
+                })?;
+                Ok(true)
+            };
+        let mut applied = false;
         for update in data {
             match update {
                 UpdateData::State(bytes) => {
-                    if bytes.as_ref().is_empty() {
-                        continue;
-                    }
-                    check_size(bytes.as_ref(), MAX_DIRECTORY_STATE_BYTES, "incoming state")?;
-                    let next = from_reader::<DirectoryStateV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
-                    dir.merge_state(&params, &next).map_err(|error| {
-                        ContractError::InvalidUpdateWithInfo {
-                            reason: format!("directory state does not verify: {error}"),
-                        }
-                    })?;
+                    applied |= apply_state(&mut dir, bytes.as_ref())?;
                 }
                 UpdateData::Delta(bytes) => {
-                    if bytes.as_ref().is_empty() {
-                        continue;
-                    }
-                    check_size(bytes.as_ref(), MAX_DIRECTORY_STATE_BYTES, "delta")?;
-                    let delta = from_reader::<DirectoryDeltaV1, &[u8]>(bytes.as_ref())
-                        .map_err(|error| ContractError::Deser(error.to_string()))?;
-                    dir.apply_delta(&params, &delta).map_err(|error| {
-                        ContractError::InvalidUpdateWithInfo {
-                            reason: format!("directory delta does not verify: {error}"),
-                        }
-                    })?;
+                    applied |= apply_delta(&mut dir, bytes.as_ref())?;
                 }
                 UpdateData::StateAndDelta {
                     state: state_bytes,
                     delta: delta_bytes,
                 } => {
-                    if !state_bytes.as_ref().is_empty() {
-                        check_size(
-                            state_bytes.as_ref(),
-                            MAX_DIRECTORY_STATE_BYTES,
-                            "incoming state",
-                        )?;
-                        let next = from_reader::<DirectoryStateV1, &[u8]>(state_bytes.as_ref())
-                            .map_err(|error| ContractError::Deser(error.to_string()))?;
-                        dir.merge_state(&params, &next).map_err(|error| {
-                            ContractError::InvalidUpdateWithInfo {
-                                reason: format!("directory state does not verify: {error}"),
-                            }
-                        })?;
-                    }
-                    if !delta_bytes.as_ref().is_empty() {
-                        check_size(delta_bytes.as_ref(), MAX_DIRECTORY_STATE_BYTES, "delta")?;
-                        let delta = from_reader::<DirectoryDeltaV1, &[u8]>(delta_bytes.as_ref())
-                            .map_err(|error| ContractError::Deser(error.to_string()))?;
-                        dir.apply_delta(&params, &delta).map_err(|error| {
-                            ContractError::InvalidUpdateWithInfo {
-                                reason: format!("directory delta does not verify: {error}"),
-                            }
-                        })?;
-                    }
+                    applied |= apply_state(&mut dir, state_bytes.as_ref())?;
+                    applied |= apply_delta(&mut dir, delta_bytes.as_ref())?;
                 }
                 _ => {}
             }
         }
-        dir.verify(&params)
-            .map_err(|error| ContractError::InvalidUpdateWithInfo {
-                reason: format!("directory state does not verify: {error}"),
-            })?;
+        // Incremental deltas/merges already verify every incoming record and run
+        // canonical compaction; reserve full re-verification over the entire
+        // existing state for `validate_state()` and no-op/unverified updates.
+        if !applied && !is_initial {
+            dir.verify(&params)
+                .map_err(|error| ContractError::InvalidUpdateWithInfo {
+                    reason: format!("directory state does not verify: {error}"),
+                })?;
+        }
         let mut updated = Vec::new();
         into_writer(&dir, &mut updated)
             .map_err(|error| ContractError::Deser(error.to_string()))?;

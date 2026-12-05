@@ -6,8 +6,8 @@
 //! seeds never leave the delegate.
 
 use crate::{
-    AuthorizedDmMessage, AuthorizedSealedDmKey, DmContractId, DmDevice, DmDeviceId, DmIdentityId,
-    DmMessageId, KemPublicKey, SignatureSet, VerifyingKeySet,
+    wipe_bytes, AuthorizedDmMessage, AuthorizedSealedDmKey, DmContractId, DmDevice, DmDeviceId,
+    DmIdentityId, DmMessageId, KemPublicKey, SignatureSet, VerifyingKeySet,
 };
 use serde::{Deserialize, Serialize};
 
@@ -200,6 +200,40 @@ pub enum DmDelegateRequestMsg {
     },
 }
 
+impl DmDelegateRequestMsg {
+    /// Overwrite any secret-carrying fields (seeds, invite tokens, keys,
+    /// plaintext, drafts, backup bytes) in-place with zeros.
+    pub fn wipe_secrets(&mut self) {
+        match self {
+            Self::InitIdentity { identity_seed } => wipe_bytes(identity_seed),
+            Self::CreateDevice {
+                signing_seed,
+                kem_seed,
+                ..
+            } => {
+                wipe_bytes(signing_seed);
+                wipe_bytes(kem_seed);
+            }
+            Self::CreateInvite { token, .. } => wipe_bytes(token),
+            Self::CreateJoinMember { join_token, .. } => {
+                if let Some(token) = join_token.as_mut() {
+                    wipe_bytes(token);
+                }
+            }
+            Self::StoreConversationKey { key, .. } => wipe_bytes(key),
+            Self::SetDraft { draft, .. } => {
+                if let Some(text) = draft.as_mut() {
+                    // SAFETY: overwriting UTF-8 string bytes with 0x00 produces valid UTF-8.
+                    wipe_bytes(unsafe { text.as_bytes_mut() });
+                }
+            }
+            Self::EncryptMessage { plaintext, .. } => wipe_bytes(plaintext),
+            Self::ImportBackup { bytes } => wipe_bytes(bytes),
+            _ => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DmDeviceInfo {
     pub device: DmDevice,
@@ -218,15 +252,6 @@ pub struct DmConversationInfo {
     pub unread: u32,
     pub key_versions: Vec<u32>,
     pub draft: Option<String>,
-}
-
-fn wipe_bytes(buf: &mut [u8]) {
-    for byte in buf.iter_mut() {
-        unsafe {
-            core::ptr::write_volatile(byte, 0);
-        }
-    }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -382,6 +407,21 @@ impl DmDelegateResponseMsg {
             message: message.into(),
         }
     }
+
+    /// Overwrite any secret-carrying fields (plaintext, conversation key,
+    /// backup payload) in-place with zeros.
+    pub fn wipe_secrets(&mut self) {
+        match self {
+            Self::Plaintext { bytes } => wipe_bytes(bytes),
+            Self::ConversationKey { key, .. } => {
+                if let Some(k) = key.as_mut() {
+                    wipe_bytes(k);
+                }
+            }
+            Self::Backup { bytes } => wipe_bytes(bytes),
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -433,5 +473,37 @@ mod tests {
         assert!(std::mem::needs_drop::<DmKeyBackup>());
         assert!(std::mem::needs_drop::<DmIdentityBackup>());
         drop(identity);
+    }
+
+    #[test]
+    fn request_and_response_wipe_secrets_zeroizes_sensitive_buffers() {
+        let mut req = DmDelegateRequestMsg::CreateDevice {
+            identity: [1u8; 32],
+            label: "laptop".to_string(),
+            signing_seed: [0x11u8; 32],
+            kem_seed: [0x22u8; 32],
+            created_at: 100,
+        };
+        req.wipe_secrets();
+        match req {
+            DmDelegateRequestMsg::CreateDevice {
+                signing_seed,
+                kem_seed,
+                ..
+            } => {
+                assert_eq!(signing_seed, [0u8; 32]);
+                assert_eq!(kem_seed, [0u8; 32]);
+            }
+            _ => unreachable!(),
+        }
+
+        let mut resp = DmDelegateResponseMsg::Plaintext {
+            bytes: vec![0xAAu8; 16],
+        };
+        resp.wipe_secrets();
+        match resp {
+            DmDelegateResponseMsg::Plaintext { bytes } => assert_eq!(bytes, vec![0u8; 16]),
+            _ => unreachable!(),
+        }
     }
 }

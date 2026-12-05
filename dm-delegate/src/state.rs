@@ -8,33 +8,27 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use fora_dm_core::delegate::*;
 use fora_dm_core::{
-    device_id_from_vks, identity_id_from_seed, kem_secret_from_seed, sign_meta,
-    signing_key_set_from_seed, AlgId, AuthorizedDmDevice, AuthorizedDmMember, AuthorizedDmMessage,
-    AuthorizedSealedDmKey, DmContractId, DmDevice, DmDeviceId, DmIdentityId, DmInvite, DmMember,
-    DmMembersV1, DmMessage, DmMessageId, DmMetaV1, DmRole, DmStateV1, KemPublicKey, SealedDmKey,
-    SharedKey, VerifyingKeySet, CONTENT_TYPE_ATTACHMENT, CONTENT_TYPE_SYSTEM, CONTENT_TYPE_TEXT,
-    DM_KEM_CONTEXT, ENCAPS_COINS_LEN, KEY_SUITE_X25519_MLKEM768_XCHACHA20, MAX_MESSAGE_BYTES,
+    device_id_from_vks, identity_id_from_seed, kem_secret_from_seed, sign_dm_join_proof,
+    sign_meta, signing_key_set_from_seed, wipe_bytes, AlgId, AuthorizedDmDevice,
+    AuthorizedDmMember, AuthorizedDmMessage, AuthorizedSealedDmKey, DmContractId, DmDevice,
+    DmDeviceId, DmIdentityId, DmInvite, DmMember, DmMembersV1, DmMessage, DmMessageId, DmMetaV1,
+    DmRole, DmStateV1, KemPublicKey, SealedDmKey, SharedKey, VerifyingKeySet,
+    CONTENT_TYPE_ATTACHMENT, CONTENT_TYPE_SYSTEM, CONTENT_TYPE_TEXT, DM_KEM_CONTEXT,
+    ENCAPS_COINS_LEN, KEY_SUITE_X25519_MLKEM768_XCHACHA20, MAX_MESSAGE_BYTES,
     MAX_MESSAGE_CIPHERTEXT_BYTES,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{compiler_fence, Ordering};
 
 const MAX_DELEGATE_IDENTITIES: usize = 64;
 const MAX_DELEGATE_DEVICES: usize = 64;
 const MAX_DELEGATE_CONVERSATIONS: usize = 2_048;
 const MAX_DELEGATE_KEYS: usize = 4_096;
+const MAX_DELEGATE_BLOCKED: usize = 1_024;
+const MAX_DELEGATE_TITLE_BYTES: usize = 256;
+const MAX_DELEGATE_DRAFT_BYTES: usize = 8_192;
 const MAX_BACKUP_BYTES: usize = 4 * 1024 * 1024;
 const DM_KEM_COINS_CONTEXT: &str = "fora-v2-dm-kem-coins";
 const MIGRATED_KEM_SEED_CONTEXT: &str = "fora-v2-dm-migrated-kem-seed";
-
-pub(crate) fn wipe_bytes(buf: &mut [u8]) {
-    for byte in buf.iter_mut() {
-        unsafe {
-            core::ptr::write_volatile(byte, 0);
-        }
-    }
-    compiler_fence(Ordering::SeqCst);
-}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LocalDevice {
@@ -445,7 +439,7 @@ impl DmIdentityStateV1 {
             devices: vec![authorized_device],
             left_at: None,
             conversation_id,
-            join_token: None,
+            join_proof: None,
         };
         let meta = DmMetaV1 {
             conversation_id,
@@ -498,8 +492,11 @@ impl DmIdentityStateV1 {
         };
         let identity_sk = signing_key_set_from_seed(&self.identity_seed);
         let authorized_device = AuthorizedDmDevice::new(local.device.clone(), &identity_sk);
+        let identity = self.identity();
+        let join_proof =
+            join_token.map(|token| sign_dm_join_proof(&token, &conversation_id, &identity));
         let member = DmMember {
-            identity: self.identity(),
+            identity,
             verifying_keys: identity_sk.verifying_keys(),
             version: 0,
             role: DmRole::Member,
@@ -507,7 +504,7 @@ impl DmIdentityStateV1 {
             devices: vec![authorized_device],
             left_at: None,
             conversation_id,
-            join_token,
+            join_proof,
         };
         DmDelegateResponseMsg::JoinMemberCreated {
             member: AuthorizedDmMember::new(member, &identity_sk),
@@ -528,6 +525,12 @@ impl DmIdentityStateV1 {
     ) -> DmDelegateResponseMsg {
         if key == [0u8; 32] {
             return DmDelegateResponseMsg::error("conversation key is empty");
+        }
+        if title
+            .as_ref()
+            .is_some_and(|t| t.len() > MAX_DELEGATE_TITLE_BYTES)
+        {
+            return DmDelegateResponseMsg::error("conversation title is too long");
         }
         let existing_key = self.keys.iter().find(|existing| {
             existing.contract_key == contract_key && existing.key_version == key_version
@@ -651,6 +654,12 @@ impl DmIdentityStateV1 {
         contract_key: DmContractId,
         draft: Option<String>,
     ) -> DmDelegateResponseMsg {
+        if draft
+            .as_ref()
+            .is_some_and(|text| text.len() > MAX_DELEGATE_DRAFT_BYTES)
+        {
+            return DmDelegateResponseMsg::error("draft is too large");
+        }
         let Some(conversation) = self
             .conversations
             .iter_mut()
@@ -663,10 +672,16 @@ impl DmIdentityStateV1 {
     }
 
     fn set_blocked(&mut self, target: DmIdentityId, blocked: bool) -> DmDelegateResponseMsg {
-        self.blocked.retain(|existing| *existing != target);
         if blocked {
-            self.blocked.push(target);
-            self.blocked.sort_unstable();
+            if !self.blocked.contains(&target) {
+                if self.blocked.len() >= MAX_DELEGATE_BLOCKED {
+                    return DmDelegateResponseMsg::error("blocked identity cap reached");
+                }
+                self.blocked.push(target);
+                self.blocked.sort_unstable();
+            }
+        } else {
+            self.blocked.retain(|existing| *existing != target);
         }
         DmDelegateResponseMsg::Ok
     }
@@ -694,7 +709,7 @@ impl DmIdentityStateV1 {
         key_version: u32,
         target_member: DmIdentityId,
         target_device: DmDeviceId,
-        target_kem_pk: KemPublicKey,
+        target_kem_pk: &KemPublicKey,
         nonce: [u8; 24],
         sealed_at: i64,
     ) -> DmDelegateResponseMsg {
@@ -713,14 +728,14 @@ impl DmIdentityStateV1 {
         };
         let mut coins = derive_dm_kem_coins(
             &sealer.signing_seed,
-            &target_kem_pk,
+            target_kem_pk,
             &contract_key,
             key_version,
             &target_member,
             &target_device,
             &nonce,
         );
-        let encap = freenet_crypto::encapsulate(&target_kem_pk, &coins, DM_KEM_CONTEXT);
+        let encap = freenet_crypto::encapsulate(target_kem_pk, &coins, DM_KEM_CONTEXT);
         wipe_bytes(&mut coins);
         let (kem_ciphertext, shared_key) = match encap {
             Ok(pair) => pair,
@@ -997,6 +1012,9 @@ impl DmIdentityStateV1 {
         if backup.keys.len() > MAX_DELEGATE_KEYS {
             return Err("backup contains too many keys".to_string());
         }
+        if backup.blocked.len() > MAX_DELEGATE_BLOCKED {
+            return Err("backup contains too many blocked identities".to_string());
+        }
         for mut device in backup.devices.drain(..) {
             if device.label.len() > 64 {
                 return Err("backup device label is too long".to_string());
@@ -1013,6 +1031,9 @@ impl DmIdentityStateV1 {
                 .validate()
                 .map_err(|error| format!("backup device has invalid KEM public key: {error}"))?;
             if device.device.revoked_at.is_none() {
+                if device.signing_seed == [0u8; 32] || device.kem_seed == [0u8; 32] {
+                    return Err("backup device seeds must be non-zero".to_string());
+                }
                 let derived_vks = signing_key_set_from_seed(&device.signing_seed).verifying_keys();
                 if derived_vks != device.device.verifying_keys {
                     return Err(
@@ -1024,19 +1045,33 @@ impl DmIdentityStateV1 {
                     return Err("backup device KEM seed does not match public key".to_string());
                 }
             }
-            if !self
+            if let Some(existing) = self
                 .devices
-                .iter()
-                .any(|local| local.device.device_id == device.device.device_id)
+                .iter_mut()
+                .find(|local| local.device.device_id == device.device.device_id)
             {
+                if let Some(backup_revoked_at) = device.device.revoked_at {
+                    existing.device.revoked_at = Some(match existing.device.revoked_at {
+                        Some(local_ts) => local_ts.min(backup_revoked_at),
+                        None => backup_revoked_at,
+                    });
+                    wipe_bytes(&mut existing.signing_seed);
+                    wipe_bytes(&mut existing.kem_seed);
+                }
+            } else {
                 if self.devices.len() >= MAX_DELEGATE_DEVICES {
                     return Err("device cap reached during backup import".to_string());
                 }
+                let (signing_seed, kem_seed) = if device.device.revoked_at.is_some() {
+                    ([0u8; 32], [0u8; 32])
+                } else {
+                    (device.signing_seed, device.kem_seed)
+                };
                 self.devices.push(LocalDevice {
                     device: device.device.clone(),
                     label: std::mem::take(&mut device.label),
-                    signing_seed: device.signing_seed,
-                    kem_seed: device.kem_seed,
+                    signing_seed,
+                    kem_seed,
                 });
             }
         }
@@ -1066,6 +1101,20 @@ impl DmIdentityStateV1 {
             }
         }
         for conversation in backup.conversations.drain(..) {
+            if conversation
+                .title
+                .as_ref()
+                .is_some_and(|t| t.len() > MAX_DELEGATE_TITLE_BYTES)
+            {
+                return Err("backup conversation title is too long".to_string());
+            }
+            if conversation
+                .draft
+                .as_ref()
+                .is_some_and(|d| d.len() > MAX_DELEGATE_DRAFT_BYTES)
+            {
+                return Err("backup conversation draft is too large".to_string());
+            }
             if let Some(existing) = self
                 .conversations
                 .iter_mut()
@@ -1109,6 +1158,9 @@ impl DmIdentityStateV1 {
         }
         for identity in backup.blocked.drain(..) {
             if !self.blocked.contains(&identity) {
+                if self.blocked.len() >= MAX_DELEGATE_BLOCKED {
+                    return Err("blocked identity cap reached during backup import".to_string());
+                }
                 self.blocked.push(identity);
             }
         }
@@ -1216,25 +1268,54 @@ impl DmDelegateStateV1 {
         Self::decode_with_migration(bytes).map(|(state, _)| state)
     }
 
+    #[cfg(test)]
     pub fn apply(&mut self, request: DmDelegateRequestMsg) -> DmDelegateResponseMsg {
+        self.apply_with_dirty(request).0
+    }
+
+    /// Apply a delegate request, unconditionally wiping any secret-carrying
+    /// request buffers afterwards. Returns `(response, dirty)` where `dirty`
+    /// indicates whether persisted state was mutated.
+    pub fn apply_with_dirty(
+        &mut self,
+        mut request: DmDelegateRequestMsg,
+    ) -> (DmDelegateResponseMsg, bool) {
+        let result = self.apply_request_mut(&mut request);
+        request.wipe_secrets();
+        result
+    }
+
+    fn apply_request_mut(
+        &mut self,
+        request: &mut DmDelegateRequestMsg,
+    ) -> (DmDelegateResponseMsg, bool) {
         match request {
-            DmDelegateRequestMsg::GetActiveIdentity => DmDelegateResponseMsg::ActiveIdentity {
-                identity: self.active_identity,
-            },
+            DmDelegateRequestMsg::GetActiveIdentity => (
+                DmDelegateResponseMsg::ActiveIdentity {
+                    identity: self.active_identity,
+                },
+                false,
+            ),
             DmDelegateRequestMsg::GetStatus { identity } => {
-                let Some(state) = self.identity(&identity) else {
-                    return DmDelegateResponseMsg::error("DM identity is not initialized");
+                let Some(state) = self.identity(identity) else {
+                    return (
+                        DmDelegateResponseMsg::error("DM identity is not initialized"),
+                        false,
+                    );
                 };
-                DmDelegateResponseMsg::Status {
-                    identity,
-                    verifying_keys: state.verifying_keys(),
-                    devices: state.device_infos(),
-                    conversations: state.conversations.len(),
-                    blocked: state.blocked.len(),
-                }
+                (
+                    DmDelegateResponseMsg::Status {
+                        identity: *identity,
+                        verifying_keys: state.verifying_keys(),
+                        devices: state.device_infos(),
+                        conversations: state.conversations.len(),
+                        blocked: state.blocked.len(),
+                    },
+                    false,
+                )
             }
             DmDelegateRequestMsg::Reset { identity } => {
-                if let Some(identity) = identity {
+                if let Some(identity) = *identity {
                     self.identities.retain(|state| state.identity() != identity);
                     if self.active_identity == Some(identity) {
                         self.active_identity = None;
@@ -1243,36 +1324,49 @@ impl DmDelegateStateV1 {
                     self.identities.clear();
                     self.active_identity = None;
                 }
-                self.version = self.version.saturating_add(1);
-                DmDelegateResponseMsg::Ok
+                self.version = self.version.wrapping_add(1);
+                (DmDelegateResponseMsg::Ok, true)
             }
             DmDelegateRequestMsg::InitIdentity { identity_seed } => {
-                if identity_seed == [0u8; 32] {
-                    return DmDelegateResponseMsg::error("DM identity seed must be non-zero");
+                if *identity_seed == [0u8; 32] {
+                    return (
+                        DmDelegateResponseMsg::error("DM identity seed must be non-zero"),
+                        false,
+                    );
                 }
-                let identity = identity_id_from_seed(&identity_seed);
+                let identity = identity_id_from_seed(identity_seed);
+                let mut mutated = false;
                 if let Some(existing) = self.identity(&identity) {
-                    if existing.identity_seed != identity_seed {
-                        return DmDelegateResponseMsg::error(
-                            "DM identity seed does not match the stored identity",
+                    if existing.identity_seed != *identity_seed {
+                        return (
+                            DmDelegateResponseMsg::error(
+                                "DM identity seed does not match the stored identity",
+                            ),
+                            false,
                         );
                     }
                 } else {
                     if self.identities.len() >= MAX_DELEGATE_IDENTITIES {
-                        return DmDelegateResponseMsg::error("identity cap reached");
+                        return (DmDelegateResponseMsg::error("identity cap reached"), false);
                     }
                     self.identities.push(DmIdentityStateV1 {
-                        identity_seed,
+                        identity_seed: *identity_seed,
                         identity_id: Some(identity),
                         devices: Vec::new(),
                         conversations: Vec::new(),
                         keys: Vec::new(),
                         blocked: Vec::new(),
                     });
+                    mutated = true;
                 }
-                self.active_identity = Some(identity);
-                self.version = self.version.saturating_add(1);
-                DmDelegateResponseMsg::Ok
+                if self.active_identity != Some(identity) {
+                    self.active_identity = Some(identity);
+                    mutated = true;
+                }
+                if mutated {
+                    self.version = self.version.wrapping_add(1);
+                }
+                (DmDelegateResponseMsg::Ok, mutated)
             }
             DmDelegateRequestMsg::CreateDevice {
                 identity,
@@ -1281,48 +1375,64 @@ impl DmDelegateStateV1 {
                 kem_seed,
                 created_at,
             } => {
-                let state = match self.require_identity(&identity) {
+                let state = match self.require_identity(identity) {
                     Ok(state) => state,
-                    Err(error) => return error,
+                    Err(error) => return (error, false),
                 };
-                let response = state.create_device(label, signing_seed, kem_seed, created_at);
-                if matches!(response, DmDelegateResponseMsg::DeviceCreated { .. }) {
-                    self.version = self.version.saturating_add(1);
+                let response = state.create_device(
+                    std::mem::take(label),
+                    *signing_seed,
+                    *kem_seed,
+                    *created_at,
+                );
+                let dirty = matches!(response, DmDelegateResponseMsg::DeviceCreated { .. });
+                if dirty {
+                    self.version = self.version.wrapping_add(1);
                 }
-                response
+                (response, dirty)
             }
             DmDelegateRequestMsg::ListDevices { identity } => {
-                let Some(state) = self.identity(&identity) else {
-                    return DmDelegateResponseMsg::error("DM identity is not initialized");
+                let Some(state) = self.identity(identity) else {
+                    return (
+                        DmDelegateResponseMsg::error("DM identity is not initialized"),
+                        false,
+                    );
                 };
-                DmDelegateResponseMsg::Devices {
-                    devices: state.device_infos(),
-                }
+                (
+                    DmDelegateResponseMsg::Devices {
+                        devices: state.device_infos(),
+                    },
+                    false,
+                )
             }
             DmDelegateRequestMsg::RevokeDevice {
                 identity,
                 device_id,
                 revoked_at,
             } => {
-                let state = match self.require_identity(&identity) {
+                let state = match self.require_identity(identity) {
                     Ok(state) => state,
-                    Err(error) => return error,
+                    Err(error) => return (error, false),
                 };
-                let response = state.revoke_device(device_id, revoked_at);
-                if matches!(response, DmDelegateResponseMsg::Ok) {
-                    self.version = self.version.saturating_add(1);
+                let response = state.revoke_device(*device_id, *revoked_at);
+                let dirty = matches!(response, DmDelegateResponseMsg::Ok);
+                if dirty {
+                    self.version = self.version.wrapping_add(1);
                 }
-                response
+                (response, dirty)
             }
             DmDelegateRequestMsg::SignIdentity {
                 identity,
                 domain,
                 bytes,
             } => {
-                let Some(state) = self.identity(&identity) else {
-                    return DmDelegateResponseMsg::error("DM identity is not initialized");
+                let Some(state) = self.identity(identity) else {
+                    return (
+                        DmDelegateResponseMsg::error("DM identity is not initialized"),
+                        false,
+                    );
                 };
-                state.sign_identity(&domain, &bytes)
+                (state.sign_identity(domain, bytes), false)
             }
             DmDelegateRequestMsg::SignDevice {
                 identity,
@@ -1330,10 +1440,13 @@ impl DmDelegateStateV1 {
                 domain,
                 bytes,
             } => {
-                let Some(state) = self.identity(&identity) else {
-                    return DmDelegateResponseMsg::error("DM identity is not initialized");
+                let Some(state) = self.identity(identity) else {
+                    return (
+                        DmDelegateResponseMsg::error("DM identity is not initialized"),
+                        false,
+                    );
                 };
-                state.sign_device(device_id, &domain, &bytes)
+                (state.sign_device(*device_id, domain, bytes), false)
             }
             DmDelegateRequestMsg::CreateConversation {
                 identity,
@@ -1341,10 +1454,16 @@ impl DmDelegateStateV1 {
                 conversation_id,
                 created_at,
             } => {
-                let Some(state) = self.identity(&identity) else {
-                    return DmDelegateResponseMsg::error("DM identity is not initialized");
+                let Some(state) = self.identity(identity) else {
+                    return (
+                        DmDelegateResponseMsg::error("DM identity is not initialized"),
+                        false,
+                    );
                 };
-                state.create_conversation_state(device_id, conversation_id, created_at)
+                (
+                    state.create_conversation_state(*device_id, *conversation_id, *created_at),
+                    false,
+                )
             }
             DmDelegateRequestMsg::CreateInvite {
                 identity,
@@ -1354,10 +1473,22 @@ impl DmDelegateStateV1 {
                 expires_at,
                 bound_identity,
             } => {
-                let Some(state) = self.identity(&identity) else {
-                    return DmDelegateResponseMsg::error("DM identity is not initialized");
+                let Some(state) = self.identity(identity) else {
+                    return (
+                        DmDelegateResponseMsg::error("DM identity is not initialized"),
+                        false,
+                    );
                 };
-                state.create_invite(invite_id, token, created_at, expires_at, bound_identity)
+                (
+                    state.create_invite(
+                        *invite_id,
+                        *token,
+                        *created_at,
+                        *expires_at,
+                        *bound_identity,
+                    ),
+                    false,
+                )
             }
             DmDelegateRequestMsg::CreateJoinMember {
                 identity,
@@ -1366,10 +1497,16 @@ impl DmDelegateStateV1 {
                 join_token,
                 created_at,
             } => {
-                let Some(state) = self.identity(&identity) else {
-                    return DmDelegateResponseMsg::error("DM identity is not initialized");
+                let Some(state) = self.identity(identity) else {
+                    return (
+                        DmDelegateResponseMsg::error("DM identity is not initialized"),
+                        false,
+                    );
                 };
-                state.create_join_member(device_id, conversation_id, join_token, created_at)
+                (
+                    state.create_join_member(*device_id, *conversation_id, *join_token, *created_at),
+                    false,
+                )
             }
             DmDelegateRequestMsg::StoreConversationKey {
                 identity,
@@ -1382,47 +1519,60 @@ impl DmDelegateStateV1 {
                 generation,
                 created_at,
             } => {
-                let state = match self.require_identity(&identity) {
+                let state = match self.require_identity(identity) {
                     Ok(state) => state,
-                    Err(error) => return error,
+                    Err(error) => return (error, false),
                 };
                 let response = state.store_conversation_key(
-                    contract_key,
-                    conversation_id,
-                    key_version,
-                    key,
-                    peer,
-                    title,
-                    generation,
-                    created_at,
+                    *contract_key,
+                    *conversation_id,
+                    *key_version,
+                    *key,
+                    *peer,
+                    title.take(),
+                    *generation,
+                    *created_at,
                 );
-                if matches!(response, DmDelegateResponseMsg::Ok) {
-                    self.version = self.version.saturating_add(1);
+                let dirty = matches!(response, DmDelegateResponseMsg::Ok);
+                if dirty {
+                    self.version = self.version.wrapping_add(1);
                 }
-                response
+                (response, dirty)
             }
             DmDelegateRequestMsg::GetConversationKey {
                 identity,
                 contract_key,
                 key_version,
-            } => match self.identity(&identity) {
-                Some(state) => state.get_conversation_key(contract_key, key_version),
-                None => DmDelegateResponseMsg::error("DM identity is not initialized"),
-            },
+            } => (
+                match self.identity(identity) {
+                    Some(state) => state.get_conversation_key(*contract_key, *key_version),
+                    None => DmDelegateResponseMsg::error("DM identity is not initialized"),
+                },
+                false,
+            ),
             DmDelegateRequestMsg::GetLatestConversationKey {
                 identity,
                 contract_key,
-            } => match self.identity(&identity) {
-                Some(state) => state.get_latest_conversation_key(contract_key),
-                None => DmDelegateResponseMsg::error("DM identity is not initialized"),
-            },
+            } => (
+                match self.identity(identity) {
+                    Some(state) => state.get_latest_conversation_key(*contract_key),
+                    None => DmDelegateResponseMsg::error("DM identity is not initialized"),
+                },
+                false,
+            ),
             DmDelegateRequestMsg::ListConversations { identity } => {
-                let Some(state) = self.identity(&identity) else {
-                    return DmDelegateResponseMsg::error("DM identity is not initialized");
+                let Some(state) = self.identity(identity) else {
+                    return (
+                        DmDelegateResponseMsg::error("DM identity is not initialized"),
+                        false,
+                    );
                 };
-                DmDelegateResponseMsg::Conversations {
-                    conversations: state.sorted_conversations(),
-                }
+                (
+                    DmDelegateResponseMsg::Conversations {
+                        conversations: state.sorted_conversations(),
+                    },
+                    false,
+                )
             }
             DmDelegateRequestMsg::UpdateRead {
                 identity,
@@ -1431,63 +1581,75 @@ impl DmDelegateStateV1 {
                 unread,
                 updated_at,
             } => {
-                let state = match self.require_identity(&identity) {
+                let state = match self.require_identity(identity) {
                     Ok(state) => state,
-                    Err(error) => return error,
+                    Err(error) => return (error, false),
                 };
-                let response = state.update_read(contract_key, last_message, unread, updated_at);
-                if matches!(response, DmDelegateResponseMsg::Ok) {
-                    self.version = self.version.saturating_add(1);
+                let response =
+                    state.update_read(*contract_key, *last_message, *unread, *updated_at);
+                let dirty = matches!(response, DmDelegateResponseMsg::Ok);
+                if dirty {
+                    self.version = self.version.wrapping_add(1);
                 }
-                response
+                (response, dirty)
             }
             DmDelegateRequestMsg::SetDraft {
                 identity,
                 contract_key,
                 draft,
             } => {
-                let state = match self.require_identity(&identity) {
+                let state = match self.require_identity(identity) {
                     Ok(state) => state,
-                    Err(error) => return error,
+                    Err(error) => return (error, false),
                 };
-                let response = state.set_draft(contract_key, draft);
-                if matches!(response, DmDelegateResponseMsg::Ok) {
-                    self.version = self.version.saturating_add(1);
+                let response = state.set_draft(*contract_key, draft.take());
+                let dirty = matches!(response, DmDelegateResponseMsg::Ok);
+                if dirty {
+                    self.version = self.version.wrapping_add(1);
                 }
-                response
+                (response, dirty)
             }
             DmDelegateRequestMsg::BlockIdentity {
                 identity,
                 target,
                 blocked,
             } => {
-                let state = match self.require_identity(&identity) {
+                let state = match self.require_identity(identity) {
                     Ok(state) => state,
-                    Err(error) => return error,
+                    Err(error) => return (error, false),
                 };
-                let response = state.set_blocked(target, blocked);
-                self.version = self.version.saturating_add(1);
-                response
+                let response = state.set_blocked(*target, *blocked);
+                let dirty = matches!(response, DmDelegateResponseMsg::Ok);
+                if dirty {
+                    self.version = self.version.wrapping_add(1);
+                }
+                (response, dirty)
             }
             DmDelegateRequestMsg::ListBlocked { identity } => {
-                let Some(state) = self.identity(&identity) else {
-                    return DmDelegateResponseMsg::error("DM identity is not initialized");
+                let Some(state) = self.identity(identity) else {
+                    return (
+                        DmDelegateResponseMsg::error("DM identity is not initialized"),
+                        false,
+                    );
                 };
-                DmDelegateResponseMsg::Blocked {
-                    identities: state.blocked.clone(),
-                }
+                (
+                    DmDelegateResponseMsg::Blocked {
+                        identities: state.blocked.clone(),
+                    },
+                    false,
+                )
             }
             DmDelegateRequestMsg::RemoveConversation {
                 identity,
                 contract_key,
             } => {
-                let state = match self.require_identity(&identity) {
+                let state = match self.require_identity(identity) {
                     Ok(state) => state,
-                    Err(error) => return error,
+                    Err(error) => return (error, false),
                 };
-                let response = state.remove_conversation(contract_key);
-                self.version = self.version.saturating_add(1);
-                response
+                let response = state.remove_conversation(*contract_key);
+                self.version = self.version.wrapping_add(1);
+                (response, true)
             }
             DmDelegateRequestMsg::SealConversationKey {
                 identity,
@@ -1500,18 +1662,24 @@ impl DmDelegateStateV1 {
                 nonce,
                 sealed_at,
             } => {
-                let Some(state) = self.identity(&identity) else {
-                    return DmDelegateResponseMsg::error("DM identity is not initialized");
+                let Some(state) = self.identity(identity) else {
+                    return (
+                        DmDelegateResponseMsg::error("DM identity is not initialized"),
+                        false,
+                    );
                 };
-                state.seal_conversation_key(
-                    sealer_device,
-                    contract_key,
-                    key_version,
-                    target_member,
-                    target_device,
-                    target_kem_pk,
-                    nonce,
-                    sealed_at,
+                (
+                    state.seal_conversation_key(
+                        *sealer_device,
+                        *contract_key,
+                        *key_version,
+                        *target_member,
+                        *target_device,
+                        target_kem_pk,
+                        *nonce,
+                        *sealed_at,
+                    ),
+                    false,
                 )
             }
             DmDelegateRequestMsg::OpenConversationKey {
@@ -1521,16 +1689,16 @@ impl DmDelegateStateV1 {
                 signer_vks,
                 record,
             } => {
-                let state = match self.require_identity(&identity) {
+                let state = match self.require_identity(identity) {
                     Ok(state) => state,
-                    Err(error) => return error,
+                    Err(error) => return (error, false),
                 };
                 let (response, mutated) =
-                    state.open_conversation_key(device_id, contract_key, &signer_vks, &record);
+                    state.open_conversation_key(*device_id, *contract_key, signer_vks, record);
                 if mutated {
-                    self.version = self.version.saturating_add(1);
+                    self.version = self.version.wrapping_add(1);
                 }
-                response
+                (response, mutated)
             }
             DmDelegateRequestMsg::EncryptMessage {
                 identity,
@@ -1543,18 +1711,24 @@ impl DmDelegateStateV1 {
                 created_at,
                 nonce,
             } => {
-                let Some(state) = self.identity(&identity) else {
-                    return DmDelegateResponseMsg::error("DM identity is not initialized");
+                let Some(state) = self.identity(identity) else {
+                    return (
+                        DmDelegateResponseMsg::error("DM identity is not initialized"),
+                        false,
+                    );
                 };
-                state.encrypt_message(
-                    device_id,
-                    contract_key,
-                    key_version,
-                    &plaintext,
-                    content_type,
-                    reply_to,
-                    created_at,
-                    nonce,
+                (
+                    state.encrypt_message(
+                        *device_id,
+                        *contract_key,
+                        *key_version,
+                        plaintext,
+                        *content_type,
+                        *reply_to,
+                        *created_at,
+                        *nonce,
+                    ),
+                    false,
                 )
             }
             DmDelegateRequestMsg::DecryptMessage {
@@ -1563,10 +1737,16 @@ impl DmDelegateStateV1 {
                 device_vks,
                 message,
             } => {
-                let Some(state) = self.identity(&identity) else {
-                    return DmDelegateResponseMsg::error("DM identity is not initialized");
+                let Some(state) = self.identity(identity) else {
+                    return (
+                        DmDelegateResponseMsg::error("DM identity is not initialized"),
+                        false,
+                    );
                 };
-                state.decrypt_message(contract_key, &device_vks, &message)
+                (
+                    state.decrypt_message(*contract_key, device_vks, message),
+                    false,
+                )
             }
             DmDelegateRequestMsg::ExportBackup | DmDelegateRequestMsg::ExportAll => {
                 let backup = DmBackupV1 {
@@ -1576,21 +1756,31 @@ impl DmDelegateStateV1 {
                 };
                 let mut bytes = Vec::new();
                 if let Err(error) = ciborium::ser::into_writer(&backup, &mut bytes) {
-                    return DmDelegateResponseMsg::error(format!("encode backup: {error}"));
+                    wipe_bytes(&mut bytes);
+                    return (
+                        DmDelegateResponseMsg::error(format!("encode backup: {error}")),
+                        false,
+                    );
                 }
-                DmDelegateResponseMsg::Backup { bytes }
+                (DmDelegateResponseMsg::Backup { bytes }, false)
             }
             DmDelegateRequestMsg::ImportBackup { bytes } => {
                 if bytes.len() > MAX_BACKUP_BYTES {
-                    return DmDelegateResponseMsg::error("backup payload is too large");
+                    return (
+                        DmDelegateResponseMsg::error("backup payload is too large"),
+                        false,
+                    );
                 }
                 let backup: DmBackupV1 = match ciborium::de::from_reader::<DmBackupV1, _>(
                     bytes.as_slice(),
                 ) {
                     Ok(mut backup) => {
                         if backup.version > DM_DELEGATE_STORAGE_VERSION {
-                            return DmDelegateResponseMsg::error(
-                                "backup comes from a newer version",
+                            return (
+                                DmDelegateResponseMsg::error(
+                                    "backup comes from a newer version",
+                                ),
+                                false,
                             );
                         }
                         if backup.version < DM_DELEGATE_STORAGE_VERSION {
@@ -1612,38 +1802,53 @@ impl DmDelegateStateV1 {
                     ) {
                         Ok(legacy) => {
                             if legacy.version >= DM_DELEGATE_STORAGE_VERSION {
-                                return DmDelegateResponseMsg::error(format!(
-                                    "decode backup: {v3_error}"
-                                ));
+                                return (
+                                    DmDelegateResponseMsg::error(format!(
+                                        "decode backup: {v3_error}"
+                                    )),
+                                    false,
+                                );
                             }
                             migrate_legacy_backup_v2(legacy)
                         }
                         Err(_) => {
-                            return DmDelegateResponseMsg::error(format!(
-                                "decode backup: {v3_error}"
-                            ));
+                            return (
+                                DmDelegateResponseMsg::error(format!(
+                                    "decode backup: {v3_error}"
+                                )),
+                                false,
+                            );
                         }
                     },
                 };
                 if backup.identities.len() > MAX_DELEGATE_IDENTITIES {
-                    return DmDelegateResponseMsg::error("backup contains too many identities");
+                    return (
+                        DmDelegateResponseMsg::error("backup contains too many identities"),
+                        false,
+                    );
                 }
                 let mut next = self.clone();
                 for identity in backup.identities {
                     if identity.identity_seed == [0u8; 32] {
-                        return DmDelegateResponseMsg::error(
-                            "backup contains an empty identity seed",
+                        return (
+                            DmDelegateResponseMsg::error(
+                                "backup contains an empty identity seed",
+                            ),
+                            false,
                         );
                     }
                     let id = identity_id_from_seed(&identity.identity_seed);
                     if let Some(existing) = next.identity_mut(&id) {
                         if let Err(error) = existing.merge_backup(identity) {
-                            return DmDelegateResponseMsg::error(error);
+                            return (DmDelegateResponseMsg::error(error), false);
                         }
                     } else {
                         if next.identities.len() >= MAX_DELEGATE_IDENTITIES {
-                            return DmDelegateResponseMsg::error(
-                                "identity cap reached during backup import",
+                            return (
+                                DmDelegateResponseMsg::error(
+                                    "identity cap reached during backup import",
+                                ),
+                                false,
                             );
                         }
                         let mut state = DmIdentityStateV1 {
@@ -1655,7 +1860,7 @@ impl DmDelegateStateV1 {
                             blocked: Vec::new(),
                         };
                         if let Err(error) = state.merge_backup(identity) {
-                            return DmDelegateResponseMsg::error(error);
+                            return (DmDelegateResponseMsg::error(error), false);
                         }
                         next.identities.push(state);
                     }
@@ -1670,9 +1875,9 @@ impl DmDelegateStateV1 {
                     }
                 }
                 next.storage_version = DM_DELEGATE_STORAGE_VERSION;
-                next.version = next.version.saturating_add(1);
+                next.version = next.version.wrapping_add(1);
                 *self = next;
-                DmDelegateResponseMsg::Ok
+                (DmDelegateResponseMsg::Ok, true)
             }
         }
     }
@@ -2930,5 +3135,166 @@ mod tests {
             } if k == [9u8; 32]
         ));
         assert_eq!(state.version, v_after_first);
+    }
+
+    #[test]
+    fn merge_backup_propagates_device_revocation_and_rejects_zero_seeds() {
+        let id_seed = [61u8; 32];
+        let mut local = DmDelegateStateV1::default();
+        let id = init(&mut local, id_seed);
+        let dev = create_device_with(&mut local, id, [62u8; 32], [63u8; 32]);
+
+        // Clone to another device and revoke there at ts = 4_000.
+        let mut remote = local.clone();
+        assert!(matches!(
+            remote.apply(DmDelegateRequestMsg::RevokeDevice {
+                identity: id,
+                device_id: dev.device_id,
+                revoked_at: 4_000,
+            }),
+            DmDelegateResponseMsg::Ok
+        ));
+        let DmDelegateResponseMsg::Backup { bytes } =
+            remote.apply(DmDelegateRequestMsg::ExportAll)
+        else {
+            panic!("expected backup");
+        };
+
+        // Importing the backup into `local` must revoke the active local device and wipe its seeds.
+        assert!(matches!(
+            local.apply(DmDelegateRequestMsg::ImportBackup { bytes }),
+            DmDelegateResponseMsg::Ok
+        ));
+        let local_dev = local
+            .identity(&id)
+            .unwrap()
+            .devices
+            .iter()
+            .find(|d| d.device.device_id == dev.device_id)
+            .unwrap();
+        assert_eq!(local_dev.device.revoked_at, Some(4_000));
+        assert_eq!(local_dev.signing_seed, [0u8; 32]);
+        assert_eq!(local_dev.kem_seed, [0u8; 32]);
+
+        // A later backup with an earlier revocation timestamp (3_000) keeps earliest revoked_at.
+        let mut earlier = DmDelegateStateV1::default();
+        init(&mut earlier, id_seed);
+        create_device_with(&mut earlier, id, [62u8; 32], [63u8; 32]);
+        earlier.apply(DmDelegateRequestMsg::RevokeDevice {
+            identity: id,
+            device_id: dev.device_id,
+            revoked_at: 3_000,
+        });
+        let DmDelegateResponseMsg::Backup {
+            bytes: earlier_bytes,
+        } = earlier.apply(DmDelegateRequestMsg::ExportAll)
+        else {
+            panic!("expected earlier backup");
+        };
+        assert!(matches!(
+            local.apply(DmDelegateRequestMsg::ImportBackup {
+                bytes: earlier_bytes
+            }),
+            DmDelegateResponseMsg::Ok
+        ));
+        assert_eq!(
+            local
+                .identity(&id)
+                .unwrap()
+                .devices
+                .iter()
+                .find(|d| d.device.device_id == dev.device_id)
+                .unwrap()
+                .device
+                .revoked_at,
+            Some(3_000)
+        );
+
+        // Non-revoked device with all-zero seeds in a backup must be rejected.
+        let zero_sk = signing_key_set_from_seed(&[0u8; 32]);
+        let zero_kem = kem_secret_from_seed(&[0u8; 32]);
+        let bad_backup = DmBackupV1 {
+            version: DM_DELEGATE_STORAGE_VERSION,
+            identities: vec![DmIdentityBackup {
+                identity_seed: [71u8; 32],
+                devices: vec![DmDeviceBackup {
+                    device: DmDevice {
+                        device_id: device_id_from_vks(&zero_sk.verifying_keys()),
+                        verifying_keys: zero_sk.verifying_keys(),
+                        kem_pk: zero_kem.public_key().clone(),
+                        created_at: 1_000,
+                        revoked_at: None,
+                    },
+                    label: "Zero".to_string(),
+                    signing_seed: [0u8; 32],
+                    kem_seed: [0u8; 32],
+                }],
+                conversations: Vec::new(),
+                keys: Vec::new(),
+                blocked: Vec::new(),
+            }],
+            active_identity: None,
+        };
+        let mut bad_bytes = Vec::new();
+        ciborium::ser::into_writer(&bad_backup, &mut bad_bytes).unwrap();
+        let mut fresh = DmDelegateStateV1::default();
+        let resp = fresh.apply(DmDelegateRequestMsg::ImportBackup { bytes: bad_bytes });
+        assert!(
+            matches!(resp, DmDelegateResponseMsg::Error { ref message } if message.contains("non-zero")),
+            "expected non-zero seed rejection, got {resp:?}"
+        );
+    }
+
+    #[test]
+    fn delegate_enforces_blocked_title_and_draft_caps() {
+        let mut state = DmDelegateStateV1::default();
+        let id = init(&mut state, [81u8; 32]);
+        let ck = [82u8; 32];
+
+        // Oversized title rejected.
+        let bad_title = state.apply(DmDelegateRequestMsg::StoreConversationKey {
+            identity: id,
+            contract_key: ck,
+            conversation_id: ck,
+            key_version: 0,
+            key: [9u8; 32],
+            peer: [3u8; 32],
+            title: Some("x".repeat(MAX_DELEGATE_TITLE_BYTES + 1)),
+            generation: 0,
+            created_at: 1_000,
+        });
+        assert!(matches!(bad_title, DmDelegateResponseMsg::Error { .. }));
+
+        // Store valid conversation, then test oversized draft rejected.
+        assert!(matches!(
+            store_key(&mut state, id, ck, [9u8; 32]),
+            DmDelegateResponseMsg::Ok
+        ));
+        let bad_draft = state.apply(DmDelegateRequestMsg::SetDraft {
+            identity: id,
+            contract_key: ck,
+            draft: Some("d".repeat(MAX_DELEGATE_DRAFT_BYTES + 1)),
+        });
+        assert!(matches!(bad_draft, DmDelegateResponseMsg::Error { .. }));
+
+        // Fill blocked list to MAX_DELEGATE_BLOCKED; next new target rejected.
+        for i in 0..MAX_DELEGATE_BLOCKED {
+            let mut target = [0u8; 32];
+            target[..4].copy_from_slice(&(i as u32).to_le_bytes());
+            assert!(matches!(
+                state.apply(DmDelegateRequestMsg::BlockIdentity {
+                    identity: id,
+                    target,
+                    blocked: true,
+                }),
+                DmDelegateResponseMsg::Ok
+            ));
+        }
+        let overflow = state.apply(DmDelegateRequestMsg::BlockIdentity {
+            identity: id,
+            target: [0xFFu8; 32],
+            blocked: true,
+        });
+        assert!(matches!(overflow, DmDelegateResponseMsg::Error { .. }));
     }
 }

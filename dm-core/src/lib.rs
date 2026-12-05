@@ -47,11 +47,31 @@ pub const DM_KEM_CONTEXT: &[u8] = b"fora-v2-dm-key-kem";
 /// Content-hash domain for deriving deterministic [`DmMessageId`]s.
 pub const DM_MSG_ID_DOMAIN: &[u8] = b"fora-v2-dm-msg-id";
 
-/// Domain-separated derivation for deterministic continuation part secrets (`part > 0`).
-pub const DM_PART_SECRET_CONTEXT: &str = "fora-dm-part-secret-v1";
+/// Domain-separated derivation for deterministic continuation part secrets (`part > 0`),
+/// bound to both `conversation_id` and `creator` identity so unauthorized observers
+/// cannot pre-squat continuation parts `1..=MAX_DM_PARTS`.
+pub const DM_PART_SECRET_CONTEXT: &str = "fora-dm-part-secret-v2";
 
-pub fn dm_part_secret(conversation_id: &[u8; 32]) -> [u8; 32] {
-    blake3::derive_key(DM_PART_SECRET_CONTEXT, conversation_id)
+/// Domain prefix signed by an invite's Ed25519 keypair to prove possession of
+/// the 32-byte invite token without revealing it on the network.
+pub const DM_JOIN_PROOF_DOMAIN: &[u8] = b"fora-dm-join-v1";
+
+pub fn dm_part_secret(conversation_id: &[u8; 32], creator: &DmIdentityId) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key(DM_PART_SECRET_CONTEXT);
+    hasher.update(conversation_id);
+    hasher.update(creator);
+    *hasher.finalize().as_bytes()
+}
+
+/// Overwrite `buf` with zeros using volatile writes and a compiler fence so
+/// secret key material cannot be elided by dead-store elimination.
+pub fn wipe_bytes(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        unsafe {
+            core::ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 pub const CONTENT_TYPE_TEXT: u16 = 1;
@@ -149,6 +169,17 @@ pub fn verify_meta_signature(
         .map_err(|error| format!("invalid meta signature: {error}"))
 }
 
+fn member_summary_digest(m: &AuthorizedDmMember) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"fora-dm-member-summary-v1\0");
+    hasher.update(&sig_digest(&m.signature));
+    for dev in &m.member.devices {
+        hasher.update(&dev.device.device_id);
+        hasher.update(&sig_digest(&dev.signature));
+    }
+    *hasher.finalize().as_bytes()
+}
+
 fn sealed_key_digest(key: &AuthorizedSealedDmKey) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"fora-dm-key-digest-v2\0");
@@ -224,6 +255,145 @@ pub fn token_hash(token: &[u8; 32]) -> [u8; 32] {
     *blake3::hash(token).as_bytes()
 }
 
+/// Derive the 32-byte Ed25519 verifying key stored in [`DmInvite::invite_verifying_key`]
+/// from a 32-byte invite token secret.
+pub fn invite_verifying_key(token: &[u8; 32]) -> [u8; 32] {
+    let sk = ed25519_dalek::SigningKey::from_bytes(token);
+    sk.verifying_key().to_bytes()
+}
+
+const DM_JOIN_PROOF_MSG_LEN: usize = DM_JOIN_PROOF_DOMAIN.len() + 32 + 32;
+
+/// Canonical message signed by the invite Ed25519 keypair to bind a join proof
+/// strictly to `(conversation_id, member_identity)`.
+pub fn dm_join_proof_message(
+    conversation_id: &[u8; 32],
+    member_identity: &DmIdentityId,
+) -> [u8; DM_JOIN_PROOF_MSG_LEN] {
+    let mut msg = [0u8; DM_JOIN_PROOF_MSG_LEN];
+    let d = DM_JOIN_PROOF_DOMAIN.len();
+    msg[..d].copy_from_slice(DM_JOIN_PROOF_DOMAIN);
+    msg[d..d + 32].copy_from_slice(conversation_id);
+    msg[d + 32..].copy_from_slice(member_identity);
+    msg
+}
+
+/// Sign a 64-byte Ed25519 `join_proof` proving possession of `token` for
+/// `(conversation_id, member_identity)` without exposing `token` on the wire.
+pub fn sign_dm_join_proof(
+    token: &[u8; 32],
+    conversation_id: &[u8; 32],
+    member_identity: &DmIdentityId,
+) -> [u8; 64] {
+    use ed25519_dalek::Signer;
+    let sk = ed25519_dalek::SigningKey::from_bytes(token);
+    let msg = dm_join_proof_message(conversation_id, member_identity);
+    sk.sign(&msg).to_bytes()
+}
+
+/// Verify a 64-byte Ed25519 `join_proof` against `invite_vk_bytes` for
+/// `(conversation_id, member_identity)`.
+pub fn verify_dm_join_proof(
+    invite_vk_bytes: &[u8; 32],
+    conversation_id: &[u8; 32],
+    member_identity: &DmIdentityId,
+    proof: &[u8; 64],
+) -> bool {
+    let Ok(vk) = ed25519_dalek::VerifyingKey::from_bytes(invite_vk_bytes) else {
+        return false;
+    };
+    let sig = ed25519_dalek::Signature::from_bytes(proof);
+    let msg = dm_join_proof_message(conversation_id, member_identity);
+    vk.verify_strict(&msg, &sig).is_ok()
+}
+
+mod opt_bytes_64 {
+    use serde::{de, Deserializer, Serialize, Serializer};
+
+    struct Bytes64<'a>(&'a [u8; 64]);
+
+    impl Serialize for Bytes64<'_> {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: Serializer,
+        {
+            serializer.serialize_bytes(self.0)
+        }
+    }
+
+    pub fn serialize<S>(value: &Option<[u8; 64]>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(bytes) => serializer.serialize_some(&Bytes64(bytes)),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<[u8; 64]>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct OptBytes64Visitor;
+
+        impl<'de> de::Visitor<'de> for OptBytes64Visitor {
+            type Value = Option<[u8; 64]>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an optional 64-byte Ed25519 join proof")
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+            where
+                D2: Deserializer<'de>,
+            {
+                struct Bytes64Visitor;
+
+                impl<'de> de::Visitor<'de> for Bytes64Visitor {
+                    type Value = [u8; 64];
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("64 bytes")
+                    }
+
+                    fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                        v.try_into().map_err(|_| E::invalid_length(v.len(), &self))
+                    }
+
+                    fn visit_seq<A: de::SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let mut out = [0u8; 64];
+                        for (idx, slot) in out.iter_mut().enumerate() {
+                            *slot = seq
+                                .next_element()?
+                                .ok_or_else(|| de::Error::invalid_length(idx, &self))?;
+                        }
+                        if seq.next_element::<u8>()?.is_some() {
+                            return Err(de::Error::invalid_length(65, &self));
+                        }
+                        Ok(out)
+                    }
+                }
+
+                deserializer.deserialize_any(Bytes64Visitor).map(Some)
+            }
+        }
+
+        deserializer.deserialize_option(OptBytes64Visitor)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmParamsV1 {
     pub protocol_version: u16,
@@ -243,11 +413,11 @@ impl DmParamsV1 {
     }
 
     /// Deterministic parameters for a continuation message part (`part > 0`),
-    /// derivable by both participants from `state.meta.conversation_id`.
-    pub fn for_part(conversation_id: [u8; 32], part: u32) -> Self {
+    /// derivable by both participants from `(state.meta.conversation_id, creator)`.
+    pub fn for_part(conversation_id: [u8; 32], creator: DmIdentityId, part: u32) -> Self {
         Self {
             protocol_version: PROTOCOL_VERSION,
-            contract_secret: dm_part_secret(&conversation_id),
+            contract_secret: dm_part_secret(&conversation_id, &creator),
             part,
         }
     }
@@ -341,8 +511,40 @@ pub struct DmMember {
     pub left_at: Option<i64>,
     #[serde(default)]
     pub conversation_id: [u8; 32],
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub join_token: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_bytes_64")]
+    pub join_proof: Option<[u8; 64]>,
+}
+
+/// Header fields covered by [`AuthorizedDmMember::signature`].
+/// `devices` is excluded because each [`AuthorizedDmDevice`] carries its own
+/// independent identity signature, enabling symmetric CRDT device-set union
+/// across concurrent versions.
+#[derive(Serialize)]
+struct DmMemberSigningPayload<'a> {
+    identity: &'a DmIdentityId,
+    verifying_keys: &'a VerifyingKeySet,
+    version: u32,
+    role: &'a DmRole,
+    joined_at: i64,
+    left_at: Option<i64>,
+    conversation_id: &'a [u8; 32],
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "opt_bytes_64::serialize")]
+    join_proof: Option<[u8; 64]>,
+}
+
+impl DmMember {
+    fn signing_payload(&self) -> DmMemberSigningPayload<'_> {
+        DmMemberSigningPayload {
+            identity: &self.identity,
+            verifying_keys: &self.verifying_keys,
+            version: self.version,
+            role: &self.role,
+            joined_at: self.joined_at,
+            left_at: self.left_at,
+            conversation_id: &self.conversation_id,
+            join_proof: self.join_proof,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -352,8 +554,9 @@ pub struct AuthorizedDmMember {
 }
 
 impl AuthorizedDmMember {
-    pub fn new(member: DmMember, identity_signing_key: &SigningKeySet) -> Self {
-        let signature = sign_value(&member, identity_signing_key);
+    pub fn new(mut member: DmMember, identity_signing_key: &SigningKeySet) -> Self {
+        member.devices.sort_by_key(|d| d.device.device_id);
+        let signature = sign_value(&member.signing_payload(), identity_signing_key);
         Self { member, signature }
     }
 
@@ -362,7 +565,11 @@ impl AuthorizedDmMember {
         if self.member.identity != identity_id_from_vks(&self.member.verifying_keys) {
             return Err("member identity does not match its verifying keys".to_string());
         }
-        verify_value(&self.member, &self.signature, &self.member.verifying_keys)
+        verify_value(
+            &self.member.signing_payload(),
+            &self.signature,
+            &self.member.verifying_keys,
+        )
     }
 }
 
@@ -376,7 +583,7 @@ pub struct DmMembersV1 {
 pub struct DmInvitePayload {
     pub invite_id: [u8; 32],
     pub created_by: DmIdentityId,
-    pub token_hash: [u8; 32],
+    pub invite_verifying_key: [u8; 32],
     pub created_at: i64,
     pub expires_at: i64,
     pub used_at: Option<i64>,
@@ -388,7 +595,7 @@ pub struct DmInvitePayload {
 pub struct DmInvite {
     pub invite_id: [u8; 32],
     pub created_by: DmIdentityId,
-    pub token_hash: [u8; 32],
+    pub invite_verifying_key: [u8; 32],
     pub created_at: i64,
     pub expires_at: i64,
     pub used_at: Option<i64>,
@@ -402,7 +609,7 @@ impl DmInvite {
         DmInvitePayload {
             invite_id: self.invite_id,
             created_by: self.created_by,
-            token_hash: self.token_hash,
+            invite_verifying_key: self.invite_verifying_key,
             created_at: self.created_at,
             expires_at: self.expires_at,
             used_at: self.used_at,
@@ -422,7 +629,7 @@ impl DmInvite {
         let payload = DmInvitePayload {
             invite_id,
             created_by: identity_id(created_by),
-            token_hash: token_hash(token),
+            invite_verifying_key: invite_verifying_key(token),
             created_at,
             expires_at,
             used_at: None,
@@ -433,7 +640,7 @@ impl DmInvite {
         Self {
             invite_id: payload.invite_id,
             created_by: payload.created_by,
-            token_hash: payload.token_hash,
+            invite_verifying_key: payload.invite_verifying_key,
             created_at: payload.created_at,
             expires_at: payload.expires_at,
             used_at: payload.used_at,
@@ -447,9 +654,11 @@ impl DmInvite {
         if self.created_by != identity_id_from_vks(creator_vks) {
             return Err("invite creator does not match verifying keys".to_string());
         }
-        if self.token_hash == [0u8; 32] {
-            return Err("empty invite token hash".to_string());
+        if self.invite_verifying_key == [0u8; 32] {
+            return Err("empty invite verifying key".to_string());
         }
+        ed25519_dalek::VerifyingKey::from_bytes(&self.invite_verifying_key)
+            .map_err(|_| "invalid invite verifying key".to_string())?;
         if self.expires_at <= self.created_at {
             return Err("invite does not expire after creation".to_string());
         }
@@ -826,7 +1035,7 @@ impl DmStateV1 {
             devices: vec![AuthorizedDmDevice::new(device, identity)],
             left_at: None,
             conversation_id,
-            join_token: None,
+            join_proof: None,
         };
         let meta = DmMetaV1 {
             conversation_id,
@@ -878,6 +1087,15 @@ impl DmStateV1 {
             .iter()
             .find(|member| &member.member.identity == identity)
             .map(|member| &member.member)
+    }
+
+    /// Return the conversation creator's `DmIdentityId`, if initialized.
+    pub fn creator_identity(&self) -> Option<DmIdentityId> {
+        self.members
+            .members
+            .iter()
+            .find(|m| matches!(m.member.role, DmRole::Creator))
+            .map(|m| m.member.identity)
     }
 
     pub fn device(&self, member: &DmIdentityId, device: &DmDeviceId) -> Option<&DmDevice> {
@@ -1047,9 +1265,14 @@ impl DmStateV1 {
             .filter(|invite| {
                 non_creator_members.iter().any(|member| {
                     invite.used_by == Some(member.identity)
-                        || member
-                            .join_token
-                            .is_some_and(|token| token_hash(&token) == invite.token_hash)
+                        || member.join_proof.is_some_and(|proof| {
+                            verify_dm_join_proof(
+                                &invite.invite_verifying_key,
+                                &self.meta.conversation_id,
+                                &member.identity,
+                                &proof,
+                            )
+                        })
                 })
             })
             .cloned()
@@ -1088,9 +1311,13 @@ impl DmStateV1 {
         self.verify_members()?;
         self.verify_meta()?;
         if params.part > 0 {
-            if params.contract_secret != dm_part_secret(&self.meta.conversation_id) {
+            let creator_id = self
+                .creator_identity()
+                .ok_or_else(|| "conversation has no creator".to_string())?;
+            if params.contract_secret != dm_part_secret(&self.meta.conversation_id, &creator_id) {
                 return Err(
-                    "continuation part contract_secret does not match conversation_id".to_string(),
+                    "continuation part contract_secret does not match (conversation_id, creator)"
+                        .to_string(),
                 );
             }
             if !self.keys.keys.is_empty() {
@@ -1165,9 +1392,14 @@ impl DmStateV1 {
             if member.devices.len() > MAX_DEVICES_PER_MEMBER {
                 return Err("too many devices for a member".to_string());
             }
-            for device in &member.devices {
+            for (d_idx, device) in member.devices.iter().enumerate() {
                 if !devices.insert(device.device.device_id) {
                     return Err("duplicate device id".to_string());
+                }
+                if d_idx > 0
+                    && member.devices[d_idx - 1].device.device_id >= device.device.device_id
+                {
+                    return Err("member devices are not in canonical order".to_string());
                 }
                 device.verify_with_identity(&member.verifying_keys)?;
             }
@@ -1221,14 +1453,10 @@ impl DmStateV1 {
 
     /// Every non-creator member must be backed by a valid, unexpired invite
     /// (either marked used by the creator or matched via the member's signed
-    /// `join_token` preimage).
+    /// Ed25519 `join_proof`).
     fn verify_member_invites(&self) -> Result<(), String> {
         let creator_id = self
-            .members
-            .members
-            .iter()
-            .find(|m| matches!(m.member.role, DmRole::Creator))
-            .map(|m| m.member.identity)
+            .creator_identity()
             .ok_or_else(|| "conversation has no creator".to_string())?;
         for authorized in &self.members.members {
             let member = &authorized.member;
@@ -1246,9 +1474,14 @@ impl DmStateV1 {
                         .used_by
                         .is_none_or(|used_by| used_by == member.identity)
                     && (invite.used_by == Some(member.identity)
-                        || member
-                            .join_token
-                            .is_some_and(|token| token_hash(&token) == invite.token_hash))
+                        || member.join_proof.is_some_and(|proof| {
+                            verify_dm_join_proof(
+                                &invite.invite_verifying_key,
+                                &self.meta.conversation_id,
+                                &member.identity,
+                                &proof,
+                            )
+                        }))
             });
             if !has_valid_invite {
                 return Err("member join requires a valid unexpired invite".to_string());
@@ -1405,7 +1638,7 @@ impl DmStateV1 {
             .members
             .members
             .iter()
-            .map(|m| (m.member.identity, (m.member.version, sig_digest(&m.signature))))
+            .map(|m| (m.member.identity, (m.member.version, member_summary_digest(m))))
             .collect();
         let invites = self
             .invites
@@ -1506,12 +1739,11 @@ impl DmStateV1 {
             .members
             .iter()
             .filter(|m| {
-                let my_sig = sig_digest(&m.signature);
+                let my_digest = member_summary_digest(m);
                 match summary.members.get(&m.member.identity) {
                     None => true,
-                    Some(&(peer_ver, peer_sig)) => {
-                        m.member.version > peer_ver
-                            || (m.member.version == peer_ver && my_sig != peer_sig)
+                    Some(&(peer_ver, peer_digest)) => {
+                        m.member.version > peer_ver || my_digest != peer_digest
                     }
                 }
             })
@@ -1760,8 +1992,27 @@ impl DmStateV1 {
     }
 
     fn merge_members(&mut self, incoming: &[AuthorizedDmMember]) -> Result<(), String> {
+        let member_header_rank = |m: &AuthorizedDmMember| {
+            (
+                m.member.left_at.is_some(),
+                std::cmp::Reverse(m.member.left_at.unwrap_or(i64::MAX)),
+                m.member.version,
+                std::cmp::Reverse(sig_digest(&m.signature)),
+            )
+        };
+        let device_rank = |d: &AuthorizedDmDevice| {
+            (
+                d.device.revoked_at.is_some(),
+                std::cmp::Reverse(d.device.revoked_at.unwrap_or(i64::MAX)),
+                std::cmp::Reverse(sig_digest(&d.signature)),
+            )
+        };
+
         for authorized in incoming {
             authorized.verify()?;
+            for dev in &authorized.member.devices {
+                dev.verify_with_identity(&authorized.member.verifying_keys)?;
+            }
             let identity = authorized.member.identity;
             if let Some(existing) = self
                 .members
@@ -1769,112 +2020,84 @@ impl DmStateV1 {
                 .iter_mut()
                 .find(|existing| existing.member.identity == identity)
             {
-                if authorized.member.version > existing.member.version {
-                    if authorized.member.role != existing.member.role {
-                        return Err("member role is immutable".to_string());
-                    }
-                    if authorized.member.joined_at != existing.member.joined_at {
-                        return Err("member joined_at is immutable".to_string());
-                    }
-                    if authorized.member.conversation_id != existing.member.conversation_id {
-                        return Err("member conversation_id is immutable".to_string());
-                    }
-                    if authorized.member.verifying_keys != existing.member.verifying_keys {
-                        return Err("member verifying keys are immutable".to_string());
-                    }
-                    if existing.member.left_at.is_some()
-                        && authorized.member.left_at != existing.member.left_at
-                    {
-                        return Err("member left_at cannot be cleared or modified".to_string());
-                    }
-                    for old_dev in &existing.member.devices {
-                        let Some(new_dev) = authorized
-                            .member
-                            .devices
-                            .iter()
-                            .find(|d| d.device.device_id == old_dev.device.device_id)
-                        else {
-                            return Err("member update cannot drop historical devices".to_string());
-                        };
-                        if new_dev.device.verifying_keys != old_dev.device.verifying_keys
-                            || new_dev.device.kem_pk != old_dev.device.kem_pk
-                            || new_dev.device.created_at != old_dev.device.created_at
-                        {
-                            return Err("existing device identity fields are immutable".to_string());
-                        }
-                        if old_dev.device.revoked_at.is_some()
-                            && new_dev.device.revoked_at != old_dev.device.revoked_at
-                        {
-                            return Err(
-                                "revoked device cannot be un-revoked or modified".to_string(),
-                            );
-                        }
-                    }
-                    *existing = authorized.clone();
-                } else if authorized.member.version == existing.member.version
-                    && (authorized.member != existing.member
-                        || authorized.signature != existing.signature)
+                if authorized.member.role != existing.member.role {
+                    return Err("member role is immutable".to_string());
+                }
+                if authorized.member.joined_at != existing.member.joined_at {
+                    return Err("member joined_at is immutable".to_string());
+                }
+                if authorized.member.conversation_id != existing.member.conversation_id {
+                    return Err("member conversation_id is immutable".to_string());
+                }
+                if authorized.member.verifying_keys != existing.member.verifying_keys {
+                    return Err("member verifying keys are immutable".to_string());
+                }
+
+                // Symmetrically union the independently-signed `AuthorizedDmDevice`
+                // sets by `device_id` (preferring revoked / earliest revocation /
+                // deterministic signature digest) so `merge(A, B) == merge(B, A)` even
+                // when concurrent updates happen at different member versions.
+                let mut merged_devices: BTreeMap<DmDeviceId, AuthorizedDmDevice> = BTreeMap::new();
+                for dev in existing
+                    .member
+                    .devices
+                    .iter()
+                    .chain(authorized.member.devices.iter())
                 {
-                    if authorized.member.role != existing.member.role {
-                        return Err("member role is immutable".to_string());
-                    }
-                    if authorized.member.joined_at != existing.member.joined_at {
-                        return Err("member joined_at is immutable".to_string());
-                    }
-                    if authorized.member.conversation_id != existing.member.conversation_id {
-                        return Err("member conversation_id is immutable".to_string());
-                    }
-                    if authorized.member.verifying_keys != existing.member.verifying_keys {
-                        return Err("member verifying keys are immutable".to_string());
-                    }
-                    for old_dev in &existing.member.devices {
-                        if let Some(new_dev) = authorized
-                            .member
-                            .devices
-                            .iter()
-                            .find(|d| d.device.device_id == old_dev.device.device_id)
-                        {
-                            if new_dev.device.verifying_keys != old_dev.device.verifying_keys
-                                || new_dev.device.kem_pk != old_dev.device.kem_pk
-                                || new_dev.device.created_at != old_dev.device.created_at
+                    match merged_devices.get_mut(&dev.device.device_id) {
+                        None => {
+                            merged_devices.insert(dev.device.device_id, dev.clone());
+                        }
+                        Some(cur) => {
+                            if cur.device.verifying_keys != dev.device.verifying_keys
+                                || cur.device.kem_pk != dev.device.kem_pk
+                                || cur.device.created_at != dev.device.created_at
                             {
                                 return Err(
                                     "existing device identity fields are immutable".to_string(),
                                 );
                             }
+                            if device_rank(dev) > device_rank(cur) {
+                                *cur = dev.clone();
+                            }
                         }
                     }
-                    // Total monotonic order so equal-version conflicts can never
-                    // un-leave a member, un-revoke a device, or drop historical
-                    // devices via a lower-sorting signature, while staying
-                    // commutative across peers.
-                    let rank = |m: &AuthorizedDmMember| {
-                        let mut revoked: Vec<(DmDeviceId, std::cmp::Reverse<i64>)> = m
-                            .member
-                            .devices
-                            .iter()
-                            .filter_map(|d| {
-                                d.device
-                                    .revoked_at
-                                    .map(|ts| (d.device.device_id, std::cmp::Reverse(ts)))
-                            })
-                            .collect();
-                        revoked.sort_by_key(|(id, rev_ts)| (*id, rev_ts.0));
-                        (
-                            m.member.left_at.is_some(),
-                            std::cmp::Reverse(m.member.left_at.unwrap_or(i64::MAX)),
-                            revoked.len(),
-                            revoked,
-                            m.member.devices.len(),
-                            std::cmp::Reverse(sig_digest(&m.signature)),
-                        )
-                    };
-                    if rank(authorized) > rank(existing) {
-                        *existing = authorized.clone();
+                }
+                if merged_devices.len() > MAX_DEVICES_PER_MEMBER {
+                    return Err("too many devices for a member".to_string());
+                }
+                if member_header_rank(authorized) > member_header_rank(existing) {
+                    *existing = authorized.clone();
+                }
+                existing.member.devices = merged_devices.into_values().collect();
+            } else {
+                let mut merged_devices: BTreeMap<DmDeviceId, AuthorizedDmDevice> = BTreeMap::new();
+                for dev in &authorized.member.devices {
+                    match merged_devices.get_mut(&dev.device.device_id) {
+                        None => {
+                            merged_devices.insert(dev.device.device_id, dev.clone());
+                        }
+                        Some(cur) => {
+                            if cur.device.verifying_keys != dev.device.verifying_keys
+                                || cur.device.kem_pk != dev.device.kem_pk
+                                || cur.device.created_at != dev.device.created_at
+                            {
+                                return Err(
+                                    "existing device identity fields are immutable".to_string(),
+                                );
+                            }
+                            if device_rank(dev) > device_rank(cur) {
+                                *cur = dev.clone();
+                            }
+                        }
                     }
                 }
-            } else {
-                self.members.members.push(authorized.clone());
+                if merged_devices.len() > MAX_DEVICES_PER_MEMBER {
+                    return Err("too many devices for a member".to_string());
+                }
+                let mut canonical = authorized.clone();
+                canonical.member.devices = merged_devices.into_values().collect();
+                self.members.members.push(canonical);
             }
         }
         self.members
@@ -1926,6 +2149,43 @@ impl DmStateV1 {
             } else {
                 self.invites.invites.push(invite.clone());
             }
+        }
+        // Deterministically evict excess unused/oldest invites down to MAX_INVITES
+        // while always preserving invites that back existing non-creator members.
+        if self.invites.invites.len() > MAX_INVITES {
+            let conv_id = self.meta.conversation_id;
+            let non_creators: Vec<(DmIdentityId, Option<[u8; 64]>)> = self
+                .members
+                .members
+                .iter()
+                .filter(|am| !matches!(am.member.role, DmRole::Creator))
+                .map(|am| (am.member.identity, am.member.join_proof))
+                .collect();
+            let retention_key = |inv: &DmInvite| {
+                let backs_member = non_creators.iter().any(|(member_id, join_proof)| {
+                    inv.used_by == Some(*member_id)
+                        || join_proof.is_some_and(|proof| {
+                            verify_dm_join_proof(
+                                &inv.invite_verifying_key,
+                                &conv_id,
+                                member_id,
+                                &proof,
+                            )
+                        })
+                });
+                (
+                    backs_member,
+                    inv.used_at.is_some(),
+                    inv.created_at,
+                    inv.expires_at,
+                    inv.invite_id,
+                    std::cmp::Reverse(sig_digest(&inv.signature)),
+                )
+            };
+            self.invites
+                .invites
+                .sort_by(|a, b| retention_key(b).cmp(&retention_key(a)));
+            self.invites.invites.truncate(MAX_INVITES);
         }
         self.invites.invites.sort_by_key(|invite| invite.invite_id);
         Ok(())

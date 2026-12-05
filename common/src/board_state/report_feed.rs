@@ -14,9 +14,10 @@ use crate::board_state::member_moderation::{
     AuthorizedSuspension, AuthorizedWarning, MAX_WARNINGS_PER_MEMBER,
 };
 use crate::board_state::member_shards::{
-    merge_owner_keys, verify_image_retire_proof_standalone_at,
-    verify_member_moderation_proof_standalone_at, verify_member_proof,
-    verify_moderation_proof_standalone_at, verify_owner_keys_binding, verify_ownership_epochs,
+    merge_owner_keys, merge_ownership_transfers, merge_transfer_admins, owner_key_at_epochs,
+    verify_image_retire_proof_standalone_at, verify_member_moderation_proof_standalone_at,
+    verify_member_proof, verify_moderation_proof_standalone_at, verify_owner_keys_binding,
+    verify_ownership_epochs, MAX_TRANSFER_ADMINS,
 };
 use crate::board_state::message::MessageId;
 use crate::board_state::ownership::{AuthorizedOwnerTransfer, MAX_OWNER_TRANSFERS};
@@ -46,7 +47,6 @@ pub const MAX_FEED_REPORTS_PER_HOUR: usize = 10;
 pub const MAX_IMAGE_RETIREMENTS: usize = 200;
 pub const MAX_BOARD_WARNINGS: usize = 200;
 pub const MAX_BOARD_SUSPENSIONS: usize = 150;
-const MAX_TRANSFER_ADMINS: usize = 128;
 
 /// Contract parameters for a board or per-section moderation feed.
 /// `section: None` addresses the board-wide feed (including image retirements,
@@ -121,10 +121,16 @@ pub struct ReportFeedSummaryV1 {
     pub ownership_transfer_gens: BTreeSet<u64>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub image_retirement_ids: BTreeSet<MessageId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_retirements_floor: Option<(i64, MessageId)>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub warning_ids: BTreeSet<MessageId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warnings_floor: Option<(i64, MessageId)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub suspensions: BTreeMap<MemberId, (u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspensions_floor: Option<(i64, i64, MemberId)>,
 }
 
 fn sig_tie(signature: &SignatureSet) -> u64 {
@@ -286,42 +292,6 @@ fn check_reporter_quotas(
     Ok(())
 }
 
-fn merge_ownership_transfers(
-    target: &mut Vec<AuthorizedOwnerTransfer>,
-    incoming: &[AuthorizedOwnerTransfer],
-) {
-    for transfer in incoming {
-        match target
-            .iter_mut()
-            .find(|t| t.transfer.generation == transfer.transfer.generation)
-        {
-            Some(existing) => {
-                if sig_tie_hash(&transfer.signature) < sig_tie_hash(&existing.signature) {
-                    *existing = transfer.clone();
-                }
-            }
-            None => target.push(transfer.clone()),
-        }
-    }
-    target.sort_by_key(|t| t.transfer.generation);
-    target.truncate(MAX_OWNER_TRANSFERS);
-}
-
-fn merge_transfer_admins(target: &mut Vec<AuthorizedAdmin>, incoming: &[AuthorizedAdmin]) {
-    for admin in incoming {
-        match target.iter_mut().find(|a| a.admin.id() == admin.admin.id()) {
-            Some(existing) => {
-                if sig_tie_hash(&admin.signature) < sig_tie_hash(&existing.signature) {
-                    *existing = admin.clone();
-                }
-            }
-            None => target.push(admin.clone()),
-        }
-    }
-    target.sort_by_key(|a| *a.admin.id().as_bytes());
-    target.truncate(MAX_TRANSFER_ADMINS);
-}
-
 fn verify_image_retirement_standalone(
     entry: &AuthorizedImageRetirement,
     params: &ModerationParametersV1,
@@ -370,8 +340,21 @@ fn verify_warning_standalone(
     let board_params = crate::board_state::ChatBoardParametersV1 {
         owner: params.owner,
     };
+    let epochs = verify_ownership_epochs(owner_keys, ownership_transfers, transfer_admins)?;
+    let founding_owner = board_params.owner_id();
+    let current_owner = epochs
+        .last()
+        .map(|e| MemberId::from(&e.key))
+        .unwrap_or(founding_owner);
+    let owner_at = MemberId::from(&owner_key_at_epochs(&epochs, entry.warning.created_at));
+    if entry.warning.target == founding_owner
+        || entry.warning.target == current_owner
+        || entry.warning.target == owner_at
+    {
+        return Err("The owner cannot be warned".to_string());
+    }
     let signer = entry.signer_id(&board_params);
-    let signer_key = if signer == board_params.owner_id() {
+    let signer_key = if signer == founding_owner {
         owner_keys
     } else {
         entry
@@ -401,8 +384,24 @@ fn verify_suspension_standalone(
     let board_params = crate::board_state::ChatBoardParametersV1 {
         owner: params.owner,
     };
+    let epochs = verify_ownership_epochs(owner_keys, ownership_transfers, transfer_admins)?;
+    let founding_owner = board_params.owner_id();
+    let current_owner = epochs
+        .last()
+        .map(|e| MemberId::from(&e.key))
+        .unwrap_or(founding_owner);
+    let owner_at = MemberId::from(&owner_key_at_epochs(&epochs, entry.suspension.created_at));
+    if entry.suspension.target == founding_owner
+        || entry.suspension.target == current_owner
+        || entry.suspension.target == owner_at
+    {
+        return Err("The owner cannot be suspended".to_string());
+    }
+    if entry.suspension.until <= entry.suspension.created_at {
+        return Err("A suspension must end after it starts".to_string());
+    }
     let signer = entry.signer_id(&board_params);
-    let signer_key = if signer == board_params.owner_id() {
+    let signer_key = if signer == founding_owner {
         owner_keys
     } else {
         entry
@@ -544,6 +543,20 @@ impl ReportFeedStateV1 {
             }
         }
         if self
+            .ownership_transfers
+            .windows(2)
+            .any(|pair| pair[0].transfer.generation >= pair[1].transfer.generation)
+        {
+            return Err("ownership transfers are not in canonical normalized order".to_string());
+        }
+        if self
+            .transfer_admins
+            .windows(2)
+            .any(|pair| pair[0].admin.id().as_bytes() >= pair[1].admin.id().as_bytes())
+        {
+            return Err("transfer admins are not in canonical normalized order".to_string());
+        }
+        if self
             .reports
             .windows(2)
             .any(|pair| report_sort_key(&pair[0]) >= report_sort_key(&pair[1]))
@@ -556,6 +569,27 @@ impl ReportFeedStateV1 {
             .any(|pair| resolution_sort_key(&pair[0]) >= resolution_sort_key(&pair[1]))
         {
             return Err("report resolutions are not in canonical normalized order".to_string());
+        }
+        if self
+            .image_retirements
+            .windows(2)
+            .any(|pair| pair[0].id().0 .0 >= pair[1].id().0 .0)
+        {
+            return Err("image retirements are not in canonical normalized order".to_string());
+        }
+        if self
+            .warnings
+            .windows(2)
+            .any(|pair| pair[0].id().0 .0 >= pair[1].id().0 .0)
+        {
+            return Err("warnings are not in canonical normalized order".to_string());
+        }
+        if self
+            .suspensions
+            .windows(2)
+            .any(|pair| pair[0].suspension.target.0 .0 >= pair[1].suspension.target.0 .0)
+        {
+            return Err("suspensions are not in canonical normalized order".to_string());
         }
         Ok(())
     }
@@ -631,8 +665,13 @@ impl ReportFeedStateV1 {
                 &next.transfer_admins,
             )?;
             let id = entry.id();
-            if !next.image_retirements.iter().any(|e| e.id() == id) {
-                next.image_retirements.push(entry.clone());
+            match next.image_retirements.iter_mut().find(|e| e.id() == id) {
+                Some(existing) => {
+                    if sig_tie_hash(&entry.signature) < sig_tie_hash(&existing.signature) {
+                        *existing = entry.clone();
+                    }
+                }
+                None => next.image_retirements.push(entry.clone()),
             }
         }
         for entry in &delta.warnings {
@@ -644,8 +683,13 @@ impl ReportFeedStateV1 {
                 &next.transfer_admins,
             )?;
             let id = entry.id();
-            if !next.warnings.iter().any(|e| e.id() == id) {
-                next.warnings.push(entry.clone());
+            match next.warnings.iter_mut().find(|e| e.id() == id) {
+                Some(existing) => {
+                    if sig_tie_hash(&entry.signature) < sig_tie_hash(&existing.signature) {
+                        *existing = entry.clone();
+                    }
+                }
+                None => next.warnings.push(entry.clone()),
             }
         }
         for entry in &delta.suspensions {
@@ -808,6 +852,36 @@ impl ReportFeedStateV1 {
         } else {
             None
         };
+        let image_retirements_floor = if self.image_retirements.len() >= MAX_IMAGE_RETIREMENTS {
+            self.image_retirements
+                .iter()
+                .min_by_key(|e| (e.retirement.created_at, std::cmp::Reverse(e.id())))
+                .map(|e| (e.retirement.created_at, e.id()))
+        } else {
+            None
+        };
+        let warnings_floor = if self.warnings.len() >= MAX_BOARD_WARNINGS {
+            self.warnings
+                .iter()
+                .min_by_key(|e| (e.warning.created_at, std::cmp::Reverse(e.id())))
+                .map(|e| (e.warning.created_at, e.id()))
+        } else {
+            None
+        };
+        let suspensions_floor = if self.suspensions.len() >= MAX_BOARD_SUSPENSIONS {
+            self.suspensions
+                .iter()
+                .min_by_key(|e| {
+                    (
+                        e.suspension.until,
+                        e.suspension.created_at,
+                        std::cmp::Reverse(e.suspension.target),
+                    )
+                })
+                .map(|e| (e.suspension.until, e.suspension.created_at, e.suspension.target))
+        } else {
+            None
+        };
         ReportFeedSummaryV1 {
             has_owner_keys: self.owner_keys.is_some(),
             reports: self
@@ -832,7 +906,9 @@ impl ReportFeedStateV1 {
                 .map(|t| t.transfer.generation)
                 .collect(),
             image_retirement_ids: self.image_retirements.iter().map(|e| e.id()).collect(),
+            image_retirements_floor,
             warning_ids: self.warnings.iter().map(|e| e.id()).collect(),
+            warnings_floor,
             suspensions: self
                 .suspensions
                 .iter()
@@ -843,6 +919,7 @@ impl ReportFeedStateV1 {
                     )
                 })
                 .collect(),
+            suspensions_floor,
         }
     }
 
@@ -913,27 +990,62 @@ impl ReportFeedStateV1 {
         let image_retirements: Vec<AuthorizedImageRetirement> = self
             .image_retirements
             .iter()
-            .filter(|e| !summary.image_retirement_ids.contains(&e.id()))
+            .filter(|e| {
+                let id = e.id();
+                if summary.image_retirement_ids.contains(&id) {
+                    return false;
+                }
+                if let Some((floor_at, floor_id)) = summary.image_retirements_floor {
+                    if (e.retirement.created_at, std::cmp::Reverse(id))
+                        < (floor_at, std::cmp::Reverse(floor_id))
+                    {
+                        return false;
+                    }
+                }
+                true
+            })
             .cloned()
             .collect();
         let warnings: Vec<AuthorizedWarning> = self
             .warnings
             .iter()
-            .filter(|e| !summary.warning_ids.contains(&e.id()))
+            .filter(|e| {
+                let id = e.id();
+                if summary.warning_ids.contains(&id) {
+                    return false;
+                }
+                if let Some((floor_at, floor_id)) = summary.warnings_floor {
+                    if (e.warning.created_at, std::cmp::Reverse(id))
+                        < (floor_at, std::cmp::Reverse(floor_id))
+                    {
+                        return false;
+                    }
+                }
+                true
+            })
             .cloned()
             .collect();
         let suspensions: Vec<AuthorizedSuspension> = self
             .suspensions
             .iter()
-            .filter(|e| {
-                summary
-                    .suspensions
-                    .get(&e.suspension.target)
-                    .copied()
-                    .is_none_or(|(gen, tie)| {
-                        e.suspension.generation > gen
-                            || (e.suspension.generation == gen && sig_tie(&e.signature) < tie)
-                    })
+            .filter(|e| match summary.suspensions.get(&e.suspension.target).copied() {
+                Some((gen, tie)) => {
+                    e.suspension.generation > gen
+                        || (e.suspension.generation == gen && sig_tie(&e.signature) < tie)
+                }
+                None => {
+                    if let Some((floor_until, floor_at, floor_target)) = summary.suspensions_floor {
+                        if (
+                            e.suspension.until,
+                            e.suspension.created_at,
+                            std::cmp::Reverse(e.suspension.target),
+                        ) < (floor_until, floor_at, std::cmp::Reverse(floor_target))
+                        {
+                            return false;
+                        }
+                    }
+                    true
+                }
             })
             .cloned()
             .collect();
@@ -965,20 +1077,30 @@ impl ReportFeedStateV1 {
     pub fn merge_into_board_moderation(&self, target: &mut ChatBoardStateV1) {
         for r in &self.image_retirements {
             let id = r.id();
-            if !target
+            match target
                 .image_retirements
                 .retirements
-                .iter()
-                .any(|e| e.id() == id)
+                .iter_mut()
+                .find(|e| e.id() == id)
             {
-                target.image_retirements.retirements.push(r.clone());
+                Some(existing) => {
+                    if sig_tie_hash(&r.signature) < sig_tie_hash(&existing.signature) {
+                        *existing = r.clone();
+                    }
+                }
+                None => target.image_retirements.retirements.push(r.clone()),
             }
         }
         target.image_retirements.retirements.sort_by_key(|e| e.id().0 .0);
         for w in &self.warnings {
             let id = w.id();
-            if !target.warnings.warnings.iter().any(|e| e.id() == id) {
-                target.warnings.warnings.push(w.clone());
+            match target.warnings.warnings.iter_mut().find(|e| e.id() == id) {
+                Some(existing) => {
+                    if sig_tie_hash(&w.signature) < sig_tie_hash(&existing.signature) {
+                        *existing = w.clone();
+                    }
+                }
+                None => target.warnings.warnings.push(w.clone()),
             }
         }
         target.warnings.warnings.sort_by_key(|e| e.id().0 .0);
@@ -990,7 +1112,10 @@ impl ReportFeedStateV1 {
                 .find(|e| e.suspension.target == s.suspension.target)
             {
                 Some(existing) => {
-                    if s.suspension.generation > existing.suspension.generation {
+                    if s.suspension.generation > existing.suspension.generation
+                        || (s.suspension.generation == existing.suspension.generation
+                            && sig_tie_hash(&s.signature) < sig_tie_hash(&existing.signature))
+                    {
                         *existing = s.clone();
                     }
                 }
@@ -1005,6 +1130,10 @@ impl ReportFeedStateV1 {
 
     /// Deterministic order so independent merges produce the same bytes.
     fn normalize(&mut self) {
+        self.ownership_transfers
+            .sort_by_key(|t| t.transfer.generation);
+        self.transfer_admins
+            .sort_by_key(|a| *a.admin.id().as_bytes());
         self.reports.sort_by_key(|entry| {
             (
                 *entry.report.topic_id.as_bytes(),

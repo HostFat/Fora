@@ -25,7 +25,6 @@ exclude = [
     "directory-contract",
     "vault-contract",
     "tools/wasm-tool",
-    "tools/pq-spike",
 ]
 resolver = "2"
 

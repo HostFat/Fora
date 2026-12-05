@@ -19,6 +19,24 @@ pub use freenet_crypto::{
     VerifyingKeySet, HYBRID_DEFAULT,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{compiler_fence, Ordering};
+
+pub(crate) fn wipe_bytes(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        unsafe {
+            core::ptr::write_volatile(byte, 0);
+        }
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+pub(crate) struct ZeroizeArray<const N: usize>(pub [u8; N]);
+
+impl<const N: usize> Drop for ZeroizeArray<N> {
+    fn drop(&mut self) {
+        wipe_bytes(&mut self.0);
+    }
+}
 
 /// Format version stored in `VaultStateV1`.
 pub const VAULT_FORMAT_VERSION: u16 = 1;
@@ -213,12 +231,38 @@ impl VaultStateV1 {
         Ok(())
     }
 
+    /// Deterministic 32-byte BLAKE3 digest of `signature.to_bytes()`.
+    pub fn signature_hash(&self) -> [u8; 32] {
+        *blake3::hash(&self.signature.to_bytes()).as_bytes()
+    }
+
+    /// Compact 32-byte tie-break digest committing to `(nonce, blake3(signature))`
+    /// so `VaultSummaryV1` and `supersedes()` share an exact total order.
+    pub fn tie_break_digest(&self) -> [u8; 32] {
+        let sig_hash = self.signature_hash();
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"fora-vault-v1-tiebreak\0");
+        hasher.update(&self.nonce);
+        hasher.update(&sig_hash);
+        *hasher.finalize().as_bytes()
+    }
+
     /// Strict total ordering key for CRDT merge: higher `revision` wins;
     /// ties at equal `revision` break deterministically by `updated_at_ms`,
-    /// then by `ciphertext_hash` (ensuring commutativity, associativity, and idempotence).
+    /// `ciphertext_hash`, `tie_break_digest`, `nonce`, and `signature_hash`
+    /// (ensuring commutativity, associativity, and idempotence).
     pub fn supersedes(&self, other: &Self) -> bool {
-        (self.revision, self.updated_at_ms, self.ciphertext_hash())
-            > (other.revision, other.updated_at_ms, other.ciphertext_hash())
+        let key = |s: &Self| {
+            (
+                s.revision,
+                s.updated_at_ms,
+                s.ciphertext_hash(),
+                s.tie_break_digest(),
+                s.nonce,
+                s.signature_hash(),
+            )
+        };
+        key(self) > key(other)
     }
 
     pub fn summary(&self) -> VaultSummaryV1 {
@@ -226,6 +270,7 @@ impl VaultStateV1 {
             revision: self.revision,
             updated_at_ms: self.updated_at_ms,
             ciphertext_hash: self.ciphertext_hash(),
+            tie_break_digest: self.tie_break_digest(),
         }
     }
 }
@@ -295,8 +340,18 @@ impl VaultContractStateV1 {
 
     pub fn delta_against(&self, remote: &VaultSummaryV1) -> Option<VaultDeltaV1> {
         let snap = self.snapshot.as_ref()?;
-        let local_key = (snap.revision, snap.updated_at_ms, snap.ciphertext_hash());
-        let remote_key = (remote.revision, remote.updated_at_ms, remote.ciphertext_hash);
+        let local_key = (
+            snap.revision,
+            snap.updated_at_ms,
+            snap.ciphertext_hash(),
+            snap.tie_break_digest(),
+        );
+        let remote_key = (
+            remote.revision,
+            remote.updated_at_ms,
+            remote.ciphertext_hash,
+            remote.tie_break_digest,
+        );
         if local_key > remote_key {
             Some(VaultDeltaV1 {
                 snapshot: snap.clone(),
@@ -313,6 +368,8 @@ pub struct VaultSummaryV1 {
     pub revision: u64,
     pub updated_at_ms: i64,
     pub ciphertext_hash: [u8; 32],
+    #[serde(default)]
+    pub tie_break_digest: [u8; 32],
 }
 
 /// Signed delta carrying a newer vault snapshot.
@@ -410,5 +467,49 @@ mod tests {
         assert!(caught_up.apply_delta(&params, &delta).unwrap());
         assert_eq!(caught_up, ab);
         assert!(ab.delta_against(&ab.summary()).is_none());
+    }
+
+    #[test]
+    fn same_ciphertext_different_nonce_converges_commutatively_and_via_delta() {
+        let master = test_master(29);
+        let sk = vault_signing_key_set(&master);
+        let params = VaultParametersV1::from_master_seed(&master);
+
+        let shared_ct = vec![0x5Au8; 64];
+        let s_a = VaultContractStateV1 {
+            snapshot: Some(
+                VaultStateV1::new_signed(&sk, 3, 5_000, [1u8; 12], shared_ct.clone()).unwrap(),
+            ),
+        };
+        let s_b = VaultContractStateV1 {
+            snapshot: Some(
+                VaultStateV1::new_signed(&sk, 3, 5_000, [2u8; 12], shared_ct).unwrap(),
+            ),
+        };
+        assert_ne!(
+            s_a.snapshot.as_ref().unwrap().tie_break_digest(),
+            s_b.snapshot.as_ref().unwrap().tie_break_digest()
+        );
+
+        let mut ab = s_a.clone();
+        ab.merge_state(&params, &s_b).unwrap();
+        let mut ba = s_b.clone();
+        ba.merge_state(&params, &s_a).unwrap();
+        assert_eq!(ab, ba);
+
+        // Exactly the winning peer emits a delta toward the losing peer's summary.
+        let d_ab = s_a.delta_against(&s_b.summary());
+        let d_ba = s_b.delta_against(&s_a.summary());
+        assert!(d_ab.is_some() ^ d_ba.is_some());
+        let mut synced_a = s_a.clone();
+        let mut synced_b = s_b.clone();
+        if let Some(delta) = d_ab {
+            synced_b.apply_delta(&params, &delta).unwrap();
+        }
+        if let Some(delta) = d_ba {
+            synced_a.apply_delta(&params, &delta).unwrap();
+        }
+        assert_eq!(synced_a, synced_b);
+        assert_eq!(synced_a, ab);
     }
 }

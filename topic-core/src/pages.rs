@@ -20,17 +20,20 @@
 //!   through `post_seal_actions` without mutating the sealed digest.
 
 use crate::{
-    approval_tie_hash, approval_tie_u64, build_board_view, default_true, encode,
-    enforce_actions_cap, enforce_approvals_cap, enforce_participants_cap,
-    enforce_posts_rate_limit_and_cap, is_member_banned, is_member_suspended,
-    is_owner_or_admin_at, merge_action, merge_admins, merge_approval, merge_authority,
-    merge_generation, merge_ownership, merge_participant, merge_trust,
-    participant_has_valid_ghostkey_cached, policy_applies_at, post_cycle,
-    sign_topic_struct_with_algs, trust_tie_u64, value_hash, verify_authority_records,
-    verify_close_proof_authority, verify_owner_or_admin, verify_participants_list,
-    verify_posts_rate_limit_state, verify_topic_struct_with_algs, AuthorizedParticipantV1,
-    AuthorizedTopicActionV1, AuthorizedTopicApprovalV1, AuthorizedTopicPostV1, AuthorizedTrustV1,
-    SectionId, TopicActionKind, TopicAuthorityV1, TopicGenerationV1, TopicParamsV1, MAX_ACTIONS,
+    active_roles_of_at, approval_tie_hash, approval_tie_u64, build_board_view, default_true,
+    encode, enforce_actions_cap, enforce_approvals_cap, enforce_participants_cap,
+    enforce_posts_rate_limit_and_cap, has_moderation_power_at, is_member_banned,
+    is_member_suspended, is_owner_or_admin_at, merge_action, merge_admins, merge_approval,
+    merge_authority, merge_generation, merge_ownership, merge_participant, merge_post_entry,
+    merge_trust, normalize_approvals, normalize_participants, normalize_trust,
+    participant_has_valid_ghostkey_cached, policy_applies_at, post_cycle, resolve_author_key,
+    role_active_at, sign_topic_struct_with_algs, summarize_approvals, summarize_participants,
+    summarize_trust, trust_tie_u64, value_hash, verify_approval_record_common,
+    verify_authority_records, verify_close_proof_authority, verify_owner_or_admin,
+    verify_participants_list, verify_posts_rate_limit_state, verify_topic_struct_with_algs,
+    verify_trust_records, AuthorizedParticipantV1, AuthorizedTopicActionV1,
+    AuthorizedTopicApprovalV1, AuthorizedTopicPostV1, AuthorizedTrustV1, SectionId,
+    TopicActionKind, TopicAuthorityV1, TopicGenerationV1, TopicParamsV1, MAX_ACTIONS,
     MAX_APPROVALS, MAX_BODY_BYTES, MAX_IMAGES_PER_POST, MAX_PARTS, MAX_POSTS, MAX_POST_BYTES,
     MAX_REACTION_PAYLOAD_BYTES, PROTOCOL_VERSION,
 };
@@ -58,6 +61,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// Default number of posts per topic page before auto-continuing to the next
 /// append-only page. Keeps per-reply broadcasts small with hybrid PQ signatures.
 pub const DEFAULT_TOPIC_PAGE_SIZE: usize = 25;
+/// Minimum allowed `max_posts` on a continuation page, preventing members from
+/// exhausting `MAX_PARTS` with tiny 1-post pages.
+pub const MIN_TOPIC_PAGE_SIZE: usize = DEFAULT_TOPIC_PAGE_SIZE;
 /// Hard contract cap on posts in one append-only page.
 pub const MAX_TOPIC_PAGE_POSTS: usize = MAX_POSTS;
 /// Maximum serialized CBOR size of a compact append-only topic page (`part > 0`).
@@ -66,6 +72,8 @@ pub const MAX_TOPIC_PAGE_PARTICIPANTS: usize = 256;
 pub const MAX_TOPIC_PAGE_ACTIONS: usize = MAX_ACTIONS;
 pub const MAX_TOPIC_PAGE_APPROVALS: usize = MAX_APPROVALS;
 pub const MAX_POST_SEAL_ACTIONS: usize = 150;
+
+const _: () = assert!(1 + MAX_TOPIC_PAGE_POSTS + 1 + MAX_TOPIC_PAGE_ACTIONS <= MAX_TOPIC_PAGE_PARTICIPANTS);
 
 fn is_zero_u8(v: &u8) -> bool {
     *v == 0
@@ -117,7 +125,9 @@ impl TopicPageHeaderV1 {
         if self.previous_hash == [0u8; 32] {
             return Err("page previous_hash cannot be empty".to_string());
         }
-        if self.max_posts == 0 || self.max_posts as usize > MAX_TOPIC_PAGE_POSTS {
+        if (self.max_posts as usize) < MIN_TOPIC_PAGE_SIZE
+            || self.max_posts as usize > MAX_TOPIC_PAGE_POSTS
+        {
             return Err("page max_posts is out of range".to_string());
         }
         if self.section_chain.len() > 64 {
@@ -322,6 +332,34 @@ fn canonical_action_commitment(action: &AuthorizedTopicActionV1) -> [u8; 32] {
         ))
     } else {
         action.id()
+    }
+}
+
+/// Merge an action into a sealed page's pre-seal `actions` list without
+/// collapsing distinct purged `Edit`/`EditPoll` records whose empty payloads
+/// give them the same `action.id()` (differentiated by `sig_tie_hash`).
+fn merge_sealed_action(
+    actions: &mut Vec<AuthorizedTopicActionV1>,
+    incoming: &AuthorizedTopicActionV1,
+) {
+    let is_erased_edit = matches!(
+        incoming.action.kind,
+        TopicActionKind::Edit | TopicActionKind::EditPoll
+    ) && incoming.action.payload == SealedBytes::public(Vec::new());
+    if is_erased_edit {
+        let commitment = canonical_action_commitment(incoming);
+        if let Some(existing) = actions.iter_mut().find(|existing| {
+            matches!(
+                existing.action.kind,
+                TopicActionKind::Edit | TopicActionKind::EditPoll
+            ) && canonical_action_commitment(existing) == commitment
+        }) {
+            *existing = incoming.clone();
+        } else {
+            actions.push(incoming.clone());
+        }
+    } else {
+        merge_action(actions, incoming);
     }
 }
 
@@ -627,7 +665,7 @@ impl TopicPageStateV1 {
 
         let view = self.board_view(params);
         verify_participants_list(&self.authority, &self.participants, &view, params, &board_params)?;
-        verify_authority_records(&self.authority, &view, &board_params)?;
+        verify_authority_records(&self.authority, &view, &board_params, params)?;
         self.verify_header_creator(&view, &board_params, params)?;
         self.verify_trust(&view, &board_params)?;
         for entry in &self.actions {
@@ -722,7 +760,12 @@ impl TopicPageStateV1 {
                         .to_string(),
                 );
             }
-            let at_capacity = self.posts.len() >= header.header.max_posts as usize
+            let has_purge = self
+                .actions
+                .iter()
+                .any(|entry| entry.action.kind == TopicActionKind::Purge);
+            let at_capacity = has_purge
+                || self.posts.len() >= header.header.max_posts as usize
                 || encode(self)
                     .map(|bytes| bytes.len() >= MAX_TOPIC_PAGE_BYTES * 3 / 4)
                     .unwrap_or(false);
@@ -837,7 +880,7 @@ impl TopicPageStateV1 {
         if seal.seal.topic_id != params.topic_id || seal.seal.part != params.part {
             return Err("topic page seal does not match parameters".to_string());
         }
-        if seal.seal.next_part != params.part + 1 {
+        if seal.seal.next_part != params.part + 1 || seal.seal.next_part > MAX_PARTS {
             return Err("topic page seal next_part is invalid".to_string());
         }
         if seal.seal.post_count as usize != self.posts.len()
@@ -897,7 +940,27 @@ impl TopicPageStateV1 {
     ) -> Result<(), String> {
         let header = self.header.as_ref().ok_or("missing page header")?;
         let creator = header.header.creator;
-        let at = system_time_from_ms(header.header.created_at);
+        let at_ms = header.header.created_at;
+        let at = system_time_from_ms(at_ms);
+        let policy = self.authority.policy();
+        let policy_active = policy_applies_at(&policy, at_ms);
+        if header.header.auto_moderated
+            && header.header.section_chain.is_empty()
+            && policy_active
+            && !policy.auto_moderated_topics
+        {
+            return Err("auto-moderated topics are disabled here".to_string());
+        }
+        for role_id in &header.header.allowed_roles {
+            if !view
+                .roles
+                .roles
+                .iter()
+                .any(|r| r.role.id == *role_id && role_active_at(&r.role, at_ms))
+            {
+                return Err("page header references an unknown or deleted role".to_string());
+            }
+        }
         let owner_at = self.authority.ownership.owner_at(board_params, at);
         if creator == owner_at {
             let owner_key = self.authority.ownership.owner_key_at(view, board_params, at)?;
@@ -914,13 +977,19 @@ impl TopicPageStateV1 {
         if participant.record.member_vk != header.creator_key {
             return Err("page creator key does not match participant".to_string());
         }
-        if is_member_banned(&self.authority, creator, header.header.created_at) {
+        if is_member_banned(&self.authority, creator, at_ms) {
             return Err("a banned member cannot open a topic page".to_string());
         }
-        if is_member_suspended(&self.authority, creator, header.header.created_at) {
+        if is_member_suspended(&self.authority, creator, at_ms) {
             return Err("a suspended member cannot open a topic page".to_string());
         }
-        if !self.section_allows(creator, view, board_params, params) {
+        if policy_active
+            && policy.read_only
+            && !is_owner_or_admin_at(view, board_params, &creator, at_ms)
+        {
+            return Err("the topic is read-only".to_string());
+        }
+        if !self.section_allows(creator, at_ms, view, board_params, params) {
             return Err("page creator cannot write in this section".to_string());
         }
         Ok(())
@@ -943,6 +1012,7 @@ impl TopicPageStateV1 {
     fn section_allows(
         &self,
         author: MemberId,
+        at_ms: i64,
         view: &ChatBoardStateV1,
         board_params: &ChatBoardParametersV1,
         _params: &TopicParamsV1,
@@ -953,12 +1023,10 @@ impl TopicPageStateV1 {
         if header.header.allowed_roles.is_empty() {
             return true;
         }
-        let owner = self.authority.ownership.current_owner(board_params);
-        if author == owner || view.admin.admins.iter().any(|a| a.admin.id() == author) {
+        if is_owner_or_admin_at(view, board_params, &author, at_ms) {
             return true;
         }
-        view.roles
-            .active_roles_of(&author)
+        active_roles_of_at(&view.roles, &author, at_ms)
             .iter()
             .any(|role| header.header.allowed_roles.contains(&role.id))
     }
@@ -971,24 +1039,15 @@ impl TopicPageStateV1 {
         at: i64,
         params: &TopicParamsV1,
     ) -> Result<VerifyingKeySet, String> {
-        let owner_at_key = self
-            .authority
-            .ownership
-            .owner_key_at(view, board_params, system_time_from_ms(at))?;
-        if author == MemberId::from(&owner_at_key) {
-            return Ok(owner_at_key);
-        }
-        if author == params.owner_id() {
-            return view.founding_owner_keys(board_params);
-        }
-        if let Some(participant) = self
-            .participants
-            .iter()
-            .find(|p| p.record.member_id == author)
-        {
-            return Ok(participant.record.member_vk.clone());
-        }
-        resolve_signer_key(view, board_params, &author, None)
+        resolve_author_key(
+            &self.authority,
+            &self.participants,
+            author,
+            view,
+            board_params,
+            at,
+            params,
+        )
     }
 
     fn verify_trust(
@@ -996,33 +1055,13 @@ impl TopicPageStateV1 {
         view: &ChatBoardStateV1,
         board_params: &ChatBoardParametersV1,
     ) -> Result<(), String> {
-        let required = view.required_sig_algs()?;
-        for entry in &self.trust {
-            if !self
-                .participants
-                .iter()
-                .any(|p| p.record.member_id == entry.trust.member_id)
-            {
-                return Err("trust targets a non-participant".to_string());
-            }
-            if entry.trust.generation == 0 {
-                return Err("trust generation must be positive".to_string());
-            }
-            let signer = entry.trust.signed_by;
-            let key = resolve_signer_key(view, board_params, &signer, entry.signer_key.as_ref())?;
-            verify_topic_struct_with_algs(&entry.trust, &entry.signature, &key, &required)
-                .map_err(|error| format!("invalid trust signature: {error}"))?;
-            verify_moderation_authority(
-                view,
-                board_params,
-                &signer,
-                ModerationPower::Delete,
-                self.section_chain(),
-                entry.authority.as_deref(),
-                system_time_from_ms(entry.trust.created_at),
-            )?;
-        }
-        Ok(())
+        verify_trust_records(
+            &self.trust,
+            &self.participants,
+            self.section_chain(),
+            view,
+            board_params,
+        )
     }
 
     fn verify_post_record(
@@ -1037,16 +1076,8 @@ impl TopicPageStateV1 {
         let policy = self.authority.policy();
         let post = &entry.post;
         if self.is_purged(*id) {
-            if !entry.is_erased() || entry.purged_id != Some(*id) {
-                return Err("purged post content must be erased".to_string());
-            }
-            if let Some(parent) = post.parent {
-                if !self.posts.contains_key(&parent) {
-                    return Err("post parent does not exist".to_string());
-                }
-            }
-            if post_cycle(&self.posts, *id) {
-                return Err("circular reply chain".to_string());
+            if !entry.is_canonical_erased(*id) {
+                return Err("purged post must match canonical erased state".to_string());
             }
             return Ok(());
         }
@@ -1101,7 +1132,7 @@ impl TopicPageStateV1 {
                 .posts
                 .get(&parent_id)
                 .ok_or("post parent does not exist")?;
-            if post.created_at < parent_post.post.created_at {
+            if !self.is_purged(parent_id) && post.created_at < parent_post.post.created_at {
                 return Err("reply timestamp cannot predate its parent post".to_string());
             }
         }
@@ -1139,7 +1170,7 @@ impl TopicPageStateV1 {
         {
             return Err("the topic is read-only".to_string());
         }
-        if !self.section_allows(post.author, view, board_params, params) {
+        if !self.section_allows(post.author, post.created_at, view, board_params, params) {
             return Err("the author cannot write in this section".to_string());
         }
         let board_pow = if policy_active {
@@ -1155,18 +1186,23 @@ impl TopicPageStateV1 {
             .unwrap_or(0);
         let effective_pow = board_pow.max(topic_pow);
         if effective_pow > 0 {
-            let is_admin_or_mod = is_owner_or_admin_at(view, board_params, &post.author, post.created_at)
-                || self.header.as_ref().is_some_and(|h| {
-                    view.roles.has_moderation_power(
-                        &post.author,
-                        ModerationPower::Delete,
-                        &h.header.section_chain,
-                    ) || view.roles.has_moderation_power(
-                        &post.author,
-                        ModerationPower::Close,
-                        &h.header.section_chain,
-                    )
-                });
+            let is_admin_or_mod =
+                is_owner_or_admin_at(view, board_params, &post.author, post.created_at)
+                    || self.header.as_ref().is_some_and(|h| {
+                        has_moderation_power_at(
+                            &view.roles,
+                            &post.author,
+                            ModerationPower::Delete,
+                            &h.header.section_chain,
+                            post.created_at,
+                        ) || has_moderation_power_at(
+                            &view.roles,
+                            &post.author,
+                            ModerationPower::Close,
+                            &h.header.section_chain,
+                            post.created_at,
+                        )
+                    });
             let is_gk_exempt = policy.ghostkey_bypasses_post_pow
                 && participant_has_valid_ghostkey_cached(
                     &self.authority,
@@ -1214,10 +1250,12 @@ impl TopicPageStateV1 {
         board_params: &ChatBoardParametersV1,
     ) -> Result<(), String> {
         let action = &entry.action;
-        if matches!(action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
-            && self.is_purged(action.target)
+        if matches!(
+            action.kind,
+            TopicActionKind::Edit | TopicActionKind::EditPoll | TopicActionKind::Delete
+        ) && self.is_purged(action.target)
         {
-            return Err("edit action targets a purged record".to_string());
+            return Err("action targets a purged record".to_string());
         }
         if !is_page_post_action_kind(action.kind) {
             return Err("topic-level actions belong on part 0".to_string());
@@ -1371,33 +1409,14 @@ impl TopicPageStateV1 {
         view: &ChatBoardStateV1,
         board_params: &ChatBoardParametersV1,
     ) -> Result<(), String> {
-        let approval = &entry.approval;
-        if !self.posts.contains_key(&approval.target) {
-            return Err("approval targets a missing post".to_string());
-        }
-        if approval.generation == 0 {
-            return Err("approval generation must be positive".to_string());
-        }
-        if let Some(scope) = approval.scope {
-            if !self.section_chain().contains(&scope) {
-                return Err("approval scope is not the topic section".to_string());
-            }
-        }
-        let signer = approval.signed_by;
-        let key = resolve_signer_key(view, board_params, &signer, entry.signer_key.as_ref())?;
-        let required = view.required_sig_algs()?;
-        verify_topic_struct_with_algs(approval, &entry.signature, &key, &required)
-            .map_err(|error| format!("invalid approval signature: {error}"))?;
-        verify_moderation_authority(
+        let target_exists = self.posts.contains_key(&entry.approval.target);
+        verify_approval_record_common(
+            entry,
+            target_exists,
+            self.section_chain(),
             view,
             board_params,
-            &signer,
-            ModerationPower::Delete,
-            self.section_chain(),
-            entry.authority.as_deref(),
-            system_time_from_ms(approval.created_at),
-        )?;
-        Ok(())
+        )
     }
 
     /// Attempt to bring `(self.posts, self.actions, self.approvals)` into exact
@@ -1427,21 +1446,11 @@ impl TopicPageStateV1 {
         // Candidate A: incremental merge of delta onto self.
         let mut merged_posts = self.posts.clone();
         for post in &delta.posts {
-            let id = post.id();
-            match merged_posts.get_mut(&id) {
-                Some(existing) => {
-                    if post.is_erased() && existing.same_identity(post) {
-                        *existing = post.clone();
-                    }
-                }
-                None => {
-                    merged_posts.insert(id, post.clone());
-                }
-            }
+            merge_post_entry(&mut merged_posts, post);
         }
         let mut merged_actions = self.actions.clone();
         for action in &delta.actions {
-            merge_action(&mut merged_actions, action);
+            merge_sealed_action(&mut merged_actions, action);
         }
         let mut merged_approvals = self.approvals.clone();
         for approval in &delta.approvals {
@@ -1458,21 +1467,11 @@ impl TopicPageStateV1 {
         // divergent local posts/actions/approvals so delta-sync matches merge()).
         let mut rep_posts: BTreeMap<MessageId, AuthorizedTopicPostV1> = BTreeMap::new();
         for post in &delta.posts {
-            let id = post.id();
-            match rep_posts.get_mut(&id) {
-                Some(existing) => {
-                    if post.is_erased() && existing.same_identity(post) {
-                        *existing = post.clone();
-                    }
-                }
-                None => {
-                    rep_posts.insert(id, post.clone());
-                }
-            }
+            merge_post_entry(&mut rep_posts, post);
         }
         let mut rep_actions: Vec<AuthorizedTopicActionV1> = Vec::with_capacity(delta.actions.len());
         for action in &delta.actions {
-            merge_action(&mut rep_actions, action);
+            merge_sealed_action(&mut rep_actions, action);
         }
         let mut rep_approvals = Vec::with_capacity(delta.approvals.len());
         for approval in &delta.approvals {
@@ -1579,6 +1578,7 @@ impl TopicPageStateV1 {
                             if incoming_seal.seal.topic_id != params.topic_id
                                 || incoming_seal.seal.part != params.part
                                 || incoming_seal.seal.next_part != params.part + 1
+                                || incoming_seal.seal.next_part > MAX_PARTS
                             {
                                 return Err("topic page seal does not match parameters".to_string());
                             }
@@ -1682,6 +1682,7 @@ impl TopicPageStateV1 {
             if seal.seal.topic_id != params.topic_id
                 || seal.seal.part != params.part
                 || seal.seal.next_part != params.part + 1
+                || seal.seal.next_part > MAX_PARTS
             {
                 return Err("topic page seal does not match parameters".to_string());
             }
@@ -1693,17 +1694,7 @@ impl TopicPageStateV1 {
             just_sealed = true;
         } else {
             for post in &delta.posts {
-                let id = post.id();
-                match self.posts.get_mut(&id) {
-                    Some(existing) => {
-                        if post.is_erased() && existing.same_identity(post) {
-                            *existing = post.clone();
-                        }
-                    }
-                    None => {
-                        self.posts.insert(id, post.clone());
-                    }
-                }
+                merge_post_entry(&mut self.posts, post);
             }
             for action in &delta.actions {
                 merge_action(&mut self.actions, action);
@@ -1727,10 +1718,16 @@ impl TopicPageStateV1 {
                     if entry.action.kind == TopicActionKind::Purge {
                         continue;
                     }
-                    if matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
-                        && self.is_purged(entry.action.target)
+                    if matches!(
+                        entry.action.kind,
+                        TopicActionKind::Edit
+                            | TopicActionKind::EditPoll
+                            | TopicActionKind::Delete
+                    ) && self.is_purged(entry.action.target)
                     {
-                        if entry.action.payload != SealedBytes::public(Vec::new()) {
+                        if entry.action.payload != SealedBytes::public(Vec::new())
+                            || entry.action.kind == TopicActionKind::Delete
+                        {
                             let key = resolve_signer_key(
                                 &view,
                                 &board_params,
@@ -1794,12 +1791,17 @@ impl TopicPageStateV1 {
                 .retain(|entry| self.posts.contains_key(&entry.action.target));
             self.approvals
                 .retain(|entry| self.posts.contains_key(&entry.approval.target));
+            enforce_actions_cap(&mut self.actions, MAX_TOPIC_PAGE_ACTIONS);
+            enforce_approvals_cap(&mut self.approvals, MAX_TOPIC_PAGE_APPROVALS);
             let mut protected: HashSet<MemberId> = HashSet::new();
             if let Some(header) = &self.header {
                 protected.insert(header.header.creator);
             }
             for post in self.posts.values() {
                 protected.insert(post.post.author);
+            }
+            for entry in &self.actions {
+                protected.insert(entry.action.signer);
             }
             if let Some(proof) = &self.generation.close_proof {
                 protected.insert(proof.close.signer);
@@ -1812,8 +1814,6 @@ impl TopicPageStateV1 {
                 .collect();
             self.trust
                 .retain(|entry| live_participants.contains(&entry.trust.member_id));
-            enforce_actions_cap(&mut self.actions, MAX_TOPIC_PAGE_ACTIONS);
-            enforce_approvals_cap(&mut self.approvals, MAX_TOPIC_PAGE_APPROVALS);
         }
         enforce_actions_cap(&mut self.post_seal_actions, MAX_POST_SEAL_ACTIONS);
     }
@@ -1827,12 +1827,17 @@ impl TopicPageStateV1 {
         if purged.is_empty() {
             return;
         }
+        let sealed = self.seal.is_some();
         for (id, post) in &mut self.posts {
             if purged.contains(id) {
-                post.erase_content(*id);
+                if sealed {
+                    post.erase_content(*id);
+                } else {
+                    *post = AuthorizedTopicPostV1::canonical_erased(*id);
+                }
             }
         }
-        if self.seal.is_some() {
+        if sealed {
             for entry in &mut self.actions {
                 if matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
                     && purged.contains(&entry.action.target)
@@ -1846,8 +1851,10 @@ impl TopicPageStateV1 {
             });
         } else {
             self.actions.retain(|entry| {
-                !(matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
-                    && purged.contains(&entry.action.target))
+                !(matches!(
+                    entry.action.kind,
+                    TopicActionKind::Edit | TopicActionKind::EditPoll | TopicActionKind::Delete
+                ) && purged.contains(&entry.action.target))
             });
         }
     }
@@ -1886,7 +1893,7 @@ impl TopicPageStateV1 {
 
         let view = self.board_view(params);
         if delta.authority.is_some() {
-            verify_authority_records(&self.authority, &view, &board_params)?;
+            verify_authority_records(&self.authority, &view, &board_params, params)?;
         }
         if !delta.participants.is_empty() {
             verify_participants_list(
@@ -1904,8 +1911,10 @@ impl TopicPageStateV1 {
             self.verify_trust(&view, &board_params)?;
         }
         for entry in &delta.actions {
-            if matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
-                && self.is_purged(entry.action.target)
+            if matches!(
+                entry.action.kind,
+                TopicActionKind::Edit | TopicActionKind::EditPoll | TopicActionKind::Delete
+            ) && self.is_purged(entry.action.target)
             {
                 continue;
             }
@@ -1967,7 +1976,14 @@ impl TopicPageStateV1 {
         let mut next = self.clone();
         let just_sealed = next.apply_delta_merge(params, delta)?;
         next.normalize();
-        next.verify_incremental(params, delta, just_sealed)?;
+        if delta.header.is_some()
+            || delta.board_owner_keys.is_some()
+            || delta.authority.is_some()
+        {
+            next.verify(params)?;
+        } else {
+            next.verify_incremental(params, delta, just_sealed)?;
+        }
         *self = next;
         Ok(())
     }
@@ -2043,17 +2059,8 @@ impl TopicPageStateV1 {
         for trust in &other.trust {
             merge_trust(&mut self.trust, trust);
         }
-        for (id, post) in &other.posts {
-            match self.posts.get_mut(id) {
-                Some(existing) => {
-                    if post.is_erased() && existing.same_identity(post) {
-                        *existing = post.clone();
-                    }
-                }
-                None => {
-                    self.posts.insert(*id, post.clone());
-                }
-            }
+        for post in other.posts.values() {
+            merge_post_entry(&mut self.posts, post);
         }
         for action in &other.actions {
             merge_action(&mut self.actions, action);
@@ -2069,24 +2076,8 @@ impl TopicPageStateV1 {
 
     pub fn normalize(&mut self) {
         self.apply_purges();
-        let mut dedup_participants = Vec::with_capacity(self.participants.len());
-        for p in std::mem::take(&mut self.participants) {
-            merge_participant(&mut dedup_participants, &p);
-        }
-        self.participants = dedup_participants;
-        self.participants.sort_by_key(|p| p.record.member_id.0 .0);
-        let mut dedup_trust = Vec::with_capacity(self.trust.len());
-        for t in std::mem::take(&mut self.trust) {
-            merge_trust(&mut dedup_trust, &t);
-        }
-        self.trust = dedup_trust;
-        self.trust.sort_by_key(|t| {
-            (
-                t.trust.member_id.0 .0,
-                t.trust.generation,
-                t.trust.signed_by.0 .0,
-            )
-        });
+        normalize_participants(&mut self.participants);
+        normalize_trust(&mut self.trust);
         let sort_actions = |actions: &mut Vec<AuthorizedTopicActionV1>, allow_same_id: bool| {
             actions.sort_by_key(|a| {
                 (
@@ -2106,18 +2097,7 @@ impl TopicPageStateV1 {
         };
         sort_actions(&mut self.actions, self.seal.is_some());
         sort_actions(&mut self.post_seal_actions, false);
-        let mut dedup_approvals = Vec::with_capacity(self.approvals.len());
-        for a in std::mem::take(&mut self.approvals) {
-            merge_approval(&mut dedup_approvals, &a);
-        }
-        self.approvals = dedup_approvals;
-        self.approvals.sort_by_key(|a| {
-            (
-                a.approval.target.0 .0,
-                a.approval.generation,
-                a.approval.signed_by.0 .0,
-            )
-        });
+        normalize_approvals(&mut self.approvals);
         if let Some(seal) = &self.seal {
             self.generation.closed_at = Some(seal.seal.sealed_at);
             self.generation.next_part = Some(seal.seal.next_part);
@@ -2129,44 +2109,9 @@ impl TopicPageStateV1 {
     }
 
     pub fn summarize(&self) -> TopicPageSummaryV1 {
-        let mut participants = BTreeMap::new();
-        for participant in &self.participants {
-            participants.insert(participant.record.member_id, participant.hash());
-        }
-        let mut trust = BTreeMap::new();
-        for entry in &self.trust {
-            let candidate = (entry.trust.generation, entry.trust.trusted, trust_tie_u64(entry));
-            let replace = match trust.get(&entry.trust.member_id).copied() {
-                None => true,
-                Some((gen, trusted, tie)) => {
-                    candidate.0 > gen
-                        || (candidate.0 == gen && !candidate.1 && trusted)
-                        || (candidate.0 == gen && candidate.1 == trusted && candidate.2 < tie)
-                }
-            };
-            if replace {
-                trust.insert(entry.trust.member_id, candidate);
-            }
-        }
-        let mut approvals = BTreeMap::new();
-        for entry in &self.approvals {
-            let candidate = (
-                entry.approval.generation,
-                entry.approval.approved,
-                approval_tie_u64(entry),
-            );
-            let replace = match approvals.get(&entry.approval.target).copied() {
-                None => true,
-                Some((gen, approved, tie)) => {
-                    candidate.0 > gen
-                        || (candidate.0 == gen && !candidate.1 && approved)
-                        || (candidate.0 == gen && candidate.1 == approved && candidate.2 < tie)
-                }
-            };
-            if replace {
-                approvals.insert(entry.approval.target, candidate);
-            }
-        }
+        let participants = summarize_participants(&self.participants);
+        let trust = summarize_trust(&self.trust);
+        let approvals = summarize_approvals(&self.approvals);
         let purged_targets: BTreeSet<MessageId> = self
             .all_actions()
             .filter(|entry| entry.action.kind == TopicActionKind::Purge)
@@ -2250,7 +2195,12 @@ impl TopicPageStateV1 {
             }
             for action in &self.actions {
                 if self.seal.is_none()
-                    && matches!(action.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
+                    && matches!(
+                        action.action.kind,
+                        TopicActionKind::Edit
+                            | TopicActionKind::EditPoll
+                            | TopicActionKind::Delete
+                    )
                     && summary.purged_targets.contains(&action.action.target)
                 {
                     continue;
@@ -2354,21 +2304,7 @@ impl TopicPageStateV1 {
         if self.is_purged(target) {
             return true;
         }
-        let delete = self
-            .all_actions()
-            .filter(|entry| {
-                entry.action.target == target
-                    && matches!(
-                        entry.action.kind,
-                        TopicActionKind::Delete | TopicActionKind::Purge
-                    )
-            })
-            .max_by(|a, b| {
-                a.action
-                    .generation
-                    .cmp(&b.action.generation)
-                    .then_with(|| b.id().cmp(&a.id()))
-            });
+        let delete = self.latest_action(target, TopicActionKind::Delete);
         let restore = self.latest_action(target, TopicActionKind::Restore);
         match (delete, restore) {
             (Some(delete), Some(restore)) => {
@@ -3747,5 +3683,354 @@ mod page_tests {
         assert_eq!(synced_b, merged);
         assert!(synced_a.delta(&synced_b.summarize()).is_none());
         assert!(synced_b.delta(&synced_a.summarize()).is_none());
+    }
+
+    #[test]
+    fn purged_unsealed_page_post_is_canonical_and_merge_is_commutative() {
+        // #16 High (pages): forged erased metadata is rejected and merges commute to canonical state.
+        let params = page_params(1);
+        let mut page = base_page(1);
+        let p1 = make_post(&member(), "secret reply", 2_000, 1);
+        let p1_id = p1.id();
+        page.posts.insert(p1_id, p1);
+        page.normalize();
+        page.verify(&params).unwrap();
+
+        let purge = AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Purge,
+                target: p1_id,
+                payload: SealedBytes::public(Vec::new()),
+                generation: 1,
+                created_at: 3_000,
+                signer: owner().member_id(),
+            },
+            &owner(),
+            None,
+        );
+        let mut canonical = page.clone();
+        canonical
+            .apply_delta(
+                &params,
+                &TopicPageDeltaV1 {
+                    actions: vec![purge],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        canonical.verify(&params).unwrap();
+        assert!(canonical.posts.get(&p1_id).unwrap().is_canonical_erased(p1_id));
+
+        let mut forged = canonical.clone();
+        let fp = forged.posts.get_mut(&p1_id).unwrap();
+        fp.post.author = member().member_id();
+        fp.post.created_at = 999_999;
+        assert!(forged.verify(&params).is_err());
+
+        let mut ab = canonical.clone();
+        ab.merge(&params, &forged).unwrap();
+        let mut ba = forged.clone();
+        ba.merge(&params, &canonical).unwrap();
+        assert_eq!(ab, ba);
+        assert_eq!(ab, canonical);
+    }
+
+    #[test]
+    fn page_enforce_caps_protects_react_signers_from_truncation() {
+        // #17 High (pages): React signer survives MAX_TOPIC_PAGE_PARTICIPANTS truncation.
+        let mut page = base_page(1);
+        let p1 = make_post(&owner(), "reply", 2_000, 1);
+        let p1_id = p1.id();
+        page.posts.insert(p1_id, p1);
+
+        let mut reactor = participant(&member());
+        reactor.record.joined_at = 999_999;
+        page.participants = vec![reactor];
+        page.actions.push(AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::React,
+                target: p1_id,
+                payload: SealedBytes::public(b"+1".to_vec()),
+                generation: 1,
+                created_at: 2_500,
+                signer: member().member_id(),
+            },
+            &member(),
+            None,
+        ));
+
+        let template = participant(&member_b());
+        for i in 0..MAX_TOPIC_PAGE_PARTICIPANTS {
+            let mut filler = template.clone();
+            let mut id_bytes = [0u8; 32];
+            id_bytes[..8].copy_from_slice(&(i as u64 + 100).to_le_bytes());
+            filler.record.member_id = MemberId::from_bytes(id_bytes);
+            filler.record.joined_at = i as i64 + 1;
+            page.participants.push(filler);
+        }
+        assert!(page.participants.len() > MAX_TOPIC_PAGE_PARTICIPANTS);
+        page.enforce_caps();
+        assert_eq!(page.participants.len(), MAX_TOPIC_PAGE_PARTICIPANTS);
+        assert!(page
+            .participants
+            .iter()
+            .any(|entry| entry.record.member_id == member().member_id()));
+    }
+
+    #[test]
+    fn page_temporal_role_revocation_preserves_historical_posts_and_blocks_later_ones() {
+        // #18 High (pages): revoking role after post timestamp keeps historical page valid.
+        let params = page_params(1);
+        let mut page = base_page(1);
+        let role_id: RoleId = [7u8; 16];
+        let mut hdr = page.header.as_ref().unwrap().header.clone();
+        hdr.allowed_roles = vec![role_id];
+        page.header = Some(AuthorizedTopicPageHeaderV1::new(hdr, &owner()));
+        let mut policy = TopicPolicyV1::default();
+        policy.updated_at = 100;
+        policy.min_post_pow_bits = 8;
+        page.authority.policy = Some(AuthorizedTopicPolicyV1::new(policy, &owner()));
+
+        // Role had Delete power and was deleted at t=5_000; assignment revoked at t=5_000.
+        page.authority.roles.roles.push(AuthorizedRole::new(
+            Role {
+                id: role_id,
+                name: "ModVIP".to_string(),
+                generation: 2,
+                can_manage_access: false,
+                can_distribute_keys: false,
+                can_edit_posts: false,
+                can_delete_posts: true,
+                can_close_posts: false,
+                can_pin_posts: false,
+                can_move_posts: false,
+                can_manage_trash: false,
+                can_attach_images: false,
+                can_retire_images: false,
+                scope: Vec::new(),
+                deleted: true,
+                signed_at: system_time_from_ms(5_000),
+            },
+            &owner(),
+        ));
+        page.authority
+            .roles
+            .assignments
+            .push(AuthorizedRoleAssignment::new(
+                RoleAssignment {
+                    role_id,
+                    member_id: member().member_id(),
+                    generation: 2,
+                    revoked: true,
+                    signed_at: system_time_from_ms(5_000),
+                },
+                &owner(),
+            ));
+
+        // Historical post at t=2_000 (before deletion/revocation at 5_000) passes both ACL and mod PoW exemption!
+        let hist = make_post(&member(), "before revoke", 2_000, 1);
+        page.posts.insert(hist.id(), hist);
+        page.normalize();
+        page.verify(&params).unwrap();
+
+        // Post at t=6_000 (after revocation) is rejected!
+        let late = make_post(&member(), "after revoke", 6_000, 2);
+        assert!(page
+            .clone()
+            .apply_delta_incremental(
+                &params,
+                &TopicPageDeltaV1 {
+                    posts: vec![late],
+                    ..Default::default()
+                },
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn unsealed_page_close_stays_valid_after_purge_reduces_size() {
+        // #48 Medium (pages): unsealed close remains valid when a Purge action is present.
+        let params = page_params(1);
+        let mut page = base_page(1);
+        let p1 = make_post(&member(), "reply before purge", 2_000, 1);
+        let p1_id = p1.id();
+        page.posts.insert(p1_id, p1);
+        let proof = crate::AuthorizedTopicCloseV1::new(
+            crate::TopicCloseV1 {
+                topic_id: params.topic_id,
+                part: 1,
+                next_part: 2,
+                signer: member().member_id(),
+            },
+            &member(),
+        );
+        page.generation = TopicGenerationV1 {
+            part: 1,
+            closed_at: Some(page.deterministic_closed_at()),
+            next_part: Some(2),
+            previous_hash: Some([0x22u8; 32]),
+            close_proof: Some(proof),
+        };
+        assert!(page.verify(&params).is_err());
+
+        page.actions.push(AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Purge,
+                target: p1_id,
+                payload: SealedBytes::public(Vec::new()),
+                generation: 1,
+                created_at: 3_000,
+                signer: owner().member_id(),
+            },
+            &owner(),
+            None,
+        ));
+        page.normalize();
+        page.verify(&params).unwrap();
+    }
+
+    #[test]
+    fn sealed_page_bootstrap_preserves_distinct_purged_pre_seal_edits() {
+        // #49 Medium: two distinct pre-seal edits with identical metadata (different payloads)
+        // share the same action.id() once purged, and bootstrap via delta must preserve both!
+        let params = page_params(1);
+        let mut page = base_page(1);
+        let p1 = make_post(&member(), "post body", 2_000, 1);
+        let p1_id = p1.id();
+
+        let e1_val = TopicActionV1 {
+            kind: TopicActionKind::Edit,
+            target: p1_id,
+            payload: SealedBytes::public(b"edit variant A".to_vec()),
+            generation: 1,
+            created_at: 2_500,
+            signer: member().member_id(),
+        };
+        let e2_val = TopicActionV1 {
+            kind: TopicActionKind::Edit,
+            target: p1_id,
+            payload: SealedBytes::public(b"edit variant B".to_vec()),
+            generation: 1,
+            created_at: 2_500,
+            signer: member().member_id(),
+        };
+        let e1 = AuthorizedTopicActionV1::new(e1_val, &member(), None)
+            .with_signer_key(member().verifying_key());
+        let e2 = AuthorizedTopicActionV1::new(e2_val, &member(), None)
+            .with_signer_key(member().verifying_key());
+
+        page.apply_delta_incremental(
+            &params,
+            &TopicPageDeltaV1 {
+                posts: vec![p1],
+                actions: vec![e1, e2],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(page.actions.len(), 2);
+
+        // Seal the page (action_count == 2).
+        let seal = AuthorizedTopicPageSealV1::new(
+            page.build_seal(&params, 4_000).unwrap(),
+            &owner(),
+            None,
+        );
+        page.apply_delta_incremental(
+            &params,
+            &TopicPageDeltaV1 {
+                seal: Some(seal),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Post-seal Purge erases both edit payloads -> both now have the same action.id(),
+        // differing only in signature!
+        let purge = AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Purge,
+                target: p1_id,
+                payload: SealedBytes::public(Vec::new()),
+                generation: 1,
+                created_at: 5_000,
+                signer: owner().member_id(),
+            },
+            &owner(),
+            None,
+        )
+        .with_signer_key(owner().verifying_key());
+        page.apply_delta_incremental(
+            &params,
+            &TopicPageDeltaV1 {
+                post_seal_actions: vec![purge],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        page.verify(&params).unwrap();
+        assert_eq!(page.actions.len(), 2);
+        assert_eq!(page.actions[0].id(), page.actions[1].id());
+
+        // Fresh peer bootstraps via delta without collapsing the two purged pre-seal edits!
+        let bootstrap = page
+            .delta(&TopicPageSummaryV1::default())
+            .expect("bootstrap delta");
+        let mut fresh = TopicPageStateV1::default();
+        fresh.apply_delta_incremental(&params, &bootstrap).unwrap();
+        fresh.verify(&params).unwrap();
+        assert_eq!(fresh, page);
+    }
+
+    #[test]
+    fn page_header_rejects_tiny_max_posts_unknown_roles_and_read_only_member() {
+        // #50 Medium: prevent continuation griefing and page header restriction bypass.
+        let params = page_params(1);
+
+        // 1) max_posts < MIN_TOPIC_PAGE_SIZE rejected.
+        let mut tiny = base_page(1);
+        let mut h = tiny.header.as_ref().unwrap().header.clone();
+        h.max_posts = 1;
+        tiny.header = Some(AuthorizedTopicPageHeaderV1::new(h, &owner()));
+        assert!(tiny.verify(&params).is_err());
+
+        // 2) Nonexistent role in allowed_roles rejected.
+        let mut bogus_role = base_page(1);
+        let mut h = bogus_role.header.as_ref().unwrap().header.clone();
+        h.allowed_roles = vec![[0xaa; 16]];
+        bogus_role.header = Some(AuthorizedTopicPageHeaderV1::new(h, &owner()));
+        assert!(bogus_role.verify(&params).is_err());
+
+        // 3) Regular member cannot open a page on a read_only board.
+        let mut ro = base_page(1);
+        let mut h = ro.header.as_ref().unwrap().header.clone();
+        h.creator = member().member_id();
+        ro.header = Some(AuthorizedTopicPageHeaderV1::new(h, &member()));
+        let mut policy = TopicPolicyV1::default();
+        policy.updated_at = 100;
+        policy.read_only = true;
+        ro.authority.policy = Some(AuthorizedTopicPolicyV1::new(policy, &owner()));
+        assert!(ro.verify(&params).is_err());
+    }
+
+    #[test]
+    fn verify_sealed_rejects_next_part_above_max_parts() {
+        // #99 Low: verify_sealed must reject seal.next_part > MAX_PARTS.
+        let params = page_params(MAX_PARTS);
+        let mut page = base_page(MAX_PARTS);
+        let seal_val = TopicPageSealV1 {
+            topic_id: params.topic_id,
+            part: MAX_PARTS,
+            post_count: 0,
+            action_count: 0,
+            approval_count: 0,
+            content_digest: page.content_digest().unwrap(),
+            next_part: MAX_PARTS + 1,
+            sealed_at: 5_000,
+        };
+        let seal = AuthorizedTopicPageSealV1::new(seal_val, &owner(), None);
+        page.seal = Some(seal);
+        page.compact_for_seal();
+        assert!(page.verify(&params).is_err());
     }
 }

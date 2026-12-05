@@ -575,23 +575,13 @@ impl MembersV1 {
         &self,
         member_id: MemberId,
         target_id: MemberId,
-        params: &ChatBoardParametersV1,
+        _params: &ChatBoardParametersV1,
     ) -> bool {
-        if member_id == params.owner_id() {
-            // Check if target was invited by owner
-            self.members
-                .iter()
-                .find(|m| m.member.id() == target_id)
-                .map(|m| m.member.invited_by == member_id)
-                .unwrap_or(false)
-        } else {
-            // Check regular members
-            self.members
-                .iter()
-                .find(|m| m.member.id() == target_id)
-                .map(|m| m.member.invited_by == member_id)
-                .unwrap_or(false)
-        }
+        self.members
+            .iter()
+            .find(|m| m.member.id() == target_id)
+            .map(|m| m.member.invited_by == member_id)
+            .unwrap_or(false)
     }
 
     /// Note: doesn't include owner
