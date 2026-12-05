@@ -2184,6 +2184,7 @@ fn test_owner_can_hold_an_admin_record() {
         member_id: owner_id,
         generation: 0,
         signed_at: std::time::SystemTime::UNIX_EPOCH,
+        can_edit_news: false,
     };
     let authorized_admin = AuthorizedAdmin::new(admin, &owner_sk);
 
@@ -2217,6 +2218,7 @@ fn test_member_can_be_added_as_admin() {
         member_id,
         generation: 0,
         signed_at: std::time::SystemTime::UNIX_EPOCH,
+        can_edit_news: false,
     };
     let authorized_admin = AuthorizedAdmin::new(admin, &owner_sk);
 

@@ -52,6 +52,7 @@ mod tests {
                 member_id: key(2).member_id(),
                 generation: 1,
                 signed_at: std::time::SystemTime::UNIX_EPOCH,
+                can_edit_news: false,
             },
             &owner,
         );
@@ -60,6 +61,7 @@ mod tests {
                 member_id: key(3).member_id(),
                 generation: 1,
                 signed_at: std::time::SystemTime::UNIX_EPOCH,
+                can_edit_news: false,
             },
             &owner,
         );

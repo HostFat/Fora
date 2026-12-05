@@ -727,6 +727,7 @@ mod tests {
                 member_id: next_id,
                 generation: 0,
                 signed_at: t0,
+                can_edit_news: false,
             },
             &founder,
         ));
@@ -870,6 +871,7 @@ mod tests {
                 member_id: alice_id,
                 generation: 1,
                 signed_at: t0,
+                can_edit_news: false,
             },
             &bob,
         ));

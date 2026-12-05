@@ -587,6 +587,7 @@ fn post_apply_cleanup_guards_current_owner_in_ban_filter() {
             member_id: next_owner_id,
             generation: 1,
             signed_at: t0,
+            can_edit_news: false,
         },
         &founder_sk,
     ));
@@ -692,6 +693,7 @@ fn combined_ownership_transfer_configuration_and_admin_delta_applies_and_merges_
             member_id: successor_id,
             generation: 1,
             signed_at: t0,
+            can_edit_news: false,
         },
         &founder_sk,
     ));
@@ -720,6 +722,7 @@ fn combined_ownership_transfer_configuration_and_admin_delta_applies_and_merges_
             member_id: admin2_id,
             generation: 1,
             signed_at: t_admin2,
+            can_edit_news: false,
         },
         &successor_sk,
     );

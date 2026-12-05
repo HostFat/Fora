@@ -344,6 +344,14 @@ impl AdminsV1 {
         self.revoked.iter().any(|r| r.id() == *member_id)
     }
 
+    /// True when `member_id` is currently an active admin explicitly granted
+    /// permission by the owner to update the board's news banner.
+    pub fn can_edit_news(&self, member_id: &MemberId) -> bool {
+        self.admins
+            .iter()
+            .any(|a| a.admin.id() == *member_id && a.admin.can_edit_news)
+    }
+
     /// Generation the owner should use for the next change to this member.
     pub fn next_generation(&self, member_id: &MemberId) -> u64 {
         self.record_for(member_id)
@@ -521,6 +529,10 @@ pub struct Admin {
     /// the founding owner as their authority.
     #[serde(default = "epoch_system_time", skip_serializing_if = "is_epoch")]
     pub signed_at: SystemTime,
+    /// Whether the owner explicitly authorized this admin to edit the board's
+    /// top news banner. Omitted when false so older records stay byte-identical.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub can_edit_news: bool,
 }
 
 pub(crate) fn is_epoch(value: &SystemTime) -> bool {
@@ -535,11 +547,16 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 impl fmt::Debug for Admin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Admin")
             .field("member_id", &format_args!("{}", self.member_id))
             .field("generation", &self.generation)
+            .field("can_edit_news", &self.can_edit_news)
             .finish()
     }
 }
@@ -682,6 +699,7 @@ mod revocation_tests {
                 member_id,
                 generation,
                 signed_at: SystemTime::UNIX_EPOCH,
+                can_edit_news: false,
             },
             owner,
         )
@@ -826,6 +844,7 @@ mod revocation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10),
+                can_edit_news: false,
             },
             &owner,
         );
@@ -834,6 +853,7 @@ mod revocation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(20),
+                can_edit_news: false,
             },
             &owner,
         );
@@ -885,6 +905,7 @@ mod revocation_tests {
                     member_id: admin_id,
                     generation: 1,
                     signed_at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(20),
+                    can_edit_news: false,
                 },
                 &owner,
             )
@@ -894,6 +915,7 @@ mod revocation_tests {
                     member_id: admin_id,
                     generation: 1,
                     signed_at: SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10),
+                    can_edit_news: false,
                 },
                 &owner,
             )
@@ -967,6 +989,7 @@ mod revocation_tests {
                     member_id: m1,
                     generation: 1,
                     signed_at: t_after,
+                    can_edit_news: false,
                 },
                 &new_owner,
             )],

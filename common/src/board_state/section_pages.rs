@@ -3480,6 +3480,7 @@ mod tests {
                 member_id: admin_sk.member_id(),
                 signed_at: system_time_from_ms(1),
                 generation: 1,
+                can_edit_news: false,
             },
             &owner(),
         );
@@ -4283,6 +4284,7 @@ mod tests {
                 member_id: admin1.member_id(),
                 generation: 1,
                 signed_at: system_time_from_ms(100),
+                can_edit_news: false,
             },
             &owner_sk,
         );
@@ -4291,6 +4293,7 @@ mod tests {
                 member_id: admin2.member_id(),
                 generation: 1,
                 signed_at: system_time_from_ms(100),
+                can_edit_news: false,
             },
             &owner_sk,
         );

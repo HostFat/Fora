@@ -151,6 +151,183 @@ pub fn revoke_admin(member_id: MemberId) -> Result<(), String> {
     }
 }
 
+/// Grant or revoke an existing admin's permission to edit the board news banner.
+///
+/// Only the current board owner can issue this update.
+pub fn set_admin_can_edit_news(member_id: MemberId, can_edit_news: bool) -> Result<(), String> {
+    use crate::components::app::CURRENT_BOARD;
+    use fora_core::board_state::admin::{Admin, AuthorizedAdmin};
+
+    let (current_board, owner_sk, board_state_clone, generation) = {
+        let current_board_read = CURRENT_BOARD.read();
+        let boards_read = BOARDS.read();
+
+        let current_board = current_board_read.owner_key.ok_or("No forum selected")?;
+        let board_data = boards_read
+            .map
+            .get(&current_board)
+            .ok_or("Forum not found")?;
+
+        if !board_data.is_current_owner() {
+            return Err("Only the forum owner can update admin permissions".to_string());
+        }
+        if !board_data
+            .board_state
+            .admin
+            .admins
+            .iter()
+            .any(|a| a.admin.id() == member_id)
+        {
+            return Err("Member is not currently an admin".to_string());
+        }
+
+        (
+            current_board,
+            board_data.owner_key().clone(),
+            board_data.board_state.clone(),
+            board_data.board_state.admin.next_generation(&member_id),
+        )
+    };
+
+    let admin = Admin {
+        member_id,
+        generation,
+        signed_at: crate::util::get_current_system_time(),
+        can_edit_news,
+    };
+    let authorized_admin = AuthorizedAdmin::new(admin, &owner_sk);
+    let delta = ChatBoardStateV1Delta {
+        admin: Some(AdminsDelta::new(vec![authorized_admin])),
+        ..Default::default()
+    };
+
+    let mut apply_error: Option<String> = None;
+    BOARDS.with_mut(|boards| {
+        if let Some(board_data) = boards.map.get_mut(&current_board) {
+            match board_data.board_state.apply_delta(
+                &board_state_clone,
+                &ChatBoardParametersV1 {
+                    owner: current_board,
+                },
+                &Some(delta),
+            ) {
+                Ok(_) => mark_needs_sync(current_board),
+                Err(e) => apply_error = Some(e),
+            }
+        }
+    });
+
+    match apply_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Update or toggle the forum's top news banner.
+///
+/// Allowed for the active board owner or any active admin whom the owner has
+/// explicitly granted `can_edit_news`.
+pub fn save_board_notice(board_vk: KeySetId, enabled: bool, text: String) -> Result<(), String> {
+    use fora_core::board_state::notice::{
+        AuthorizedBoardNoticeV1, BoardNoticeV1, OptionalBoardNoticeV1, MAX_BOARD_NOTICE_BYTES,
+    };
+    use fora_core::board_state::privacy::{PrivacyMode, SealedBytes};
+    use fora_core::board_state::roles::AuthorityProof;
+
+    let trimmed = text.trim();
+    if enabled && trimmed.is_empty() {
+        return Err("Enter a news message before enabling the banner.".to_string());
+    }
+    if trimmed.len() > MAX_BOARD_NOTICE_BYTES {
+        return Err(format!(
+            "News banner is too long ({} / {} bytes).",
+            trimmed.len(),
+            MAX_BOARD_NOTICE_BYTES
+        ));
+    }
+
+    let (board_state_clone, entry) = {
+        let boards_read = BOARDS.read();
+        let board_data = boards_read
+            .map
+            .get(&board_vk)
+            .ok_or("Forum not found")?;
+
+        if !board_data.can_edit_news() {
+            return Err(
+                "Only the forum owner or an authorized admin can edit the news banner.".to_string(),
+            );
+        }
+
+        let sealed_text = match board_data.board_state.configuration.configuration.privacy_mode {
+            PrivacyMode::Public => SealedBytes::public(trimmed.as_bytes().to_vec()),
+            PrivacyMode::Private => {
+                let (secret, version) = board_data
+                    .get_secret()
+                    .ok_or("Private forum encryption key is not available yet.")?;
+                crate::util::ecies::seal_bytes(trimmed.as_bytes(), secret, version)
+            }
+        };
+
+        let notice = BoardNoticeV1 {
+            enabled,
+            text: sealed_text,
+            version: board_data.board_state.notice.next_version(),
+            updated_at: crate::util::get_current_system_time(),
+        };
+
+        let entry = if board_data.is_active_owner() {
+            let owner_sk = board_data.owner_key().clone();
+            if owner_sk.key_set_id() == board_vk {
+                AuthorizedBoardNoticeV1::new(notice, &owner_sk)
+            } else {
+                AuthorizedBoardNoticeV1::new_by(notice, &owner_sk, None)
+            }
+        } else {
+            let self_id = board_data.self_sk.member_id();
+            let admin_record = board_data
+                .board_state
+                .admin
+                .admins
+                .iter()
+                .find(|a| a.admin.id() == self_id && a.admin.can_edit_news)
+                .cloned()
+                .ok_or("Your admin account is not authorized to edit the news banner.")?;
+            let proof = AuthorityProof {
+                admin: Some(admin_record),
+                grant: None,
+            };
+            AuthorizedBoardNoticeV1::new_by(notice, &board_data.self_sk, Some(proof))
+        };
+
+        (board_data.board_state.clone(), entry)
+    };
+
+    let delta = ChatBoardStateV1Delta {
+        notice: Some(OptionalBoardNoticeV1(Some(entry))),
+        ..Default::default()
+    };
+
+    let mut apply_error: Option<String> = None;
+    BOARDS.with_mut(|boards| {
+        if let Some(board_data) = boards.map.get_mut(&board_vk) {
+            match board_data.board_state.apply_delta(
+                &board_state_clone,
+                &ChatBoardParametersV1 { owner: board_vk },
+                &Some(delta),
+            ) {
+                Ok(_) => mark_needs_sync(board_vk),
+                Err(e) => apply_error = Some(e),
+            }
+        }
+    });
+
+    match apply_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 /// Hand per-category secrets to members who are now in an allowed role.
 ///
 /// Only the owner signs these records, so this is a no-op on other clients.

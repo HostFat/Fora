@@ -1640,6 +1640,7 @@ mod delegation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                can_edit_news: false,
             },
             &owner,
         ));
@@ -1697,6 +1698,7 @@ mod delegation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                can_edit_news: false,
             },
             &owner,
         ));
@@ -1831,6 +1833,7 @@ mod delegation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                can_edit_news: false,
             },
             &owner,
         ));
@@ -1880,6 +1883,7 @@ mod delegation_tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                can_edit_news: false,
             },
             &owner,
         );
@@ -1907,6 +1911,7 @@ mod delegation_tests {
                 member_id: admin_id,
                 generation: 3,
                 signed_at: SystemTime::UNIX_EPOCH,
+                can_edit_news: false,
             },
             &owner,
         ));

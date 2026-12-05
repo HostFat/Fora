@@ -36,6 +36,7 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
     });
 
     let mut selected_member = use_signal(|| None::<MemberId>);
+    let mut can_edit_news = use_signal(|| false);
 
     // Get list of members who can be made admin (not already admin, not owner)
     let available_members = use_memo(move || {
@@ -94,11 +95,13 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
             // re-added member gets their rights back.
             generation: board_data.board_state.admin.next_generation(&member_id),
             signed_at: get_current_system_time(),
+            can_edit_news: *can_edit_news.read(),
         };
 
         // Close modal and reset selection
         on_close.call(());
         selected_member.set(None);
+        can_edit_news.set(false);
 
         // The owner key is in memory: sign locally. The delegate may hold the
         // profile key on a board with a separate owner, and its signature
@@ -227,6 +230,19 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                                     }
                                 }
                             }
+                        }
+                        label {
+                            r#for: "add-admin-can-edit-news",
+                            class: "flex items-center gap-2.5 mb-4 cursor-pointer text-sm text-text",
+                            input {
+                                id: "add-admin-can-edit-news",
+                                name: "can_edit_news",
+                                r#type: "checkbox",
+                                class: "w-4 h-4 rounded border-border accent-accent",
+                                checked: *can_edit_news.read(),
+                                onchange: move |evt| can_edit_news.set(evt.checked()),
+                            }
+                            span { {t("Allow editing the forum news banner")} }
                         }
                     }
 

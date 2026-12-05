@@ -402,6 +402,7 @@ const UI_PREF_DIRTY_BOARD_ALIASES: u16 = 1 << 8;
 const UI_PREF_DIRTY_BOARD_SWITCHER: u16 = 1 << 9;
 const UI_PREF_DIRTY_LANGUAGE: u16 = 1 << 10;
 const UI_PREF_DIRTY_DIRECTORY_FILTERS: u16 = 1 << 11;
+const UI_PREF_DIRTY_DISMISSED_NOTICES: u16 = 1 << 12;
 
 fn default_max_per_ghostkey() -> u32 {
     3
@@ -962,6 +963,8 @@ struct PersistedUiPrefs {
     language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     directory_filters: Option<DirectoryFilterPrefsV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dismissed_board_notices: Option<std::collections::BTreeMap<String, u64>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -978,6 +981,7 @@ struct UiPrefsSnapshot {
     board_switcher_layout: BoardSwitcherLayout,
     language: crate::i18n::LanguagePref,
     directory_filters: DirectoryFilterPrefsV1,
+    dismissed_board_notices: std::collections::BTreeMap<String, u64>,
 }
 
 impl UiPrefsSnapshot {
@@ -994,6 +998,7 @@ impl UiPrefsSnapshot {
             && self.board_switcher_layout == BoardSwitcherLayout::Dropdown
             && self.language == crate::i18n::LanguagePref::Auto
             && self.directory_filters == DirectoryFilterPrefsV1::default()
+            && self.dismissed_board_notices.is_empty()
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -1012,6 +1017,11 @@ impl UiPrefsSnapshot {
             board_switcher_layout: Some(self.board_switcher_layout.storage_value().to_string()),
             language: Some(self.language.storage_value().to_string()),
             directory_filters: Some(self.directory_filters.clone()),
+            dismissed_board_notices: if self.dismissed_board_notices.is_empty() {
+                None
+            } else {
+                Some(self.dismissed_board_notices.clone())
+            },
         }
     }
 }
@@ -1087,6 +1097,11 @@ fn merge_ui_prefs(
                 merged.directory_filters = filters.normalized();
             }
         }
+        if dirty_mask & UI_PREF_DIRTY_DISMISSED_NOTICES == 0 {
+            if let Some(dismissed) = prefs.dismissed_board_notices {
+                merged.dismissed_board_notices = dismissed;
+            }
+        }
     }
     let should_persist = dirty_mask != 0 || (!has_loaded && !merged.is_all_default());
     (merged, should_persist)
@@ -1158,6 +1173,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         board_switcher_layout: *BOARD_SWITCHER_LAYOUT.peek(),
         language: *crate::i18n::LANGUAGE_PREF.peek(),
         directory_filters: DIRECTORY_FILTER_PREFS.peek().clone(),
+        dismissed_board_notices: DISMISSED_BOARD_NOTICES.peek().clone(),
     }
 }
 
@@ -1248,10 +1264,65 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
         *DIRECTORY_FILTER_PREFS.write() = merged.directory_filters.clone();
         save_directory_filter_prefs_to_local_storage(&merged.directory_filters);
     }
+    if merged.dismissed_board_notices != current.dismissed_board_notices {
+        *DISMISSED_BOARD_NOTICES.write() = merged.dismissed_board_notices.clone();
+        save_dismissed_board_notices_to_local_storage(&merged.dismissed_board_notices);
+    }
 
     if should_persist {
         persist_ui_prefs_snapshot(merged);
     }
+}
+
+fn load_dismissed_board_notices() -> std::collections::BTreeMap<String, u64> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(raw) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("fora-dismissed-notices").ok().flatten())
+        {
+            if let Ok(map) =
+                freenet_stdlib::prelude::serde_json::from_str::<std::collections::BTreeMap<String, u64>>(&raw)
+            {
+                return map;
+            }
+        }
+    }
+    std::collections::BTreeMap::new()
+}
+
+fn save_dismissed_board_notices_to_local_storage(map: &std::collections::BTreeMap<String, u64>) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(map) {
+                let _ = storage.set_item("fora-dismissed-notices", &json);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = map;
+    }
+}
+
+pub fn is_board_notice_dismissed(board_vk: &KeySetId, version: u64) -> bool {
+    let key = bs58::encode(board_vk.as_bytes()).into_string();
+    DISMISSED_BOARD_NOTICES
+        .read()
+        .get(&key)
+        .is_some_and(|dismissed_ver| *dismissed_ver >= version)
+}
+
+pub fn dismiss_board_notice(board_vk: KeySetId, version: u64) {
+    let key = bs58::encode(board_vk.as_bytes()).into_string();
+    let updated = {
+        let mut map = DISMISSED_BOARD_NOTICES.write();
+        map.insert(key, version);
+        map.clone()
+    };
+    save_dismissed_board_notices_to_local_storage(&updated);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DISMISSED_NOTICES);
 }
 
 pub static APP_THEME: GlobalSignal<AppTheme> = Global::new(load_app_theme);
@@ -1268,6 +1339,8 @@ pub static DIRECTORY_HIDDEN_BOARDS: GlobalSignal<std::collections::BTreeMap<Stri
     Global::new(load_directory_hidden_boards);
 pub static DIRECTORY_FILTER_PREFS: GlobalSignal<DirectoryFilterPrefsV1> =
     Global::new(load_directory_filter_prefs);
+pub static DISMISSED_BOARD_NOTICES: GlobalSignal<std::collections::BTreeMap<String, u64>> =
+    Global::new(load_dismissed_board_notices);
 pub static VISO_SITE_CONTRACT_ID: GlobalSignal<String> = Global::new(load_viso_site_contract_id);
 pub static BOARD_ALIASES: GlobalSignal<std::collections::BTreeMap<String, String>> =
     Global::new(load_board_aliases);
@@ -1939,6 +2012,7 @@ pub fn App() -> Element {
                     }
                 }
                 web_update::WebUpdateModal {}
+                crate::components::board_news::BoardNewsBar {}
                 // Main content area
                 div { class: "flex-1 min-h-0 overflow-hidden flex flex-col",
                     Router::<Route> {}
@@ -3183,6 +3257,7 @@ mod ui_prefs_tests {
             board_switcher_layout: BoardSwitcherLayout::Dropdown,
             language: crate::i18n::LanguagePref::Auto,
             directory_filters: DirectoryFilterPrefsV1::default(),
+            dismissed_board_notices: std::collections::BTreeMap::new(),
         }
     }
 
@@ -3200,6 +3275,8 @@ mod ui_prefs_tests {
         let mut ping_gk_overrides = std::collections::BTreeMap::new();
         ping_gk_overrides.insert("boardA".to_string(), true);
         ping_gk_overrides.insert("boardB".to_string(), false);
+        let mut dismissed_notices = std::collections::BTreeMap::new();
+        dismissed_notices.insert("boardA".to_string(), 3);
         let dir_filters = DirectoryFilterPrefsV1 {
             hide_inactive_30d: true,
             weighted_ranking: true,
@@ -3229,6 +3306,7 @@ mod ui_prefs_tests {
             board_switcher_layout: BoardSwitcherLayout::Sidebar,
             language: crate::i18n::LanguagePref::Explicit(crate::i18n::Locale::It),
             directory_filters: dir_filters,
+            dismissed_board_notices: dismissed_notices,
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -3253,6 +3331,7 @@ mod ui_prefs_tests {
             board_switcher_layout: BoardSwitcherLayout::Dropdown,
             language: crate::i18n::LanguagePref::Auto,
             directory_filters: DirectoryFilterPrefsV1::default(),
+            dismissed_board_notices: std::collections::BTreeMap::new(),
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -3267,6 +3346,7 @@ mod ui_prefs_tests {
             board_switcher_layout: None,
             language: None,
             directory_filters: None,
+            dismissed_board_notices: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -3293,6 +3373,7 @@ mod ui_prefs_tests {
             board_switcher_layout: None,
             language: None,
             directory_filters: None,
+            dismissed_board_notices: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -3319,6 +3400,7 @@ mod ui_prefs_tests {
             board_switcher_layout: BoardSwitcherLayout::Dropdown,
             language: crate::i18n::LanguagePref::Auto,
             directory_filters: DirectoryFilterPrefsV1::default(),
+            dismissed_board_notices: std::collections::BTreeMap::new(),
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);

@@ -157,6 +157,92 @@ pub fn make_links_open_in_new_tab(html: &str) -> String {
     )
 }
 
+/// Convert a single-line board news notice into safe inline HTML.
+///
+/// - Collapses newlines into spaces and strips block wrappers (`<p>`, headings,
+///   blockquotes, lists, code blocks) so the banner stays compact on one flow.
+/// - Disallows raw HTML, images (degraded to safe links/text), and dangerous
+///   URL protocols (`javascript:`, `data:`, etc.).
+/// - Internal Fora hash links (`#/forum/...`) stay in-app (no `target="_blank"`),
+///   while `http://`/`https://` links open in a new tab with `noopener noreferrer`.
+pub fn notice_to_html(text: &str) -> String {
+    let single_line = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if single_line.is_empty() {
+        return String::new();
+    }
+
+    // Neutralize leading Markdown block syntax (`# `, `> `, `- `, `1. `) so
+    // the notice always renders as inline text.
+    let mut options = markdown::Options::gfm();
+    options.compile.allow_dangerous_html = false;
+    options.compile.allow_dangerous_protocol = false;
+    options.parse.constructs.heading_atx = false;
+    options.parse.constructs.heading_setext = false;
+    options.parse.constructs.block_quote = false;
+    options.parse.constructs.code_fenced = false;
+    options.parse.constructs.code_indented = false;
+    options.parse.constructs.list_item = false;
+    options.parse.constructs.thematic_break = false;
+    options.parse.constructs.gfm_table = false;
+
+    let html = markdown::to_html_with_options(&single_line, &options)
+        .unwrap_or_else(|_| markdown::to_html(&single_line));
+
+    let html = rewrite_markdown_images(&html);
+    let trimmed = html.trim();
+    let inline = trimmed
+        .strip_prefix("<p>")
+        .and_then(|s| s.strip_suffix("</p>"))
+        .unwrap_or(trimmed);
+
+    rewrite_notice_links(inline)
+}
+
+fn rewrite_notice_links(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut rest = html;
+    while let Some(start) = rest.find("<a ") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start..];
+        let Some(end) = after.find('>') else {
+            out.push_str(after);
+            return out;
+        };
+        let tag = &after[..=end];
+        let href = extract_html_attr(tag, "href").unwrap_or("");
+        let title_attr = extract_html_attr(tag, "title")
+            .map(|t| format!(" title=\"{t}\""))
+            .unwrap_or_default();
+        if href.starts_with("#/") {
+            out.push_str("<a class=\"underline decoration-accent/60 hover:text-accent font-medium\" href=\"");
+            out.push_str(href);
+            out.push('"');
+            out.push_str(&title_attr);
+            out.push('>');
+        } else if href.starts_with("https://") || href.starts_with("http://") {
+            out.push_str("<a class=\"underline decoration-accent/60 hover:text-accent font-medium\" target=\"_blank\" rel=\"noopener noreferrer\" href=\"");
+            out.push_str(href);
+            out.push('"');
+            out.push_str(&title_attr);
+            out.push('>');
+        } else {
+            // Drop disallowed/relative schemes to plain text (closing the matching </a>).
+            let after_open = &after[end + 1..];
+            if let Some(close_idx) = after_open.find("</a>") {
+                out.push_str(&after_open[..close_idx]);
+                rest = &after_open[close_idx + "</a>".len()..];
+                continue;
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +381,30 @@ mod tests {
             !html.contains("data:image"),
             "data: URI must not leak into href or img: {html}"
         );
+    }
+
+    #[test]
+    fn notice_inline_supports_internal_and_external_links() {
+        let html = notice_to_html(
+            "Latest release: **[32.1](https://bitcoincore.org)** [[Discussion]](#/forum/abc/topic/def)",
+        );
+        assert!(!html.starts_with("<p>"), "outer <p> should be stripped: {html}");
+        assert!(
+            html.contains("<strong><a class=\"underline decoration-accent/60 hover:text-accent font-medium\" target=\"_blank\" rel=\"noopener noreferrer\" href=\"https://bitcoincore.org\">32.1</a></strong>"),
+            "external link should open in new tab: {html}"
+        );
+        assert!(
+            html.contains("<a class=\"underline decoration-accent/60 hover:text-accent font-medium\" href=\"#/forum/abc/topic/def\">[Discussion]</a>"),
+            "internal hash link should stay in-app without target=_blank: {html}"
+        );
+        assert!(!html.contains("target=\"_blank\" rel=\"noopener noreferrer\" href=\"#/forum/abc/topic/def\""));
+    }
+
+    #[test]
+    fn notice_strips_headings_html_and_dangerous_urls() {
+        let html = notice_to_html("# Heading <script>x</script> [bad](javascript:alert(1))");
+        assert!(!html.contains("<h1>"), "headings must be disabled: {html}");
+        assert!(!html.contains("<script>"), "raw html must be escaped: {html}");
+        assert!(!html.contains("javascript:"), "dangerous scheme must be dropped: {html}");
     }
 }

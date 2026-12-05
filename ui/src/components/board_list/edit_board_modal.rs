@@ -211,6 +211,12 @@ pub fn BoardSettingsContent(
         })
     });
 
+    let user_can_edit_news = use_memo(move || {
+        editing_board.read().as_ref().is_some_and(|board_data| {
+            board_data.can_edit_news() && !crate::components::app::view_as_member()
+        })
+    });
+
     let dir_params = crate::components::app::directory_contract::directory_params();
     let existing_listing = crate::components::app::directory_contract::listing_for_board(&board_vk);
     let existing_pow_bits = existing_listing.as_ref().map(|l| l.pow_bits(&dir_params));
@@ -313,6 +319,7 @@ pub fn BoardSettingsContent(
     };
 
     let is_owner = *user_is_owner.read();
+    let can_edit_news = *user_can_edit_news.read();
     let is_current_board = crate::components::app::CURRENT_BOARD.read().owner_key == Some(board_vk);
     let is_public_board = config.privacy_mode == PrivacyMode::Public;
 
@@ -363,6 +370,19 @@ pub fn BoardSettingsContent(
                             board_vk,
                             config: config.clone(),
                             is_owner: true
+                        }
+                    }
+                }
+
+                // 1b. News Banner
+                section { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
+                    h3 { class: "text-sm font-semibold text-text",
+                        {t("News banner")}
+                    }
+                    div { class: "mt-3",
+                        crate::components::board_news::BoardNewsField {
+                            board_vk,
+                            is_modal,
                         }
                     }
                 }
@@ -797,6 +817,19 @@ pub fn BoardSettingsContent(
                     }
                 }
             } else {
+                if can_edit_news {
+                    section { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
+                        h3 { class: "text-sm font-semibold text-text",
+                            {t("News banner")}
+                        }
+                        div { class: "mt-3",
+                            crate::components::board_news::BoardNewsField {
+                                board_vk,
+                                is_modal,
+                            }
+                        }
+                    }
+                }
                 // Non-owner compact read-only summary (3 rows: privacy, entry policy, contact mail)
                 div { class: "rounded-xl border border-border/70 bg-bg/40 p-4 space-y-2.5 text-xs sm:text-sm",
                     div { class: "flex items-center justify-between gap-2",

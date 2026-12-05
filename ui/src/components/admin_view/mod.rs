@@ -99,6 +99,13 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                 .map(|board_data| !board_data.spectator && board_data.is_active_admin())
                 .unwrap_or(false)
     });
+    let can_edit_news = use_memo(move || {
+        !crate::components::app::view_as_member()
+            && current_board_data
+                .read()
+                .as_ref()
+                .is_some_and(|board_data| board_data.can_edit_news())
+    });
     let show_all = move || *is_owner.read() || *is_admin.read();
 
     // Get list of current admins
@@ -217,7 +224,7 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                         onclick: move |_| navigate_admin_tab(&tab_board_links, "links"),
                         {t("Invite links")}
                     }
-                    if *is_owner.read() {
+                    if *is_owner.read() || *can_edit_news.read() {
                         button {
                             r#type: "button",
                             title: t("Forum Settings"),
@@ -286,6 +293,7 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                             for admin in admins.read().iter() {
                                 {
                                     let member_id = admin.admin.member_id;
+                                    let can_news = admin.admin.can_edit_news;
                                     let nickname = get_nickname(member_id);
                                     let initial = nickname.chars().next().unwrap_or('?').to_string();
                                     let full_id = member_id.to_string();
@@ -299,16 +307,22 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                                             || (b.is_active_owner() && member_id == self_id)
                                     });
                                     rsx! {
-                                        div { class: "bg-surface rounded-lg p-3 flex items-center gap-3 min-w-0",
+                                        div { class: "bg-surface rounded-lg p-3 flex flex-wrap items-center gap-3 min-w-0",
                                             div { class: "w-8 h-8 bg-accent/20 rounded-full flex items-center justify-center text-accent text-sm flex-shrink-0",
                                                 "{initial}"
                                             }
                                             div { class: "flex-1 min-w-0",
-                                                div { class: "flex items-center gap-1.5 min-w-0",
+                                                div { class: "flex items-center gap-1.5 min-w-0 flex-wrap",
                                                     p { class: "text-text font-medium truncate", "{nickname}" }
                                                     if is_owner_row {
                                                         span { class: "px-1.5 py-0.5 text-[10px] uppercase tracking-wide rounded bg-accent/15 text-accent flex-shrink-0",
                                                             {t("Owner")}
+                                                        }
+                                                    } else if can_news {
+                                                        span {
+                                                            class: "px-1.5 py-0.5 text-[10px] uppercase tracking-wide rounded bg-accent/15 text-accent flex-shrink-0",
+                                                            title: t("Authorized to edit the forum news banner"),
+                                                            {t("News")}
                                                         }
                                                     }
                                                 }
@@ -336,42 +350,80 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                                             if *is_owner.read() && !is_owner_row {
                                                 {
                                                     let target_name = nickname.clone();
+                                                    let next_can_news = !can_news;
                                                     rsx! {
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "px-3 py-1.5 text-xs text-red-400 hover:bg-red-500/10 rounded-lg transition-colors flex-shrink-0",
-                                                            onclick: move |_| {
-                                                                let target_name = target_name.clone();
-                                                                crate::components::confirm_modal::ask_confirm(
-                                                                    t("Remove administrator?"),
-                                                                    tf(
-                                                                        "Remove {name} from forum administrators? They will lose admin privileges across this forum.",
-                                                                        &[("name", &target_name)],
-                                                                    ),
-                                                                    t("Remove admin"),
-                                                                    move || {
-                                                                        match crate::util::messaging::revoke_admin(member_id) {
-                                                                            Ok(()) => {
-                                                                                if let Ok(mut err) = admin_error.try_write() {
-                                                                                    *err = None;
-                                                                                }
-                                                                                crate::components::app::toasts::show(
-                                                                                    t("Admin removed. Syncing with the network…"),
-                                                                                );
+                                                        div { class: "flex items-center gap-1.5 flex-shrink-0",
+                                                            button {
+                                                                r#type: "button",
+                                                                class: if can_news {
+                                                                    "px-2.5 py-1.5 text-xs rounded-lg border border-accent/50 bg-accent/15 text-accent hover:bg-accent/25 transition-colors flex-shrink-0"
+                                                                } else {
+                                                                    "px-2.5 py-1.5 text-xs rounded-lg border border-border bg-panel text-text-muted hover:text-text hover:bg-surface-hover transition-colors flex-shrink-0"
+                                                                },
+                                                                title: t("Allow or revoke editing the forum news banner"),
+                                                                onclick: move |_| {
+                                                                    match crate::util::messaging::set_admin_can_edit_news(member_id, next_can_news) {
+                                                                        Ok(()) => {
+                                                                            if let Ok(mut err) = admin_error.try_write() {
+                                                                                *err = None;
                                                                             }
-                                                                            Err(e) => {
-                                                                                crate::components::app::toasts::show_error(
-                                                                                    tf("Could not remove the admin: {error}", &[("error", &e)]),
-                                                                                );
-                                                                                if let Ok(mut err) = admin_error.try_write() {
-                                                                                    *err = Some(e);
-                                                                                }
+                                                                            crate::components::app::toasts::show(
+                                                                                if next_can_news {
+                                                                                    t("Admin can now edit the news banner.")
+                                                                                } else {
+                                                                                    t("News banner edit permission removed.")
+                                                                                },
+                                                                            );
+                                                                        }
+                                                                        Err(e) => {
+                                                                            crate::components::app::toasts::show_error(tf(
+                                                                                "Could not update admin permission: {error}",
+                                                                                &[("error", &e)],
+                                                                            ));
+                                                                            if let Ok(mut err) = admin_error.try_write() {
+                                                                                *err = Some(e);
                                                                             }
                                                                         }
-                                                                    },
-                                                                );
-                                                            },
-                                                            {t("Remove")}
+                                                                    }
+                                                                },
+                                                                {if can_news { t("Can edit news: On") } else { t("Can edit news: Off") }}
+                                                            }
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "px-3 py-1.5 text-xs text-red-400 hover:bg-red-500/10 rounded-lg transition-colors flex-shrink-0",
+                                                                onclick: move |_| {
+                                                                    let target_name = target_name.clone();
+                                                                    crate::components::confirm_modal::ask_confirm(
+                                                                        t("Remove administrator?"),
+                                                                        tf(
+                                                                            "Remove {name} from forum administrators? They will lose admin privileges across this forum.",
+                                                                            &[("name", &target_name)],
+                                                                        ),
+                                                                        t("Remove admin"),
+                                                                        move || {
+                                                                            match crate::util::messaging::revoke_admin(member_id) {
+                                                                                Ok(()) => {
+                                                                                    if let Ok(mut err) = admin_error.try_write() {
+                                                                                        *err = None;
+                                                                                    }
+                                                                                    crate::components::app::toasts::show(
+                                                                                        t("Admin removed. Syncing with the network…"),
+                                                                                    );
+                                                                                }
+                                                                                Err(e) => {
+                                                                                    crate::components::app::toasts::show_error(
+                                                                                        tf("Could not remove the admin: {error}", &[("error", &e)]),
+                                                                                    );
+                                                                                    if let Ok(mut err) = admin_error.try_write() {
+                                                                                        *err = Some(e);
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        },
+                                                                    );
+                                                                },
+                                                                {t("Remove")}
+                                                            }
                                                         }
                                                     }
                                                 }

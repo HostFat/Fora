@@ -559,6 +559,36 @@ impl BoardData {
         })
     }
 
+    /// Whether the visible identity is the active board owner or an active
+    /// admin explicitly authorized by the owner to edit the board news banner.
+    pub fn can_edit_news(&self) -> bool {
+        if self.spectator {
+            return false;
+        }
+        if self.is_active_owner() {
+            return true;
+        }
+        let self_id = self.self_sk.member_id();
+        self.board_state.admin.admins.iter().any(|admin| {
+            admin.admin.id() == self_id
+                && admin.admin.can_edit_news
+                && !self.board_state.admin.revoked.iter().any(|rev| {
+                    rev.id() == self_id && rev.revocation.generation >= admin.admin.generation
+                })
+        })
+    }
+
+    /// Decoded board news banner `(enabled, text, version)` if present and
+    /// decryptable with this device's board secrets.
+    pub fn decoded_notice(&self) -> Option<(bool, String, u64)> {
+        let entry = self.board_state.notice.0.as_ref()?;
+        let bytes =
+            crate::util::ecies::unseal_bytes_with_secrets(&entry.notice.text, &self.secrets)
+                .ok()?;
+        let text = String::from_utf8(bytes).ok()?;
+        Some((entry.notice.enabled, text, entry.notice.version))
+    }
+
     /// Legacy boards stored no owner profile. The creator profile is the first
     /// admin; when the visible profile is that admin, record it as the owner.
     /// A member profile never matches, so it cannot inherit the crown.
@@ -1639,6 +1669,7 @@ mod secret_and_ownership_tests {
                                 member_id: new_owner_id,
                                 generation: 0,
                                 signed_at: now,
+                                can_edit_news: false,
                             },
                             &founding_sk,
                         ),

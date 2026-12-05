@@ -370,6 +370,7 @@ mod tests {
                 member_id: admin.member_id(),
                 signed_at: system_time_from_ms(1),
                 generation: 1,
+                can_edit_news: false,
             },
             &owner,
         );

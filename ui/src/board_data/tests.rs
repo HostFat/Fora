@@ -302,6 +302,7 @@ fn deactivating_both_keys_on_handover_verifies() {
         member_id: third_id,
         generation: 0,
         signed_at: now,
+        can_edit_news: false,
     };
     board
         .board_state

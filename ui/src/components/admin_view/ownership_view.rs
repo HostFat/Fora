@@ -130,6 +130,7 @@ fn start_transfer(
                     member_id: target,
                     generation: ctx.board_state.admin.next_generation(&target),
                     signed_at,
+                    can_edit_news: false,
                 };
                 Some(AdminsDelta::new(vec![AuthorizedAdmin::new(
                     admin,
@@ -273,6 +274,7 @@ fn start_transfer(
                         member_id: outgoing_id,
                         generation: next_admin_generation,
                         signed_at,
+                        can_edit_news: false,
                     },
                     &ctx.owner_sk,
                 )]));

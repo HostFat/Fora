@@ -17,6 +17,7 @@ pub mod member_info;
 pub mod member_moderation;
 pub mod member_shards;
 pub mod message;
+pub mod notice;
 pub mod ownership;
 pub mod pages;
 pub mod pq_secrets;
@@ -317,6 +318,11 @@ pub struct ChatBoardStateV1 {
     /// (page 0) uses it; other boards keep it empty.
     #[serde(default)]
     pub topic_pages: crate::board_state::pages::TopicPageListV1,
+
+    /// Optional board-wide news banner displayed across every view of the forum.
+    /// Editable by the active owner or by an admin granted `can_edit_news`.
+    #[serde(default)]
+    pub notice: crate::board_state::notice::OptionalBoardNoticeV1,
 }
 
 impl ChatBoardStateV1 {
@@ -484,6 +490,7 @@ impl ChatBoardStateV1 {
         self.sections.verify(self, parameters)?;
         self.topics.verify(self, parameters)?;
         self.topic_pages.verify(self, parameters)?;
+        self.notice.verify(self, parameters)?;
         Ok(())
     }
 
@@ -714,6 +721,9 @@ impl ChatBoardStateV1 {
         if delta.topic_pages.is_some() {
             self.topic_pages.verify(self, parameters)?;
         }
+        if delta.notice.is_some() {
+            self.notice.verify(self, parameters)?;
+        }
         self.topics.verify_limits()?;
         Ok(())
     }
@@ -746,6 +756,7 @@ impl ChatBoardStateV1Delta {
             && self.sections.is_none()
             && self.authority_root.is_none()
             && self.topic_pages.is_none()
+            && self.notice.is_none()
             && self.topics.is_some()
     }
 

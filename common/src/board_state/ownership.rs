@@ -1101,6 +1101,7 @@ mod tests {
                 member_id: admin_id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                can_edit_news: false,
             },
             &owner_sk,
         ));
@@ -1262,6 +1263,7 @@ mod tests {
                 member_id: fixture.admin_id,
                 generation: 2,
                 signed_at: fixture.now + std::time::Duration::from_secs(3600),
+                can_edit_news: false,
             },
             &fixture.owner_sk,
         )];
@@ -1301,6 +1303,7 @@ mod tests {
                 member_id: fixture.owner_id,
                 generation: 1,
                 signed_at: fixture.now,
+                can_edit_news: false,
             },
             &fixture.owner_sk,
         );
@@ -1415,6 +1418,7 @@ mod tests {
                             member_id: fixture.owner_id,
                             generation: fixture.state.admin.next_generation(&fixture.owner_id),
                             signed_at: first_sign,
+                            can_edit_news: false,
                         },
                         &fixture.owner_sk,
                     )])),
@@ -1706,6 +1710,7 @@ mod tests {
                 member_id: second_id,
                 generation: 1,
                 signed_at: fixture.now,
+                can_edit_news: false,
             },
             &fixture.admin_sk,
         ));
@@ -1765,6 +1770,7 @@ mod tests {
                                 member_id: fixture.admin_id,
                                 generation: 1,
                                 signed_at: now,
+                                can_edit_news: false,
                             },
                             &fixture.owner_sk,
                         ),
@@ -1900,6 +1906,7 @@ mod tests {
                 member_id: id,
                 generation: 1,
                 signed_at: SystemTime::UNIX_EPOCH,
+                can_edit_news: false,
             },
             &fixture.owner_sk,
         ));
@@ -2232,6 +2239,7 @@ mod tests {
                     member_id: id,
                     generation: 1,
                     signed_at: appointed_later,
+                    can_edit_news: false,
                 },
                 &admin2_sk,
             );
