@@ -1070,6 +1070,23 @@ pub fn capture_runtime() {
     });
 }
 
+/// Run `f` inside the captured Dioxus `Runtime` (and `ScopeId::ROOT`) if no
+/// Dioxus runtime is currently active on the call stack (for example inside
+/// `safe_spawn_local`, `setTimeout`, or post-`.await` tasks).
+pub fn with_runtime<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if dioxus::dioxus_core::Runtime::try_current().is_some() {
+            return f();
+        }
+        let runtime = CAPTURED_RUNTIME.with(|rt| rt.borrow().clone());
+        if let Some(rt) = runtime {
+            return rt.in_scope(dioxus::dioxus_core::ScopeId::ROOT, f);
+        }
+    }
+    f()
+}
+
 /// Spawn a future via setTimeout(0), breaking out of the current WASM call stack.
 ///
 /// IMPORTANT: spawn_local runs within wasm-bindgen-futures' task scheduler,

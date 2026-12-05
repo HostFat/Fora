@@ -126,6 +126,22 @@ pub static HD_STORE_LOADED: GlobalSignal<bool> = Global::new(|| false);
 pub static VAULT_SYNC_STATUS: GlobalSignal<VaultSyncStatus> =
     Global::new(|| VaultSyncStatus::Idle);
 
+/// Runtime-independent mirror of the active 32-byte HD Master Seed so Freenet
+/// WebSocket response loops can match and verify Personal Vault frames without
+/// ever touching Dioxus `GlobalSignal`s.
+static ACTIVE_MASTER_SEED_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<[u8; 32]>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+pub fn cache_active_master_seed(seed: Option<[u8; 32]>) {
+    if let Ok(mut guard) = ACTIVE_MASTER_SEED_CACHE.lock() {
+        *guard = seed;
+    }
+}
+
+pub fn cached_active_master_seed() -> Option<[u8; 32]> {
+    ACTIVE_MASTER_SEED_CACHE.lock().ok().and_then(|g| *g)
+}
+
 fn now_ms() -> i64 {
     fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }
@@ -154,11 +170,8 @@ pub fn generate_standalone_signing_key() -> ForaSigningKey {
     sk
 }
 
-/// Persist the current `HD_STORE` to the chat delegate in the background.
-pub fn persist_hd_store_async() {
-    let Some(store) = HD_STORE.peek().clone() else {
-        return;
-    };
+/// Persist a specific `MasterSeedStoreV1` snapshot to the chat delegate in the background.
+pub fn persist_hd_store_snapshot(store: MasterSeedStoreV1) {
     crate::util::safe_spawn_local(async move {
         if let Err(err) =
             crate::components::app::chat_delegate::store_master_seed_to_delegate(&store).await
@@ -168,144 +181,192 @@ pub fn persist_hd_store_async() {
     });
 }
 
+/// Persist the current `HD_STORE` to the chat delegate in the background.
+pub fn persist_hd_store_async() {
+    let Some(store) = crate::util::with_runtime(|| HD_STORE.peek().clone()) else {
+        return;
+    };
+    persist_hd_store_snapshot(store);
+}
+
 /// Ensure the device has an initialized HD Master Seed, generating one if missing.
 pub fn ensure_master_seed() -> MasterSeedStoreV1 {
-    if let Some(existing) = HD_STORE.peek().clone() {
-        return existing;
-    }
-    let created = MasterSeedStoreV1::generate_new();
-    *HD_STORE.write() = Some(created.clone());
-    *HD_STORE_LOADED.write() = true;
-    persist_hd_store_async();
-    created
+    crate::util::with_runtime(|| {
+        let existing = HD_STORE.peek().clone();
+        if let Some(existing) = existing {
+            cache_active_master_seed(Some(existing.master_seed));
+            return existing;
+        }
+        let created = MasterSeedStoreV1::generate_new();
+        cache_active_master_seed(Some(created.master_seed));
+        *HD_STORE.write() = Some(created.clone());
+        *HD_STORE_LOADED.write() = true;
+        persist_hd_store_snapshot(created.clone());
+        created
+    })
 }
 
 /// Install a loaded `MasterSeedStoreV1` from delegate storage (preserving higher
 /// counters/confirmations if a local store already exists in memory).
 pub fn apply_loaded_hd_store(loaded: Option<MasterSeedStoreV1>) {
-    *HD_STORE_LOADED.write() = true;
-    let Some(incoming) = loaded else {
-        return;
-    };
-    let merged = match HD_STORE.peek().clone() {
-        None => incoming,
-        Some(mut current) => {
-            if current.master_seed == incoming.master_seed {
-                current.next_profile_index =
-                    current.next_profile_index.max(incoming.next_profile_index);
-                current.next_board_owner_index = current
-                    .next_board_owner_index
-                    .max(incoming.next_board_owner_index);
-                current.last_vault_revision =
-                    current.last_vault_revision.max(incoming.last_vault_revision);
-                current.backup_confirmed_at =
-                    current.backup_confirmed_at.or(incoming.backup_confirmed_at);
-                current.backup_nudge_dismissed_at = current
-                    .backup_nudge_dismissed_at
-                    .or(incoming.backup_nudge_dismissed_at);
-                current.vault_sync_enabled = incoming.vault_sync_enabled;
-                current
-            } else {
-                // Delegate is authoritative on startup when it already holds a seed.
-                incoming
-            }
-        }
-    };
-    let enabled = merged.vault_sync_enabled;
-    *HD_STORE.write() = Some(merged);
-    if !enabled {
-        *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Disabled;
+    if let Some(ref incoming) = loaded {
+        cache_active_master_seed(Some(incoming.master_seed));
     }
+    crate::util::with_runtime(|| {
+        *HD_STORE_LOADED.write() = true;
+        let Some(incoming) = loaded else {
+            return;
+        };
+        let current_opt = HD_STORE.peek().clone();
+        let merged = match current_opt {
+            None => incoming,
+            Some(mut current) => {
+                if current.master_seed == incoming.master_seed {
+                    current.next_profile_index =
+                        current.next_profile_index.max(incoming.next_profile_index);
+                    current.next_board_owner_index = current
+                        .next_board_owner_index
+                        .max(incoming.next_board_owner_index);
+                    current.last_vault_revision =
+                        current.last_vault_revision.max(incoming.last_vault_revision);
+                    current.backup_confirmed_at =
+                        current.backup_confirmed_at.or(incoming.backup_confirmed_at);
+                    current.backup_nudge_dismissed_at = current
+                        .backup_nudge_dismissed_at
+                        .or(incoming.backup_nudge_dismissed_at);
+                    current.vault_sync_enabled = incoming.vault_sync_enabled;
+                    current
+                } else {
+                    // Delegate is authoritative on startup when it already holds a seed.
+                    incoming
+                }
+            }
+        };
+        cache_active_master_seed(Some(merged.master_seed));
+        let enabled = merged.vault_sync_enabled;
+        *HD_STORE.write() = Some(merged);
+        if !enabled {
+            *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Disabled;
+        }
+    });
 }
 
 /// Allocate the next HD identity profile key from the Master Seed.
 pub fn derive_next_hd_profile() -> (ForaSigningKey, u32) {
-    let mut store = ensure_master_seed();
-    // Never collide with an already-used HD profile index in BOARDS.
-    let max_existing = BOARDS
-        .peek()
-        .profiles
-        .iter()
-        .filter_map(|p| p.hd_index)
-        .max()
-        .map(|m| m.saturating_add(1))
-        .unwrap_or(0);
-    let idx = store.next_profile_index.max(max_existing);
-    store.next_profile_index = idx.saturating_add(1);
-    let mut seed = derive_profile_seed(&store.master_seed, idx);
-    let sk = ForaSigningKey::from_bytes(&seed);
-    seed.zeroize();
-    *HD_STORE.write() = Some(store);
-    persist_hd_store_async();
-    (sk, idx)
+    crate::util::with_runtime(|| {
+        let mut store = ensure_master_seed();
+        // Never collide with an already-used HD profile index in BOARDS.
+        let max_existing = BOARDS
+            .peek()
+            .profiles
+            .iter()
+            .filter_map(|p| p.hd_index)
+            .max()
+            .map(|m| m.saturating_add(1))
+            .unwrap_or(0);
+        let idx = store.next_profile_index.max(max_existing);
+        store.next_profile_index = idx.saturating_add(1);
+        let mut seed = derive_profile_seed(&store.master_seed, idx);
+        let sk = ForaSigningKey::from_bytes(&seed);
+        seed.zeroize();
+        let snapshot = store.clone();
+        *HD_STORE.write() = Some(store);
+        persist_hd_store_snapshot(snapshot);
+        (sk, idx)
+    })
 }
 
 /// Allocate the next HD board owner key from the Master Seed.
 pub fn derive_next_hd_board_owner() -> (ForaSigningKey, u32) {
-    let mut store = ensure_master_seed();
-    let max_existing = BOARDS
-        .peek()
-        .map
-        .values()
-        .filter_map(|b| b.owner_hd_index)
-        .max()
-        .map(|m| m.saturating_add(1))
-        .unwrap_or(0);
-    let idx = store.next_board_owner_index.max(max_existing);
-    store.next_board_owner_index = idx.saturating_add(1);
-    let mut seed = derive_board_owner_seed(&store.master_seed, idx);
-    let sk = ForaSigningKey::from_bytes(&seed);
-    seed.zeroize();
-    *HD_STORE.write() = Some(store);
-    persist_hd_store_async();
-    (sk, idx)
+    crate::util::with_runtime(|| {
+        let mut store = ensure_master_seed();
+        let max_existing = BOARDS
+            .peek()
+            .map
+            .values()
+            .filter_map(|b| b.owner_hd_index)
+            .max()
+            .map(|m| m.saturating_add(1))
+            .unwrap_or(0);
+        let idx = store.next_board_owner_index.max(max_existing);
+        store.next_board_owner_index = idx.saturating_add(1);
+        let mut seed = derive_board_owner_seed(&store.master_seed, idx);
+        let sk = ForaSigningKey::from_bytes(&seed);
+        seed.zeroize();
+        let snapshot = store.clone();
+        *HD_STORE.write() = Some(store);
+        persist_hd_store_snapshot(snapshot);
+        (sk, idx)
+    })
 }
 
 pub fn mark_backup_confirmed() {
-    let mut store = ensure_master_seed();
-    store.backup_confirmed_at = Some(now_ms());
-    *HD_STORE.write() = Some(store);
-    persist_hd_store_async();
+    crate::util::with_runtime(|| {
+        let mut store = ensure_master_seed();
+        store.backup_confirmed_at = Some(now_ms());
+        let snapshot = store.clone();
+        *HD_STORE.write() = Some(store);
+        persist_hd_store_snapshot(snapshot);
+    });
 }
 
 pub fn dismiss_backup_nudge() {
-    if let Some(mut store) = HD_STORE.peek().clone() {
-        store.backup_nudge_dismissed_at = Some(now_ms());
-        *HD_STORE.write() = Some(store);
-        persist_hd_store_async();
+    let mut snapshot = None;
+    crate::util::with_runtime(|| {
+        HD_STORE.with_mut(|slot| {
+            if let Some(store) = slot.as_mut() {
+                store.backup_nudge_dismissed_at = Some(now_ms());
+                snapshot = Some(store.clone());
+            }
+        });
+    });
+    if let Some(store) = snapshot {
+        persist_hd_store_snapshot(store);
     }
 }
 
 pub fn set_vault_sync_enabled(enabled: bool) {
-    let mut store = ensure_master_seed();
-    store.vault_sync_enabled = enabled;
-    *HD_STORE.write() = Some(store);
-    persist_hd_store_async();
-    if enabled {
-        *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Idle;
-        crate::components::app::vault_contract::schedule_vault_publish();
-    } else {
-        *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Disabled;
-    }
+    crate::util::with_runtime(|| {
+        let mut store = ensure_master_seed();
+        store.vault_sync_enabled = enabled;
+        let snapshot = store.clone();
+        *HD_STORE.write() = Some(store);
+        persist_hd_store_snapshot(snapshot);
+        if enabled {
+            *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Idle;
+            crate::components::app::vault_contract::schedule_vault_publish();
+        } else {
+            *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Disabled;
+        }
+    });
 }
 
 pub fn update_last_vault_revision(revision: u64) {
-    if let Some(mut store) = HD_STORE.peek().clone() {
-        if revision > store.last_vault_revision {
-            store.last_vault_revision = revision;
-            *HD_STORE.write() = Some(store);
-            persist_hd_store_async();
-        }
+    let mut snapshot = None;
+    crate::util::with_runtime(|| {
+        HD_STORE.with_mut(|slot| {
+            if let Some(store) = slot.as_mut() {
+                if revision > store.last_vault_revision {
+                    store.last_vault_revision = revision;
+                    snapshot = Some(store.clone());
+                }
+            }
+        });
+    });
+    if let Some(store) = snapshot {
+        persist_hd_store_snapshot(store);
     }
 }
 
 /// True when the user has an HD Master Seed and has NOT yet confirmed saving their 24 words.
 pub fn needs_hd_backup_confirmation() -> bool {
-    HD_STORE
-        .read()
-        .as_ref()
-        .map(|s| s.backup_confirmed_at.is_none())
-        .unwrap_or(false)
+    crate::util::with_runtime(|| {
+        HD_STORE
+            .peek()
+            .as_ref()
+            .map(|s| s.backup_confirmed_at.is_none())
+            .unwrap_or(false)
+    })
 }
 
 // =============================================================================
@@ -714,21 +775,29 @@ pub fn apply_vault_payload_to_local(
     payload: &VaultPayloadV1,
     master_seed: &[u8; 32],
 ) -> RestoreStats {
+    crate::util::with_runtime(|| apply_vault_payload_to_local_inner(payload, master_seed))
+}
+
+fn apply_vault_payload_to_local_inner(
+    payload: &VaultPayloadV1,
+    master_seed: &[u8; 32],
+) -> RestoreStats {
     let mut stats = RestoreStats {
         vault_found: true,
         ..Default::default()
     };
 
-    // Update HD counters monotonically.
-    if let Some(mut store) = HD_STORE.peek().clone() {
-        if store.master_seed == *master_seed {
-            store.next_profile_index = store.next_profile_index.max(payload.next_profile_index);
-            store.next_board_owner_index = store
-                .next_board_owner_index
-                .max(payload.next_board_owner_index);
-            *HD_STORE.write() = Some(store);
+    // Update HD counters monotonically (never hold peek() across write() in Rust 2021!).
+    HD_STORE.with_mut(|slot| {
+        if let Some(store) = slot.as_mut() {
+            if store.master_seed == *master_seed {
+                store.next_profile_index = store.next_profile_index.max(payload.next_profile_index);
+                store.next_board_owner_index = store
+                    .next_board_owner_index
+                    .max(payload.next_board_owner_index);
+            }
         }
-    }
+    });
 
     let mut newly_added_boards: Vec<KeySetId> = Vec::new();
     let mut profile_by_idx: HashMap<u32, IdentityProfile> = HashMap::new();

@@ -298,6 +298,33 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
         });
     });
 
+    // Ensure the HD Master Seed exists outside of render (never mutate GlobalSignals during render).
+    use_effect(move || {
+        let loaded = *crate::util::hd_wallet::HD_STORE_LOADED.read();
+        let has_store = crate::util::hd_wallet::HD_STORE.read().is_some();
+        if has_store {
+            return;
+        }
+        if loaded || cfg!(feature = "no-sync") {
+            crate::util::defer(|| {
+                let _ = crate::util::hd_wallet::ensure_master_seed();
+            });
+        } else {
+            // Fallback in case the delegate load hasn't completed yet
+            crate::util::safe_spawn_local(async {
+                crate::util::sleep(std::time::Duration::from_millis(1500)).await;
+                crate::util::defer(|| {
+                    if crate::util::hd_wallet::HD_STORE.peek().is_none() {
+                        let _ = crate::util::hd_wallet::ensure_master_seed();
+                    }
+                });
+            });
+        }
+    });
+
+    let hd_store_opt = crate::util::hd_wallet::HD_STORE.read().clone();
+    let vault_sync_status = crate::util::hd_wallet::VAULT_SYNC_STATUS.read().clone();
+
     let mail_profile_id = {
         let boards = BOARDS.read();
         let current = CURRENT_BOARD.read().owner_key;
@@ -1302,184 +1329,196 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                     } else {
                         section { class: "space-y-4",
                             // 24-Word HD Master Seed & Encrypted Personal Vault card
-                            {
-                                let hd_store = crate::util::hd_wallet::HD_STORE.read().clone();
-                                let sync_status = crate::util::hd_wallet::VAULT_SYNC_STATUS.read().clone();
-                                let store = hd_store.unwrap_or_else(crate::util::hd_wallet::ensure_master_seed);
-                                let hd_words = crate::util::hd_wallet::encode_seed_24_word_list(&store.master_seed);
-                                let hd_phrase_copy = hd_words.join(" ");
-                                let is_confirmed = store.backup_confirmed_at.is_some();
-                                let vault_sync_on = store.vault_sync_enabled;
-                                let sync_label = match sync_status {
-                                    crate::util::hd_wallet::VaultSyncStatus::Idle => t("Ready"),
-                                    crate::util::hd_wallet::VaultSyncStatus::Syncing => t("Syncing…"),
-                                    crate::util::hd_wallet::VaultSyncStatus::Synced { revision, .. } => {
-                                        tf("Synced (rev {rev})", &[("rev", &revision.to_string())])
-                                    }
-                                    crate::util::hd_wallet::VaultSyncStatus::Disabled => t("Local-only (disabled)"),
-                                    crate::util::hd_wallet::VaultSyncStatus::Error(ref e) => {
-                                        tf("Sync error: {error}", &[("error", e)])
-                                    }
-                                };
-                                rsx! {
-                                    div { class: "rounded-xl border border-accent/35 bg-panel p-4 space-y-3",
-                                        div { class: "flex items-center justify-between gap-2 flex-wrap",
-                                            h3 { class: "text-sm font-semibold text-text",
-                                                {t("24-Word Recovery Phrase (Master Seed HD)")}
-                                            }
-                                            if is_confirmed {
-                                                span { class: "px-2 py-0.5 rounded-full bg-accent/15 border border-accent/30 text-[11px] text-accent font-medium",
-                                                    {t("Backed up ✓")}
-                                                }
-                                            } else {
-                                                span { class: "px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-amber-300 font-medium",
-                                                    {t("Not backed up yet")}
-                                                }
-                                            }
+                            if let Some(store) = hd_store_opt.clone() {
+                                {
+                                    let hd_words = crate::util::hd_wallet::encode_seed_24_word_list(&store.master_seed);
+                                    let hd_phrase_copy = hd_words.join(" ");
+                                    let is_confirmed = store.backup_confirmed_at.is_some();
+                                    let vault_sync_on = store.vault_sync_enabled;
+                                    let is_syncing = matches!(
+                                        vault_sync_status,
+                                        crate::util::hd_wallet::VaultSyncStatus::Syncing
+                                    );
+                                    let sync_label = match vault_sync_status {
+                                        crate::util::hd_wallet::VaultSyncStatus::Idle => t("Ready"),
+                                        crate::util::hd_wallet::VaultSyncStatus::Syncing => t("Syncing…"),
+                                        crate::util::hd_wallet::VaultSyncStatus::Synced { revision, .. } => {
+                                            tf("Synced (rev {rev})", &[("rev", &revision.to_string())])
                                         }
-                                        p { class: "text-xs text-text-muted",
-                                            {t("One 24-word BIP-39 phrase (256-bit post-quantum) recovers all HD identities, owned forums, and your E2E-encrypted Personal Vault across devices. Independent (Standalone) keys are excluded for compartmentalization.")}
+                                        crate::util::hd_wallet::VaultSyncStatus::Disabled => t("Local-only (disabled)"),
+                                        crate::util::hd_wallet::VaultSyncStatus::Error(ref e) => {
+                                            tf("Sync error: {error}", &[("error", e)])
                                         }
-                                        div { class: "flex flex-wrap items-center gap-2",
-                                            button {
-                                                r#type: "button",
-                                                class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text font-medium",
-                                                onclick: move |_| {
-                                                    let next = !*hd_phrase_revealed.peek();
-                                                    hd_phrase_revealed.set(next);
-                                                },
-                                                {if *hd_phrase_revealed.read() { t("Hide words") } else { t("Reveal words") }}
+                                    };
+                                    rsx! {
+                                        div { class: "rounded-xl border border-accent/35 bg-panel p-4 space-y-3",
+                                            div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                                h3 { class: "text-sm font-semibold text-text",
+                                                    {t("24-Word Recovery Phrase (Master Seed HD)")}
+                                                }
+                                                if is_confirmed {
+                                                    span { class: "px-2 py-0.5 rounded-full bg-accent/15 border border-accent/30 text-[11px] text-accent font-medium",
+                                                        {t("Backed up ✓")}
+                                                    }
+                                                } else {
+                                                    span { class: "px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-[11px] text-amber-300 font-medium",
+                                                        {t("Not backed up yet")}
+                                                    }
+                                                }
                                             }
-                                            button {
-                                                r#type: "button",
-                                                class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium",
-                                                onclick: move |_| {
-                                                    let _ = crate::util::copy_to_clipboard(&hd_phrase_copy);
-                                                    hd_phrase_copied.set(true);
-                                                    crate::components::app::toasts::show(t("24-word recovery phrase copied."));
-                                                },
-                                                {if *hd_phrase_copied.read() { t("Copied!") } else { t("Copy 24 words") }}
+                                            p { class: "text-xs text-text-muted",
+                                                {t("One 24-word BIP-39 phrase (256-bit post-quantum) recovers all HD identities, owned forums, and your E2E-encrypted Personal Vault across devices. Independent (Standalone) keys are excluded for compartmentalization.")}
                                             }
-                                            if !is_confirmed {
+                                            div { class: "flex flex-wrap items-center gap-2",
                                                 button {
                                                     r#type: "button",
-                                                    class: "px-3 py-1.5 rounded-lg bg-accent/15 hover:bg-accent/25 border border-accent/40 text-accent text-xs font-medium",
+                                                    class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text font-medium",
                                                     onclick: move |_| {
-                                                        crate::util::hd_wallet::mark_backup_confirmed();
-                                                        crate::components::app::toasts::show(t("Recovery phrase backup confirmed."));
+                                                        let next = !*hd_phrase_revealed.peek();
+                                                        hd_phrase_revealed.set(next);
                                                     },
-                                                    {t("I've saved my 24 words")}
+                                                    {if *hd_phrase_revealed.read() { t("Hide words") } else { t("Reveal words") }}
                                                 }
-                                            }
-                                        }
-                                        if *hd_phrase_revealed.read() {
-                                            div { class: "grid grid-cols-2 sm:grid-cols-3 gap-1.5 font-mono text-xs pt-1",
-                                                for (i, word) in hd_words.iter().enumerate() {
-                                                    div {
-                                                        key: "{i}",
-                                                        class: "flex items-center gap-1.5 px-2 py-1 rounded bg-surface border border-border/60",
-                                                        span { class: "text-[10px] text-text-muted w-5 text-right select-none", "{i + 1}." }
-                                                        span { class: "text-text select-all", "{word}" }
-                                                    }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium",
+                                                    onclick: move |_| {
+                                                        let _ = crate::util::copy_to_clipboard(&hd_phrase_copy);
+                                                        hd_phrase_copied.set(true);
+                                                        crate::components::app::toasts::show(t("24-word recovery phrase copied."));
+                                                    },
+                                                    {if *hd_phrase_copied.read() { t("Copied!") } else { t("Copy 24 words") }}
                                                 }
-                                            }
-                                        }
-                                        div { class: "pt-2.5 border-t border-border/60 space-y-2",
-                                            div { class: "flex items-start justify-between gap-3 flex-wrap",
-                                                label { class: "flex items-start gap-2.5 cursor-pointer flex-1 min-w-0",
-                                                    input {
-                                                        r#type: "checkbox",
-                                                        class: "mt-0.5 w-4 h-4 rounded border-border accent-accent",
-                                                        checked: vault_sync_on,
-                                                        onchange: move |evt| {
-                                                            crate::util::hd_wallet::set_vault_sync_enabled(evt.checked());
-                                                        },
-                                                    }
-                                                    div { class: "flex flex-col",
-                                                        span { class: "text-xs font-medium text-text",
-                                                            {t("Sync encrypted Personal Vault on Freenet")}
-                                                        }
-                                                        span { class: "text-[11px] text-text-muted",
-                                                            {t("Stores an E2E-encrypted, 4 KiB-padded index of your HD forums, GhostKey proofs, and DMs so 24 words restore everything.")}
-                                                        }
-                                                    }
-                                                }
-                                                if vault_sync_on {
+                                                if !is_confirmed {
                                                     button {
                                                         r#type: "button",
-                                                        class: "px-2.5 py-1 rounded-md bg-surface hover:bg-surface-hover border border-border text-xs text-text flex-shrink-0 disabled:opacity-50",
-                                                        disabled: *vault_sync_busy.read(),
+                                                        class: "px-3 py-1.5 rounded-lg bg-accent/15 hover:bg-accent/25 border border-accent/40 text-accent text-xs font-medium",
                                                         onclick: move |_| {
-                                                            vault_sync_busy.set(true);
-                                                            wasm_bindgen_futures::spawn_local(async move {
-                                                                match crate::components::app::vault_contract::sync_vault_now().await {
-                                                                    Ok(rev) => crate::components::app::toasts::show(tf(
-                                                                        "Encrypted Personal Vault synced (rev {rev}).",
-                                                                        &[("rev", &rev.to_string())],
-                                                                    )),
-                                                                    Err(err) => crate::components::app::toasts::show_error(err),
-                                                                }
-                                                                vault_sync_busy.set(false);
+                                                            crate::util::defer(|| {
+                                                                crate::util::hd_wallet::mark_backup_confirmed();
+                                                                crate::components::app::toasts::show(t("Recovery phrase backup confirmed."));
                                                             });
                                                         },
-                                                        {t("Sync now")}
+                                                        {t("I've saved my 24 words")}
                                                     }
                                                 }
                                             }
-                                            p { class: "text-[11px] text-text-muted",
-                                                {tf("Vault status: {status}", &[("status", &sync_label)])}
+                                            if *hd_phrase_revealed.read() {
+                                                div { class: "grid grid-cols-2 sm:grid-cols-3 gap-1.5 font-mono text-xs pt-1",
+                                                    for (i, word) in hd_words.iter().enumerate() {
+                                                        div {
+                                                            key: "{i}",
+                                                            class: "flex items-center gap-1.5 px-2 py-1 rounded bg-surface border border-border/60",
+                                                            span { class: "text-[10px] text-text-muted w-5 text-right select-none", "{i + 1}." }
+                                                            span { class: "text-text select-all", "{word}" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            div { class: "pt-2.5 border-t border-border/60 space-y-2",
+                                                div { class: "flex items-start justify-between gap-3 flex-wrap",
+                                                    label { class: "flex items-start gap-2.5 cursor-pointer flex-1 min-w-0",
+                                                        input {
+                                                            r#type: "checkbox",
+                                                            class: "mt-0.5 w-4 h-4 rounded border-border accent-accent",
+                                                            checked: vault_sync_on,
+                                                            onchange: move |evt| {
+                                                                let checked = evt.checked();
+                                                                crate::util::defer(move || {
+                                                                    crate::util::hd_wallet::set_vault_sync_enabled(checked);
+                                                                });
+                                                            },
+                                                        }
+                                                        div { class: "flex flex-col",
+                                                            span { class: "text-xs font-medium text-text",
+                                                                {t("Sync encrypted Personal Vault on Freenet")}
+                                                            }
+                                                            span { class: "text-[11px] text-text-muted",
+                                                                {t("Stores an E2E-encrypted, 4 KiB-padded index of your HD forums, GhostKey proofs, and DMs so 24 words restore everything.")}
+                                                            }
+                                                        }
+                                                    }
+                                                    if vault_sync_on {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "px-2.5 py-1 rounded-md bg-surface hover:bg-surface-hover border border-border text-xs text-text flex-shrink-0 disabled:opacity-50",
+                                                            disabled: *vault_sync_busy.read() || is_syncing,
+                                                            onclick: move |_| {
+                                                                vault_sync_busy.set(true);
+                                                                spawn(async move {
+                                                                    match crate::components::app::vault_contract::sync_vault_now().await {
+                                                                        Ok(rev) => crate::components::app::toasts::show(tf(
+                                                                            "Encrypted Personal Vault synced (rev {rev}).",
+                                                                            &[("rev", &rev.to_string())],
+                                                                        )),
+                                                                        Err(err) => crate::components::app::toasts::show_error(err),
+                                                                    }
+                                                                    vault_sync_busy.set(false);
+                                                                });
+                                                            },
+                                                            {t("Sync now")}
+                                                        }
+                                                    }
+                                                }
+                                                p { class: "text-[11px] text-text-muted",
+                                                    {tf("Vault status: {status}", &[("status", &sync_label)])}
+                                                }
+                                            }
+                                        }
+
+                                        div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
+                                            h3 { class: "text-sm font-semibold text-text",
+                                                {t("Restore from 24 words")}
+                                            }
+                                            p { class: "text-xs text-text-muted",
+                                                {t("Enter your 24-word BIP-39 recovery phrase to restore your HD identities, encrypted Personal Vault, and HD-owned forums onto this device.")}
+                                            }
+                                            textarea {
+                                                class: "w-full h-20 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-mono text-text placeholder:text-text-muted resize-none",
+                                                placeholder: t("word1 word2 word3 … (24 English BIP-39 words)"),
+                                                disabled: *restore_24_busy.read(),
+                                                value: "{restore_24_input}",
+                                                oninput: move |evt| {
+                                                    restore_24_input.set(evt.value());
+                                                    restore_24_error.set(None);
+                                                },
+                                            }
+                                            if let Some(err) = restore_24_error.read().as_ref() {
+                                                p { class: "text-xs text-red-400", "{err}" }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm rounded-lg transition-colors disabled:opacity-50",
+                                                disabled: *restore_24_busy.read() || restore_24_input.read().trim().is_empty(),
+                                                onclick: move |_| {
+                                                    let phrase = restore_24_input.read().clone();
+                                                    restore_24_busy.set(true);
+                                                    restore_24_error.set(None);
+                                                    spawn(async move {
+                                                        match crate::components::app::vault_contract::restore_from_24_words(&phrase).await {
+                                                            Ok(stats) => {
+                                                                restore_24_input.set(String::new());
+                                                                crate::components::app::toasts::show(tf(
+                                                                    "Restored {profiles} identity/identities and {boards} forum(s) from 24-word phrase.",
+                                                                    &[
+                                                                        ("profiles", &stats.profiles_restored.to_string()),
+                                                                        ("boards", &stats.boards_restored.to_string()),
+                                                                    ],
+                                                                ));
+                                                            }
+                                                            Err(err) => restore_24_error.set(Some(err)),
+                                                        }
+                                                        restore_24_busy.set(false);
+                                                    });
+                                                },
+                                                {if *restore_24_busy.read() { t("Restoring…") } else { t("Restore from 24 words") }}
                                             }
                                         }
                                     }
-
-                                    div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
-                                        h3 { class: "text-sm font-semibold text-text",
-                                            {t("Restore from 24 words")}
-                                        }
-                                        p { class: "text-xs text-text-muted",
-                                            {t("Enter your 24-word BIP-39 recovery phrase to restore your HD identities, encrypted Personal Vault, and HD-owned forums onto this device.")}
-                                        }
-                                        textarea {
-                                            class: "w-full h-20 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-mono text-text placeholder:text-text-muted resize-none",
-                                            placeholder: t("word1 word2 word3 … (24 English BIP-39 words)"),
-                                            disabled: *restore_24_busy.read(),
-                                            value: "{restore_24_input}",
-                                            oninput: move |evt| {
-                                                restore_24_input.set(evt.value());
-                                                restore_24_error.set(None);
-                                            },
-                                        }
-                                        if let Some(err) = restore_24_error.read().as_ref() {
-                                            p { class: "text-xs text-red-400", "{err}" }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            class: "px-4 py-2 bg-accent hover:bg-accent-hover text-white text-sm rounded-lg transition-colors disabled:opacity-50",
-                                            disabled: *restore_24_busy.read() || restore_24_input.read().trim().is_empty(),
-                                            onclick: move |_| {
-                                                let phrase = restore_24_input.read().clone();
-                                                restore_24_busy.set(true);
-                                                restore_24_error.set(None);
-                                                wasm_bindgen_futures::spawn_local(async move {
-                                                    match crate::components::app::vault_contract::restore_from_24_words(&phrase).await {
-                                                        Ok(stats) => {
-                                                            restore_24_input.set(String::new());
-                                                            crate::components::app::toasts::show(tf(
-                                                                "Restored {profiles} identity/identities and {boards} forum(s) from 24-word phrase.",
-                                                                &[
-                                                                    ("profiles", &stats.profiles_restored.to_string()),
-                                                                    ("boards", &stats.boards_restored.to_string()),
-                                                                ],
-                                                            ));
-                                                        }
-                                                        Err(err) => restore_24_error.set(Some(err)),
-                                                    }
-                                                    restore_24_busy.set(false);
-                                                });
-                                            },
-                                            {if *restore_24_busy.read() { t("Restoring…") } else { t("Restore from 24 words") }}
-                                        }
-                                    }
+                                }
+                            } else {
+                                div { class: "rounded-xl border border-border bg-panel p-4 text-xs text-text-muted",
+                                    {t("Syncing…")}
                                 }
                             }
 

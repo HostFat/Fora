@@ -25,8 +25,9 @@ pub static BACKUP_NUDGE: GlobalSignal<Option<BackupNudgeMode>> = Global::new(|| 
 /// their 24-word Master Seed recovery phrase.
 pub fn trigger_hd_nudge(context: impl Into<String>) {
     if needs_hd_backup_confirmation() {
-        *BACKUP_NUDGE.write() = Some(BackupNudgeMode::HdMasterSeed {
-            context: context.into(),
+        let context = context.into();
+        crate::util::defer(move || {
+            *BACKUP_NUDGE.write() = Some(BackupNudgeMode::HdMasterSeed { context });
         });
     }
 }
@@ -35,14 +36,16 @@ pub fn trigger_hd_nudge(context: impl Into<String>) {
 /// identity or board owner key (not covered by the Master Seed or Personal Vault).
 pub fn show_standalone_phrase(label: impl Into<String>, seed: [u8; 32]) {
     let words = encode_seed_24_word_list(&seed);
-    *BACKUP_NUDGE.write() = Some(BackupNudgeMode::StandaloneKey {
-        label: label.into(),
-        words,
+    let label = label.into();
+    crate::util::defer(move || {
+        *BACKUP_NUDGE.write() = Some(BackupNudgeMode::StandaloneKey { label, words });
     });
 }
 
 pub fn close() {
-    *BACKUP_NUDGE.write() = None;
+    crate::util::with_runtime(|| {
+        *BACKUP_NUDGE.write() = None;
+    });
 }
 
 #[component]
@@ -96,8 +99,10 @@ pub fn BackupNudgeModal() -> Element {
                                     onclick: move |_| {
                                         revealed.set(false);
                                         copied.set(false);
-                                        dismiss_backup_nudge();
-                                        close();
+                                        crate::util::defer(|| {
+                                            dismiss_backup_nudge();
+                                            close();
+                                        });
                                     },
                                     "×"
                                 }
@@ -178,8 +183,10 @@ pub fn BackupNudgeModal() -> Element {
                                         onclick: move |_| {
                                             revealed.set(false);
                                             copied.set(false);
-                                            dismiss_backup_nudge();
-                                            close();
+                                            crate::util::defer(|| {
+                                                dismiss_backup_nudge();
+                                                close();
+                                            });
                                         },
                                         {t("Remind me later")}
                                     }
@@ -187,11 +194,13 @@ pub fn BackupNudgeModal() -> Element {
                                         r#type: "button",
                                         class: "px-3.5 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium",
                                         onclick: move |_| {
-                                            mark_backup_confirmed();
                                             revealed.set(false);
                                             copied.set(false);
-                                            close();
-                                            crate::components::app::toasts::show(t("Recovery phrase backup confirmed."));
+                                            crate::util::defer(|| {
+                                                mark_backup_confirmed();
+                                                close();
+                                                crate::components::app::toasts::show(t("Recovery phrase backup confirmed."));
+                                            });
                                         },
                                         {t("I've saved my 24 words")}
                                     }

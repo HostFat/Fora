@@ -31,10 +31,14 @@ pub fn show_error(text: impl Into<String>) {
 
 fn push(text: String, kind: ToastKind) {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    TOASTS.with_mut(|toasts| toasts.push(Toast { id, text, kind }));
+    crate::util::with_runtime(|| {
+        TOASTS.with_mut(|toasts| toasts.push(Toast { id, text, kind }));
+    });
     crate::util::safe_spawn_local(async move {
         crate::util::sleep(std::time::Duration::from_secs(6)).await;
-        TOASTS.with_mut(|toasts| toasts.retain(|toast| toast.id != id));
+        crate::util::defer(move || {
+            TOASTS.with_mut(|toasts| toasts.retain(|toast| toast.id != id));
+        });
     });
 }
 

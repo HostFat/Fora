@@ -5,10 +5,10 @@ use crate::components::app::sync_info::SYNC_INFO;
 use crate::components::app::{send_client_request, BOARDS};
 use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
 use crate::util::hd_wallet::{
-    apply_vault_payload_to_local, build_vault_payload, decode_seed_24_words, merge_vault_payloads,
-    open_vault_payload, persist_hd_store_async, seal_vault_payload, update_last_vault_revision,
-    MasterSeedStoreV1, RestoreStats, VaultSyncStatus, HD_STORE, HD_STORE_LOADED,
-    VAULT_SYNC_STATUS,
+    apply_vault_payload_to_local, build_vault_payload, cache_active_master_seed,
+    cached_active_master_seed, decode_seed_24_words, merge_vault_payloads, open_vault_payload,
+    seal_vault_payload, update_last_vault_revision, MasterSeedStoreV1, RestoreStats,
+    VaultSyncStatus, HD_STORE, HD_STORE_LOADED, VAULT_SYNC_STATUS,
 };
 use crate::util::to_cbor_vec;
 use dioxus::logger::tracing::{debug, info, warn};
@@ -37,14 +37,29 @@ static LATEST_REMOTE_SNAPSHOT: LazyLock<Mutex<Option<VaultStateV1>>> =
     LazyLock::new(|| Mutex::new(None));
 static PUBLISHED_ON_NETWORK: AtomicBool = AtomicBool::new(false);
 static PUBLISH_SCHEDULED: AtomicBool = AtomicBool::new(false);
+static SYNC_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static RESTORE_WAITER: LazyLock<Mutex<Option<oneshot::Sender<Option<VaultContractStateV1>>>>> =
     LazyLock::new(|| Mutex::new(None));
 static PENDING_GAP_PROBES: LazyLock<
     Mutex<HashMap<ContractInstanceId, (KeySetId, ForaSigningKey, u32)>>,
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+struct SyncInFlightGuard;
+
+impl Drop for SyncInFlightGuard {
+    fn drop(&mut self) {
+        SYNC_IN_FLIGHT.store(false, Ordering::SeqCst);
+    }
+}
+
 fn now_ms() -> i64 {
     fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
+}
+
+fn set_vault_sync_status(status: VaultSyncStatus) {
+    crate::util::defer(move || {
+        *VAULT_SYNC_STATUS.write() = status;
+    });
 }
 
 pub fn vault_params(master_seed: &[u8; 32]) -> VaultParametersV1 {
@@ -58,10 +73,11 @@ pub fn vault_contract_key(master_seed: &[u8; 32]) -> ContractKey {
 }
 
 pub fn active_vault_contract_id() -> Option<ContractInstanceId> {
-    HD_STORE
-        .peek()
-        .as_ref()
-        .map(|s| *vault_contract_key(&s.master_seed).id())
+    cached_active_master_seed()
+        .or_else(|| {
+            crate::util::with_runtime(|| HD_STORE.peek().as_ref().map(|s| s.master_seed))
+        })
+        .map(|seed| *vault_contract_key(&seed).id())
 }
 
 pub fn is_vault_contract_response(response: &ContractResponse) -> bool {
@@ -106,11 +122,12 @@ pub async fn load_and_subscribe_vault() -> Result<(), String> {
     }
     #[cfg(not(feature = "no-sync"))]
     {
-        let Some(store) = HD_STORE.peek().clone() else {
+        let Some(store) = crate::util::with_runtime(|| HD_STORE.peek().clone()) else {
             return Ok(());
         };
+        cache_active_master_seed(Some(store.master_seed));
         if !store.vault_sync_enabled {
-            *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Disabled;
+            set_vault_sync_status(VaultSyncStatus::Disabled);
             return Ok(());
         }
         let contract_id = *vault_contract_key(&store.master_seed).id();
@@ -129,11 +146,18 @@ pub async fn load_and_subscribe_vault() -> Result<(), String> {
 }
 
 /// Handle incoming Freenet `ContractResponse` frames for the active Personal Vault.
+///
+/// IMPORTANT: This runs inline inside the single Freenet WebSocket API response
+/// loop (`freenet_synchronizer.rs`). It MUST NEVER `.await` any delegate or
+/// network request inline (which would deadlock the response loop!), and MUST
+/// defer all Dioxus `GlobalSignal` mutations via `crate::util::defer(...)`.
 pub async fn handle_contract_response(response: ContractResponse) -> Result<(), String> {
-    let Some(store) = HD_STORE.peek().clone() else {
+    let Some(master_seed) = cached_active_master_seed()
+        .or_else(|| crate::util::with_runtime(|| HD_STORE.peek().as_ref().map(|s| s.master_seed)))
+    else {
         return Ok(());
     };
-    let params = vault_params(&store.master_seed);
+    let params = vault_params(&master_seed);
     match response {
         ContractResponse::GetResponse { key, state, .. } => {
             // Check if this GetResponse answers a fallback HD gap-limit owned-board probe
@@ -146,15 +170,14 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     if let Ok(board_state) =
                         ciborium::de::from_reader::<fora_core::ChatBoardStateV1, _>(state.as_ref())
                     {
-                        restore_gap_discovered_owned_board(
+                        restore_gap_discovered_owned_board_nonblocking(
                             owner_vk,
                             owner_sk,
                             hd_idx,
                             key,
                             board_state,
-                            &store.master_seed,
-                        )
-                        .await;
+                            master_seed,
+                        );
                     }
                 }
                 return Ok(());
@@ -168,13 +191,13 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 }
             }
             if let Some(vault_state) = parsed {
-                apply_remote_vault_state(&vault_state, &store.master_seed).await;
+                apply_remote_vault_state_nonblocking(&vault_state, master_seed);
             }
         }
         ContractResponse::UpdateNotification { update, .. } => {
             PUBLISHED_ON_NETWORK.store(true, Ordering::SeqCst);
             if let Some(vault_state) = decode_update_data(&update, &params) {
-                apply_remote_vault_state(&vault_state, &store.master_seed).await;
+                apply_remote_vault_state_nonblocking(&vault_state, master_seed);
             }
         }
         ContractResponse::PutResponse { .. } => {
@@ -183,11 +206,11 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 .lock()
                 .ok()
                 .and_then(|g| g.as_ref().map(|s| s.revision))
-                .unwrap_or(store.last_vault_revision);
-            *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Synced {
+                .unwrap_or(1);
+            set_vault_sync_status(VaultSyncStatus::Synced {
                 revision: rev,
                 at_ms: now_ms(),
-            };
+            });
             info!("Personal encrypted vault published on Freenet (rev {rev})");
         }
         ContractResponse::UpdateResponse { .. } => {
@@ -196,11 +219,11 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 .lock()
                 .ok()
                 .and_then(|g| g.as_ref().map(|s| s.revision))
-                .unwrap_or(store.last_vault_revision);
-            *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Synced {
+                .unwrap_or(1);
+            set_vault_sync_status(VaultSyncStatus::Synced {
                 revision: rev,
                 at_ms: now_ms(),
-            };
+            });
             info!("Personal encrypted vault updated on Freenet (rev {rev})");
         }
         ContractResponse::SubscribeResponse { subscribed, .. } => {
@@ -252,7 +275,13 @@ fn decode_update_data(
     }
 }
 
-async fn apply_remote_vault_state(vault_state: &VaultContractStateV1, master_seed: &[u8; 32]) {
+/// Apply a verified remote vault snapshot without blocking the Freenet response loop.
+/// All signal updates run inside `crate::util::defer(...)`, and follow-up delegate
+/// persistence runs asynchronously in `crate::util::safe_spawn_local(...)`.
+fn apply_remote_vault_state_nonblocking(
+    vault_state: &VaultContractStateV1,
+    master_seed: [u8; 32],
+) {
     let Some(ref snap) = vault_state.snapshot else {
         return;
     };
@@ -265,26 +294,37 @@ async fn apply_remote_vault_state(vault_state: &VaultContractStateV1, master_see
             *guard = Some(snap.clone());
         }
     }
-    match open_vault_payload(master_seed, &snap.nonce, &snap.ciphertext) {
-        Ok(payload) => {
-            let stats = apply_vault_payload_to_local(&payload, master_seed);
-            if let Some(dm_bytes) = payload.dm_backup {
-                let _ = crate::components::app::dm_delegate::send_request(
-                    fora_dm_core::delegate::DmDelegateRequestMsg::ImportBackup { bytes: dm_bytes },
-                )
-                .await;
-            }
-            update_last_vault_revision(snap.revision);
-            *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Synced {
-                revision: snap.revision,
-                at_ms: now_ms(),
-            };
-            if stats.profiles_restored > 0 || stats.boards_restored > 0 {
-                info!(
-                    "Personal vault sync merged {} profile(s) and {} forum(s) (rev {})",
-                    stats.profiles_restored, stats.boards_restored, snap.revision
-                );
-                let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
+    let revision = snap.revision;
+    match open_vault_payload(&master_seed, &snap.nonce, &snap.ciphertext) {
+        Ok(mut payload) => {
+            let dm_backup = payload.dm_backup.take();
+            crate::util::defer(move || {
+                let stats = apply_vault_payload_to_local(&payload, &master_seed);
+                update_last_vault_revision(revision);
+                *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Synced {
+                    revision,
+                    at_ms: now_ms(),
+                };
+                if stats.profiles_restored > 0 || stats.boards_restored > 0 {
+                    info!(
+                        "Personal vault sync merged {} profile(s) and {} forum(s) (rev {revision})",
+                        stats.profiles_restored, stats.boards_restored
+                    );
+                    crate::util::safe_spawn_local(async {
+                        let _ =
+                            crate::components::app::chat_delegate::save_boards_to_delegate().await;
+                    });
+                }
+            });
+            if let Some(dm_bytes) = dm_backup {
+                crate::util::safe_spawn_local(async move {
+                    let _ = crate::components::app::dm_delegate::send_request(
+                        fora_dm_core::delegate::DmDelegateRequestMsg::ImportBackup {
+                            bytes: dm_bytes,
+                        },
+                    )
+                    .await;
+                });
             }
         }
         Err(err) => {
@@ -301,7 +341,7 @@ pub fn schedule_vault_publish() {
     }
     #[cfg(not(feature = "no-sync"))]
     {
-        let Some(store) = HD_STORE.peek().clone() else {
+        let Some(store) = crate::util::with_runtime(|| HD_STORE.peek().clone()) else {
             return;
         };
         if !store.vault_sync_enabled {
@@ -328,103 +368,119 @@ pub async fn sync_vault_now() -> Result<u64, String> {
     }
     #[cfg(not(feature = "no-sync"))]
     {
-        let Some(store) = HD_STORE.peek().clone() else {
+        let Some(store) = crate::util::with_runtime(|| HD_STORE.peek().clone()) else {
             return Err("No HD Master Seed configured on this device.".to_string());
         };
+        cache_active_master_seed(Some(store.master_seed));
         if !store.vault_sync_enabled {
-            *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Disabled;
+            set_vault_sync_status(VaultSyncStatus::Disabled);
             return Err("Encrypted vault sync is disabled.".to_string());
         }
-
-        *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Syncing;
-
-        // Optionally export compact DM keys for HD profiles
-        let dm_backup = match crate::components::app::dm_delegate::send_request(
-            fora_dm_core::delegate::DmDelegateRequestMsg::ExportBackup,
-        )
-        .await
-        {
-            Ok(fora_dm_core::delegate::DmDelegateResponseMsg::Backup { bytes }) => Some(bytes),
-            _ => None,
-        };
-
-        let local_payload = {
-            let boards = BOARDS.read();
-            build_vault_payload(&boards, &store, dm_backup, None)
-        };
-
-        // Merge with latest known remote payload so another device's updates are never lost
-        let latest_remote = LATEST_REMOTE_SNAPSHOT
-            .lock()
-            .ok()
-            .and_then(|g| g.clone());
-        let (merged_payload, prev_rev) = if let Some(ref snap) = latest_remote {
-            let merged = match open_vault_payload(&store.master_seed, &snap.nonce, &snap.ciphertext)
-            {
-                Ok(remote_payload) => merge_vault_payloads(&local_payload, &remote_payload),
-                Err(_) => local_payload,
-            };
-            (merged, snap.revision)
-        } else {
-            (local_payload, store.last_vault_revision)
-        };
-
-        let next_rev = prev_rev.max(store.last_vault_revision).saturating_add(1);
-        let (nonce, ciphertext) = seal_vault_payload(&store.master_seed, &merged_payload)?;
-        let signing_keys = vault_signing_key_set(&store.master_seed);
-        let snapshot =
-            VaultStateV1::new_signed(&signing_keys, next_rev, now_ms(), nonce, ciphertext)?;
-        let params = vault_params(&store.master_seed);
-        let params_bytes = Parameters::from(to_cbor_vec(&params));
-
-        if let Ok(mut guard) = LATEST_REMOTE_SNAPSHOT.lock() {
-            *guard = Some(snapshot.clone());
+        if SYNC_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+            return Ok(store.last_vault_revision);
         }
+        let _guard = SyncInFlightGuard;
 
-        let send_res = if PUBLISHED_ON_NETWORK.load(Ordering::SeqCst) {
-            let delta = VaultDeltaV1 {
-                snapshot: snapshot.clone(),
-            };
-            let key = vault_contract_key(&store.master_seed);
-            send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
-                key,
-                data: UpdateData::Delta(to_cbor_vec(&delta).into()),
-            }))
-            .await
-        } else {
-            let code = load_contract_code(WasmAsset::VaultContract).await?;
-            let container = ContractContainer::from(ContractWasmAPIVersion::V1(
-                WrappedContract::new(code.into(), params_bytes),
-            ));
-            let state = VaultContractStateV1 {
-                snapshot: Some(snapshot.clone()),
-            };
-            send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
-                contract: container,
-                state: WrappedState::new(to_cbor_vec(&state)),
-                related_contracts: Default::default(),
-                subscribe: true,
-                blocking_subscribe: false,
-            }))
-            .await
-        };
-
-        match send_res {
-            Ok(()) => {
-                update_last_vault_revision(next_rev);
-                *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Synced {
-                    revision: next_rev,
+        set_vault_sync_status(VaultSyncStatus::Syncing);
+        match sync_vault_now_inner(&store).await {
+            Ok(rev) => {
+                update_last_vault_revision(rev);
+                set_vault_sync_status(VaultSyncStatus::Synced {
+                    revision: rev,
                     at_ms: now_ms(),
-                };
-                Ok(next_rev)
+                });
+                Ok(rev)
             }
-            Err(err) => {
-                let msg = format!("Could not publish personal vault: {err}");
-                *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Error(msg.clone());
+            Err(msg) => {
+                set_vault_sync_status(VaultSyncStatus::Error(msg.clone()));
                 Err(msg)
             }
         }
     }
+}
+
+#[cfg(not(feature = "no-sync"))]
+async fn sync_vault_now_inner(store: &MasterSeedStoreV1) -> Result<u64, String> {
+    // Optionally export compact DM keys for HD profiles, bounded by a short
+    // timeout so vault sync never blocks for 30s if the DM delegate is still starting.
+    let dm_backup = match futures::future::select(
+        Box::pin(crate::components::app::dm_delegate::send_request(
+            fora_dm_core::delegate::DmDelegateRequestMsg::ExportBackup,
+        )),
+        Box::pin(crate::util::sleep(std::time::Duration::from_millis(1500))),
+    )
+    .await
+    {
+        futures::future::Either::Left((
+            Ok(fora_dm_core::delegate::DmDelegateResponseMsg::Backup { bytes }),
+            _,
+        )) => Some(bytes),
+        _ => None,
+    };
+
+    let local_payload = crate::util::with_runtime(|| {
+        let boards = BOARDS.peek();
+        build_vault_payload(&boards, store, dm_backup, None)
+    });
+
+    // Merge with latest known remote payload so another device's updates are never lost
+    let latest_remote = LATEST_REMOTE_SNAPSHOT
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let (merged_payload, prev_rev) = if let Some(ref snap) = latest_remote {
+        let merged = match open_vault_payload(&store.master_seed, &snap.nonce, &snap.ciphertext) {
+            Ok(remote_payload) => merge_vault_payloads(&local_payload, &remote_payload),
+            Err(_) => local_payload,
+        };
+        (merged, snap.revision)
+    } else {
+        (local_payload, store.last_vault_revision)
+    };
+
+    let next_rev = prev_rev.max(store.last_vault_revision).saturating_add(1);
+    let (nonce, ciphertext) = seal_vault_payload(&store.master_seed, &merged_payload)?;
+    let signing_keys = vault_signing_key_set(&store.master_seed);
+    let snapshot = VaultStateV1::new_signed(&signing_keys, next_rev, now_ms(), nonce, ciphertext)?;
+    let params = vault_params(&store.master_seed);
+    let params_bytes = Parameters::from(to_cbor_vec(&params));
+
+    if let Ok(mut guard) = LATEST_REMOTE_SNAPSHOT.lock() {
+        *guard = Some(snapshot.clone());
+    }
+
+    let send_res = if PUBLISHED_ON_NETWORK.load(Ordering::SeqCst) {
+        let delta = VaultDeltaV1 {
+            snapshot: snapshot.clone(),
+        };
+        let key = vault_contract_key(&store.master_seed);
+        send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
+            key,
+            data: UpdateData::Delta(to_cbor_vec(&delta).into()),
+        }))
+        .await
+    } else {
+        let code = load_contract_code(WasmAsset::VaultContract).await?;
+        let container = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
+            code.into(),
+            params_bytes,
+        )));
+        let state = VaultContractStateV1 {
+            snapshot: Some(snapshot.clone()),
+        };
+        send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+            contract: container,
+            state: WrappedState::new(to_cbor_vec(&state)),
+            related_contracts: Default::default(),
+            subscribe: true,
+            blocking_subscribe: false,
+        }))
+        .await
+    };
+
+    send_res
+        .map(|()| next_rev)
+        .map_err(|err| format!("Could not publish personal vault: {err}"))
 }
 
 /// Restore HD identities, forums, secrets, and DMs from a 24-word BIP-39 phrase.
@@ -439,8 +495,11 @@ pub async fn restore_from_24_words(phrase: &str) -> Result<RestoreStats, String>
 
     let mut store = MasterSeedStoreV1::from_seed(master_seed);
     store.backup_confirmed_at = Some(now_ms());
-    *HD_STORE.write() = Some(store.clone());
-    *HD_STORE_LOADED.write() = true;
+    cache_active_master_seed(Some(master_seed));
+    crate::util::with_runtime(|| {
+        *HD_STORE.write() = Some(store.clone());
+        *HD_STORE_LOADED.write() = true;
+    });
     PUBLISHED_ON_NETWORK.store(false, Ordering::SeqCst);
     if let Ok(mut guard) = LATEST_REMOTE_SNAPSHOT.lock() {
         *guard = None;
@@ -451,7 +510,7 @@ pub async fn restore_from_24_words(phrase: &str) -> Result<RestoreStats, String>
 
     #[cfg(not(feature = "no-sync"))]
     {
-        *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Syncing;
+        set_vault_sync_status(VaultSyncStatus::Syncing);
         let (tx, rx) = oneshot::channel();
         if let Ok(mut slot) = RESTORE_WAITER.lock() {
             *slot = Some(tx);
@@ -490,22 +549,24 @@ pub async fn restore_from_24_words(phrase: &str) -> Result<RestoreStats, String>
                 {
                     stats = apply_vault_payload_to_local(&payload, &master_seed);
                     if let Some(dm_bytes) = payload.dm_backup {
-                        let _ = crate::components::app::dm_delegate::send_request(
-                            fora_dm_core::delegate::DmDelegateRequestMsg::ImportBackup {
-                                bytes: dm_bytes,
-                            },
-                        )
-                        .await;
+                        crate::util::safe_spawn_local(async move {
+                            let _ = crate::components::app::dm_delegate::send_request(
+                                fora_dm_core::delegate::DmDelegateRequestMsg::ImportBackup {
+                                    bytes: dm_bytes,
+                                },
+                            )
+                            .await;
+                        });
                     }
                     update_last_vault_revision(snap.revision);
-                    *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Synced {
+                    set_vault_sync_status(VaultSyncStatus::Synced {
                         revision: snap.revision,
                         at_ms: now_ms(),
-                    };
+                    });
                 }
             }
         } else {
-            *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Idle;
+            set_vault_sync_status(VaultSyncStatus::Idle);
         }
     }
 
@@ -516,20 +577,27 @@ pub async fn restore_from_24_words(phrase: &str) -> Result<RestoreStats, String>
     let p0_sk = ForaSigningKey::from_bytes(&p0_seed);
     p0_seed.zeroize();
     let p0_id = p0_sk.key_set_id().to_base58();
-    let has_p0 = BOARDS.read().profiles.iter().any(|p| p.id == p0_id);
+    let has_p0 = crate::util::with_runtime(|| BOARDS.peek().profiles.iter().any(|p| p.id == p0_id));
     if !has_p0 {
         let prof = crate::board_data::IdentityProfile::new_hd(
             "Recovered Identity".to_string(),
             p0_sk,
             0,
         );
-        BOARDS.with_mut(|b| b.remember_profile(prof));
-        stats.profiles_restored += 1;
-        if let Some(mut s) = HD_STORE.peek().clone() {
-            s.next_profile_index = s.next_profile_index.max(1);
-            *HD_STORE.write() = Some(s);
-            persist_hd_store_async();
+        let mut updated_store = None;
+        crate::util::with_runtime(|| {
+            BOARDS.with_mut(|b| b.remember_profile(prof));
+            HD_STORE.with_mut(|slot| {
+                if let Some(s) = slot.as_mut() {
+                    s.next_profile_index = s.next_profile_index.max(1);
+                    updated_store = Some(s.clone());
+                }
+            });
+        });
+        if let Some(store) = updated_store {
+            crate::util::hd_wallet::persist_hd_store_snapshot(store);
         }
+        stats.profiles_restored += 1;
     }
 
     // Fallback gap-limit probe for owned HD boards when no remote vault was found.
@@ -540,7 +608,9 @@ pub async fn restore_from_24_words(phrase: &str) -> Result<RestoreStats, String>
             let owner_sk = ForaSigningKey::from_bytes(&b_seed);
             b_seed.zeroize();
             let owner_vk = owner_sk.key_set_id();
-            if BOARDS.read().map.contains_key(&owner_vk) {
+            let already_present =
+                crate::util::with_runtime(|| BOARDS.peek().map.contains_key(&owner_vk));
+            if already_present {
                 continue;
             }
             let contract_key = crate::util::owner_vk_to_contract_key(&owner_vk);
@@ -558,80 +628,94 @@ pub async fn restore_from_24_words(phrase: &str) -> Result<RestoreStats, String>
     }
 
     if stats.boards_restored > 0 {
-        *crate::components::app::DELEGATE_HAD_BOARDS.write() = true;
+        crate::util::with_runtime(|| {
+            *crate::components::app::DELEGATE_HAD_BOARDS.write() = true;
+        });
     }
     let _ = crate::components::app::chat_delegate::save_boards_direct().await;
     let _ = crate::components::app::dm_delegate::ensure_identity_and_device().await;
     // Sync newly restored boards on Freenet
-    let restored_vks: Vec<KeySetId> = BOARDS.read().map.keys().copied().collect();
-    for vk in restored_vks {
-        SYNC_INFO.with_mut(|si| si.register_new_board(vk));
-    }
+    crate::util::with_runtime(|| {
+        let restored_vks: Vec<KeySetId> = BOARDS.peek().map.keys().copied().collect();
+        for vk in restored_vks {
+            SYNC_INFO.with_mut(|si| si.register_new_board(vk));
+        }
+    });
 
     Ok(stats)
 }
 
-async fn restore_gap_discovered_owned_board(
+fn restore_gap_discovered_owned_board_nonblocking(
     owner_vk: KeySetId,
     owner_sk: ForaSigningKey,
     hd_idx: u32,
     contract_key: ContractKey,
     board_state: fora_core::ChatBoardStateV1,
-    master_seed: &[u8; 32],
+    master_seed: [u8; 32],
 ) {
-    let mut p0_seed = derive_profile_seed(master_seed, 0);
-    let p0_sk = ForaSigningKey::from_bytes(&p0_seed);
-    p0_seed.zeroize();
-    let p0_id = p0_sk.key_set_id().to_base58();
+    crate::util::defer(move || {
+        let mut p0_seed = derive_profile_seed(&master_seed, 0);
+        let p0_sk = ForaSigningKey::from_bytes(&p0_seed);
+        p0_seed.zeroize();
+        let p0_id = p0_sk.key_set_id().to_base58();
 
-    let mut inserted = false;
-    BOARDS.with_mut(|boards| {
-        if boards.map.contains_key(&owner_vk) {
-            return;
+        let mut inserted = false;
+        BOARDS.with_mut(|boards| {
+            if boards.map.contains_key(&owner_vk) {
+                return;
+            }
+            let bd = crate::board_data::BoardData {
+                owner_vk,
+                board_state,
+                self_sk: p0_sk,
+                owner_sk: Some(owner_sk),
+                owner_profile_id: Some(p0_id.clone()),
+                profile_id: Some(p0_id),
+                contract_key,
+                secrets: HashMap::new(),
+                category_secrets: HashMap::new(),
+                old_category_secrets: HashMap::new(),
+                collapsed_groups: Vec::new(),
+                last_visit: 0,
+                topic_read: HashMap::new(),
+                topic_drafts: HashMap::new(),
+                pending_uploads: Vec::new(),
+                subscribed_categories: Vec::new(),
+                notification_mode: crate::board_data::NotificationMode::MentionsAndReplies,
+                mail_visibility: crate::util::mail::MailVisibility::Hidden,
+                nickname_requests: Vec::new(),
+                current_secret_version: None,
+                last_secret_rotation: None,
+                key_migrated_to_delegate: false,
+                self_authorized_member: None,
+                invite_chain: Vec::new(),
+                self_member_info: None,
+                spectator: false,
+                owner_hd_index: Some(hd_idx),
+                standalone: false,
+            };
+            boards.removed.retain(|k| *k != owner_vk);
+            boards.map.insert(owner_vk, bd);
+            inserted = true;
+        });
+        if inserted {
+            let mut updated_store = None;
+            HD_STORE.with_mut(|slot| {
+                if let Some(s) = slot.as_mut() {
+                    s.next_board_owner_index =
+                        s.next_board_owner_index.max(hd_idx.saturating_add(1));
+                    updated_store = Some(s.clone());
+                }
+            });
+            if let Some(store) = updated_store {
+                crate::util::hd_wallet::persist_hd_store_snapshot(store);
+            }
+            *crate::components::app::DELEGATE_HAD_BOARDS.write() = true;
+            SYNC_INFO.with_mut(|si| si.register_new_board(owner_vk));
+            crate::util::safe_spawn_local(async {
+                let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
+            });
+            info!("Gap-limit discovery recovered HD-owned forum #{hd_idx}");
         }
-        let bd = crate::board_data::BoardData {
-            owner_vk,
-            board_state,
-            self_sk: p0_sk,
-            owner_sk: Some(owner_sk),
-            owner_profile_id: Some(p0_id.clone()),
-            profile_id: Some(p0_id),
-            contract_key,
-            secrets: HashMap::new(),
-            category_secrets: HashMap::new(),
-            old_category_secrets: HashMap::new(),
-            collapsed_groups: Vec::new(),
-            last_visit: 0,
-            topic_read: HashMap::new(),
-            topic_drafts: HashMap::new(),
-            pending_uploads: Vec::new(),
-            subscribed_categories: Vec::new(),
-            notification_mode: crate::board_data::NotificationMode::MentionsAndReplies,
-            mail_visibility: crate::util::mail::MailVisibility::Hidden,
-            nickname_requests: Vec::new(),
-            current_secret_version: None,
-            last_secret_rotation: None,
-            key_migrated_to_delegate: false,
-            self_authorized_member: None,
-            invite_chain: Vec::new(),
-            self_member_info: None,
-            spectator: false,
-            owner_hd_index: Some(hd_idx),
-            standalone: false,
-        };
-        boards.removed.retain(|k| *k != owner_vk);
-        boards.map.insert(owner_vk, bd);
-        inserted = true;
     });
-    if inserted {
-        if let Some(mut s) = HD_STORE.peek().clone() {
-            s.next_board_owner_index = s.next_board_owner_index.max(hd_idx.saturating_add(1));
-            *HD_STORE.write() = Some(s);
-            persist_hd_store_async();
-        }
-        *crate::components::app::DELEGATE_HAD_BOARDS.write() = true;
-        SYNC_INFO.with_mut(|si| si.register_new_board(owner_vk));
-        let _ = crate::components::app::chat_delegate::save_boards_to_delegate().await;
-        info!("Gap-limit discovery recovered HD-owned forum #{hd_idx}");
-    }
 }

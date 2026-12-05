@@ -417,15 +417,22 @@ impl ResponseHandler {
                                                 .as_ref()
                                                 .map(|s| s.vault_sync_enabled)
                                                 .unwrap_or(false);
-                                            crate::util::hd_wallet::apply_loaded_hd_store(parsed);
+                                            if let Some(ref s) = parsed {
+                                                crate::util::hd_wallet::cache_active_master_seed(
+                                                    Some(s.master_seed),
+                                                );
+                                            }
                                             info!(
                                                 "Loaded HD master seed store from delegate (present={has_seed}, vault_sync={sync_on})"
                                             );
-                                            if has_seed && sync_on {
-                                                crate::util::safe_spawn_local(async {
-                                                    let _ = crate::components::app::vault_contract::load_and_subscribe_vault().await;
-                                                });
-                                            }
+                                            crate::util::defer(move || {
+                                                crate::util::hd_wallet::apply_loaded_hd_store(parsed);
+                                                if has_seed && sync_on {
+                                                    crate::util::safe_spawn_local(async {
+                                                        let _ = crate::components::app::vault_contract::load_and_subscribe_vault().await;
+                                                    });
+                                                }
+                                            });
                                             continue;
                                         }
 
