@@ -1,6 +1,6 @@
 //! One discussion backed by a `plaza-topic` contract.
 
-mod helpers;
+pub(crate) mod helpers;
 mod reply_composer;
 mod widgets;
 
@@ -91,6 +91,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let mut reply = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut loaded_part = use_signal(|| None::<u32>);
+    let mut load_retry = use_signal(|| 0u64);
+    let mut loading_topic = use_signal(|| false);
     let mut synced_authority = use_signal(|| None::<(u32, i64)>);
     let mut marked_read = use_signal(|| 0i64);
     let mut draft_loaded = use_signal(|| false);
@@ -216,7 +218,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         });
     };
 
-    // Restore persisted pending uploads when the reply composer opens; cancel auto-send on close.
+    // Restore persisted pending uploads when the reply composer opens; cancel auto-send and PoW on close.
     use_effect(move || {
         let is_open = *compose_open.read();
         if is_open {
@@ -224,7 +226,21 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                 restore_pending_uploads(owner, attachments);
             }
         } else {
+            if let Some(flag) = pow_cancel.peek().as_ref() {
+                flag.set(true);
+            }
+            pow_cancel.set(None);
+            pow_progress.set(None);
             auto_send.set(false);
+        }
+    });
+
+    // Cancel any in-flight reply PoW miner if the topic view unmounts.
+    use_drop(move || {
+        if let Ok(guard) = pow_cancel.try_peek() {
+            if let Some(flag) = guard.as_ref() {
+                flag.set(true);
+            }
         }
     });
 
@@ -412,6 +428,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
 
     use_effect(move || {
         let _ = BOARDS.read().map.len();
+        let _ = *load_retry.read();
         let Some(owner) = board.read().as_ref().map(|b| b.owner_vk) else {
             return;
         };
@@ -427,10 +444,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
             })
             .unwrap_or_default();
         let part_now = index.part_of(&topic_id_value);
-        if *loaded_part.read() == Some(part_now) {
+        if *loaded_part.peek() == Some(part_now) {
             return;
         }
         loaded_part.set(Some(part_now));
+        loading_topic.set(true);
+        error.set(None);
         spawn(async move {
             // Always load part 0 (topic head: title, body, section, flags).
             // When part_now > 0, also load the active append-only post page.
@@ -461,6 +480,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             );
                             if attempt + 1 == 3 {
                                 error.set(Some(message));
+                                loading_topic.set(false);
                                 return;
                             }
                             crate::util::sleep(std::time::Duration::from_secs(1)).await;
@@ -468,6 +488,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                     }
                 }
             }
+            loading_topic.set(false);
         });
     });
 
@@ -589,30 +610,64 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     )
     .part_of(&topic_id_value);
 
+    let load_err = error.read().clone();
+    let is_loading = *loading_topic.read();
+    let render_load_state = |board_id: String| -> Element {
+        if let Some(msg) = load_err.clone() {
+            if !is_loading {
+                let nav_back = navigator.clone();
+                return rsx! {
+                    div { class: "max-w-3xl mx-auto px-4 py-8",
+                        div { class: "bg-panel border border-border rounded-xl p-6 flex flex-col gap-4",
+                            p { class: "text-sm text-red-400 break-words", "{msg}" }
+                            div { class: "flex items-center gap-2 flex-wrap",
+                                button {
+                                    r#type: "button",
+                                    class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-sm font-medium",
+                                    onclick: move |_| {
+                                        error.set(None);
+                                        loaded_part.set(None);
+                                        *load_retry.write() += 1;
+                                    },
+                                    {t("Retry")}
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "px-3 py-1.5 rounded-lg border border-border bg-surface hover:bg-surface-hover text-text text-sm",
+                                    onclick: move |_| {
+                                        nav_back.push(Route::Posts {
+                                            board_id: board_id.clone(),
+                                        });
+                                    },
+                                    {t("Back")}
+                                }
+                            }
+                        }
+                    }
+                };
+            }
+        }
+        rsx! {
+            div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", {t("Loading topic…")} }
+        }
+    };
+
     let head = topic_contract::topic_head(owner, topic_id_value);
     let Some(head) = head else {
-        return rsx! {
-            div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", {t("Loading topic…")} }
-        };
+        return render_load_state(board_id);
     };
     let Some(header) = head.header.as_ref() else {
-        return rsx! {
-            div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", {t("Loading topic…")} }
-        };
+        return render_load_state(board_id);
     };
     let head_part_state = topic_contract::TopicPartState::Head(head.clone());
     let state = if part == 0 {
         head_part_state.clone()
     } else {
         let Some(page_state) = topic_contract::topic_state(owner, topic_id_value, part) else {
-            return rsx! {
-                div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", {t("Loading topic…")} }
-            };
+            return render_load_state(board_id);
         };
         if !page_state.is_loaded() {
-            return rsx! {
-                div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", {t("Loading topic…")} }
-            };
+            return render_load_state(board_id);
         }
         page_state
     };
@@ -625,7 +680,10 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         topic_contract::read_text(&board_data, &header_title).unwrap_or_else(|| t("Untitled"));
     let body = topic_contract::read_text(&board_data, &header_body).unwrap_or_default();
     let topic_edited = topic_contract::is_topic_edited(&head);
-    let can_edit_topic = header.header.author == self_id;
+    let can_participate = !board_data.spectator && board_data.may_write_content();
+    let head_is_sealed = head_part_state.is_sealed();
+    let is_sealed_page = state.is_sealed();
+    let can_edit_topic = can_participate && !head_is_sealed && header.header.author == self_id;
     let author = board_data
         .display_nickname(header.header.author)
         .unwrap_or_else(|| short_id(header.header.author));
@@ -724,7 +782,6 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
 
     let head_reactions = topic_contract::reactions_for(&board_data, &head_part_state, header.header.id());
     let head_reactor_names = reactor_names_map(&board_data, &head_reactions);
-    let can_participate = !board_data.spectator && board_data.may_write_content();
     let can_reply_here = can_participate && !closed && !banned && !suspended && merged_into.is_none();
     let can_report = can_participate && !banned;
     let is_public_board = !board_data.is_private();
@@ -1456,7 +1513,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                         });
                                                                     }
                                                                     Err(message) => {
-                                                                        error.set(Some(message.clone()));
+                                                                        if let Ok(mut err) = error.try_write() {
+                                                                            *err = Some(message.clone());
+                                                                        }
                                                                         crate::components::app::toasts::show_error(message);
                                                                     }
                                                                 }
@@ -1588,11 +1647,17 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                         }
                                         button {
                                             r#type: "button",
-                                            class: "px-3 py-1.5 rounded-lg bg-accent text-white text-sm",
+                                            class: "px-3 py-1.5 rounded-lg bg-accent text-white text-sm disabled:opacity-50",
+                                            disabled: *busy.read(),
                                             onclick: move |_| {
+                                                if *busy.peek() {
+                                                    return;
+                                                }
                                                 let title = edit_title.read().clone();
                                                 let body = edit_body.read().clone();
                                                 let owner = owner;
+                                                busy.set(true);
+                                                error.set(None);
                                                 spawn(async move {
                                                     match topic_contract::edit_topic(
                                                         owner,
@@ -1606,9 +1671,10 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         Ok(()) => editing_topic.set(false),
                                                         Err(message) => error.set(Some(message)),
                                                     }
+                                                    busy.set(false);
                                                 });
                                             },
-                                            {t("Save topic")}
+                                            {if *busy.read() { t("Saving…") } else { t("Save topic") }}
                                         }
                                     }
                                 }
@@ -1620,7 +1686,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                             ReactionBar {
                                 reactions: head_reactions,
                                 member_names: head_reactor_names,
-                                reactions_enabled: head_reactions_enabled && can_participate,
+                                reactions_enabled: head_reactions_enabled,
+                                can_react: can_participate && !head_is_sealed,
                                 is_own_post: header.header.author == self_id,
                                 owner: board_data.owner_vk,
                                 topic_id: topic_id_value,
@@ -1760,7 +1827,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                         });
                                                                     }
                                                                     Err(message) => {
-                                                                        error.set(Some(message.clone()));
+                                                                        if let Ok(mut err) = error.try_write() {
+                                                                            *err = Some(message.clone());
+                                                                        }
                                                                         crate::components::app::toasts::show_error(message);
                                                                     }
                                                                 }
@@ -1926,7 +1995,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     || is_owner
                                     || can_moderate
                                     || (header.header.auto_moderated && op_author_id == self_id));
-                            let can_edit = can_participate && (post_value.author == self_id || is_owner);
+                            let can_edit = can_participate
+                                && !is_sealed_page
+                                && (post_value.author == self_id || is_owner);
                             let pending = !state.post_is_visible(&post, head.is_trusted(post_value.author));
                             let author_banned =
                                 head.is_banned_member(post_value.author, now_ms)
@@ -2147,7 +2218,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                         if let Err(message) = topic_contract::delete_post(
                                                                             owner, topic_id_value, part, id,
                                                                         ).await {
-                                                                            error.set(Some(message.clone()));
+                                                                            if let Ok(mut err) = error.try_write() {
+                                                                                *err = Some(message.clone());
+                                                                            }
                                                                             crate::components::app::toasts::show_error(message);
                                                                         }
                                                                     });
@@ -2190,7 +2263,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                                     topic_id: bs58::encode(new_topic.as_bytes()).into_string(),
                                                                                 });
                                                                             }
-                                                                            Err(message) => error.set(Some(message)),
+                                                                            Err(message) => {
+                                                                                if let Ok(mut err) = error.try_write() {
+                                                                                    *err = Some(message.clone());
+                                                                                }
+                                                                                crate::components::app::toasts::show_error(message);
+                                                                            }
                                                                         }
                                                                     });
                                                                 },
@@ -2239,7 +2317,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     poll_id: id,
                                                     self_id,
                                                     can_edit,
-                                                    can_participate,
+                                                    can_participate: can_participate && !is_sealed_page,
                                                     edited: post_edited,
                                                 }
                                             }
@@ -2260,10 +2338,16 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         }
                                                         button {
                                                             r#type: "button",
-                                                            class: "px-3 py-1.5 rounded-lg bg-accent text-white text-sm",
+                                                            class: "px-3 py-1.5 rounded-lg bg-accent text-white text-sm disabled:opacity-50",
+                                                            disabled: *busy.read(),
                                                             onclick: move |_| {
+                                                                if *busy.peek() {
+                                                                    return;
+                                                                }
                                                                 let text = edit_reply.read().clone();
                                                                 let owner = owner;
+                                                                busy.set(true);
+                                                                error.set(None);
                                                                 spawn(async move {
                                                                     match topic_contract::edit_post(
                                                                         owner, topic_id_value, part, id, text,
@@ -2271,9 +2355,10 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                         Ok(()) => editing_post.set(None),
                                                                         Err(message) => error.set(Some(message)),
                                                                     }
+                                                                    busy.set(false);
                                                                 });
                                                             },
-                                                            {t("Save reply")}
+                                                            {if *busy.read() { t("Saving…") } else { t("Save reply") }}
                                                         }
                                                     }
                                                 }
@@ -2285,7 +2370,8 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                             ReactionBar {
                                                 reactions: post_reactions,
                                                 member_names: post_reactor_names,
-                                                reactions_enabled: reactions_enabled && can_participate,
+                                                reactions_enabled,
+                                                can_react: can_participate && !is_sealed_page,
                                                 is_own_post: post_author_id == self_id,
                                                 owner: board_for_reply.owner_vk,
                                                 topic_id: topic_id_value,
@@ -2397,7 +2483,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                             if let Err(message) = topic_contract::delete_post(
                                                                                 owner, topic_id_value, part, id,
                                                                             ).await {
-                                                                                error.set(Some(message.clone()));
+                                                                                if let Ok(mut err) = error.try_write() {
+                                                                                    *err = Some(message.clone());
+                                                                                }
                                                                                 crate::components::app::toasts::show_error(message);
                                                                             }
                                                                         });
@@ -2512,7 +2600,12 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                                                         topic_id: bs58::encode(new_topic.as_bytes()).into_string(),
                                                                                                     });
                                                                                                 }
-                                                                                                Err(message) => error.set(Some(message)),
+                                                                                                Err(message) => {
+                                                                                if let Ok(mut err) = error.try_write() {
+                                                                                    *err = Some(message.clone());
+                                                                                }
+                                                                                crate::components::app::toasts::show_error(message);
+                                                                            }
                                                                                             }
                                                                                         });
                                                                                     },
@@ -2536,7 +2629,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                                             if let Err(message) = topic_contract::delete_post(
                                                                                                 owner, topic_id_value, part, id,
                                                                                             ).await {
-                                                                                                error.set(Some(message.clone()));
+                                                                                                if let Ok(mut err) = error.try_write() {
+                                                                                                    *err = Some(message.clone());
+                                                                                                }
                                                                                                 crate::components::app::toasts::show_error(message);
                                                                                             }
                                                                                         });

@@ -85,42 +85,40 @@ fn apply_config_change(
     new_config.configuration_version += 1;
     busy.set(true);
 
-    spawn(async move {
-        // Sign locally with the owner key. The delegate may hold the
-        // profile key after a reload, which fails verification.
-        let authorized = AuthorizedConfigurationV1::new(new_config, &self_sk);
-        let delta = ChatBoardStateV1Delta {
-            configuration: Some(authorized),
-            ..Default::default()
+    // Sign locally with the owner key. The delegate may hold the
+    // profile key after a reload, which fails verification.
+    let authorized = AuthorizedConfigurationV1::new(new_config, &self_sk);
+    let delta = ChatBoardStateV1Delta {
+        configuration: Some(authorized),
+        ..Default::default()
+    };
+    let result = BOARDS.with_mut(|boards| {
+        let Some(board_data) = boards.map.get_mut(&owner_key) else {
+            return Err(t("Forum state not found for current forum"));
         };
-        let result = BOARDS.with_mut(|boards| {
-            let Some(board_data) = boards.map.get_mut(&owner_key) else {
-                return Err(t("Forum state not found for current forum"));
-            };
-            ComposableState::apply_delta(
-                &mut board_data.board_state,
-                &parent_state,
-                &ChatBoardParametersV1 { owner: owner_key },
-                &Some(delta),
-            )
-        });
-        match result {
-            Ok(()) => {
-                crate::components::app::toasts::show(t(
-                    "Forum settings saved. Syncing with the network…",
-                ));
-                mark_needs_sync(owner_key);
-            }
-            Err(error) => {
-                error!("Failed to change board features: {error}");
-                crate::components::app::toasts::show_error(tf(
-                    "Forum settings: {error}",
-                    &[("error", &error)],
-                ));
-            }
-        }
-        busy.set(false);
+        ComposableState::apply_delta(
+            &mut board_data.board_state,
+            &parent_state,
+            &ChatBoardParametersV1 { owner: owner_key },
+            &Some(delta),
+        )
     });
+    match result {
+        Ok(()) => {
+            crate::components::app::toasts::show(t(
+                "Forum settings saved. Syncing with the network…",
+            ));
+            mark_needs_sync(owner_key);
+        }
+        Err(error) => {
+            error!("Failed to change board features: {error}");
+            crate::components::app::toasts::show_error(tf(
+                "Forum settings: {error}",
+                &[("error", &error)],
+            ));
+        }
+    }
+    busy.set(false);
 }
 
 /// Shared GhostKey minimum USD threshold preset buttons + custom input.

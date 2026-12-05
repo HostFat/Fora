@@ -276,10 +276,12 @@ fn format_short_board_id(id: &str) -> String {
 
 fn open_public_board(owner_bytes: [u8; 32]) {
     let b58 = bs58::encode(owner_bytes).into_string();
+    let owner_key = KeySetId::from_bytes(owner_bytes);
     let already_joined = BOARDS
         .peek()
         .map
-        .contains_key(&KeySetId::from_bytes(owner_bytes));
+        .get(&owner_key)
+        .is_some_and(|b| !b.spectator);
     let target = if already_joined {
         format!("/forum/{b58}")
     } else {
@@ -316,7 +318,11 @@ fn DirectoryBoardCard(
     let short_id = short_board_id(&board_id_b58);
     let initials = board_initials(&entry.listing.name);
     let badge_style = board_badge_style(&owner_key);
-    let already_joined = BOARDS.read().map.contains_key(&owner_key);
+    let already_joined = BOARDS
+        .read()
+        .map
+        .get(&owner_key)
+        .is_some_and(|b| !b.spectator);
     let score_7d = item.score_7d;
     let score_30d = item.score_30d;
     let last_act = item.last_activity_at;
@@ -1059,6 +1065,11 @@ pub fn ExploreView() -> Element {
                 role: "dialog",
                 aria_modal: "true",
                 tabindex: "0",
+                onmounted: move |evt| {
+                    spawn(async move {
+                        let _ = evt.set_focus(true).await;
+                    });
+                },
                 onkeydown: move |evt: KeyboardEvent| {
                     if evt.key() == Key::Escape {
                         evt.prevent_default();

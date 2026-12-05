@@ -48,43 +48,41 @@ pub fn ImageLimitsField(
         busy.set(true);
         error_message.set(None);
 
-        spawn(async move {
-            // Sign locally with the owner key; the delegate may hold a profile.
-            let authorized = AuthorizedConfigurationV1::new(new_config, &self_sk);
-            let delta = ChatBoardStateV1Delta {
-                configuration: Some(authorized),
-                ..Default::default()
+        // Sign locally with the owner key; the delegate may hold a profile.
+        let authorized = AuthorizedConfigurationV1::new(new_config, &self_sk);
+        let delta = ChatBoardStateV1Delta {
+            configuration: Some(authorized),
+            ..Default::default()
+        };
+        let result = BOARDS.with_mut(|boards| {
+            let Some(board_data) = boards.map.get_mut(&owner_key) else {
+                return Err(t("Forum state not found"));
             };
-            let result = BOARDS.with_mut(|boards| {
-                let Some(board_data) = boards.map.get_mut(&owner_key) else {
-                    return Err(t("Forum state not found"));
-                };
-                ComposableState::apply_delta(
-                    &mut board_data.board_state,
-                    &parent_state,
-                    &ChatBoardParametersV1 { owner: owner_key },
-                    &Some(delta),
-                )
-            });
-            match result {
-                Ok(()) => {
-                    info!("Image limits updated");
-                    crate::components::app::toasts::show(t(
-                        "Image limits saved. Syncing with the network…",
-                    ));
-                    mark_needs_sync(owner_key);
-                }
-                Err(error) => {
-                    error!("Failed to change the image limits: {error}");
-                    crate::components::app::toasts::show_error(tf(
-                        "Image limits: {error}",
-                        &[("error", &error)],
-                    ));
-                    error_message.set(Some(error));
-                }
-            }
-            busy.set(false);
+            ComposableState::apply_delta(
+                &mut board_data.board_state,
+                &parent_state,
+                &ChatBoardParametersV1 { owner: owner_key },
+                &Some(delta),
+            )
         });
+        match result {
+            Ok(()) => {
+                info!("Image limits updated");
+                crate::components::app::toasts::show(t(
+                    "Image limits saved. Syncing with the network…",
+                ));
+                mark_needs_sync(owner_key);
+            }
+            Err(error) => {
+                error!("Failed to change the image limits: {error}");
+                crate::components::app::toasts::show_error(tf(
+                    "Image limits: {error}",
+                    &[("error", &error)],
+                ));
+                error_message.set(Some(error));
+            }
+        }
+        busy.set(false);
     };
 
     rsx! {

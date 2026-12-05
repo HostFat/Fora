@@ -3,7 +3,6 @@
 
 use crate::components::app::{BOARDS, CURRENT_BOARD};
 use crate::i18n::{t, tf};
-use crate::util::ecies::unseal_bytes_with_secrets;
 use crate::util::mail::{self, MailVisibility};
 use crate::util::message_actions::ActionContext;
 use dioxus::logger::tracing::warn;
@@ -50,26 +49,6 @@ fn persist_profiles() {
     crate::components::app::vault_contract::schedule_vault_publish();
 }
 
-fn board_display_name(board: &crate::board_data::BoardData) -> String {
-    unseal_bytes_with_secrets(
-        &board.board_state.configuration.configuration.display.name,
-        &board.secrets,
-    )
-    .ok()
-    .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
-    .filter(|name| !name.trim().is_empty())
-    .unwrap_or_else(|| {
-        format!(
-            "{}…",
-            bs58::encode(board.owner_vk.as_bytes())
-                .into_string()
-                .chars()
-                .take(8)
-                .collect::<String>()
-        )
-    })
-}
-
 /// Boards where this profile is the posting identity on this device: name,
 /// whether the board is private, and whether a derived key signs there.
 fn profile_boards(profile: &crate::board_data::IdentityProfile) -> Vec<(String, bool, bool)> {
@@ -78,17 +57,17 @@ fn profile_boards(profile: &crate::board_data::IdentityProfile) -> Vec<(String, 
     let mut rows = Vec::new();
     for key in &linkability.public_boards {
         if let Some(board) = boards.map.get(key) {
-            rows.push((board_display_name(board), false, false));
+            rows.push((board.display_name(), false, false));
         }
     }
     for key in &linkability.private_boards {
         if let Some(board) = boards.map.get(key) {
-            rows.push((board_display_name(board), true, false));
+            rows.push((board.display_name(), true, false));
         }
     }
     for key in &linkability.derived_boards {
         if let Some(board) = boards.map.get(key) {
-            rows.push((board_display_name(board), true, true));
+            rows.push((board.display_name(), true, true));
         }
     }
     rows
@@ -242,11 +221,16 @@ pub fn DeviceDrawer() -> Element {
             onclick: move |_| dismiss(),
         }
         div {
-            class: "device-drawer fixed inset-0 md:inset-y-0 md:left-auto md:right-0 z-50 w-full md:max-w-xl bg-bg md:shadow-2xl md:border-l md:border-border flex flex-col",
+            class: "device-drawer fixed inset-0 md:inset-y-0 md:left-auto md:right-0 z-50 w-full md:max-w-xl bg-bg md:shadow-2xl md:border-s md:border-border flex flex-col",
             role: "dialog",
             aria_modal: "true",
             aria_label: t("This device"),
             tabindex: "0",
+            onmounted: move |evt| {
+                spawn(async move {
+                    let _ = evt.set_focus(true).await;
+                });
+            },
             onkeydown: move |evt: KeyboardEvent| {
                 if evt.key() == Key::Escape {
                     evt.prevent_default();
@@ -682,7 +666,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                     let id = id.clone();
                                                                     identity_action_error.set(None);
                                                                     identity_action_busy.set(Some(t("Waiting for GhostKey delegate approval…")));
-                                                                    spawn(async move {
+                                                                    crate::util::safe_spawn_local(async move {
                                                                         match crate::components::app::ghostkey::bind_ghostkey_with_picker(&member_id).await {
                                                                             Ok((proof, verified, _label)) => {
                                                                                 BOARDS.with_mut(|b| {
@@ -702,9 +686,15 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                                     ],
                                                                                 ));
                                                                             }
-                                                                            Err(e) => identity_action_error.set(Some(e)),
+                                                                            Err(e) => {
+                                                                                if let Ok(mut err) = identity_action_error.try_write() {
+                                                                                    *err = Some(e);
+                                                                                }
+                                                                            }
                                                                         }
-                                                                        identity_action_busy.set(None);
+                                                                        if let Ok(mut busy) = identity_action_busy.try_write() {
+                                                                            *busy = None;
+                                                                        }
                                                                     });
                                                                 }
                                                             },
@@ -739,9 +729,11 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                         move |_| {
                                                                             let id = id.clone();
                                                                             identity_action_error.set(None);
-                                                                            spawn(async move {
+                                                                            crate::util::safe_spawn_local(async move {
                                                                                 if let Err(e) = crate::components::app::viso_client::start_viso_delegation_connect(id, member_id).await {
-                                                                                    identity_action_error.set(Some(e));
+                                                                                    if let Ok(mut err) = identity_action_error.try_write() {
+                                                                                        *err = Some(e);
+                                                                                    }
                                                                                 }
                                                                             });
                                                                         }
@@ -759,7 +751,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                             let id = id.clone();
                                                                             identity_action_error.set(None);
                                                                             identity_action_busy.set(Some(t("Refreshing Viso persona…")));
-                                                                            spawn(async move {
+                                                                            crate::util::safe_spawn_local(async move {
                                                                                 match crate::components::app::viso_client::refresh_viso_persona_for_profile(&id, vpk).await {
                                                                                     Ok(pers) => {
                                                                                         if let Some(b) = pers.ante_bits {
@@ -771,9 +763,15 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                                             crate::components::app::toasts::show(t("Viso persona refreshed."));
                                                                                         }
                                                                                     }
-                                                                                    Err(e) => identity_action_error.set(Some(e)),
+                                                                                    Err(e) => {
+                                                                                        if let Ok(mut err) = identity_action_error.try_write() {
+                                                                                            *err = Some(e);
+                                                                                        }
+                                                                                    }
                                                                                 }
-                                                                                identity_action_busy.set(None);
+                                                                                if let Ok(mut busy) = identity_action_busy.try_write() {
+                                                                                    *busy = None;
+                                                                                }
                                                                             });
                                                                         }
                                                                     },
@@ -1138,7 +1136,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                     let is_standalone = *new_id_standalone.peek();
                                                     identity_action_error.set(None);
                                                     identity_action_busy.set(Some(t("Waiting for GhostKey delegate approval…")));
-                                                    spawn(async move {
+                                                    crate::util::safe_spawn_local(async move {
                                                         let (sk, hd_idx) = if is_standalone {
                                                             (crate::util::hd_wallet::generate_standalone_signing_key(), None)
                                                         } else {
@@ -1166,9 +1164,15 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                 profile.ghostkey_amount_usd = Some(verified.amount_usd);
                                                                 BOARDS.with_mut(|b| b.remember_profile(profile));
                                                                 persist_profiles();
-                                                                new_id_name.set(String::new());
-                                                                new_id_standalone.set(false);
-                                                                ghostkey_usable.set(Some(gk_ready.max(1)));
+                                                                if let Ok(mut n) = new_id_name.try_write() {
+                                                                    *n = String::new();
+                                                                }
+                                                                if let Ok(mut s) = new_id_standalone.try_write() {
+                                                                    *s = false;
+                                                                }
+                                                                if let Ok(mut g) = ghostkey_usable.try_write() {
+                                                                    *g = Some(gk_ready.max(1));
+                                                                }
                                                                 crate::components::app::toasts::show(tf(
                                                                     "Identity \"{name}\" generated & linked to GhostKey (${amount}).",
                                                                     &[
@@ -1189,9 +1193,15 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                     ));
                                                                 }
                                                             }
-                                                            Err(e) => identity_action_error.set(Some(e)),
+                                                            Err(e) => {
+                                                                if let Ok(mut err) = identity_action_error.try_write() {
+                                                                    *err = Some(e);
+                                                                }
+                                                            }
                                                         }
-                                                        identity_action_busy.set(None);
+                                                        if let Ok(mut busy) = identity_action_busy.try_write() {
+                                                            *busy = None;
+                                                        }
                                                     });
                                                 },
                                                 if gk_ready > 0 {
@@ -1207,9 +1217,11 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         disabled: *pow_mining.read() || identity_action_busy.read().is_some(),
                                         onclick: move |_| {
                                             identity_action_error.set(None);
-                                            spawn(async move {
+                                            crate::util::safe_spawn_local(async move {
                                                 if let Err(e) = crate::components::app::viso_client::start_viso_identity_connect().await {
-                                                    identity_action_error.set(Some(e));
+                                                    if let Ok(mut err) = identity_action_error.try_write() {
+                                                        *err = Some(e);
+                                                    }
                                                 }
                                             });
                                         },
@@ -1435,7 +1447,13 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         span { {t("Freenet Mail (active profile)")} }
                                     }
                                     div { class: "mt-3",
-                                        MailTab { key: "{id_prefix}-{profile_id}", profile_id, id_prefix }
+                                        for mail_key in [format!("{id_prefix}-{profile_id}")] {
+                                            div {
+                                                key: "{mail_key}",
+                                                class: "contents",
+                                                MailTab { profile_id: profile_id.clone(), id_prefix }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1708,7 +1726,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                             disabled: *vault_sync_busy.read() || is_syncing,
                                                             onclick: move |_| {
                                                                 vault_sync_busy.set(true);
-                                                                spawn(async move {
+                                                                crate::util::safe_spawn_local(async move {
                                                                     match crate::components::app::vault_contract::sync_vault_now().await {
                                                                         Ok(rev) => crate::components::app::toasts::show(tf(
                                                                             "Encrypted Personal Vault synced (rev {rev}).",
@@ -1716,7 +1734,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                         )),
                                                                         Err(err) => crate::components::app::toasts::show_error(err),
                                                                     }
-                                                                    vault_sync_busy.set(false);
+                                                                    if let Ok(mut busy) = vault_sync_busy.try_write() {
+                                                                        *busy = false;
+                                                                    }
                                                                 });
                                                             },
                                                             {t("Sync now")}
@@ -1757,10 +1777,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                     let phrase = restore_24_input.read().clone();
                                                     restore_24_busy.set(true);
                                                     restore_24_error.set(None);
-                                                    spawn(async move {
+                                                    crate::util::safe_spawn_local(async move {
                                                         match crate::components::app::vault_contract::restore_from_24_words(&phrase).await {
                                                             Ok(stats) => {
-                                                                restore_24_input.set(String::new());
+                                                                if let Ok(mut input) = restore_24_input.try_write() {
+                                                                    *input = String::new();
+                                                                }
                                                                 crate::components::app::toasts::show(tf(
                                                                     "Restored {profiles} identity/identities and {boards} forum(s) from 24-word phrase.",
                                                                     &[
@@ -1769,9 +1791,15 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                     ],
                                                                 ));
                                                             }
-                                                            Err(err) => restore_24_error.set(Some(err)),
+                                                            Err(err) => {
+                                                                if let Ok(mut e) = restore_24_error.try_write() {
+                                                                    *e = Some(err);
+                                                                }
+                                                            }
                                                         }
-                                                        restore_24_busy.set(false);
+                                                        if let Ok(mut busy) = restore_24_busy.try_write() {
+                                                            *busy = false;
+                                                        }
                                                     });
                                                 },
                                                 {if *restore_24_busy.read() { t("Restoring…") } else { t("Restore from 24 words") }}
@@ -1817,7 +1845,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         onclick: move |_| {
                                             let passphrase = backup_passphrase.read().clone();
                                             let confirm = backup_confirm.read().clone();
-                                            spawn(async move {
+                                            crate::util::safe_spawn_local(async move {
                                                 if passphrase != confirm {
                                                     crate::components::app::toasts::show_error(
                                                         t("The two passphrases do not match."),
@@ -1826,9 +1854,15 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 }
                                                 match crate::util::backup::download(&passphrase).await {
                                                     Ok(()) => {
-                                                        backup_passphrase.set(String::new());
-                                                        backup_confirm.set(String::new());
-                                                        backup_text_preview.set(None);
+                                                        if let Ok(mut v) = backup_passphrase.try_write() {
+                                                            *v = String::new();
+                                                        }
+                                                        if let Ok(mut v) = backup_confirm.try_write() {
+                                                            *v = String::new();
+                                                        }
+                                                        if let Ok(mut v) = backup_text_preview.try_write() {
+                                                            *v = None;
+                                                        }
                                                         crate::components::app::toasts::show(
                                                             t("Backup downloaded."),
                                                         );
@@ -1848,7 +1882,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         onclick: move |_| {
                                             let passphrase = backup_passphrase.read().clone();
                                             let confirm = backup_confirm.read().clone();
-                                            spawn(async move {
+                                            crate::util::safe_spawn_local(async move {
                                                 if passphrase != confirm {
                                                     crate::components::app::toasts::show_error(
                                                         t("The two passphrases do not match."),
@@ -1858,9 +1892,15 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 match crate::util::backup::export_encrypted_text(&passphrase).await {
                                                     Ok(text) => {
                                                         crate::util::copy_to_clipboard(&text);
-                                                        backup_text_preview.set(Some(text));
-                                                        backup_passphrase.set(String::new());
-                                                        backup_confirm.set(String::new());
+                                                        if let Ok(mut v) = backup_text_preview.try_write() {
+                                                            *v = Some(text);
+                                                        }
+                                                        if let Ok(mut v) = backup_passphrase.try_write() {
+                                                            *v = String::new();
+                                                        }
+                                                        if let Ok(mut v) = backup_confirm.try_write() {
+                                                            *v = String::new();
+                                                        }
                                                         crate::components::app::toasts::show(
                                                             t("Encrypted backup copied to clipboard."),
                                                         );
@@ -1958,15 +1998,21 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         let passphrase = restore_passphrase.read().clone();
                                         let pasted = restore_text.read().trim().to_string();
                                         let input_id = format!("{id_prefix}-fora-backup-file");
-                                        spawn(async move {
+                                        crate::util::safe_spawn_local(async move {
                                             if !pasted.is_empty() {
                                                 match restore_encrypted_text(&pasted, &passphrase).await {
                                                     Ok(()) => {
-                                                        restore_passphrase.set(String::new());
-                                                        restore_text.set(String::new());
+                                                        if let Ok(mut v) = restore_passphrase.try_write() {
+                                                            *v = String::new();
+                                                        }
+                                                        if let Ok(mut v) = restore_text.try_write() {
+                                                            *v = String::new();
+                                                        }
                                                     }
                                                     Err(error) => {
-                                                        backup_error.set(Some(error.clone()));
+                                                        if let Ok(mut v) = backup_error.try_write() {
+                                                            *v = Some(error.clone());
+                                                        }
                                                         crate::components::app::toasts::show_error(
                                                             tf("Could not restore: {error}", &[("error", &error)]),
                                                         );
@@ -1976,19 +2022,27 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 match crate::util::backup::peek_selected_file(&input_id) {
                                                     Some(file) => match restore_file(file, passphrase, &input_id).await {
                                                         Ok(()) => {
-                                                            restore_passphrase.set(String::new());
-                                                            backup_name.set(None);
+                                                            if let Ok(mut v) = restore_passphrase.try_write() {
+                                                                *v = String::new();
+                                                            }
+                                                            if let Ok(mut v) = backup_name.try_write() {
+                                                                *v = None;
+                                                            }
                                                         }
                                                         Err(error) => {
-                                                            backup_error.set(Some(error.clone()));
+                                                            if let Ok(mut v) = backup_error.try_write() {
+                                                                *v = Some(error.clone());
+                                                            }
                                                             crate::components::app::toasts::show_error(
                                                                 tf("Could not restore: {error}", &[("error", &error)]),
                                                             );
                                                         }
                                                     },
-                                                    None => backup_error.set(Some(
-                                                        t("Choose a backup file first."),
-                                                    )),
+                                                    None => {
+                                                        if let Ok(mut v) = backup_error.try_write() {
+                                                            *v = Some(t("Choose a backup file first."));
+                                                        }
+                                                    }
                                                 }
                                             }
                                         });
@@ -2104,13 +2158,14 @@ fn change_mail_visibility(
 }
 
 #[component]
-fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
+fn MailTab(profile_id: ReadSignal<String>, id_prefix: &'static str) -> Element {
+    let profile_id_val = profile_id.read().clone();
     let (local_address, board_key, board_name, is_private, visibility, published) = {
         let boards = BOARDS.read();
         let profile = boards
             .profiles
             .iter()
-            .find(|profile| profile.id == profile_id)
+            .find(|profile| profile.id == profile_id_val)
             .cloned();
         let current = CURRENT_BOARD.read().owner_key;
         let board = current.and_then(|key| boards.map.get(&key));
@@ -2121,7 +2176,7 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
         (
             profile.and_then(|profile| profile.mail_address),
             current,
-            board.map(board_display_name).unwrap_or_default(),
+            board.map(|b| b.display_name()).unwrap_or_default(),
             board.map(|board| board.is_private()).unwrap_or(false),
             board.map(|board| board.mail_visibility).unwrap_or_default(),
             published,
@@ -2129,9 +2184,25 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
     };
     let mut address = use_signal(|| local_address.clone().unwrap_or_default());
     let mut error = use_signal(|| None::<String>);
+    let mut tracked_profile = use_signal(move || profile_id.peek().clone());
+    use_effect(move || {
+        let next_profile = profile_id.read().clone();
+        if *tracked_profile.peek() != next_profile {
+            tracked_profile.set(next_profile.clone());
+            let next_address = BOARDS
+                .peek()
+                .profiles
+                .iter()
+                .find(|profile| profile.id == next_profile)
+                .and_then(|profile| profile.mail_address.clone())
+                .unwrap_or_default();
+            address.set(next_address);
+            error.set(None);
+        }
+    });
 
     let save = {
-        let profile_id = profile_id.clone();
+        let profile_id = profile_id_val.clone();
         move |_| {
             let raw = address.read().clone();
             match mail::normalize_address(&raw) {
@@ -2224,7 +2295,7 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
                                 "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg"
                             },
                             onclick: {
-                                let profile_id = profile_id.clone();
+                                let profile_id = profile_id_val.clone();
                                 move |_| change_mail_visibility(
                                     profile_id.clone(),
                                     board_key,
@@ -2243,7 +2314,7 @@ fn MailTab(profile_id: String, id_prefix: &'static str) -> Element {
                                 "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text text-xs rounded-lg"
                             },
                             onclick: {
-                                let profile_id = profile_id.clone();
+                                let profile_id = profile_id_val.clone();
                                 let next = if is_private { MailVisibility::Board } else { MailVisibility::Public };
                                 move |_| change_mail_visibility(
                                     profile_id.clone(),

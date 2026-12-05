@@ -657,39 +657,41 @@ pub fn install_paste_listener(
     use wasm_bindgen::closure::Closure;
     let window = web_sys::window()?;
     let runtime = dioxus::core::Runtime::current();
+    let scope_id = dioxus::core::current_scope_id();
     let closure = Closure::wrap(Box::new(move |evt: web_sys::ClipboardEvent| {
-        let _guard = dioxus::core::RuntimeGuard::new(runtime.clone());
-        let is_active = active.try_peek().map(|v| *v).unwrap_or(false);
-        if !is_active {
-            return;
-        }
-        let Some(data) = evt.clipboard_data() else {
-            return;
-        };
-        let items = data.items();
-        let mut files = Vec::new();
-        for i in 0..items.length() {
-            if let Some(item) = items.get(i) {
-                if item.kind() == "file" && item.type_().starts_with("image/") {
-                    if let Ok(Some(file)) = item.get_as_file() {
-                        files.push(file);
+        runtime.in_scope(scope_id, || {
+            let is_active = active.try_peek().map(|v| *v).unwrap_or(false);
+            if !is_active {
+                return;
+            }
+            let Some(data) = evt.clipboard_data() else {
+                return;
+            };
+            let items = data.items();
+            let mut files = Vec::new();
+            for i in 0..items.length() {
+                if let Some(item) = items.get(i) {
+                    if item.kind() == "file" && item.type_().starts_with("image/") {
+                        if let Ok(Some(file)) = item.get_as_file() {
+                            files.push(file);
+                        }
                     }
                 }
             }
-        }
-        if !files.is_empty() {
-            evt.prevent_default();
-            let owner = crate::components::app::CURRENT_BOARD
-                .read()
-                .owner_key
-                .unwrap_or(fallback_owner);
-            let sec = section_id.try_peek().map(|v| *v).unwrap_or(None);
-            let mode = image_mode
-                .try_peek()
-                .map(|v| *v)
-                .unwrap_or(ImageMode::StripMetadata);
-            upload_files(files, owner, sec, mode, attachments, next_id);
-        }
+            if !files.is_empty() {
+                evt.prevent_default();
+                let owner = crate::components::app::CURRENT_BOARD
+                    .read()
+                    .owner_key
+                    .unwrap_or(fallback_owner);
+                let sec = section_id.try_peek().map(|v| *v).unwrap_or(None);
+                let mode = image_mode
+                    .try_peek()
+                    .map(|v| *v)
+                    .unwrap_or(ImageMode::StripMetadata);
+                upload_files(files, owner, sec, mode, attachments, next_id);
+            }
+        });
     }) as Box<dyn FnMut(web_sys::ClipboardEvent)>);
     let _ = window.add_event_listener_with_callback("paste", closure.as_ref().unchecked_ref());
     Some(std::rc::Rc::new(PasteListenerGuard { closure }))
@@ -1467,14 +1469,21 @@ pub fn ImageComposerPanel(
                                     "px-2.5 py-1 text-xs rounded border border-border text-text hover:bg-surface"
                                 },
                                 onclick: move |_| {
-                                    crop_ratio.set(1.0);
+                                    let ratio = 1.0;
+                                    crop_ratio.set(ratio);
                                     let (nw, nh) = *crop_natural.read();
                                     if nw > 0 && nh > 0 {
-                                        let width = *crop_w.read();
-                                        let mut height = width * nw as f64 / nh as f64;
-                                        if *crop_y.read() + height > 100.0 {
-                                            height = 100.0 - *crop_y.read();
+                                        let x = *crop_x.read();
+                                        let y = *crop_y.read();
+                                        let max_w = (100.0 - x).max(1.0);
+                                        let max_h = (100.0 - y).max(1.0);
+                                        let mut width = (*crop_w.read()).min(max_w);
+                                        let mut height = width * nw as f64 / (ratio * nh as f64);
+                                        if height > max_h {
+                                            height = max_h;
+                                            width = (max_h * ratio * nh as f64 / nw as f64).min(max_w);
                                         }
+                                        crop_w.set(width.max(1.0));
                                         crop_h.set(height.max(1.0));
                                     }
                                 },
@@ -1488,14 +1497,21 @@ pub fn ImageComposerPanel(
                                     "px-2.5 py-1 text-xs rounded border border-border text-text hover:bg-surface"
                                 },
                                 onclick: move |_| {
-                                    crop_ratio.set(16.0 / 9.0);
+                                    let ratio = 16.0 / 9.0;
+                                    crop_ratio.set(ratio);
                                     let (nw, nh) = *crop_natural.read();
                                     if nw > 0 && nh > 0 {
-                                        let width = *crop_w.read();
-                                        let mut height = width * nw as f64 / (16.0 / 9.0 * nh as f64);
-                                        if *crop_y.read() + height > 100.0 {
-                                            height = 100.0 - *crop_y.read();
+                                        let x = *crop_x.read();
+                                        let y = *crop_y.read();
+                                        let max_w = (100.0 - x).max(1.0);
+                                        let max_h = (100.0 - y).max(1.0);
+                                        let mut width = (*crop_w.read()).min(max_w);
+                                        let mut height = width * nw as f64 / (ratio * nh as f64);
+                                        if height > max_h {
+                                            height = max_h;
+                                            width = (max_h * ratio * nh as f64 / nw as f64).min(max_w);
                                         }
+                                        crop_w.set(width.max(1.0));
                                         crop_h.set(height.max(1.0));
                                     }
                                 },
@@ -1509,14 +1525,21 @@ pub fn ImageComposerPanel(
                                     "px-2.5 py-1 text-xs rounded border border-border text-text hover:bg-surface"
                                 },
                                 onclick: move |_| {
-                                    crop_ratio.set(4.0 / 3.0);
+                                    let ratio = 4.0 / 3.0;
+                                    crop_ratio.set(ratio);
                                     let (nw, nh) = *crop_natural.read();
                                     if nw > 0 && nh > 0 {
-                                        let width = *crop_w.read();
-                                        let mut height = width * nw as f64 / (4.0 / 3.0 * nh as f64);
-                                        if *crop_y.read() + height > 100.0 {
-                                            height = 100.0 - *crop_y.read();
+                                        let x = *crop_x.read();
+                                        let y = *crop_y.read();
+                                        let max_w = (100.0 - x).max(1.0);
+                                        let max_h = (100.0 - y).max(1.0);
+                                        let mut width = (*crop_w.read()).min(max_w);
+                                        let mut height = width * nw as f64 / (ratio * nh as f64);
+                                        if height > max_h {
+                                            height = max_h;
+                                            width = (max_h * ratio * nh as f64 / nw as f64).min(max_w);
                                         }
+                                        crop_w.set(width.max(1.0));
                                         crop_h.set(height.max(1.0));
                                     }
                                 },

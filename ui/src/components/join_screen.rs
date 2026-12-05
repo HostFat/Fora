@@ -20,7 +20,19 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
     let mut joined = use_signal(|| false);
     let mut timed_out = use_signal(|| false);
     let mut pasted_link = use_signal(String::new);
+    let mut last_token = use_signal(|| token.peek().clone());
     let profiles = use_memo(move || BOARDS.read().profiles.clone());
+
+    use_effect(move || {
+        let current_token = token.read().clone();
+        if *last_token.peek() != current_token {
+            last_token.set(current_token);
+            joining.set(false);
+            joined.set(false);
+            timed_out.set(false);
+            error.set(None);
+        }
+    });
 
     // Once the invite is accepted and the board state is available, go to it.
     // A board already present as a spectator must not skip the nickname step:

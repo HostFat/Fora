@@ -12,6 +12,7 @@ use crate::components::compose_modal::ComposeTopicModal;
 use crate::components::conversation::image_composer::TopicThumb;
 use crate::components::icons::Ld;
 use crate::components::structure_modal::{StructureModal, StructureRequest};
+use crate::components::topic_view::helpers::{format_full_time, format_time, short_id};
 use crate::i18n::{t, tf};
 use crate::util::avatar::get_avatar;
 use dioxus::prelude::*;
@@ -2104,23 +2105,4 @@ pub fn TopicIndexView(
             }
         }
     }
-}
-
-fn short_id(id: fora_core::board_state::member::MemberId) -> String {
-    let text = id.to_string();
-    text.chars().take(8).collect()
-}
-
-fn format_time(ms: i64) -> String {
-    if ms <= 0 {
-        return String::new();
-    }
-    crate::util::format_utc_as_local_time(ms)
-}
-
-fn format_full_time(ms: i64) -> String {
-    if ms <= 0 {
-        return String::new();
-    }
-    crate::util::format_utc_as_full_datetime(ms)
 }

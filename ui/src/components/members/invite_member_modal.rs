@@ -34,7 +34,7 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
         let _trigger = *regenerate_trigger.read(); // Force re-execution on regenerate
         async move {
             if !is_open {
-                return Err(t("Modal closed"));
+                return Ok::<Option<Invitation>, String>(None);
             }
             let board_data = owner_key.and_then(|key| BOARDS.peek().map.get(&key).cloned());
             if let Some(board_data) = board_data {
@@ -148,7 +148,7 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
                     invitee: None,
                 };
 
-                Ok::<Invitation, String>(invitation)
+                Ok::<Option<Invitation>, String>(Some(invitation))
             } else {
                 Err(t("No forum selected"))
             }
@@ -166,6 +166,11 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
             role: "dialog",
             aria_modal: "true",
             tabindex: "0",
+            onmounted: move |evt| {
+                spawn(async move {
+                    let _ = evt.set_focus(true).await;
+                });
+            },
             onkeydown: move |evt: KeyboardEvent| {
                 if evt.key() == Key::Escape {
                     evt.prevent_default();
@@ -190,7 +195,7 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
                 // Body
                 div { class: "px-6 py-4",
                     match &*invitation_future.read_unchecked() {
-                        Some(Ok(invitation)) => {
+                        Some(Ok(Some(invitation))) => {
                             let board_name = current_board_data_signal()
                                 .map(|r| {
                                     let sealed_name = &r.board_state.configuration.configuration.display.name;
@@ -242,7 +247,7 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
                                 }
                             }
                         },
-                        None => {
+                        None | Some(Ok(None)) => {
                             rsx! {
                                 div { class: "text-center py-8",
                                     div { class: "w-8 h-8 border-2 border-accent border-t-transparent rounded-full animate-spin mx-auto mb-4" }

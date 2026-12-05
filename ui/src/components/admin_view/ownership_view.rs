@@ -33,6 +33,25 @@ async fn yield_before_governance_sign() {
     }
 }
 
+/// Look up a member's verifying key from the parent board state, falling back
+/// to the sharded member directory when the member is not materialized on the
+/// parent board yet.
+fn resolve_member_verifying_key(
+    ctx: &ActionContext,
+    target: MemberId,
+) -> Option<fora_core::crypto::VerifyingKeySet> {
+    ctx.board_state
+        .members
+        .members
+        .iter()
+        .find(|member| member.member.id() == target)
+        .map(|member| member.member.member_vk.clone())
+        .or_else(|| {
+            crate::components::app::member_contract::find_member_entry(ctx.current_board, target)
+                .map(|entry| entry.member.member.member_vk)
+        })
+}
+
 /// Hand the board to `target`: promote it when needed, then send the transfer,
 /// the outgoing owner's new membership and its admin change.
 ///
@@ -61,14 +80,19 @@ fn start_transfer(
 
     busy.set(true);
     error.set(None);
-    // Scoped to the component so unmounting cancels pending UI signal writes.
-    spawn(async move {
+    // Detached so navigating away never cancels a transfer or its delegate save mid-flight;
+    // component-local signal writes use `try_write()` so unmounting never panics.
+    crate::util::safe_spawn_local(async move {
         // Read the board again: the view may hold a state from before the
         // target's membership arrived, and the contract verifies the transfer
         // against the state it is given.
         let Some(ctx) = ActionContext::from_current_board() else {
-            error.set(Some(t("The forum context is not available")));
-            busy.set(false);
+            if let Ok(mut err) = error.try_write() {
+                *err = Some(t("The forum context is not available"));
+            }
+            if let Ok(mut b) = busy.try_write() {
+                *b = false;
+            }
             return;
         };
         let shard_records = crate::components::app::member_contract::records_for_parent_board(
@@ -76,22 +100,13 @@ fn start_transfer(
             &ctx.board_state,
             target,
         );
-        let Some(target_key) = ctx
-            .board_state
-            .members
-            .members
-            .iter()
-            .find(|member| member.member.id() == target)
-            .map(|member| member.member.member_vk.clone())
-            .or_else(|| {
-                shard_records
-                    .iter()
-                    .find(|member| member.member.id() == target)
-                    .map(|member| member.member.member_vk.clone())
-            })
-        else {
-            error.set(Some(t("The chosen member is not on this forum")));
-            busy.set(false);
+        let Some(target_key) = resolve_member_verifying_key(&ctx, target) else {
+            if let Ok(mut err) = error.try_write() {
+                *err = Some(t("The chosen member is not on this forum"));
+            }
+            if let Ok(mut b) = busy.try_write() {
+                *b = false;
+            }
             return;
         };
         let now = get_current_system_time();
@@ -131,17 +146,25 @@ fn start_transfer(
                 ..Default::default()
             };
             if let Err(e) = apply_state_delta(&ctx, delta) {
-                error.set(Some(tf(
-                    "Could not promote the target to admin: {error}",
-                    &[("error", &e.to_string())],
-                )));
-                busy.set(false);
+                if let Ok(mut err) = error.try_write() {
+                    *err = Some(tf(
+                        "Could not promote the target to admin: {error}",
+                        &[("error", &e.to_string())],
+                    ));
+                }
+                if let Ok(mut b) = busy.try_write() {
+                    *b = false;
+                }
                 return;
             }
         }
         let Some(ctx) = ActionContext::from_current_board() else {
-            error.set(Some(t("The forum context is gone after the promotion")));
-            busy.set(false);
+            if let Ok(mut err) = error.try_write() {
+                *err = Some(t("The forum context is gone after the promotion"));
+            }
+            if let Ok(mut b) = busy.try_write() {
+                *b = false;
+            }
             return;
         };
 
@@ -281,9 +304,15 @@ fn start_transfer(
 
         match apply_state_delta(&ctx, delta) {
             Ok(()) => {
-                error.set(None);
-                confirmed_signal.set(false);
-                revision.set(revision() + 1);
+                if let Ok(mut err) = error.try_write() {
+                    *err = None;
+                }
+                if let Ok(mut c) = confirmed_signal.try_write() {
+                    *c = false;
+                }
+                if let Ok(mut r) = revision.try_write() {
+                    *r = r.wrapping_add(1);
+                }
                 crate::components::app::toasts::show(
                     t("Ownership transferred. Syncing with the network…"),
                 );
@@ -334,10 +363,14 @@ fn start_transfer(
             Err(e) => {
                 let msg = tf("Transfer failed: {error}", &[("error", &e.to_string())]);
                 crate::components::app::toasts::show_error(msg.clone());
-                error.set(Some(msg));
+                if let Ok(mut err) = error.try_write() {
+                    *err = Some(msg);
+                }
             }
         }
-        busy.set(false);
+        if let Ok(mut b) = busy.try_write() {
+            *b = false;
+        }
     });
 }
 
@@ -353,37 +386,36 @@ fn save_succession_timelock(
     }
     busy.set(true);
     error.set(None);
-    spawn(async move {
-        let Some(ctx) = ActionContext::from_current_board() else {
-            error.set(Some(t("The forum context is not available")));
-            busy.set(false);
-            return;
-        };
-        let mut next_cfg = ctx.board_state.configuration.configuration.clone();
-        next_cfg.configuration_version += 1;
-        next_cfg.succession_timelock_secs = timelock_secs;
-        next_cfg.updated_at = get_current_system_time();
-        let delta = ChatBoardStateV1Delta {
-            configuration: Some(AuthorizedConfigurationV1::new(next_cfg, &ctx.owner_sk)),
-            ..Default::default()
-        };
-        match apply_state_delta(&ctx, delta) {
-            Ok(()) => {
-                error.set(None);
-                revision.set(revision() + 1);
-                crate::components::app::toasts::show(t("Succession grace period updated."));
-            }
-            Err(e) => {
-                let msg = tf(
-                    "Could not update succession grace period: {error}",
-                    &[("error", &e.to_string())],
-                );
-                crate::components::app::toasts::show_error(msg.clone());
-                error.set(Some(msg));
-            }
-        }
+    let Some(ctx) = ActionContext::from_current_board() else {
+        error.set(Some(t("The forum context is not available")));
         busy.set(false);
-    });
+        return;
+    };
+    let mut next_cfg = ctx.board_state.configuration.configuration.clone();
+    next_cfg.configuration_version += 1;
+    next_cfg.succession_timelock_secs = timelock_secs;
+    next_cfg.updated_at = get_current_system_time();
+    let delta = ChatBoardStateV1Delta {
+        configuration: Some(AuthorizedConfigurationV1::new(next_cfg, &ctx.owner_sk)),
+        ..Default::default()
+    };
+    match apply_state_delta(&ctx, delta) {
+        Ok(()) => {
+            error.set(None);
+            let next_rev = revision.peek().wrapping_add(1);
+            revision.set(next_rev);
+            crate::components::app::toasts::show(t("Succession grace period updated."));
+        }
+        Err(e) => {
+            let msg = tf(
+                "Could not update succession grace period: {error}",
+                &[("error", &e.to_string())],
+            );
+            crate::components::app::toasts::show_error(msg.clone());
+            error.set(Some(msg));
+        }
+    }
+    busy.set(false);
 }
 
 fn format_timelock(secs: u64) -> String {
@@ -433,10 +465,14 @@ fn cast_succession_vote(
     }
     busy.set(true);
     error.set(None);
-    spawn(async move {
+    crate::util::safe_spawn_local(async move {
         let Some(ctx) = ActionContext::from_current_board() else {
-            error.set(Some(t("The forum context is not available")));
-            busy.set(false);
+            if let Ok(mut err) = error.try_write() {
+                *err = Some(t("The forum context is not available"));
+            }
+            if let Ok(mut b) = busy.try_write() {
+                *b = false;
+            }
             return;
         };
         let active_admins = ctx
@@ -444,27 +480,27 @@ fn cast_succession_vote(
             .ownership
             .current_active_admins(&ctx.board_state, &parameters);
         let Some(quorum) = required_succession_quorum(active_admins.len()) else {
-            error.set(Some(
-                t("Emergency succession requires at least 2 active admins"),
-            ));
-            busy.set(false);
+            if let Ok(mut err) = error.try_write() {
+                *err = Some(t("Emergency succession requires at least 2 active admins"));
+            }
+            if let Ok(mut b) = busy.try_write() {
+                *b = false;
+            }
             return;
         };
         let voter_sk = ctx.self_sk.clone();
         let voter_vk = voter_sk.verifying_key();
         let voter_id = MemberId::from(&voter_vk);
         if !active_admins.contains(&voter_id) {
-            error.set(Some(t("Only active admins can vote for succession")));
-            busy.set(false);
+            if let Ok(mut err) = error.try_write() {
+                *err = Some(t("Only active admins can vote for succession"));
+            }
+            if let Ok(mut b) = busy.try_write() {
+                *b = false;
+            }
             return;
         }
-        let Some(target_key) = ctx
-            .board_state
-            .members
-            .members
-            .iter()
-            .find(|member| member.member.id() == target)
-            .map(|member| member.member.member_vk.clone())
+        let Some(target_key) = resolve_member_verifying_key(&ctx, target)
             .or_else(|| {
                 (target == parameters.owner_id())
                     .then(|| ctx.board_state.founding_owner_keys(&parameters).ok())
@@ -472,8 +508,12 @@ fn cast_succession_vote(
             })
             .or_else(|| ctx.board_state.ownership.owner_key_of(&target))
         else {
-            error.set(Some(t("The chosen admin key is not available on this forum")));
-            busy.set(false);
+            if let Ok(mut err) = error.try_write() {
+                *err = Some(t("The chosen admin key is not available on this forum"));
+            }
+            if let Ok(mut b) = busy.try_write() {
+                *b = false;
+            }
             return;
         };
 
@@ -570,9 +610,15 @@ fn cast_succession_vote(
         };
         match apply_state_delta(&ctx, delta) {
             Ok(()) => {
-                error.set(None);
-                confirmed_signal.set(false);
-                revision.set(revision() + 1);
+                if let Ok(mut err) = error.try_write() {
+                    *err = None;
+                }
+                if let Ok(mut c) = confirmed_signal.try_write() {
+                    *c = false;
+                }
+                if let Ok(mut r) = revision.try_write() {
+                    *r = r.wrapping_add(1);
+                }
                 if finalized {
                     crate::components::app::toasts::show(
                         t("Quorum reached: ownership transferred to the successor. Syncing…"),
@@ -591,10 +637,14 @@ fn cast_succession_vote(
             Err(e) => {
                 let msg = tf("Succession vote failed: {error}", &[("error", &e.to_string())]);
                 crate::components::app::toasts::show_error(msg.clone());
-                error.set(Some(msg));
+                if let Ok(mut err) = error.try_write() {
+                    *err = Some(msg);
+                }
             }
         }
-        busy.set(false);
+        if let Ok(mut b) = busy.try_write() {
+            *b = false;
+        }
     });
 }
 

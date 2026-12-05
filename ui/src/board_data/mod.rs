@@ -878,6 +878,28 @@ impl BoardData {
         }
     }
 
+    /// Human-readable forum name unsealed with the board's known secrets,
+    /// falling back to a short base58 prefix of the board's owner key.
+    pub fn display_name(&self) -> String {
+        crate::util::ecies::unseal_bytes_with_secrets(
+            &self.board_state.configuration.configuration.display.name,
+            &self.secrets,
+        )
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "{}…",
+                bs58::encode(self.owner_vk.as_bytes())
+                    .into_string()
+                    .chars()
+                    .take(8)
+                    .collect::<String>()
+            )
+        })
+    }
+
     /// Every secret that could have sealed an image this client may read: the
     /// board secret (current and historical rotated versions) and each
     /// restricted section key (current and rotated).

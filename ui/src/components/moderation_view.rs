@@ -12,11 +12,20 @@ use fora_core::board_state::member::MemberId;
 use wasm_bindgen_futures::spawn_local;
 
 #[component]
-pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
-    let mut subtab = use_signal(move || match initial_tab.as_str() {
+pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Element {
+    let normalize_tab = |tab: &str| match tab {
         "audit" => "audit".to_string(),
         "bans" => "bans".to_string(),
         _ => "queue".to_string(),
+    };
+    let mut subtab = use_signal(move || normalize_tab(&initial_tab.peek()));
+    let mut tracked_initial_tab = use_signal(move || initial_tab.peek().clone());
+    use_effect(move || {
+        let next = initial_tab.read().clone();
+        if *tracked_initial_tab.peek() != next {
+            tracked_initial_tab.set(next.clone());
+            subtab.set(normalize_tab(&next));
+        }
     });
     let mut error = use_signal(|| None::<String>);
     let mut last_prefetch = use_signal(|| {

@@ -151,13 +151,15 @@ pub fn MemberInfoModal() -> Element {
         // admins can ban anyone, including token-joined members, whose
         // self-invite leaves no chain back to the viewer.
         let viewer_id = MemberId::from(&board_state.self_sk.verifying_key());
-        let viewer_is_owner = board_state.is_active_owner();
-        let viewer_is_admin = board_state
-            .board_state
-            .admin
-            .admins
-            .iter()
-            .any(|admin| admin.admin.id() == viewer_id);
+        let viewing_as_member = crate::components::app::view_as_member();
+        let viewer_is_owner = !viewing_as_member && board_state.is_active_owner();
+        let viewer_is_admin = !viewing_as_member
+            && board_state
+                .board_state
+                .admin
+                .admins
+                .iter()
+                .any(|admin| admin.admin.id() == viewer_id);
         let is_downstream = member
             .and_then(|m| {
                 owner_key_signal.as_ref().map(|owner| {
@@ -173,8 +175,9 @@ pub fn MemberInfoModal() -> Element {
             })
             .unwrap_or(false);
         let viewer_can_ban = viewer_is_owner || viewer_is_admin || is_downstream;
-        let viewer_can_assign_roles = viewer_is_owner
-            || crate::board_data::can_manage_access(&board_state.board_state, viewer_id);
+        let viewer_can_assign_roles = !viewing_as_member
+            && (viewer_is_owner
+                || crate::board_data::can_manage_access(&board_state.board_state, viewer_id));
         let viewer_can_see_invite_tree =
             viewer_is_owner || viewer_is_admin || viewer_can_assign_roles;
         let (how_joined, invited_by_target) =
@@ -694,7 +697,8 @@ fn MemberModerationPanel(member_id: MemberId, is_owner: bool) -> Element {
     if is_owner {
         return rsx! {};
     }
-    let can_moderate = board.is_active_owner() || board.is_active_admin();
+    let can_moderate = !crate::components::app::view_as_member()
+        && (board.is_active_owner() || board.is_active_admin());
     if !can_moderate {
         return rsx! {};
     }

@@ -580,6 +580,98 @@ pub(super) fn TrashIcon() -> Element {
     rsx! { Ld { icon: LdTrash2, size: 15, class: "text-icon-danger" } }
 }
 
+/// Mobile top-right avatar/sync trigger button. Subscribes to `SYNC_INFO` and
+/// only subscribes to `SYNC_TICK` while the board is actively syncing so
+/// `BoardList` does not re-render and re-decrypt all boards every 10 seconds.
+#[component]
+fn MobileAvatarSyncTrigger(
+    owner_vk: KeySetId,
+    avatar: String,
+    active_unread: usize,
+    unread_dms: usize,
+    on_toggle: EventHandler<MouseEvent>,
+) -> Element {
+    let (sync_status, is_syncing) = {
+        let info = SYNC_INFO.read();
+        (info.sync_status_of(&owner_vk), info.is_syncing(&owner_vk))
+    };
+    if is_syncing {
+        let _tick = SYNC_TICK.read();
+    }
+    let sync_err = matches!(sync_status, Some(BoardSyncStatus::Error(_)));
+    let has_any_alert = sync_err || active_unread > 0 || unread_dms > 0;
+    rsx! {
+        button {
+            r#type: "button",
+            class: "relative flex items-center justify-center w-9 h-9 rounded-full hover:bg-surface transition-colors",
+            title: if is_syncing { t("Syncing… (open menu)") } else { t("Account & forum menu") },
+            aria_label: t("Account and forum menu"),
+            onclick: move |event| on_toggle.call(event),
+            if is_syncing {
+                span {
+                    class: "w-5 h-5 rounded-full border-2 border-accent border-t-transparent animate-spin",
+                    title: t("Syncing…"),
+                }
+            } else {
+                img {
+                    src: "{avatar}",
+                    alt: t("Your avatar"),
+                    class: "w-8 h-8 rounded-full border border-border",
+                }
+            }
+            if has_any_alert {
+                span {
+                    class: "absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-red-500 border-2 border-panel",
+                    title: if sync_err {
+                        t("Sync failed")
+                    } else {
+                        t("Unread notifications or messages")
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// Sync status banner inside the mobile identity menu. Only subscribes to
+/// `SYNC_TICK` while the active board is actively syncing.
+#[component]
+fn MobileSyncStatusRow(owner_vk: KeySetId) -> Element {
+    let (sync_status, is_syncing) = {
+        let info = SYNC_INFO.read();
+        (info.sync_status_of(&owner_vk), info.is_syncing(&owner_vk))
+    };
+    if is_syncing {
+        let _tick = SYNC_TICK.read();
+    }
+    let sync_err_msg = match sync_status {
+        Some(BoardSyncStatus::Error(msg)) => Some(msg),
+        _ => None,
+    };
+    if let Some(ref err_msg) = sync_err_msg {
+        rsx! {
+            div { class: "flex items-center justify-between gap-2 px-4 py-2 bg-red-500/10 border-b border-red-500/20 text-xs text-icon-danger min-w-0",
+                span { class: "min-w-0 flex-1 truncate", title: "{err_msg}", {tf("Sync failed: {error}", &[("error", err_msg.as_str())])} }
+                button {
+                    r#type: "button",
+                    class: "px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 text-icon-danger font-medium flex-shrink-0",
+                    onclick: move |_| retry_board_sync(owner_vk),
+                    {t("Retry")}
+                }
+            }
+        }
+    } else if is_syncing {
+        rsx! {
+            div { class: "flex items-center gap-2 px-4 py-2 bg-surface/40 border-b border-border text-xs text-text-muted",
+                span { class: "h-3.5 w-3.5 flex-shrink-0 animate-spin rounded-full border-2 border-accent border-t-transparent" }
+                span { {t("Syncing…")} }
+            }
+        }
+    } else {
+        rsx! {}
+    }
+}
+
 #[component]
 pub fn BoardList() -> Element {
     let mut is_open = use_signal(|| false);
@@ -627,8 +719,7 @@ pub fn BoardList() -> Element {
     let sidebar_mode_on_desktop =
         *BOARD_SWITCHER_LAYOUT.read() == BoardSwitcherLayout::Sidebar;
 
-    // Active identity & sync info for the mobile top-right avatar/syncing menu.
-    let _tick = SYNC_TICK.read();
+    // Active identity info for the mobile top-right avatar/syncing menu.
     let active_identity = CURRENT_BOARD.read().owner_key.and_then(|owner_vk| {
         let board = BOARDS.read().map.get(&owner_vk)?.clone().with_merged_topics();
         let self_member_id = MemberId::from(&board.self_sk.verifying_key());
@@ -652,10 +743,6 @@ pub fn BoardList() -> Element {
         };
         let avatar = get_avatar(&self_member_id);
         let unread_count = crate::util::notifications::count_unread_topics(&board);
-        let (sync_status, is_syncing) = {
-            let info = SYNC_INFO.read();
-            (info.sync_status_of(&owner_vk), info.is_syncing(&owner_vk))
-        };
         let board_id = bs58::encode(owner_vk.as_bytes()).into_string();
         Some((
             owner_vk,
@@ -666,8 +753,6 @@ pub fn BoardList() -> Element {
             is_admin,
             can_open_manage,
             unread_count,
-            sync_status,
-            is_syncing,
         ))
     });
 
@@ -734,7 +819,7 @@ pub fn BoardList() -> Element {
                     }
                     if other_unread_total > 0 {
                         span {
-                            class: "px-1.5 py-0.5 rounded-full bg-accent text-white text-[10px] font-semibold flex-shrink-0",
+                            class: "px-1.5 py-0.5 rounded-full bg-accent text-text-inverse text-[10px] font-semibold flex-shrink-0",
                             title: tf("{count} unread topic(s) in other forums", &[("count", &other_unread_total.to_string())]),
                             "{other_unread_total}"
                         }
@@ -755,8 +840,6 @@ pub fn BoardList() -> Element {
                     active_is_admin,
                     active_can_manage,
                     active_unread,
-                    active_sync_status,
-                    active_is_syncing,
                 )) = active_identity
                 {
                     {
@@ -768,47 +851,19 @@ pub fn BoardList() -> Element {
                         let nav_admin = format!("/forum/{active_board_id}/admin");
                         let unread_dms =
                             crate::components::app::dm_inbox_contract::total_unread_dms();
-                        let sync_err_msg = match active_sync_status {
-                            Some(BoardSyncStatus::Error(msg)) => Some(msg),
-                            _ => None,
-                        };
-                        let has_any_alert =
-                            sync_err_msg.is_some() || active_unread > 0 || unread_dms > 0;
                         rsx! {
                             div { class: "relative md:hidden flex-shrink-0",
-                                button {
-                                    r#type: "button",
-                                    class: "relative flex items-center justify-center w-9 h-9 rounded-full hover:bg-surface transition-colors",
-                                    title: if active_is_syncing { t("Syncing… (open menu)") } else { t("Account & forum menu") },
-                                    aria_label: t("Account and forum menu"),
-                                    onclick: move |event| {
+                                MobileAvatarSyncTrigger {
+                                    owner_vk: active_owner_vk,
+                                    avatar: active_avatar.clone(),
+                                    active_unread,
+                                    unread_dms,
+                                    on_toggle: move |event: MouseEvent| {
                                         event.stop_propagation();
                                         is_open.set(false);
                                         let next = !*user_menu_open.peek();
                                         user_menu_open.set(next);
                                     },
-                                    if active_is_syncing {
-                                        span {
-                                            class: "w-5 h-5 rounded-full border-2 border-accent border-t-transparent animate-spin",
-                                            title: t("Syncing…"),
-                                        }
-                                    } else {
-                                        img {
-                                            src: "{active_avatar}",
-                                            alt: t("Your avatar"),
-                                            class: "w-8 h-8 rounded-full border border-border",
-                                        }
-                                    }
-                                    if has_any_alert {
-                                        span {
-                                            class: "absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-red-500 border-2 border-panel",
-                                            title: if sync_err_msg.is_some() {
-                                                t("Sync failed")
-                                            } else {
-                                                t("Unread notifications or messages")
-                                            },
-                                        }
-                                    }
                                 }
 
                                 if *user_menu_open.read() {
@@ -858,22 +913,7 @@ pub fn BoardList() -> Element {
                                         }
 
                                         // Syncing status row (only shown while syncing or on sync error)
-                                        if let Some(ref err_msg) = sync_err_msg {
-                                            div { class: "flex items-center justify-between gap-2 px-4 py-2 bg-red-500/10 border-b border-red-500/20 text-xs text-icon-danger min-w-0",
-                                                span { class: "min-w-0 flex-1 truncate", title: "{err_msg}", {tf("Sync failed: {error}", &[("error", err_msg.as_str())])} }
-                                                button {
-                                                    r#type: "button",
-                                                    class: "px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 text-icon-danger font-medium flex-shrink-0",
-                                                    onclick: move |_| retry_board_sync(active_owner_vk),
-                                                    {t("Retry")}
-                                                }
-                                            }
-                                        } else if active_is_syncing {
-                                            div { class: "flex items-center gap-2 px-4 py-2 bg-surface/40 border-b border-border text-xs text-text-muted",
-                                                span { class: "h-3.5 w-3.5 flex-shrink-0 animate-spin rounded-full border-2 border-accent border-t-transparent" }
-                                                span { {t("Syncing…")} }
-                                            }
-                                        }
+                                        MobileSyncStatusRow { owner_vk: active_owner_vk }
 
                                         // Full navigation items
                                         button {
@@ -922,7 +962,7 @@ pub fn BoardList() -> Element {
                                             span { {t("Notifications")} }
                                             if active_unread > 0 {
                                                 span {
-                                                    class: "ml-auto min-w-5 h-5 px-1.5 rounded-full bg-accent text-white text-[11px] leading-5 text-center",
+                                                    class: "ml-auto min-w-5 h-5 px-1.5 rounded-full bg-accent text-text-inverse text-[11px] leading-5 text-center",
                                                     "{active_unread}"
                                                 }
                                             }
@@ -1211,7 +1251,7 @@ pub fn BoardList() -> Element {
                                                     }
                                                     if entry.unread_count > 0 {
                                                         span {
-                                                            class: "px-2 py-0.5 rounded-full bg-accent text-white text-[11px] font-semibold flex-shrink-0",
+                                                            class: "px-2 py-0.5 rounded-full bg-accent text-text-inverse text-[11px] font-semibold flex-shrink-0",
                                                             "{entry.unread_count}"
                                                         }
                                                     }
@@ -1549,6 +1589,11 @@ pub fn BoardList() -> Element {
                         role: "dialog",
                         aria_modal: "true",
                         tabindex: "0",
+                        onmounted: move |evt| {
+                            spawn(async move {
+                                let _ = evt.set_focus(true).await;
+                            });
+                        },
                         onkeydown: move |evt: KeyboardEvent| {
                             if evt.key() == Key::Escape {
                                 evt.prevent_default();

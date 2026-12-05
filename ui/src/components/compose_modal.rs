@@ -103,6 +103,7 @@ pub fn ComposeTopicModal(
     let mut error = use_signal(|| None::<String>);
     let mut mention_autocomplete = use_signal(|| None::<MentionAutocomplete>);
     let mut primed = use_signal(|| false);
+    let mut drafts_rev = use_signal(|| 0u64);
     let mut section_signal = use_signal(move || *initial_section.peek());
     let navigator = navigator();
 
@@ -452,6 +453,7 @@ pub fn ComposeTopicModal(
 
     let att_count = attachments.read().len();
     let show_extra = *additional_open.read() || att_count > 0 || *poll_enabled.read();
+    let _ = drafts_rev.read();
     let saved_drafts = load_saved_drafts(owner);
     let is_public_board = board.as_ref().is_some_and(|b| !b.is_private());
     let board_listed_in_directory = is_public_board
@@ -941,6 +943,7 @@ pub fn ComposeTopicModal(
                                             );
                                             list.truncate(15);
                                             persist_saved_drafts(owner, &list);
+                                            *drafts_rev.write() += 1;
                                             crate::components::app::toasts::show(t("Draft saved."));
                                         },
                                         {t("Save as draft")}
@@ -1037,6 +1040,9 @@ pub fn ComposeTopicModal(
                                                                         {
                                                                             list.remove(pos);
                                                                             persist_saved_drafts(owner, &list);
+                                                                            if let Ok(mut rev) = drafts_rev.try_write() {
+                                                                                *rev += 1;
+                                                                            }
                                                                         }
                                                                     },
                                                                 );

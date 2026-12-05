@@ -152,6 +152,7 @@ pub(super) fn ReactionBar(
     reactions: BTreeMap<String, Vec<MemberId>>,
     member_names: HashMap<MemberId, String>,
     reactions_enabled: bool,
+    can_react: bool,
     is_own_post: bool,
     owner: fora_core::crypto::KeySetId,
     topic_id: MessageId,
@@ -168,8 +169,9 @@ pub(super) fn ReactionBar(
         return rsx! {};
     }
 
-    let ordered_emojis: Vec<String> = if is_own_post {
-        // Own posts: read-only display of reactions received from other members.
+    let read_only = is_own_post || !can_react;
+    let ordered_emojis: Vec<String> = if read_only {
+        // Own posts or read-only/sealed views: display only existing reactions with counts.
         let mut active: Vec<String> = REACTIONS
             .iter()
             .filter(|e| {
@@ -195,7 +197,7 @@ pub(super) fn ReactionBar(
         all
     };
 
-    if is_own_post && ordered_emojis.is_empty() {
+    if read_only && ordered_emojis.is_empty() {
         return rsx! {};
     }
 
@@ -220,7 +222,7 @@ pub(super) fn ReactionBar(
                             }
                         })
                         .collect();
-                    let tooltip = if is_own_post {
+                    let tooltip = if read_only {
                         names.join(", ")
                     } else if count == 0 {
                         tf("React with {emoji}", &[("emoji", &emoji)])
@@ -229,7 +231,9 @@ pub(super) fn ReactionBar(
                     } else {
                         tf("{names} (click to add)", &[("names", &names.join(", "))])
                     };
-                    let class = if is_own_post {
+                    let class = if !can_react {
+                        "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted opacity-75 cursor-default leading-none"
+                    } else if is_own_post {
                         "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-border bg-surface text-xs text-text-muted hover:border-accent/40 cursor-pointer leading-none"
                     } else if mine {
                         "reaction-chip relative inline-flex items-center h-6 px-2 rounded-full border border-accent/60 bg-accent/15 text-xs text-accent cursor-pointer leading-none"
@@ -242,9 +246,13 @@ pub(super) fn ReactionBar(
                         button {
                             key: "{emoji}",
                             r#type: "button",
+                            disabled: !can_react,
                             class: "{class}",
                             title: "{tooltip}",
                             onclick: move |_| {
+                                if !can_react {
+                                    return;
+                                }
                                 if is_own_post {
                                     open_owners.set(Some(emoji_for_readonly.clone()));
                                     return;
@@ -283,7 +291,7 @@ pub(super) fn ReactionBar(
                     }
                 }
             }
-            if !is_own_post {
+            if can_react && !is_own_post {
                 {
                     let rx_btn_id_click = rx_btn_id.clone();
                     rsx! {

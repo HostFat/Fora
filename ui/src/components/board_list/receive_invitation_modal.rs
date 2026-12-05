@@ -140,8 +140,14 @@ fn render_error_state(error: &str, board_key: KeySetId) -> Element {
                         PENDING_INVITES.with_mut(|pending| {
                             if let Some(join) = pending.map.get_mut(&board_key) {
                                 join.status = PendingBoardStatus::PendingSubscription;
+                                join.subscribing_since = None;
+                                join.retry_count = 0;
                             }
                         });
+                        let _ = SYNCHRONIZER
+                            .peek()
+                            .get_message_sender()
+                            .unbounded_send(SynchronizerMessage::ProcessBoards);
                     },
                     {t("Retry")}
                 }

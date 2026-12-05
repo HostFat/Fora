@@ -15,6 +15,17 @@ pub fn CreateBoardModal() -> Element {
     let mut same_identity = use_signal(|| false);
     // Optional opt-out from the HD Master Seed & encrypted Personal Vault.
     let mut standalone_board = use_signal(|| false);
+    let mut was_open = use_signal(|| false);
+
+    use_effect(move || {
+        let open_now = CREATE_BOARD_MODAL.read().show;
+        if open_now && !*was_open.peek() {
+            error_msg.set(None);
+        }
+        if *was_open.peek() != open_now {
+            was_open.set(open_now);
+        }
+    });
 
     let create_board = move |_| {
         use dioxus::logger::tracing::info;
@@ -169,15 +180,22 @@ pub fn CreateBoardModal() -> Element {
             role: "dialog",
             aria_modal: "true",
             tabindex: "0",
+            onmounted: move |evt| {
+                spawn(async move {
+                    let _ = evt.set_focus(true).await;
+                });
+            },
             onkeydown: move |evt: KeyboardEvent| {
                 if evt.key() == Key::Escape {
                     evt.prevent_default();
+                    error_msg.set(None);
                     CREATE_BOARD_MODAL.with_mut(|modal| {
                         modal.show = false;
                     });
                 }
             },
             onclick: move |_| {
+                error_msg.set(None);
                 CREATE_BOARD_MODAL.with_mut(|modal| {
                     modal.show = false;
                 });
@@ -345,6 +363,7 @@ pub fn CreateBoardModal() -> Element {
                     button {
                         class: "px-4 py-2 text-sm text-text-muted hover:text-text hover:bg-surface rounded-lg transition-colors",
                         onclick: move |_| {
+                            error_msg.set(None);
                             CREATE_BOARD_MODAL.with_mut(|modal| {
                                 modal.show = false;
                             });

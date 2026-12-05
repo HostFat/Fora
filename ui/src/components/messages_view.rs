@@ -744,7 +744,7 @@ pub fn MessagesView() -> Element {
                                     }
                                     let next = !private_boards_only;
                                     updating_policy.set(true);
-                                    spawn(async move {
+                                    crate::util::safe_spawn_local(async move {
                                         match dm_inbox_contract::set_inbox_private_boards_only(next).await {
                                             Ok(()) => {
                                                 if next {
@@ -763,7 +763,11 @@ pub fn MessagesView() -> Element {
                                                 );
                                             }
                                         }
-                                        updating_policy.set(false);
+                                        crate::util::with_runtime(|| {
+                                            if let Ok(mut w) = updating_policy.try_write() {
+                                                *w = false;
+                                            }
+                                        });
                                     });
                                 },
                                 if private_boards_only {
@@ -1229,6 +1233,11 @@ pub fn MessagesView() -> Element {
             div {
                 class: "fixed inset-0 z-50 flex items-center justify-center p-4",
                 tabindex: "0",
+                onmounted: move |evt| {
+                    spawn(async move {
+                        let _ = evt.set_focus(true).await;
+                    });
+                },
                 onkeydown: move |evt: KeyboardEvent| {
                     if evt.key() == Key::Escape {
                         evt.prevent_default();
@@ -1472,19 +1481,33 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
         let reply_id = reply_target.peek().as_ref().map(|(id, _, _)| *id);
         sending.set(true);
         error.set(None);
-        spawn(async move {
+        crate::util::safe_spawn_local(async move {
             match dm_inbox_contract::send_or_recover_dm_with_reply(contract_id, text, reply_id)
                 .await
             {
                 Ok(_) => {
-                    draft.set(String::new());
-                    reply_target.set(None);
-                    sending.set(false);
+                    crate::util::with_runtime(|| {
+                        if let Ok(mut w) = draft.try_write() {
+                            *w = String::new();
+                        }
+                        if let Ok(mut w) = reply_target.try_write() {
+                            *w = None;
+                        }
+                        if let Ok(mut w) = sending.try_write() {
+                            *w = false;
+                        }
+                    });
                     crate::util::scroll_conversation_to_bottom_after_paint("dm-message-scroll");
                 }
                 Err(message) => {
-                    error.set(Some(message));
-                    sending.set(false);
+                    crate::util::with_runtime(|| {
+                        if let Ok(mut w) = error.try_write() {
+                            *w = Some(message);
+                        }
+                        if let Ok(mut w) = sending.try_write() {
+                            *w = false;
+                        }
+                    });
                 }
             }
         });
@@ -1954,7 +1977,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                                 open_reaction_picker.set(None);
                                                                 let value = emoji_for_send.clone();
                                                                 let active_list = active_for_send.clone();
-                                                                spawn(async move {
+                                                                crate::util::safe_spawn_local(async move {
                                                                     send_dm_reaction_with_limit(
                                                                         contract_id,
                                                                         msg_id,
@@ -2014,7 +2037,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                                         active_msg_menu.set(None);
                                                                         let value = value.clone();
                                                                         let active_list = active_for_send.clone();
-                                                                        spawn(async move {
+                                                                        crate::util::safe_spawn_local(async move {
                                                                             send_dm_reaction_with_limit(
                                                                                 contract_id,
                                                                                 msg_id,
@@ -2103,8 +2126,15 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                     t("Delete this private message from this device? You will still have 5 seconds to undo."),
                                                     t("Delete message"),
                                                     move || {
-                                                        if reply_target.peek().as_ref().is_some_and(|(id, _, _)| *id == msg_id) {
-                                                            reply_target.set(None);
+                                                        let matches = reply_target
+                                                            .try_peek()
+                                                            .ok()
+                                                            .and_then(|r| r.as_ref().map(|(id, _, _)| *id == msg_id))
+                                                            .unwrap_or(false);
+                                                        if matches {
+                                                            if let Ok(mut w) = reply_target.try_write() {
+                                                                *w = None;
+                                                            }
                                                         }
                                                         schedule_delete_message(msg_id);
                                                     },
@@ -2132,7 +2162,7 @@ fn ChatPane(contract_id: ContractInstanceId) -> Element {
                                                     active_msg_menu.set(None);
                                                     let mine = active_for_picker.iter().any(|e| e == &emoji);
                                                     let active_list = active_for_picker.clone();
-                                                    spawn(async move {
+                                                    crate::util::safe_spawn_local(async move {
                                                         send_dm_reaction_with_limit(
                                                             contract_id,
                                                             msg_id,

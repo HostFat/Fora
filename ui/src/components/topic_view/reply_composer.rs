@@ -114,6 +114,16 @@ pub fn ReplyComposerView(
     let sec_nav = navigator.clone();
     let sec_board_id = board_id.clone();
 
+    let mut cancel_and_close = move || {
+        if let Some(flag) = pow_cancel.peek().as_ref() {
+            flag.set(true);
+        }
+        pow_cancel.set(None);
+        pow_progress.set(None);
+        auto_send.set(false);
+        compose_open.set(false);
+    };
+
     rsx! {
         div { class: "{width_class} py-3 sm:py-4 flex flex-col gap-3",
             // Breadcrumb bar (SMF style)
@@ -123,8 +133,7 @@ pub fn ReplyComposerView(
                         r#type: "button",
                         class: "inline-flex items-center gap-1 text-text-muted hover:text-accent transition-colors",
                         onclick: move |_| {
-                            auto_send.set(false);
-                            compose_open.set(false);
+                            cancel_and_close();
                             home_nav.push(Route::Posts {
                                 board_id: home_board_id.clone(),
                             });
@@ -143,8 +152,7 @@ pub fn ReplyComposerView(
                                 r#type: "button",
                                 class: "text-text-muted hover:text-accent transition-colors",
                                 onclick: move |_| {
-                                    auto_send.set(false);
-                                    compose_open.set(false);
+                                    cancel_and_close();
                                     sec_nav.push(Route::PostsInCategory {
                                         board_id: sec_board_id.clone(),
                                         category_id: bs58::encode(sec_id.as_bytes()).into_string(),
@@ -165,8 +173,7 @@ pub fn ReplyComposerView(
                     r#type: "button",
                     class: "text-xs sm:text-sm text-accent hover:underline flex-shrink-0",
                     onclick: move |_| {
-                        auto_send.set(false);
-                        compose_open.set(false);
+                        cancel_and_close();
                     },
                     {t("← Back to topic")}
                 }
@@ -659,8 +666,7 @@ pub fn ReplyComposerView(
                                 r#type: "button",
                                 class: "px-3 py-1.5 rounded-lg border border-border text-xs sm:text-sm text-text hover:bg-surface",
                                 onclick: move |_| {
-                                    auto_send.set(false);
-                                    compose_open.set(false);
+                                    cancel_and_close();
                                 },
                                 {t("Cancel")}
                             }

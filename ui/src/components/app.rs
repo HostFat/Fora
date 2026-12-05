@@ -2513,7 +2513,7 @@ fn DmJoin(
                     r#type: "button",
                     class: "px-4 py-2 rounded-lg bg-surface hover:bg-surface-hover text-text text-sm transition-colors",
                     onclick: move |_| {
-                        navigator().replace(Route::Home);
+                        nav.replace(Route::Home);
                     },
                     {t("Back")}
                 }
@@ -2653,6 +2653,7 @@ fn Invite(invite_code: ReadSignal<String>) -> Element {
 /// Guard for board routes - returns Some(Element) if board not found, None if OK
 #[component]
 fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
+    let nav = navigator();
     // Resolve the route id (which may be the current owner or the visible
     // profile) to the BOARDS map key after render.
     use_effect(move || {
@@ -2704,7 +2705,7 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
         let intercepted = INTERCEPTED_JOIN_TOKEN.read().clone();
         if let Some(token) = intercepted {
             *INTERCEPTED_JOIN_TOKEN.write() = None;
-            navigator().push(Route::JoinBoard { token });
+            nav.push(Route::JoinBoard { token });
         }
     });
 
@@ -2721,9 +2722,11 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
                             r#type: "button",
                             class: "px-4 py-2 bg-accent hover:bg-accent/80 text-white rounded-lg",
                             onclick: move |_| {
-                                *ABOUT_MODAL.write() = true;
+                                crate::components::device_drawer::open(
+                                    crate::components::device_drawer::DeviceTab::Identities,
+                                );
                             },
-                            {t("Open About")}
+                            {t("Open identities")}
                         }
                         button {
                             r#type: "button",

@@ -586,12 +586,16 @@ pub fn BoardSettingsContent(
                                             dir_busy.set(true);
                                             dir_mining_hashes.set(0);
                                             dir_status_msg.set(None);
-                                            spawn(async move {
+                                            crate::util::safe_spawn_local(async move {
                                                 let gk_proof = if want_gk {
                                                     if !force_new_gk && reusable_gk.is_some() {
                                                         reusable_gk
                                                     } else {
-                                                        dir_status_msg.set(Some(t("Waiting for GhostKey selection…")));
+                                                        crate::util::with_runtime(|| {
+                                                            if let Ok(mut w) = dir_status_msg.try_write() {
+                                                                *w = Some(t("Waiting for GhostKey selection…"));
+                                                            }
+                                                        });
                                                         let params = crate::components::app::directory_contract::directory_params();
                                                         let owner_bytes = owner_sk.key_set_id().to_bytes();
                                                         match crate::components::app::ghostkey::sign_directory_listing_ghostkey_with_picker(
@@ -606,8 +610,14 @@ pub fn BoardSettingsContent(
                                                                     "GhostKey signing failed: {error}",
                                                                     &[("error", &err)],
                                                                 ));
-                                                                dir_status_msg.set(None);
-                                                                dir_busy.set(false);
+                                                                crate::util::with_runtime(|| {
+                                                                    if let Ok(mut w) = dir_status_msg.try_write() {
+                                                                        *w = None;
+                                                                    }
+                                                                    if let Ok(mut w) = dir_busy.try_write() {
+                                                                        *w = false;
+                                                                    }
+                                                                });
                                                                 return;
                                                             }
                                                         }
@@ -616,7 +626,11 @@ pub fn BoardSettingsContent(
                                                     None
                                                 };
 
-                                                dir_status_msg.set(None);
+                                                crate::util::with_runtime(|| {
+                                                    if let Ok(mut w) = dir_status_msg.try_write() {
+                                                        *w = None;
+                                                    }
+                                                });
                                                 crate::util::sleep(std::time::Duration::from_millis(20)).await;
                                                 match crate::components::app::directory_contract::publish_board_listing_with_options(
                                                     owner_sk,
@@ -626,13 +640,21 @@ pub fn BoardSettingsContent(
                                                     chosen_pow,
                                                     gk_proof,
                                                     move |hashes| {
-                                                        dir_mining_hashes.set(hashes);
+                                                        crate::util::with_runtime(|| {
+                                                            if let Ok(mut w) = dir_mining_hashes.try_write() {
+                                                                *w = hashes;
+                                                            }
+                                                        });
                                                     },
                                                 )
                                                 .await
                                                 {
                                                     Ok(achieved_bits) => {
-                                                        dir_replace_gk.set(false);
+                                                        crate::util::with_runtime(|| {
+                                                            if let Ok(mut w) = dir_replace_gk.try_write() {
+                                                                *w = false;
+                                                            }
+                                                        });
                                                         crate::components::app::toasts::show(tf(
                                                             "Public Directory listing published ({bits}-bit PoW).",
                                                             &[("bits", &achieved_bits.to_string())],
@@ -645,8 +667,14 @@ pub fn BoardSettingsContent(
                                                         ));
                                                     }
                                                 }
-                                                dir_status_msg.set(None);
-                                                dir_busy.set(false);
+                                                crate::util::with_runtime(|| {
+                                                    if let Ok(mut w) = dir_status_msg.try_write() {
+                                                        *w = None;
+                                                    }
+                                                    if let Ok(mut w) = dir_busy.try_write() {
+                                                        *w = false;
+                                                    }
+                                                });
                                             });
                                         },
                                         {if *dir_busy.read() {
@@ -676,8 +704,10 @@ pub fn BoardSettingsContent(
                                                         let Some(owner_sk) = owner_sk else {
                                                             return;
                                                         };
-                                                        dir_busy.set(true);
-                                                        spawn(async move {
+                                                        if let Ok(mut w) = dir_busy.try_write() {
+                                                            *w = true;
+                                                        }
+                                                        crate::util::safe_spawn_local(async move {
                                                             match crate::components::app::directory_contract::delist_board(owner_sk).await {
                                                                 Ok(()) => {
                                                                     crate::components::app::toasts::show(t(
@@ -691,7 +721,11 @@ pub fn BoardSettingsContent(
                                                                     ));
                                                                 }
                                                             }
-                                                            dir_busy.set(false);
+                                                            crate::util::with_runtime(|| {
+                                                                if let Ok(mut w) = dir_busy.try_write() {
+                                                                    *w = false;
+                                                                }
+                                                            });
                                                         });
                                                     },
                                                 );
@@ -999,6 +1033,11 @@ pub fn EditBoardModal() -> Element {
             role: "dialog",
             aria_modal: "true",
             tabindex: "-1",
+            onmounted: move |evt| {
+                spawn(async move {
+                    let _ = evt.set_focus(true).await;
+                });
+            },
             onkeydown: move |evt| {
                 if evt.key() == Key::Escape {
                     EDIT_BOARD_MODAL.write().board = None;
@@ -1014,10 +1053,15 @@ pub fn EditBoardModal() -> Element {
             // Modal content
             div {
                 class: "relative z-10 w-full max-w-md mx-4 bg-panel rounded-xl shadow-xl border border-border max-h-[90vh] overflow-y-auto",
-                BoardSettingsContent {
-                    key: "{board_key_str}",
-                    board_vk,
-                    is_modal: true,
+                for bk in [board_key_str.clone()] {
+                    div {
+                        key: "{bk}",
+                        class: "contents",
+                        BoardSettingsContent {
+                            board_vk,
+                            is_modal: true,
+                        }
+                    }
                 }
                 // Close button
                 button {

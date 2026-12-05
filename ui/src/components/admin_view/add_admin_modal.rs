@@ -150,6 +150,11 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
             role: "dialog",
             aria_modal: "true",
             tabindex: "0",
+            onmounted: move |evt| {
+                spawn(async move {
+                    let _ = evt.set_focus(true).await;
+                });
+            },
             onkeydown: move |evt: KeyboardEvent| {
                 if evt.key() == Key::Escape {
                     evt.prevent_default();

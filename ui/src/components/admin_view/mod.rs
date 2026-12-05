@@ -39,7 +39,7 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
         let current_tab = tab.read();
         if matches!(
             current_tab.as_str(),
-            "" | "admins" | "bans" | "ownership" | "links"
+            "" | "admins" | "bans" | "ownership" | "links" | "audit" | "moderation"
         ) {
             if let Some(owner) = CURRENT_BOARD.read().owner_key {
                 crate::util::safe_spawn_local(async move {
@@ -245,7 +245,15 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                         "audit" => "audit",
                         _ => "queue",
                     };
-                    rsx! { ModerationView { key: "{initial}", initial_tab: initial.to_string() } }
+                    rsx! {
+                        for mod_key in [initial] {
+                            div {
+                                key: "{mod_key}",
+                                class: "contents",
+                                ModerationView { initial_tab: initial.to_string() }
+                            }
+                        }
+                    }
                 }
             } else if is_roles_tab {
                 // Unified Roles & Admins tab
@@ -344,7 +352,9 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                                                                     move || {
                                                                         match crate::util::messaging::revoke_admin(member_id) {
                                                                             Ok(()) => {
-                                                                                admin_error.set(None);
+                                                                                if let Ok(mut err) = admin_error.try_write() {
+                                                                                    *err = None;
+                                                                                }
                                                                                 crate::components::app::toasts::show(
                                                                                     t("Admin removed. Syncing with the network…"),
                                                                                 );
@@ -353,7 +363,9 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                                                                                 crate::components::app::toasts::show_error(
                                                                                     tf("Could not remove the admin: {error}", &[("error", &e)]),
                                                                                 );
-                                                                                admin_error.set(Some(e));
+                                                                                if let Ok(mut err) = admin_error.try_write() {
+                                                                                    *err = Some(e);
+                                                                                }
                                                                             }
                                                                         }
                                                                     },
@@ -377,10 +389,15 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
                     {
                         let board_key_str = bs58::encode(board_vk.as_bytes()).into_string();
                         rsx! {
-                            BoardSettingsContent {
-                                key: "{board_key_str}",
-                                board_vk,
-                                is_modal: false,
+                            for bk in [board_key_str.clone()] {
+                                div {
+                                    key: "{bk}",
+                                    class: "contents",
+                                    BoardSettingsContent {
+                                        board_vk,
+                                        is_modal: false,
+                                    }
+                                }
                             }
                         }
                     }

@@ -405,7 +405,7 @@ pub fn MembersView() -> Element {
 
         let member_info = &board_state.member_info;
         let members = &board_state.members;
-        let board_secrets = &board_data.secrets;
+        let viewing_as_member = crate::components::app::view_as_member();
 
         let params = ChatBoardParametersV1 { owner: board_owner };
 
@@ -443,16 +443,8 @@ pub fn MembersView() -> Element {
                 continue;
             }
 
-            let nickname = info_entry
-                .map(|mi| {
-                    match unseal_bytes_with_secrets(
-                        &mi.member_info.preferred_nickname,
-                        board_secrets,
-                    ) {
-                        Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
-                        Err(_) => mi.member_info.preferred_nickname.to_string_lossy(),
-                    }
-                })
+            let nickname = board_data
+                .display_nickname(member_id)
                 .unwrap_or_else(|| t("Unknown"));
 
             let effective_is_owner =
@@ -482,8 +474,8 @@ pub fn MembersView() -> Element {
                 },
             };
 
-            let viewer_is_owner = board_data.is_active_owner();
-            let viewer_is_admin = admin_ids.contains(&self_member_id);
+            let viewer_is_owner = !viewing_as_member && board_data.is_active_owner();
+            let viewer_is_admin = !viewing_as_member && admin_ids.contains(&self_member_id);
             let target_is_downstream = !effective_is_owner
                 && member_id != self_member_id
                 && members
@@ -554,20 +546,8 @@ pub fn MembersView() -> Element {
             .map(|entry| entry.deactivation.member)
             .filter(|id| !member_ids.contains(id))
             .map(|id| {
-                let name = board_state
-                    .member_info
-                    .member_info
-                    .iter()
-                    .find(|info| info.member_info.member_id == id)
-                    .map(|info| {
-                        match unseal_bytes_with_secrets(
-                            &info.member_info.preferred_nickname,
-                            &board_data.secrets,
-                        ) {
-                            Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
-                            Err(_) => info.member_info.preferred_nickname.to_string_lossy(),
-                        }
-                    })
+                let name = board_data
+                    .display_nickname(id)
                     .unwrap_or_else(|| format!("{id}"));
                 (name, id)
             })
@@ -588,6 +568,7 @@ pub fn MembersView() -> Element {
         return rsx! {};
     }
 
+    let viewing_as_member = crate::components::app::view_as_member();
     let (viewer_can_assign_roles, viewer_is_owner, personal_invites_enabled, board_roles) = {
         CURRENT_BOARD
             .read()
@@ -595,9 +576,10 @@ pub fn MembersView() -> Element {
             .and_then(|key| {
                 BOARDS.read().map.get(&key).map(|board_data| {
                     let self_id = MemberId::from(&board_data.self_sk.verifying_key());
-                    let is_owner = board_data.is_active_owner();
-                    let can_assign = is_owner
-                        || crate::board_data::can_manage_access(&board_data.board_state, self_id);
+                    let is_owner = !viewing_as_member && board_data.is_active_owner();
+                    let can_assign = !viewing_as_member
+                        && (is_owner
+                            || crate::board_data::can_manage_access(&board_data.board_state, self_id));
                     let personal_invites = board_data
                         .board_state
                         .configuration
@@ -1485,6 +1467,11 @@ pub fn MembersView() -> Element {
                 role: "dialog",
                 aria_modal: "true",
                 tabindex: "0",
+                onmounted: move |evt| {
+                    spawn(async move {
+                        let _ = evt.set_focus(true).await;
+                    });
+                },
                 onkeydown: move |evt: KeyboardEvent| {
                     if evt.key() == Key::Escape {
                         evt.prevent_default();
@@ -1636,6 +1623,11 @@ pub fn MembersView() -> Element {
                         role: "dialog",
                         aria_modal: "true",
                         tabindex: "0",
+                        onmounted: move |evt| {
+                            spawn(async move {
+                                let _ = evt.set_focus(true).await;
+                            });
+                        },
                         onkeydown: move |evt: KeyboardEvent| {
                             if evt.key() == Key::Escape && !*ban_busy.peek() {
                                 evt.prevent_default();
@@ -1720,25 +1712,35 @@ pub fn MembersView() -> Element {
                                         let days = *ban_duration_days.read();
                                         let duration = if days > 0 { Some(days) } else { None };
                                         ban_busy.set(true);
-                                        spawn(async move {
+                                        crate::util::safe_spawn_local(async move {
                                             let mut banned = 0usize;
                                             let mut failed = 0usize;
                                             for mid in &targets {
                                                 match crate::components::members::member_info_modal::ban_button::ban_member(*mid, duration).await {
                                                     Ok(()) => {
                                                         banned += 1;
-                                                        selected_members.with_mut(|set| {
+                                                        if let Ok(mut set) = selected_members.try_write() {
                                                             set.remove(mid);
-                                                        });
+                                                        }
                                                     }
                                                     Err(_) => failed += 1,
                                                 }
                                             }
-                                            if selected_members.peek().is_empty() {
-                                                browse_selection_mode.set(false);
+                                            if selected_members
+                                                .try_peek()
+                                                .map(|set| set.is_empty())
+                                                .unwrap_or(false)
+                                            {
+                                                if let Ok(mut mode) = browse_selection_mode.try_write() {
+                                                    *mode = false;
+                                                }
                                             }
-                                            ban_busy.set(false);
-                                            ban_modal_targets.set(Vec::new());
+                                            if let Ok(mut b) = ban_busy.try_write() {
+                                                *b = false;
+                                            }
+                                            if let Ok(mut t) = ban_modal_targets.try_write() {
+                                                t.clear();
+                                            }
                                             if failed == 0 {
                                                 crate::components::app::toasts::show(if banned == 1 {
                                                     t("Member banned.")
@@ -1775,6 +1777,11 @@ pub fn MembersView() -> Element {
                         role: "dialog",
                         aria_modal: "true",
                         tabindex: "0",
+                        onmounted: move |evt| {
+                            spawn(async move {
+                                let _ = evt.set_focus(true).await;
+                            });
+                        },
                         onkeydown: move |evt: KeyboardEvent| {
                             if evt.key() == Key::Escape && !*dm_sending.peek() {
                                 evt.prevent_default();
@@ -1835,15 +1842,21 @@ pub fn MembersView() -> Element {
                                         }
                                         let targets = dm_modal_targets.read().clone();
                                         dm_sending.set(true);
-                                        spawn(async move {
+                                        crate::util::safe_spawn_local(async move {
                                             let (sent, failed) =
                                                 crate::components::app::dm_inbox_contract::send_dm_to_members(
                                                     targets, text,
                                                 )
                                                 .await;
-                                            dm_sending.set(false);
-                                            dm_modal_targets.set(Vec::new());
-                                            dm_draft.set(String::new());
+                                            if let Ok(mut sending) = dm_sending.try_write() {
+                                                *sending = false;
+                                            }
+                                            if let Ok(mut t) = dm_modal_targets.try_write() {
+                                                t.clear();
+                                            }
+                                            if let Ok(mut d) = dm_draft.try_write() {
+                                                d.clear();
+                                            }
                                             if failed == 0 {
                                                 crate::components::app::toasts::show(tf(
                                                     "Sent DM to {sent} member(s).",
@@ -1979,6 +1992,11 @@ fn ExportIdentityModal(is_active: Signal<bool>) -> Element {
             role: "dialog",
             aria_modal: "true",
             tabindex: "0",
+            onmounted: move |evt| {
+                spawn(async move {
+                    let _ = evt.set_focus(true).await;
+                });
+            },
             onkeydown: move |evt: KeyboardEvent| {
                 if evt.key() == Key::Escape {
                     evt.prevent_default();
@@ -2281,6 +2299,11 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
             role: "dialog",
             aria_modal: "true",
             tabindex: "0",
+            onmounted: move |evt| {
+                spawn(async move {
+                    let _ = evt.set_focus(true).await;
+                });
+            },
             onkeydown: move |evt: KeyboardEvent| {
                 if evt.key() == Key::Escape {
                     evt.prevent_default();

@@ -210,36 +210,65 @@ pub fn ImageAttachment(
             } else {
             {match status {
                 Some(ImageStatus::Ready(_)) if opened() => rsx! {
-                    if let Some(created) = current_url.clone() {
-                        img {
-                            src: "{created}",
-                            alt: "{alt}",
-                            class: "rounded-md max-h-[70vh] object-contain mx-auto cursor-zoom-in",
-                            style: "width: {display}%",
-                            onclick: {
-                                let gallery = if gallery.is_empty() {
-                                    vec![image.clone()]
-                                } else {
-                                    gallery.clone()
-                                };
-                                let index = gallery
-                                    .iter()
-                                    .position(|item| item.instance == instance)
-                                    .unwrap_or(0);
-                                move |event: MouseEvent| {
-                                    event.stop_propagation();
-                                    *crate::components::app::LIGHTBOX.write() =
-                                        Some(crate::components::app::LightboxState {
-                                            images: gallery.clone(),
-                                            index,
-                                        });
-                                }
-                            },
+                    div { class: "flex flex-col gap-2",
+                        if let Some(created) = current_url.clone() {
+                            img {
+                                src: "{created}",
+                                alt: "{alt}",
+                                class: "rounded-md max-h-[70vh] object-contain mx-auto cursor-zoom-in",
+                                style: "width: {display}%",
+                                onclick: {
+                                    let gallery = if gallery.is_empty() {
+                                        vec![image.clone()]
+                                    } else {
+                                        gallery.clone()
+                                    };
+                                    let index = gallery
+                                        .iter()
+                                        .position(|item| item.instance == instance)
+                                        .unwrap_or(0);
+                                    move |event: MouseEvent| {
+                                        event.stop_propagation();
+                                        *crate::components::app::LIGHTBOX.write() =
+                                            Some(crate::components::app::LightboxState {
+                                                images: gallery.clone(),
+                                                index,
+                                            });
+                                    }
+                                },
+                            }
+                        } else {
+                            div { class: "flex items-center gap-2 text-xs text-text-muted",
+                                div { class: "animate-spin w-3 h-3 border-2 border-text-muted border-t-transparent rounded-full" }
+                                {t("Preparing image...")}
+                            }
                         }
-                    } else {
-                        div { class: "flex items-center gap-2 text-xs text-text-muted",
-                            div { class: "animate-spin w-3 h-3 border-2 border-text-muted border-t-transparent rounded-full" }
-                            {t("Preparing image...")}
+                        div { class: "flex items-center justify-end gap-1.5 flex-wrap",
+                            if can_retire() {
+                                button {
+                                    r#type: "button",
+                                    class: "px-2 py-1 text-xs text-red-400 hover:bg-red-500/10 border border-border rounded-lg",
+                                    title: t("Hide this image for everyone on the forum and block its hash"),
+                                    onclick: retire,
+                                    {t("Retire")}
+                                }
+                            }
+                            if is_board_owner() {
+                                button {
+                                    r#type: "button",
+                                    class: "px-2 py-1 text-xs text-red-400 hover:bg-red-500/10 border border-border rounded-lg",
+                                    title: t("Empty the image contract itself (uploader and forum owners)"),
+                                    onclick: retire_contract,
+                                    {t("Retire blob")}
+                                }
+                            }
+                            button {
+                                r#type: "button",
+                                class: "px-2 py-1 text-xs text-text-muted hover:bg-surface-hover border border-border rounded-lg",
+                                title: t("Never download or show this hash on this device"),
+                                onclick: block,
+                                {t("Block")}
+                            }
                         }
                     }
                 },

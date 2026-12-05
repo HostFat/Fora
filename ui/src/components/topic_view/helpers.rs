@@ -33,7 +33,7 @@ pub(super) fn reactor_names_map(
     names
 }
 
-pub(super) fn short_id(id: MemberId) -> String {
+pub(crate) fn short_id(id: MemberId) -> String {
     id.to_string().chars().take(8).collect()
 }
 
@@ -41,14 +41,14 @@ pub(super) fn short_topic(id: MessageId) -> String {
     id.to_string().chars().take(8).collect()
 }
 
-pub(super) fn format_time(ms: i64) -> String {
+pub(crate) fn format_time(ms: i64) -> String {
     if ms <= 0 {
         return String::new();
     }
     crate::util::format_utc_as_local_time(ms)
 }
 
-pub(super) fn format_full_time(ms: i64) -> String {
+pub(crate) fn format_full_time(ms: i64) -> String {
     if ms <= 0 {
         return String::new();
     }

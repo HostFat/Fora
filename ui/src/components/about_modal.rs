@@ -47,6 +47,11 @@ pub fn AboutModal() -> Element {
         div {
             class: "fixed inset-0 z-50 flex items-center justify-center p-4",
             tabindex: "0",
+            onmounted: move |evt| {
+                spawn(async move {
+                    let _ = evt.set_focus(true).await;
+                });
+            },
             onkeydown: move |evt: KeyboardEvent| {
                 if evt.key() == Key::Escape {
                     evt.prevent_default();

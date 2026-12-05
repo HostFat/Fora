@@ -2,11 +2,9 @@
 
 use crate::components::app::{BOARDS, CURRENT_BOARD};
 use crate::i18n::{t, tf};
-use crate::util::ecies::unseal_bytes_with_secrets;
 use crate::util::format_utc_as_local_time;
 use dioxus::prelude::*;
 use fora_core::board_state::member::MemberId;
-use std::collections::HashMap;
 use std::time::UNIX_EPOCH;
 use wasm_bindgen_futures::spawn_local;
 
@@ -34,23 +32,11 @@ pub fn AuditView() -> Element {
     let Some(board) = board.read().clone() else {
         return rsx! {};
     };
-    let names: HashMap<MemberId, String> = board
-        .board_state
-        .member_info
-        .member_info
-        .iter()
-        .map(|info| {
-            let nickname = match unseal_bytes_with_secrets(
-                &info.member_info.preferred_nickname,
-                &board.secrets,
-            ) {
-                Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
-                Err(_) => info.member_info.preferred_nickname.to_string_lossy(),
-            };
-            (info.member_info.member_id, nickname)
-        })
-        .collect();
-    let name = |id: &MemberId| names.get(id).cloned().unwrap_or_else(|| id.to_string());
+    let name = |id: &MemberId| {
+        board
+            .display_nickname(*id)
+            .unwrap_or_else(|| id.to_string())
+    };
 
     let mut entries: Vec<(i64, String)> = Vec::new();
     for ban in &board.board_state.bans.0 {
@@ -128,9 +114,8 @@ pub fn AuditView() -> Element {
         let signer = retirement
             .signer
             .map(|id| {
-                names
-                    .get(&id)
-                    .cloned()
+                board
+                    .display_nickname(id)
                     .unwrap_or_else(|| crate::util::format_short_member_id(&id.to_string()))
             })
             .unwrap_or_else(|| t("the owner"));

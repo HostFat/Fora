@@ -144,6 +144,7 @@ pub fn cancel_active() {
 pub fn ConfirmModal() -> Element {
     let mut input_value = use_signal(String::new);
     let mut last_dialog_id = use_signal(|| 0u64);
+    let mut last_hash = use_signal(|| crate::components::app::CURRENT_HASH.peek().clone());
 
     use_effect(move || {
         let next_id = CONFIRM_DIALOG.read().as_ref().map(|d| d.id).unwrap_or(0);
@@ -153,10 +154,22 @@ pub fn ConfirmModal() -> Element {
         }
     });
 
+    use_effect(move || {
+        let current_hash = crate::components::app::CURRENT_HASH.read().clone();
+        if *last_hash.peek() != current_hash {
+            last_hash.set(current_hash);
+            if CONFIRM_DIALOG.peek().is_some() {
+                input_value.set(String::new());
+                cancel_active();
+            }
+        }
+    });
+
     let Some(state) = CONFIRM_DIALOG.read().clone() else {
         return rsx! {};
     };
 
+    let has_input = state.input_label.is_some();
     let confirm_btn_class = if state.danger {
         "px-4 py-2 text-sm font-medium rounded-lg bg-red-600 hover:bg-red-700 text-white transition-colors"
     } else {
@@ -165,8 +178,17 @@ pub fn ConfirmModal() -> Element {
 
     rsx! {
         div {
+            key: "{state.id}",
             class: "fixed inset-0 z-[120] flex items-center justify-center p-4",
             tabindex: "0",
+            onmounted: move |evt| {
+                if !has_input {
+                    let el = evt.data();
+                    spawn(async move {
+                        let _ = el.set_focus(true).await;
+                    });
+                }
+            },
             onkeydown: move |evt: KeyboardEvent| {
                 if evt.key() == Key::Escape {
                     evt.prevent_default();
@@ -206,6 +228,12 @@ pub fn ConfirmModal() -> Element {
                                 class: "w-full px-3 py-2 text-sm bg-surface border border-border rounded-lg text-text placeholder-text-muted focus:outline-none focus:border-accent",
                                 placeholder: state.input_placeholder.as_deref().unwrap_or(""),
                                 value: "{input_value}",
+                                onmounted: move |evt| {
+                                    let el = evt.data();
+                                    spawn(async move {
+                                        let _ = el.set_focus(true).await;
+                                    });
+                                },
                                 oninput: move |evt| input_value.set(evt.value()),
                                 onkeydown: move |evt: KeyboardEvent| {
                                     if evt.key() == Key::Enter {

@@ -40,10 +40,17 @@ pub fn OpenJoinModal() -> Element {
     let mut last_board = use_signal(|| None::<KeySetId>);
     let mut standalone_id = use_signal(|| false);
 
-    // Reset modal inputs when opened for a different board.
+    use_drop(move || {
+        if let Ok(flag) = cancel_flag.try_peek() {
+            flag.set(true);
+        }
+    });
+
+    // Reset modal inputs when opened for a different board or closed externally.
     use_effect(move || {
         let target = *OPEN_JOIN_MODAL.read();
         if *last_board.peek() != target {
+            cancel_flag.peek().set(true);
             last_board.set(target);
             error.set(None);
             busy_label.set(None);
@@ -108,26 +115,29 @@ pub fn OpenJoinModal() -> Element {
     };
     let use_viso = *include_viso.read();
 
-    let (native_bits, viso_bits, gk_usd, satisfies_policy) = match &active_profile {
-        Some(p) => {
-            let n = p.native_pow_bits();
-            let v = if use_viso { p.verified_viso_ante_bits() } else { 0 };
-            let g = if use_gk { p.ghostkey_amount_usd } else { None };
-            let pow_ok = n.max(v) >= min_pow;
-            let gk_ok = match (gk_min_usd, g) {
-                (Some(req), Some(have)) if req >= 1 => have >= req,
-                (None, Some(have)) if ghostkey_only => have >= required_gk_usd,
-                _ => false,
-            };
-            let ok = if ghostkey_only {
-                gk_ok
-            } else {
-                pow_ok || gk_ok
-            };
-            (n, v, g, ok)
-        }
-        None => (0, 0, None, !ghostkey_only && min_pow == 0),
-    };
+    let (native_bits, available_viso_bits, available_gk_usd, satisfies_policy) =
+        match &active_profile {
+            Some(p) => {
+                let n = p.native_pow_bits();
+                let avail_v = p.verified_viso_ante_bits();
+                let avail_g = p.ghostkey_amount_usd;
+                let attached_v = if use_viso { avail_v } else { 0 };
+                let attached_g = if use_gk { avail_g } else { None };
+                let pow_ok = n.max(attached_v) >= min_pow;
+                let gk_ok = match (gk_min_usd, attached_g) {
+                    (Some(req), Some(have)) if req >= 1 => have >= req,
+                    (None, Some(have)) if ghostkey_only => have >= required_gk_usd,
+                    _ => false,
+                };
+                let ok = if ghostkey_only {
+                    gk_ok
+                } else {
+                    pow_ok || gk_ok
+                };
+                (n, avail_v, avail_g, ok)
+            }
+            None => (0, 0, None, !ghostkey_only && min_pow == 0),
+        };
 
     let is_busy = *mining.read() || busy_label.read().is_some();
 
@@ -137,6 +147,11 @@ pub fn OpenJoinModal() -> Element {
             role: "dialog",
             aria_modal: "true",
             tabindex: "0",
+            onmounted: move |evt| {
+                spawn(async move {
+                    let _ = evt.set_focus(true).await;
+                });
+            },
             onkeydown: move |evt: KeyboardEvent| {
                 if evt.key() == Key::Escape && !(*mining.read() || busy_label.read().is_some()) {
                     evt.prevent_default();
@@ -303,16 +318,26 @@ pub fn OpenJoinModal() -> Element {
                                     {tf("Native PoW: {bits}b", &[("bits", &native_bits.to_string())])}
                                 }
                                 if prof.viso_pk.is_some() {
-                                    span { class: "px-2 py-0.5 rounded bg-panel border border-border text-text-muted",
+                                    span {
+                                        class: if prof.viso_proof.is_some() && use_viso {
+                                            "px-2 py-0.5 rounded bg-panel border border-accent/40 text-accent"
+                                        } else {
+                                            "px-2 py-0.5 rounded bg-panel border border-border text-text-muted"
+                                        },
                                         {if prof.viso_proof.is_some() {
-                                            tf("Viso ante: {bits}b", &[("bits", &viso_bits.to_string())])
+                                            tf("Viso ante: {bits}b", &[("bits", &available_viso_bits.to_string())])
                                         } else {
                                             t("Viso: not yet bound on-chain")
                                         }}
                                     }
                                 }
-                                if let Some(usd) = gk_usd {
-                                    span { class: "px-2 py-0.5 rounded bg-panel border border-accent/40 text-accent",
+                                if let Some(usd) = available_gk_usd {
+                                    span {
+                                        class: if use_gk {
+                                            "px-2 py-0.5 rounded bg-panel border border-accent/40 text-accent"
+                                        } else {
+                                            "px-2 py-0.5 rounded bg-panel border border-border text-text-muted"
+                                        },
                                         {tf("GhostKey: ${usd}", &[("usd", &usd.to_string())])}
                                     }
                                 }
@@ -662,6 +687,7 @@ pub fn OpenJoinModal() -> Element {
                                                             bd.standalone = true;
                                                         }
                                                     });
+                                                    let _ = crate::components::app::chat_delegate::save_boards_and_wait().await;
                                                 }
                                                 crate::components::app::toasts::show(t("Joined forum! You can now post."));
                                                 close();
