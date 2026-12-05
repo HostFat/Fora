@@ -15,6 +15,159 @@ use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 use fora_core::crypto::KeySetId;
 use std::ops::Deref;
 
+/// Per-forum Public Directory activity controls shared by owners and members:
+/// - Enable/disable sharing on this forum (with override vs Identities default)
+/// - Per-forum outgoing ping Proof-of-Work override
+/// - Per-forum GhostKey ping override (only shown when the posting identity on
+///   this forum has a linked GhostKey)
+#[component]
+fn BoardDirectoryActivityControls(board_vk: KeySetId) -> Element {
+    let share_dir_activity = crate::components::app::share_directory_activity_for_board(&board_vk);
+    let has_dir_override =
+        crate::components::app::share_directory_activity_override(&board_vk).is_some();
+    let global_ping_pow = crate::components::app::DIRECTORY_FILTER_PREFS
+        .read()
+        .send_ping_pow_bits;
+    let pow_override = crate::components::app::board_ping_pow_override(&board_vk);
+    let pow_select_val = pow_override.map(|v| v.to_string()).unwrap_or_default();
+    let gk_override = crate::components::app::board_ping_ghostkey_override(&board_vk);
+    let gk_select_val = match gk_override {
+        None => "default",
+        Some(true) => "on",
+        Some(false) => "off",
+    };
+
+    // Only expose per-forum GhostKey ping control if the posting identity here
+    // actually has a linked GhostKey.
+    let identity_gk_default: Option<(String, Option<u32>, bool)> = {
+        let boards = BOARDS.read();
+        boards.map.get(&board_vk).and_then(|bd| {
+            let p = boards.profile_for_board(bd)?;
+            if p.ghostkey_proof.is_some() && p.ghostkey_fingerprint.is_some() {
+                Some((p.name.clone(), p.ghostkey_amount_usd, p.directory_ping_ghostkey))
+            } else {
+                None
+            }
+        })
+    };
+
+    rsx! {
+        div { class: "space-y-3",
+            div { class: "flex items-start justify-between gap-2",
+                label { class: "flex items-start gap-3 cursor-pointer flex-1",
+                    input {
+                        r#type: "checkbox",
+                        class: "mt-0.5 w-4 h-4 rounded border-border accent-accent",
+                        checked: share_dir_activity,
+                        onchange: move |evt| {
+                            crate::components::app::set_share_directory_activity_for_board(
+                                board_vk,
+                                evt.checked(),
+                            );
+                        },
+                    }
+                    div { class: "flex flex-col min-w-0",
+                        div { class: "flex items-center gap-1.5 flex-wrap",
+                            span { class: "text-xs sm:text-sm font-medium text-text",
+                                {t("Share my activity on this forum with Public Directory")}
+                            }
+                            if has_dir_override {
+                                span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] text-text-muted",
+                                    {t("Custom")}
+                                }
+                            }
+                        }
+                        span { class: "text-xs text-text-muted",
+                            {t("Overrides your global Identities default for this forum only. Sends at most one anonymous daily PoW ping when you post if this forum is listed.")}
+                        }
+                    }
+                }
+                if has_dir_override {
+                    button {
+                        r#type: "button",
+                        class: "text-[11px] text-accent hover:underline flex-shrink-0 mt-0.5",
+                        onclick: move |_| {
+                            crate::components::app::clear_share_directory_activity_override(
+                                board_vk,
+                            );
+                        },
+                        {t("Use default")}
+                    }
+                }
+            }
+
+            if share_dir_activity {
+                div { class: "pl-7 space-y-2.5",
+                    div { class: "flex items-center justify-between gap-2 flex-wrap",
+                        label { class: "text-xs text-text-muted",
+                            {t("Outgoing ping Proof-of-Work")}
+                        }
+                        select {
+                            class: "px-2.5 py-1 bg-surface border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                            value: "{pow_select_val}",
+                            onchange: move |evt| {
+                                let v = evt.value();
+                                let parsed = if v.is_empty() {
+                                    None
+                                } else {
+                                    v.parse::<u8>().ok()
+                                };
+                                crate::components::app::set_board_ping_pow_override(
+                                    board_vk,
+                                    parsed,
+                                );
+                            },
+                            option { value: "",
+                                {tf("Use default ({bits} bits)", &[("bits", &global_ping_pow.to_string())])}
+                            }
+                            option { value: "16", {t("16 bits (default)")} }
+                            option { value: "18", {t("18 bits (~0.1s)")} }
+                            option { value: "20", {t("20 bits (~0.3s)")} }
+                            option { value: "22", {t("22 bits (~1.5s)")} }
+                        }
+                    }
+
+                    if let Some((_id_name, gk_usd, id_default_on)) = identity_gk_default {
+                        div { class: "flex items-center justify-between gap-2 flex-wrap",
+                            label { class: "text-xs text-text-muted",
+                                {if let Some(usd) = gk_usd {
+                                    tf("GhostKey on pings here (🛡 ${usd})", &[("usd", &usd.to_string())])
+                                } else {
+                                    t("GhostKey on pings here")
+                                }}
+                            }
+                            select {
+                                class: "px-2.5 py-1 bg-surface border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                                value: "{gk_select_val}",
+                                onchange: move |evt| {
+                                    let override_val = match evt.value().as_str() {
+                                        "on" => Some(true),
+                                        "off" => Some(false),
+                                        _ => None,
+                                    };
+                                    crate::components::app::set_board_ping_ghostkey_override(
+                                        board_vk,
+                                        override_val,
+                                    );
+                                },
+                                option { value: "default",
+                                    {if id_default_on {
+                                        t("Use identity default (On)")
+                                    } else {
+                                        t("Use identity default (Off)")
+                                    }}
+                                }
+                                option { value: "on", {t("Attach on this forum")} }
+                                option { value: "off", {t("Do not attach here")} }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Board settings view, reusable both as an inline page under `Manage` and
 /// inside the sidebar `EditBoardModal`. Call sites MUST key this component on
 /// `board_key_str` so switching forums resets every signal cleanly.
@@ -132,9 +285,6 @@ pub fn BoardSettingsContent(
     let is_owner = *user_is_owner.read();
     let is_current_board = crate::components::app::CURRENT_BOARD.read().owner_key == Some(board_vk);
     let is_public_board = config.privacy_mode == PrivacyMode::Public;
-    let share_dir_activity = crate::components::app::share_directory_activity_for_board(&board_vk);
-    let has_dir_override =
-        crate::components::app::share_directory_activity_override(&board_vk).is_some();
 
     let (display_name, contact_mail_text) = editing_board
         .read()
@@ -552,49 +702,8 @@ pub fn BoardSettingsContent(
                                 }
                             }
 
-                            div { class: "pt-3 border-t border-border/50 space-y-1.5",
-                                div { class: "flex items-start justify-between gap-2",
-                                    label { class: "flex items-start gap-3 cursor-pointer flex-1",
-                                        input {
-                                            r#type: "checkbox",
-                                            class: "mt-0.5 w-4 h-4 rounded border-border accent-accent",
-                                            checked: share_dir_activity,
-                                            onchange: move |evt| {
-                                                crate::components::app::set_share_directory_activity_for_board(
-                                                    board_vk,
-                                                    evt.checked(),
-                                                );
-                                            },
-                                        }
-                                        div { class: "flex flex-col",
-                                            div { class: "flex items-center gap-1.5 flex-wrap",
-                                                span { class: "text-xs sm:text-sm font-medium text-text",
-                                                    {t("Share my activity on this forum with Public Directory")}
-                                                }
-                                                if has_dir_override {
-                                                    span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] text-text-muted",
-                                                        {t("Custom")}
-                                                    }
-                                                }
-                                            }
-                                            span { class: "text-xs text-text-muted",
-                                                {t("Overrides the global Explore default for this forum only. Sends at most one anonymous daily PoW ping when you post if this forum is listed.")}
-                                            }
-                                        }
-                                    }
-                                    if has_dir_override {
-                                        button {
-                                            r#type: "button",
-                                            class: "text-[11px] text-accent hover:underline flex-shrink-0 mt-0.5",
-                                            onclick: move |_| {
-                                                crate::components::app::clear_share_directory_activity_override(
-                                                    board_vk,
-                                                );
-                                            },
-                                            {t("Use default")}
-                                        }
-                                    }
-                                }
+                            div { class: "pt-3 border-t border-border/50",
+                                BoardDirectoryActivityControls { board_vk }
                             }
                         }
                     }
@@ -645,49 +754,8 @@ pub fn BoardSettingsContent(
                         board_vk,
                         open_join_enabled: config.open_join_enabled,
                     }
-                    div { class: "rounded-xl border border-border/70 bg-bg/40 p-4 space-y-1.5",
-                        div { class: "flex items-start justify-between gap-2",
-                            label { class: "flex items-start gap-3 cursor-pointer flex-1",
-                                input {
-                                    r#type: "checkbox",
-                                    class: "mt-0.5 w-4 h-4 rounded border-border accent-accent",
-                                    checked: share_dir_activity,
-                                    onchange: move |evt| {
-                                        crate::components::app::set_share_directory_activity_for_board(
-                                            board_vk,
-                                            evt.checked(),
-                                        );
-                                    },
-                                }
-                                div { class: "flex flex-col",
-                                    div { class: "flex items-center gap-1.5 flex-wrap",
-                                        span { class: "text-xs sm:text-sm font-medium text-text",
-                                            {t("Share my activity on this forum with Public Directory")}
-                                        }
-                                        if has_dir_override {
-                                            span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] text-text-muted",
-                                                {t("Custom")}
-                                            }
-                                        }
-                                    }
-                                    span { class: "text-xs text-text-muted",
-                                        {t("Overrides the global Explore default for this forum only.")}
-                                    }
-                                }
-                            }
-                            if has_dir_override {
-                                button {
-                                    r#type: "button",
-                                    class: "text-[11px] text-accent hover:underline flex-shrink-0 mt-0.5",
-                                    onclick: move |_| {
-                                        crate::components::app::clear_share_directory_activity_override(
-                                            board_vk,
-                                        );
-                                    },
-                                    {t("Use default")}
-                                }
-                            }
-                        }
+                    div { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
+                        BoardDirectoryActivityControls { board_vk }
                     }
                 }
             }

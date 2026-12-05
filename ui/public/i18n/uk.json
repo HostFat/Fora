@@ -1583,5 +1583,18 @@
   "Archived HD identities ({count})": "Архівні HD-особистості ({count})",
   "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "Приховані з активних списків і синхронізовані через ваш Особистий сейф. Оскільки ці ключі виводяться з вашої Master Seed, ви можете відновити будь-яку з них у будь-який момент.",
   "HD identity \"{name}\" restored.": "HD-особистість «{name}» відновлено.",
-  "Restore": "Відновити"
+  "Restore": "Відновити",
+  "Attach this GhostKey to Public Directory activity pings": "Прикріплювати цей GhostKey до пінгів активності в публічному каталозі",
+  "Privacy note: only applies when posting as this identity (other aliases stay anonymous). Makes this GhostKey fingerprint publicly visible in daily activity pings.": "Примітка щодо приватності: діє лише під час публікацій від цієї особистості (інші псевдоніми залишаються анонімними). Робить відбиток цього GhostKey публічно видимим у щоденних пінгах активності.",
+  "Public Directory activity": "Активність у публічному каталозі",
+  "You can override these settings per forum under Forum Settings. To attach a GhostKey to pings, enable it on that specific identity above.": "Ці налаштування можна перевизначити для кожного форуму в Налаштуваннях форуму. Щоб прикріплювати GhostKey до пінгів, увімкніть цю опцію для потрібної особистості вище.",
+  "Overrides your global Identities default for this forum only. Sends at most one anonymous daily PoW ping when you post if this forum is listed.": "Перевизначає глобальні налаштування ваших Особистостей лише для цього форуму. Надсилає не більше одного анонімного щоденного PoW-пінгу під час публікації, якщо форум є в каталозі.",
+  "Use default ({bits} bits)": "За замовчуванням ({bits} біт)",
+  "GhostKey on pings here (🛡 ${usd})": "GhostKey у пінгах тут (🛡 ${usd})",
+  "GhostKey on pings here": "GhostKey у пінгах тут",
+  "Use identity default (On)": "За замовчуванням особистості (Увімк.)",
+  "Use identity default (Off)": "За замовчуванням особистості (Вимк.)",
+  "Attach on this forum": "Прикріплювати на цьому форумі",
+  "Do not attach here": "Не прикріплювати тут",
+  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "Налаштування надсилання вашої активності за замовчуванням розташовані в розділі «Особистості» (Налаштування пристрою), а перевизначення — у Налаштуваннях форуму."
 }

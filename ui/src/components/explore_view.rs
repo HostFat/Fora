@@ -11,9 +11,8 @@ use crate::components::app::{
         self, DIRECTORY_LOADING, DIRECTORY_STATE, DIRECTORY_SYNCED,
     },
     hide_directory_board, parse_board_id_for_blacklist, set_directory_filter_prefs,
-    set_share_directory_activity, unhide_directory_board, BOARDS, CURRENT_BOARD,
-    DIRECTORY_FILTER_PREFS, DIRECTORY_HIDDEN_BOARDS, DirectoryFilterPrefsV1,
-    SHARE_DIRECTORY_ACTIVITY,
+    unhide_directory_board, BOARDS, CURRENT_BOARD, DIRECTORY_FILTER_PREFS,
+    DIRECTORY_HIDDEN_BOARDS, DirectoryFilterPrefsV1,
 };
 use crate::components::board_list::{
     board_badge_style, board_initials, short_board_id, BoardMonogram,
@@ -492,7 +491,6 @@ pub fn ExploreView() -> Element {
     let weighted_ranking = filter_prefs.weighted_ranking;
     let synced = *DIRECTORY_SYNCED.read();
     let loading = *DIRECTORY_LOADING.read();
-    let share_activity = *SHARE_DIRECTORY_ACTIVITY.read();
     let now = now_ms();
     let ref_day = state.max_day();
     let params = directory_contract::directory_params();
@@ -1360,73 +1358,9 @@ pub fn ExploreView() -> Element {
                             }
                         }
 
-                        // 2. Your Activity Sharing (Outgoing Pings)
-                        div { class: "border-t border-border/60 pt-4 space-y-3",
-                            h4 { class: "text-sm font-semibold text-text",
-                                {t("Your Activity Sharing")}
-                            }
-                            div { class: "rounded-lg bg-surface border border-border p-3 space-y-3",
-                                label { class: "flex items-start gap-2.5 cursor-pointer",
-                                    input {
-                                        r#type: "checkbox",
-                                        class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
-                                        checked: share_activity,
-                                        onchange: move |evt| {
-                                            set_share_directory_activity(evt.checked());
-                                        },
-                                    }
-                                    div { class: "min-w-0",
-                                        p { class: "text-xs sm:text-sm font-medium text-text",
-                                            {t("Share activity on public forums by default")}
-                                        }
-                                        p { class: "text-xs text-text-muted mt-0.5",
-                                            {t("Applies unless overridden per forum in Forum Settings or the post composer. Sends at most one anonymous daily PoW ping; message text and your identity are never shared.")}
-                                        }
-                                    }
-                                }
-
-                                div { class: "pt-2 border-t border-border/50 flex items-center justify-between gap-2 flex-wrap",
-                                    label { class: "text-xs font-medium text-text",
-                                        {t("Outgoing ping Proof-of-Work")}
-                                    }
-                                    select {
-                                        class: "px-2.5 py-1 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
-                                        value: "{filter_prefs.send_ping_pow_bits}",
-                                        onchange: move |evt| {
-                                            if let Ok(v) = evt.value().parse::<u8>() {
-                                                let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
-                                                next.send_ping_pow_bits = v;
-                                                set_directory_filter_prefs(next);
-                                            }
-                                        },
-                                        option { value: "16", {t("16 bits (default)")} }
-                                        option { value: "18", {t("18 bits (~0.1s)")} }
-                                        option { value: "20", {t("20 bits (~0.3s)")} }
-                                        option { value: "22", {t("22 bits (~1.5s)")} }
-                                    }
-                                }
-
-                                label { class: "flex items-start gap-2.5 cursor-pointer pt-2 border-t border-border/50",
-                                    input {
-                                        r#type: "checkbox",
-                                        class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
-                                        checked: filter_prefs.send_ping_attach_ghostkey,
-                                        onchange: move |evt| {
-                                            let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
-                                            next.send_ping_attach_ghostkey = evt.checked();
-                                            set_directory_filter_prefs(next);
-                                        },
-                                    }
-                                    div { class: "min-w-0",
-                                        p { class: "text-xs font-medium text-text",
-                                            {t("Attach my default GhostKey to activity pings (optional)")}
-                                        }
-                                        p { class: "text-[11px] text-amber-300/90 mt-0.5",
-                                            {t("Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.")}
-                                        }
-                                    }
-                                }
-                            }
+                        // Note pointing outgoing activity sharing to Identities & Forum Settings
+                        p { class: "text-[11px] text-text-muted",
+                            {t("Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.")}
                         }
 
                         // Hidden boards (Blacklist)

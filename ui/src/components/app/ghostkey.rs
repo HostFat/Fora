@@ -501,8 +501,32 @@ pub async fn sign_directory_listing_ghostkey_with_picker(
     verify_directory_sign_response(sign_resp, &expected_payload)
 }
 
+/// Non-blocking / short-timeout GhostKey signature for an opt-in background
+/// directory activity ping (`fora-dir-gk-ping-v1`) pinned to a specific
+/// identity's linked GhostKey fingerprint (so other aliases never leak it).
+pub async fn sign_directory_ping_ghostkey_for_fingerprint(
+    fingerprint: &str,
+    namespace: &str,
+    board_owner: &[u8; 32],
+    day: u32,
+    author_tag: &[u8; 16],
+) -> Result<(fora_directory_core::DirectoryGhostKeyProofV1, fora_directory_core::VerifiedDirectoryGhostKey), String> {
+    let expected_payload =
+        fora_directory_core::ghostkey_ping_bind_message(namespace, board_owner, day, author_tag);
+    let resp = send_ghostkey_request(
+        GhostkeyRequest::SignMessage {
+            fingerprint: fingerprint.to_string(),
+            message: expected_payload.clone(),
+        },
+        6_000,
+    )
+    .await?;
+    verify_directory_sign_response(resp, &expected_payload)
+}
+
 /// Non-blocking / short-timeout default GhostKey signature for an opt-in
 /// background directory activity ping (`fora-dir-gk-ping-v1`).
+#[allow(dead_code)]
 pub async fn sign_directory_ping_ghostkey_default(
     namespace: &str,
     board_owner: &[u8; 32],

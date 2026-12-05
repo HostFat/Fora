@@ -1583,5 +1583,18 @@
   "Archived HD identities ({count})": "Архивные HD-личности ({count})",
   "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "Скрыты из активных списков и синхронизированы через ваш Личный сейф. Поскольку эти ключи выводятся из вашей Master Seed, вы можете восстановить любую из них в любой момент.",
   "HD identity \"{name}\" restored.": "HD-личность «{name}» восстановлена.",
-  "Restore": "Восстановить"
+  "Restore": "Восстановить",
+  "Attach this GhostKey to Public Directory activity pings": "Прикреплять этот GhostKey к пингам активности в публичном каталоге",
+  "Privacy note: only applies when posting as this identity (other aliases stay anonymous). Makes this GhostKey fingerprint publicly visible in daily activity pings.": "Примечание о приватности: действует только при публикациях от этой личности (другие псевдонимы остаются анонимными). Делает отпечаток этого GhostKey публично видимым в ежедневных пингах активности.",
+  "Public Directory activity": "Активность в публичном каталоге",
+  "You can override these settings per forum under Forum Settings. To attach a GhostKey to pings, enable it on that specific identity above.": "Эти настройки можно переопределить для каждого форума в Настройках форума. Чтобы прикреплять GhostKey к пингам, включите эту опцию у нужной личности выше.",
+  "Overrides your global Identities default for this forum only. Sends at most one anonymous daily PoW ping when you post if this forum is listed.": "Переопределяет глобальные настройки ваших Личностей только для этого форума. Отправляет не более одного анонимного ежедневного PoW-пинга при публикации, если форум есть в каталоге.",
+  "Use default ({bits} bits)": "По умолчанию ({bits} бит)",
+  "GhostKey on pings here (🛡 ${usd})": "GhostKey в пингах здесь (🛡 ${usd})",
+  "GhostKey on pings here": "GhostKey в пингах здесь",
+  "Use identity default (On)": "По умолчанию личности (Вкл.)",
+  "Use identity default (Off)": "По умолчанию личности (Выкл.)",
+  "Attach on this forum": "Прикреплять на этом форуме",
+  "Do not attach here": "Не прикреплять здесь",
+  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "Настройки отправки вашей активности по умолчанию находятся в разделе «Личности» (Настройки устройства), а переопределения — в Настройках форума."
 }

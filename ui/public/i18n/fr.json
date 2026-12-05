@@ -1583,5 +1583,18 @@
   "Archived HD identities ({count})": "Identités HD archivées ({count})",
   "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "Masquées des listes actives et synchronisées dans votre coffre personnel. Comme ces clés dérivent de votre Master Seed, vous pouvez les restaurer à tout moment.",
   "HD identity \"{name}\" restored.": "Identité HD « {name} » restaurée.",
-  "Restore": "Restaurer"
+  "Restore": "Restaurer",
+  "Attach this GhostKey to Public Directory activity pings": "Joindre cette GhostKey aux pings d'activité de l'annuaire public",
+  "Privacy note: only applies when posting as this identity (other aliases stay anonymous). Makes this GhostKey fingerprint publicly visible in daily activity pings.": "Note de confidentialité : s'applique uniquement lorsque vous publiez avec cette identité (les autres alias restent anonymes). Rend l'empreinte de cette GhostKey publiquement visible dans les pings quotidiens.",
+  "Public Directory activity": "Activité de l'annuaire public",
+  "You can override these settings per forum under Forum Settings. To attach a GhostKey to pings, enable it on that specific identity above.": "Vous pouvez remplacer ces paramètres par forum dans Paramètres du forum. Pour joindre une GhostKey aux pings, activez-la sur l'identité correspondante ci-dessus.",
+  "Overrides your global Identities default for this forum only. Sends at most one anonymous daily PoW ping when you post if this forum is listed.": "Remplace votre réglage global d'Identités uniquement pour ce forum. Envoie au plus un ping PoW anonyme par jour lorsque vous publiez si ce forum est listé.",
+  "Use default ({bits} bits)": "Utiliser par défaut ({bits} bits)",
+  "GhostKey on pings here (🛡 ${usd})": "GhostKey sur les pings ici (🛡 ${usd})",
+  "GhostKey on pings here": "GhostKey sur les pings ici",
+  "Use identity default (On)": "Utiliser le défaut de l'identité (Activé)",
+  "Use identity default (Off)": "Utiliser le défaut de l'identité (Désactivé)",
+  "Attach on this forum": "Joindre sur ce forum",
+  "Do not attach here": "Ne pas joindre ici",
+  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "Vos réglages par défaut de partage d'activité se trouvent dans Identités (Paramètres de l'appareil), avec des exceptions par forum dans Paramètres du forum."
 }

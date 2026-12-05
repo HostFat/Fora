@@ -458,9 +458,17 @@ pub struct DirectoryFilterPrefsV1 {
     /// PoW difficulty used when sending this user's own daily activity pings (default: 16).
     #[serde(default = "default_min_ping_pow")]
     pub send_ping_pow_bits: u8,
-    /// Opt-in (default: false) to attach GhostKey attestation to this user's own daily pings.
+    /// Legacy global opt-in flag (kept for deserialization compatibility; GhostKey
+    /// ping opt-in is now configured per identity and per forum).
     #[serde(default)]
     pub send_ping_attach_ghostkey: bool,
+    /// Optional per-forum override for outgoing ping PoW difficulty (base58 board ID -> bits).
+    #[serde(default)]
+    pub board_ping_pow_overrides: std::collections::BTreeMap<String, u8>,
+    /// Optional per-forum override for attaching the posting identity's linked GhostKey
+    /// to outgoing activity pings (base58 board ID -> bool).
+    #[serde(default)]
+    pub board_ping_ghostkey_overrides: std::collections::BTreeMap<String, bool>,
 }
 
 impl Default for DirectoryFilterPrefsV1 {
@@ -478,6 +486,8 @@ impl Default for DirectoryFilterPrefsV1 {
             min_matching_pings_30d: 0,
             send_ping_pow_bits: default_min_ping_pow(),
             send_ping_attach_ghostkey: false,
+            board_ping_pow_overrides: std::collections::BTreeMap::new(),
+            board_ping_ghostkey_overrides: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -502,9 +512,13 @@ impl DirectoryFilterPrefsV1 {
     pub fn reset_view_filters(&mut self) {
         let send_pow = self.send_ping_pow_bits;
         let send_gk = self.send_ping_attach_ghostkey;
+        let board_pow = std::mem::take(&mut self.board_ping_pow_overrides);
+        let board_gk = std::mem::take(&mut self.board_ping_ghostkey_overrides);
         *self = Self::default();
         self.send_ping_pow_bits = send_pow;
         self.send_ping_attach_ghostkey = send_gk;
+        self.board_ping_pow_overrides = board_pow;
+        self.board_ping_ghostkey_overrides = board_gk;
     }
 
     pub fn normalized(mut self) -> Self {
@@ -519,6 +533,9 @@ impl DirectoryFilterPrefsV1 {
         self.send_ping_pow_bits = self
             .send_ping_pow_bits
             .clamp(fora_directory_core::PING_POW_BITS as u8, 22);
+        for bits in self.board_ping_pow_overrides.values_mut() {
+            *bits = (*bits).clamp(fora_directory_core::PING_POW_BITS as u8, 22);
+        }
         self
     }
 }
@@ -561,6 +578,52 @@ pub fn set_directory_filter_prefs(prefs: DirectoryFilterPrefsV1) {
     *DIRECTORY_FILTER_PREFS.write() = normalized.clone();
     save_directory_filter_prefs_to_local_storage(&normalized);
     mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_FILTERS);
+}
+
+pub fn board_ping_pow_override(board_owner: &KeySetId) -> Option<u8> {
+    let id = bs58::encode(board_owner.as_bytes()).into_string();
+    DIRECTORY_FILTER_PREFS
+        .read()
+        .board_ping_pow_overrides
+        .get(&id)
+        .copied()
+}
+
+pub fn set_board_ping_pow_override(board_owner: KeySetId, bits: Option<u8>) {
+    let id = bs58::encode(board_owner.as_bytes()).into_string();
+    let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+    match bits {
+        Some(v) => {
+            next.board_ping_pow_overrides.insert(id, v);
+        }
+        None => {
+            next.board_ping_pow_overrides.remove(&id);
+        }
+    }
+    set_directory_filter_prefs(next);
+}
+
+pub fn board_ping_ghostkey_override(board_owner: &KeySetId) -> Option<bool> {
+    let id = bs58::encode(board_owner.as_bytes()).into_string();
+    DIRECTORY_FILTER_PREFS
+        .read()
+        .board_ping_ghostkey_overrides
+        .get(&id)
+        .copied()
+}
+
+pub fn set_board_ping_ghostkey_override(board_owner: KeySetId, attach: Option<bool>) {
+    let id = bs58::encode(board_owner.as_bytes()).into_string();
+    let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+    match attach {
+        Some(v) => {
+            next.board_ping_ghostkey_overrides.insert(id, v);
+        }
+        None => {
+            next.board_ping_ghostkey_overrides.remove(&id);
+        }
+    }
+    set_directory_filter_prefs(next);
 }
 
 /// Desktop board-switcher presentation mode (mobile always uses the compact top dropdown).
@@ -2959,6 +3022,11 @@ mod ui_prefs_tests {
         hidden.insert("spamBoardId".to_string(), "Spam Forum".to_string());
         let mut aliases = std::collections::BTreeMap::new();
         aliases.insert("boardA".to_string(), "Bitcoin — Friends".to_string());
+        let mut ping_pow_overrides = std::collections::BTreeMap::new();
+        ping_pow_overrides.insert("boardA".to_string(), 22);
+        let mut ping_gk_overrides = std::collections::BTreeMap::new();
+        ping_gk_overrides.insert("boardA".to_string(), true);
+        ping_gk_overrides.insert("boardB".to_string(), false);
         let dir_filters = DirectoryFilterPrefsV1 {
             hide_inactive_30d: true,
             weighted_ranking: true,
@@ -2972,6 +3040,8 @@ mod ui_prefs_tests {
             min_matching_pings_30d: 3,
             send_ping_pow_bits: 20,
             send_ping_attach_ghostkey: true,
+            board_ping_pow_overrides: ping_pow_overrides,
+            board_ping_ghostkey_overrides: ping_gk_overrides,
         };
         let snap = UiPrefsSnapshot {
             theme: AppTheme::L2,

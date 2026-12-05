@@ -1583,5 +1583,18 @@
   "Archived HD identities ({count})": "Archived HD identities ({count})",
   "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.",
   "HD identity \"{name}\" restored.": "HD identity \"{name}\" restored.",
-  "Restore": "Restore"
+  "Restore": "Restore",
+  "Attach this GhostKey to Public Directory activity pings": "Attach this GhostKey to Public Directory activity pings",
+  "Privacy note: only applies when posting as this identity (other aliases stay anonymous). Makes this GhostKey fingerprint publicly visible in daily activity pings.": "Privacy note: only applies when posting as this identity (other aliases stay anonymous). Makes this GhostKey fingerprint publicly visible in daily activity pings.",
+  "Public Directory activity": "Public Directory activity",
+  "You can override these settings per forum under Forum Settings. To attach a GhostKey to pings, enable it on that specific identity above.": "You can override these settings per forum under Forum Settings. To attach a GhostKey to pings, enable it on that specific identity above.",
+  "Overrides your global Identities default for this forum only. Sends at most one anonymous daily PoW ping when you post if this forum is listed.": "Overrides your global Identities default for this forum only. Sends at most one anonymous daily PoW ping when you post if this forum is listed.",
+  "Use default ({bits} bits)": "Use default ({bits} bits)",
+  "GhostKey on pings here (🛡 ${usd})": "GhostKey on pings here (🛡 ${usd})",
+  "GhostKey on pings here": "GhostKey on pings here",
+  "Use identity default (On)": "Use identity default (On)",
+  "Use identity default (Off)": "Use identity default (Off)",
+  "Attach on this forum": "Attach on this forum",
+  "Do not attach here": "Do not attach here",
+  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings."
 }

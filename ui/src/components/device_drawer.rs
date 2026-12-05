@@ -810,6 +810,39 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                             }
                                                         }
                                                     }
+                                                    if profile.ghostkey_proof.is_some()
+                                                        && profile.ghostkey_fingerprint.is_some()
+                                                    {
+                                                        div { class: "mt-2 pt-2 border-t border-border/50",
+                                                            label { class: "flex items-start gap-2 cursor-pointer",
+                                                                input {
+                                                                    r#type: "checkbox",
+                                                                    class: "w-3.5 h-3.5 mt-0.5 rounded border-border accent-accent flex-shrink-0",
+                                                                    checked: profile.directory_ping_ghostkey,
+                                                                    onchange: {
+                                                                        let id = profile.id.clone();
+                                                                        move |evt| {
+                                                                            BOARDS.with_mut(|boards| {
+                                                                                boards.set_profile_directory_ping_ghostkey(
+                                                                                    &id,
+                                                                                    evt.checked(),
+                                                                                );
+                                                                            });
+                                                                            persist_profiles();
+                                                                        }
+                                                                    },
+                                                                }
+                                                                div { class: "min-w-0",
+                                                                    p { class: "text-[11px] font-medium text-text",
+                                                                        {t("Attach this GhostKey to Public Directory activity pings")}
+                                                                    }
+                                                                    p { class: "text-[10px] text-amber-300/90 mt-0.5",
+                                                                        {t("Privacy note: only applies when posting as this identity (other aliases stay anonymous). Makes this GhostKey fingerprint publicly visible in daily activity pings.")}
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                     if is_raising {
                                                         if let Some(default_target) = next_pow_opt {
                                                             div { class: "mt-2 pt-2 border-t border-border/60 flex flex-wrap items-center gap-2",
@@ -1410,6 +1443,64 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                             for opt in [10usize, 20, 30, 50] {
                                                 option { value: "{opt}", "{opt}" }
                                             }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Global Public Directory activity sharing defaults (per-forum overrides in Forum Settings)
+                            {
+                                let share_dir_default = *crate::components::app::SHARE_DIRECTORY_ACTIVITY.read();
+                                let dir_prefs = crate::components::app::DIRECTORY_FILTER_PREFS.read().clone();
+                                rsx! {
+                                    div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
+                                        h3 { class: "text-sm font-semibold text-text",
+                                            {t("Public Directory activity")}
+                                        }
+                                        label { class: "flex items-start gap-2.5 cursor-pointer",
+                                            input {
+                                                r#type: "checkbox",
+                                                class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
+                                                checked: share_dir_default,
+                                                onchange: move |evt| {
+                                                    crate::components::app::set_share_directory_activity(
+                                                        evt.checked(),
+                                                    );
+                                                },
+                                            }
+                                            div { class: "min-w-0",
+                                                p { class: "text-xs sm:text-sm font-medium text-text",
+                                                    {t("Share activity on public forums by default")}
+                                                }
+                                                p { class: "text-xs text-text-muted mt-0.5",
+                                                    {t("Applies unless overridden per forum in Forum Settings or the post composer. Sends at most one anonymous daily PoW ping; message text and your identity are never shared.")}
+                                                }
+                                            }
+                                        }
+                                        div { class: "pt-2 border-t border-border/50 flex items-center justify-between gap-2 flex-wrap",
+                                            label { class: "text-xs font-medium text-text",
+                                                {t("Outgoing ping Proof-of-Work")}
+                                            }
+                                            select {
+                                                class: "px-2.5 py-1 bg-surface border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                                                value: "{dir_prefs.send_ping_pow_bits}",
+                                                onchange: move |evt| {
+                                                    if let Ok(v) = evt.value().parse::<u8>() {
+                                                        let mut next = crate::components::app::DIRECTORY_FILTER_PREFS
+                                                            .peek()
+                                                            .clone();
+                                                        next.send_ping_pow_bits = v;
+                                                        crate::components::app::set_directory_filter_prefs(next);
+                                                    }
+                                                },
+                                                option { value: "16", {t("16 bits (default)")} }
+                                                option { value: "18", {t("18 bits (~0.1s)")} }
+                                                option { value: "20", {t("20 bits (~0.3s)")} }
+                                                option { value: "22", {t("22 bits (~1.5s)")} }
+                                            }
+                                        }
+                                        p { class: "text-[11px] text-text-muted",
+                                            {t("You can override these settings per forum under Forum Settings. To attach a GhostKey to pings, enable it on that specific identity above.")}
                                         }
                                     }
                                 }

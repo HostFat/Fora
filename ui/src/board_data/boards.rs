@@ -200,6 +200,10 @@ pub struct IdentityProfile {
     /// Cached GhostKey USD donation amount parsed from `notary_info`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghostkey_amount_usd: Option<u32>,
+    /// Opt-in (default: false) to attach this identity's linked GhostKey to
+    /// Public Directory daily activity pings when posting as this identity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub directory_ping_ghostkey: bool,
     /// HD derivation index if this profile was derived from the Master Seed HD.
     /// `None` for legacy or explicitly standalone keys (excluded from Personal Vault).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,6 +227,7 @@ impl IdentityProfile {
             ghostkey_proof: None,
             ghostkey_fingerprint: None,
             ghostkey_amount_usd: None,
+            directory_ping_ghostkey: false,
             hd_index: None,
         }
     }
@@ -887,6 +892,7 @@ impl Boards {
                 if newer {
                     existing.name = profile.name.clone();
                     existing.updated_at = profile.updated_at;
+                    existing.directory_ping_ghostkey = profile.directory_ping_ghostkey;
                 }
                 if profile.mail_address.is_some() {
                     existing.mail_address = profile.mail_address.clone();
@@ -909,6 +915,7 @@ impl Boards {
             if newer {
                 existing.name = profile.name.clone();
                 existing.updated_at = profile.updated_at;
+                existing.directory_ping_ghostkey = profile.directory_ping_ghostkey;
             }
             if profile.mail_address.is_some() {
                 existing.mail_address = profile.mail_address.clone();
@@ -942,6 +949,17 @@ impl Boards {
             return false;
         };
         profile.mail_address = address;
+        profile.updated_at = profile_stamp();
+        true
+    }
+
+    /// Enable or disable attaching this identity's linked GhostKey to Public
+    /// Directory daily activity pings when posting as this identity.
+    pub fn set_profile_directory_ping_ghostkey(&mut self, id: &str, enabled: bool) -> bool {
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else {
+            return false;
+        };
+        profile.directory_ping_ghostkey = enabled;
         profile.updated_at = profile_stamp();
         true
     }

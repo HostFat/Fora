@@ -449,18 +449,44 @@ pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
             }
 
             let params = directory_params();
+            let board_id_b58 = bs58::encode(owner_bytes).into_string();
             let filter_prefs = crate::components::app::DIRECTORY_FILTER_PREFS.peek().clone();
-            let ping_pow_bits = u32::from(filter_prefs.send_ping_pow_bits);
+            let ping_pow_bits = u32::from(
+                filter_prefs
+                    .board_ping_pow_overrides
+                    .get(&board_id_b58)
+                    .copied()
+                    .unwrap_or(filter_prefs.send_ping_pow_bits),
+            );
             let ping_ts = now_ms();
             let Ok(ping_day) = utc_day_from_ms(ping_ts) else {
                 return;
             };
             let ping_tag = derive_daily_author_tag(&owner_bytes, author_id.as_bytes(), ping_day);
 
-            // Optional opt-in GhostKey attestation on activity pings (default: OFF for privacy).
-            // Falls back silently to PoW-only if GhostKeys is unavailable or unapproved.
-            let gk_proof = if filter_prefs.send_ping_attach_ghostkey {
-                match crate::components::app::ghostkey::sign_directory_ping_ghostkey_default(
+            // Per-identity GhostKey ping opt-in (with optional per-forum override).
+            // Only the posting identity's own linked GhostKey is ever eligible,
+            // guaranteeing that unlinked/anonymous aliases never leak another identity's GhostKey.
+            let eligible_gk_fingerprint: Option<String> = {
+                let boards = crate::components::app::BOARDS.peek();
+                boards.map.get(&board_owner).and_then(|bd| {
+                    let profile = boards.profile_for_board(bd)?;
+                    let fp = profile.ghostkey_fingerprint.as_ref()?.trim();
+                    if fp.is_empty() || profile.ghostkey_proof.is_none() {
+                        return None;
+                    }
+                    let attach = filter_prefs
+                        .board_ping_ghostkey_overrides
+                        .get(&board_id_b58)
+                        .copied()
+                        .unwrap_or(profile.directory_ping_ghostkey);
+                    attach.then(|| fp.to_string())
+                })
+            };
+
+            let gk_proof = if let Some(fp) = eligible_gk_fingerprint {
+                match crate::components::app::ghostkey::sign_directory_ping_ghostkey_for_fingerprint(
+                    &fp,
                     &params.namespace,
                     &owner_bytes,
                     ping_day,

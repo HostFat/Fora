@@ -1583,5 +1583,18 @@
   "Archived HD identities ({count})": "已封存的 HD 身分（{count}）",
   "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "已從啟用清單中隱藏並同步至你的個人保險庫。由於這些金鑰由你的 Master Seed 衍生，你可以隨時還原其中任一個。",
   "HD identity \"{name}\" restored.": "已還原 HD 身分「{name}」。",
-  "Restore": "還原"
+  "Restore": "還原",
+  "Attach this GhostKey to Public Directory activity pings": "將此 GhostKey 附帶到公開目錄的活動訊號",
+  "Privacy note: only applies when posting as this identity (other aliases stay anonymous). Makes this GhostKey fingerprint publicly visible in daily activity pings.": "隱私提示：僅在使用此身分發文時生效（其他別名保持匿名）。這會使此 GhostKey 的指紋在每日活動訊號中公開可見。",
+  "Public Directory activity": "公開目錄活動",
+  "You can override these settings per forum under Forum Settings. To attach a GhostKey to pings, enable it on that specific identity above.": "你可以在「論壇設定」中依論壇覆寫這些設定。如需為活動訊號附帶 GhostKey，請在上方對應的身分中啟用。",
+  "Overrides your global Identities default for this forum only. Sends at most one anonymous daily PoW ping when you post if this forum is listed.": "僅為此論壇覆寫你的全域身分預設。若此論壇已列入目錄，發文時每天最多傳送一則匿名 PoW 活動訊號。",
+  "Use default ({bits} bits)": "使用預設（{bits} 位元）",
+  "GhostKey on pings here (🛡 ${usd})": "此論壇活動訊號的 GhostKey（🛡 ${usd}）",
+  "GhostKey on pings here": "此論壇活動訊號的 GhostKey",
+  "Use identity default (On)": "使用身分預設（開啟）",
+  "Use identity default (Off)": "使用身分預設（關閉）",
+  "Attach on this forum": "在此論壇附帶",
+  "Do not attach here": "不在此附帶",
+  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "你的活躍度傳送預設位於「身分」（裝置設定）中，並可在「論壇設定」中依論壇覆寫。"
 }

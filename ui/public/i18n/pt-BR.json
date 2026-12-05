@@ -1583,5 +1583,18 @@
   "Archived HD identities ({count})": "Identidades HD arquivadas ({count})",
   "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "Ocultas das listas ativas e sincronizadas no seu Cofre Pessoal. Como essas chaves derivam da sua Master Seed, você pode restaurar qualquer uma a qualquer momento.",
   "HD identity \"{name}\" restored.": "Identidade HD \"{name}\" restaurada.",
-  "Restore": "Restaurar"
+  "Restore": "Restaurar",
+  "Attach this GhostKey to Public Directory activity pings": "Anexar esta GhostKey aos pings de atividade do Diretório Público",
+  "Privacy note: only applies when posting as this identity (other aliases stay anonymous). Makes this GhostKey fingerprint publicly visible in daily activity pings.": "Nota de privacidade: aplica-se apenas ao publicar com esta identidade (outros apelidos continuam anônimos). Torna a impressão digital desta GhostKey publicamente visível nos pings diários.",
+  "Public Directory activity": "Atividade no Diretório Público",
+  "You can override these settings per forum under Forum Settings. To attach a GhostKey to pings, enable it on that specific identity above.": "Você pode substituir essas configurações por fórum em Configurações do fórum. Para anexar uma GhostKey aos pings, ative-a na identidade específica acima.",
+  "Overrides your global Identities default for this forum only. Sends at most one anonymous daily PoW ping when you post if this forum is listed.": "Substitui o padrão global das suas Identidades apenas para este fórum. Envia no máximo um ping PoW anônimo diário ao postar se este fórum estiver listado.",
+  "Use default ({bits} bits)": "Usar padrão ({bits} bits)",
+  "GhostKey on pings here (🛡 ${usd})": "GhostKey nos pings aqui (🛡 ${usd})",
+  "GhostKey on pings here": "GhostKey nos pings aqui",
+  "Use identity default (On)": "Usar padrão da identidade (Ativado)",
+  "Use identity default (Off)": "Usar padrão da identidade (Desativado)",
+  "Attach on this forum": "Anexar neste fórum",
+  "Do not attach here": "Não anexar aqui",
+  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "Seus padrões de compartilhamento de atividade ficam em Identidades (Configurações do dispositivo), com substituições por fórum em Configurações do fórum."
 }

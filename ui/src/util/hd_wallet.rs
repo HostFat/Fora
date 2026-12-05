@@ -452,6 +452,8 @@ pub struct VaultProfileEntry {
     pub ghostkey_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghostkey_amount_usd: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub directory_ping_ghostkey: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -569,6 +571,7 @@ pub fn build_vault_payload(
             ghostkey_proof: p.ghostkey_proof.clone(),
             ghostkey_fingerprint: p.ghostkey_fingerprint.clone(),
             ghostkey_amount_usd: p.ghostkey_amount_usd,
+            directory_ping_ghostkey: p.directory_ping_ghostkey,
         });
     }
     profiles.sort_by_key(|p| p.hd_index);
@@ -752,6 +755,7 @@ pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> 
                 {
                     ex.name = p.name.clone();
                     ex.updated_at = p.updated_at;
+                    ex.directory_ping_ghostkey = p.directory_ping_ghostkey;
                     if p.mail_address.is_some() {
                         ex.mail_address = p.mail_address.clone();
                     }
@@ -1109,6 +1113,7 @@ fn apply_vault_payload_to_local_inner(
             prof.ghostkey_proof = vp.ghostkey_proof.clone();
             prof.ghostkey_fingerprint = vp.ghostkey_fingerprint.clone();
             prof.ghostkey_amount_usd = vp.ghostkey_amount_usd;
+            prof.directory_ping_ghostkey = vp.directory_ping_ghostkey;
 
             // Keep profile_by_idx populated so boards using this HD index still
             // reconstruct their posting key even after the identity was forgotten.
@@ -1329,6 +1334,7 @@ mod tests {
                 ghostkey_proof: None,
                 ghostkey_fingerprint: None,
                 ghostkey_amount_usd: None,
+                directory_ping_ghostkey: false,
             }],
             removed_profiles: BTreeMap::new(),
             archived_profile_names: BTreeMap::new(),
@@ -1437,6 +1443,7 @@ mod tests {
                 ghostkey_proof: None,
                 ghostkey_fingerprint: None,
                 ghostkey_amount_usd: None,
+                directory_ping_ghostkey: false,
             }],
             removed_profiles: BTreeMap::new(),
             archived_profile_names: BTreeMap::new(),
@@ -1478,6 +1485,7 @@ mod tests {
                 ghostkey_proof: None,
                 ghostkey_fingerprint: None,
                 ghostkey_amount_usd: None,
+                directory_ping_ghostkey: false,
             }],
             removed_profiles: BTreeMap::new(),
             archived_profile_names: BTreeMap::new(),
@@ -1629,6 +1637,7 @@ mod tests {
                     ghostkey_proof: None,
                     ghostkey_fingerprint: None,
                     ghostkey_amount_usd: None,
+                    directory_ping_ghostkey: false,
                 },
                 VaultProfileEntry {
                     hd_index: 1,
@@ -1643,6 +1652,7 @@ mod tests {
                     ghostkey_proof: None,
                     ghostkey_fingerprint: None,
                     ghostkey_amount_usd: None,
+                    directory_ping_ghostkey: false,
                 },
             ],
             ..Default::default()
