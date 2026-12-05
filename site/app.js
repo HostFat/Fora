@@ -1,0 +1,137 @@
+(() => {
+  // === Single-line configuration ===
+  const CONTRACT_ID = "BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW";
+  // Paste the official Support Forum base58 board ID here once created
+  // (e.g. "9ukSZUdajpgnstuUa7ChfRTCy5fKeokbme3tRh3XZ2qU"). When empty, the
+  // Support Forum button opens Explore on web.freenet.org.
+  const SUPPORT_BOARD_ID = "";
+  const GATEWAY_ORIGIN = "https://web.freenet.org";
+  const LOCAL_ORIGIN = "http://127.0.0.1:7509";
+  const STORAGE_KEY = "freefora_site_lang_v1";
+  const RTL_LOCALES = new Set(["ar", "fa"]);
+
+  const localBase = `${LOCAL_ORIGIN}/v1/contract/web/${CONTRACT_ID}/`;
+  const gatewayBase = `${GATEWAY_ORIGIN}/v1/contract/web/${CONTRACT_ID}/`;
+  const supportRoute = SUPPORT_BOARD_ID ? `#/view/${SUPPORT_BOARD_ID}` : "#/explore";
+
+  const ctaLocal = document.getElementById("cta-local");
+  const ctaGateway = document.getElementById("cta-gateway");
+  const ctaSupport = document.getElementById("cta-support");
+  const cardGateway = document.getElementById("card-gateway-link");
+  const cardLocal = document.getElementById("card-local-link");
+  const footerGateway = document.getElementById("footer-gateway-link");
+  const supportNote = document.getElementById("support-note");
+  const contractCode = document.getElementById("contract-id-code");
+
+  if (ctaLocal) ctaLocal.href = localBase;
+  if (cardLocal) cardLocal.href = localBase;
+  if (ctaGateway) ctaGateway.href = `${gatewayBase}#/explore`;
+  if (cardGateway) cardGateway.href = `${gatewayBase}#/explore`;
+  if (footerGateway) footerGateway.href = `${gatewayBase}#/explore`;
+  if (ctaSupport) ctaSupport.href = `${gatewayBase}${supportRoute}`;
+  if (contractCode) contractCode.textContent = CONTRACT_ID;
+  if (supportNote && SUPPORT_BOARD_ID) {
+    supportNote.style.display = "none";
+  }
+
+  const catalogs = window.FREEFORA_I18N || {};
+  const supported = Object.keys(catalogs);
+
+  function resolveLocale(raw) {
+    if (!raw) return "en";
+    const norm = String(raw).trim().toLowerCase().replace("_", "-");
+    if (norm === "pt-br" || norm.startsWith("pt")) return "pt-BR";
+    if (norm === "zh-tw" || norm === "zh-hk" || norm === "zh-mo" || norm.includes("hant")) return "zh-TW";
+    if (norm.startsWith("zh")) return "zh-CN";
+    const exact = supported.find((code) => code.toLowerCase() === norm);
+    if (exact) return exact;
+    const base = norm.split("-")[0];
+    return supported.find((code) => code.toLowerCase() === base) || "en";
+  }
+
+  function detectInitialLocale() {
+    try {
+      const saved = window.localStorage.getItem(STORAGE_KEY);
+      if (saved && catalogs[saved]) return saved;
+    } catch {}
+    const langs = navigator.languages && navigator.languages.length
+      ? navigator.languages
+      : [navigator.language || "en"];
+    for (const lang of langs) {
+      const match = resolveLocale(lang);
+      if (catalogs[match]) return match;
+    }
+    return "en";
+  }
+
+  let activeLocale = "en";
+
+  function applyLocale(locale) {
+    const code = catalogs[locale] ? locale : "en";
+    activeLocale = code;
+    const dict = catalogs[code] || catalogs.en || {};
+    const fallback = catalogs.en || {};
+
+    document.documentElement.lang = code;
+    document.documentElement.dir = RTL_LOCALES.has(code) ? "rtl" : "ltr";
+
+    if (dict.page_title) {
+      document.title = dict.page_title;
+    }
+
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const key = el.getAttribute("data-i18n");
+      const text = dict[key] ?? fallback[key];
+      if (typeof text === "string") {
+        el.textContent = text;
+      }
+    });
+
+    const select = document.getElementById("lang-select");
+    if (select) {
+      select.value = code;
+      if (dict.choose_language) {
+        select.setAttribute("aria-label", dict.choose_language);
+      }
+    }
+  }
+
+  const select = document.getElementById("lang-select");
+  if (select) {
+    select.addEventListener("change", (evt) => {
+      const next = evt.target.value;
+      try {
+        window.localStorage.setItem(STORAGE_KEY, next);
+      } catch {}
+      applyLocale(next);
+    });
+  }
+
+  const copyBtn = document.getElementById("copy-contract-btn");
+  if (copyBtn) {
+    let resetTimer = null;
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(CONTRACT_ID);
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = CONTRACT_ID;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); } catch {}
+        document.body.removeChild(ta);
+      }
+      const dict = catalogs[activeLocale] || catalogs.en || {};
+      copyBtn.textContent = dict.copied_btn || "Copied!";
+      if (resetTimer) clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => {
+        const cur = catalogs[activeLocale] || catalogs.en || {};
+        copyBtn.textContent = cur.copy_btn || "Copy";
+      }, 2000);
+    });
+  }
+
+  applyLocale(detectInitialLocale());
+})();

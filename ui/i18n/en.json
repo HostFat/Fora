@@ -1621,5 +1621,7 @@
   "Activity, ranking & anti-spam": "Activity, ranking & anti-spam",
   "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.",
   "Local filters & hidden forums": "Local filters & hidden forums",
-  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see."
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.",
+  "Public gateway mode: keys created here live on the gateway server, not your computer. Never enter your local Master Seed here.": "Public gateway mode: keys created here live on the gateway server, not your computer. Never enter your local Master Seed here.",
+  "Export identity": "Export identity"
 }

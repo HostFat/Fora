@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fora — Decentralized Forums on Freenet</title>
+  <meta name="description" content="Fora is a decentralized, censorship-resistant forum platform running natively on Freenet with post-quantum cryptography, sovereign identities, and encrypted DMs.">
+  <meta property="og:title" content="Fora — Decentralized Forums on Freenet">
+  <meta property="og:description" content="Create public or private encrypted forums on Freenet with no central server, post-quantum security, and sovereign 24-word identities.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://freefora.org/">
+  <link rel="icon" type="image/svg+xml" href="./fora_logo.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Fora">
+        <img src="./fora_logo.svg" alt="" width="30" height="30">
+        <span>Fora</span>
+        <span class="brand-badge">Freenet</span>
+      </a>
+      <nav class="header-actions" aria-label="Primary">
+        <a class="nav-link" href="#features" data-i18n="nav_features">Features</a>
+        <a class="nav-link" href="#start" data-i18n="nav_start">Get Started</a>
+        <a class="nav-link" href="#migration" data-i18n="nav_migration">Security &amp; Migration</a>
+        <a class="nav-link" href="https://github.com/HostFat/Fora" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <select id="lang-select" name="language" class="lang-select" aria-label="Choose language">
+          <option value="en">English</option>
+          <option value="it">Italiano</option>
+          <option value="de">Deutsch</option>
+          <option value="es">Español</option>
+          <option value="fr">Français</option>
+          <option value="pt-BR">Português (BR)</option>
+          <option value="ru">Русский</option>
+          <option value="uk">Українська</option>
+          <option value="tr">Türkçe</option>
+          <option value="ar">العربية</option>
+          <option value="fa">فارسی</option>
+          <option value="ja">日本語</option>
+          <option value="zh-CN">简体中文</option>
+          <option value="zh-TW">繁體中文</option>
+        </select>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container">
+        <div class="hero-pill" data-i18n="hero_pill">Decentralized · Post-Quantum · Open Source</div>
+        <h1 data-i18n="hero_title">Forums without central servers, built natively on Freenet.</h1>
+        <p class="hero-sub" data-i18n="hero_sub">
+          Fora lets anyone create public or private encrypted forums backed by verifiable WebAssembly contracts, sovereign 24-word identities, and peer-to-peer synchronization.
+        </p>
+        <div class="cta-row">
+          <a id="cta-local" class="btn btn-primary" href="http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/" target="_blank" rel="noopener noreferrer" data-i18n="cta_local">
+            Open on Local Freenet Node
+          </a>
+          <a id="cta-gateway" class="btn btn-secondary" href="https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore" target="_blank" rel="noopener noreferrer" data-i18n="cta_gateway">
+            Try via Web Gateway (web.freenet.org)
+          </a>
+          <a id="cta-support" class="btn btn-ghost" href="https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore" target="_blank" rel="noopener noreferrer" data-i18n="cta_support">
+            Fora Support Forum
+          </a>
+        </div>
+        <p id="support-note" class="support-note" data-i18n="support_placeholder_note">
+          Support forum link currently opens Explore on web.freenet.org — once the official support board ID is published, this button will link directly to it.
+        </p>
+        <div class="contract-bar">
+          <span data-i18n="contract_label">Freenet Web Container ID:</span>
+          <code id="contract-id-code">BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW</code>
+          <button id="copy-contract-btn" type="button" class="copy-btn" data-i18n="copy_btn">Copy</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="features_title">Built for resilience, privacy, and real communities</h2>
+          <p data-i18n="features_sub">No company owns the database. Every forum is a self-verifying contract replicated across Freenet peers.</p>
+        </div>
+        <div class="grid-3">
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">◎</div>
+            <h3 data-i18n="feat_1_title">Truly decentralized</h3>
+            <p data-i18n="feat_1_desc">Forums, sections, topics, profiles, and images live on Freenet as deterministic CRDT contracts — no hosting bill, no single point of failure, no central censor.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">⛨</div>
+            <h3 data-i18n="feat_2_title">Post-quantum security</h3>
+            <p data-i18n="feat_2_desc">Hybrid Ed25519 + ML-DSA-65 signatures and ML-KEM-768 encryption protect private forums, restricted sections, and end-to-end encrypted direct messages.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">🔑</div>
+            <h3 data-i18n="feat_3_title">Sovereign identities</h3>
+            <p data-i18n="feat_3_desc">One 24-word HD Master Seed with an encrypted Personal Vault — or independent, unlinkable identities per forum whenever you want strict separation.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">🌐</div>
+            <h3 data-i18n="feat_4_title">Permissionless Explore</h3>
+            <p data-i18n="feat_4_desc">Only public forums whose owner explicitly chose to publish them appear in Explore. Private forums stay invisible, and anti-spam uses Proof-of-Work and optional GhostKey.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">☰</div>
+            <h3 data-i18n="feat_5_title">Full classic forum toolkit</h3>
+            <p data-i18n="feat_5_desc">Groups, sections and subsections, polls, reactions, image uploads, moderation queues, granular roles, invite links, and ownership succession.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">&lt;/&gt;</div>
+            <h3 data-i18n="feat_6_title">Open source &amp; verifiable</h3>
+            <p data-i18n="feat_6_desc">Written in Rust and compiled to WebAssembly. Every state transition is cryptographically verified both by peers and locally in your browser.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="start" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="start_title">Two ways to access Fora</h2>
+          <p data-i18n="start_sub">Start immediately in your browser via a public gateway, or run your own local Freenet node for complete key ownership.</p>
+        </div>
+        <div class="grid-2">
+          <article class="card">
+            <div class="tag-row">
+              <span class="tag" data-i18n="way_gw_badge">No installation</span>
+            </div>
+            <h3 data-i18n="way_gw_title">1. Public Web Gateway (web.freenet.org)</h3>
+            <p data-i18n="way_gw_desc">Ideal for browsing public forums, exploring Fora for the first time, or asking a question in the support forum without installing Freenet yet.</p>
+            <div class="card-actions">
+              <a id="card-gateway-link" class="btn btn-secondary" href="https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore" target="_blank" rel="noopener noreferrer" data-i18n="way_gw_cta">
+                Open on web.freenet.org
+              </a>
+            </div>
+          </article>
+          <article class="card card-highlight">
+            <div class="tag-row">
+              <span class="tag tag-accent" data-i18n="way_local_badge">Recommended · Full sovereignty</span>
+            </div>
+            <h3 data-i18n="way_local_title">2. Your own local Freenet node</h3>
+            <p data-i18n="way_local_desc">Install Freenet on your computer so your delegates, 24-word Master Seed, and signing keys never leave your device. Required for long-term forums and private conversations.</p>
+            <div class="card-actions">
+              <a id="card-local-link" class="btn btn-primary" href="http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/" target="_blank" rel="noopener noreferrer" data-i18n="way_local_open">
+                Open on 127.0.0.1:7509
+              </a>
+              <a class="btn btn-secondary" href="https://freenet.org/" target="_blank" rel="noopener noreferrer" data-i18n="way_local_install">
+                Install Freenet
+              </a>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="migration" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2 data-i18n="mig_title">Gateway security &amp; moving your identity to Freenet</h2>
+          <p data-i18n="mig_sub">You can start on a public web proxy and later move your support-forum identity to your own Freenet node — keeping your local Master Seed completely clean.</p>
+        </div>
+        <div class="security-box" role="note">
+          <h3 data-i18n="sec_title">Important: how public gateways handle keys</h3>
+          <p data-i18n="sec_desc">
+            When you use Fora through a public web gateway such as web.freenet.org, the delegate storing your session keys runs on the gateway's server, not on your computer. Never enter your local node's 24-word Master Seed on a public gateway. Treat any identity created on a gateway as a low-risk or dedicated identity.
+          </p>
+        </div>
+        <ol class="steps-list">
+          <li class="step-card">
+            <div class="step-num">1</div>
+            <h4 data-i18n="step_1_title">Export your single identity on the gateway</h4>
+            <p data-i18n="step_1_desc">On web.freenet.org, open “This device → Identities” and export the 24 words of the single identity you used in the support forum (or download an encrypted backup).</p>
+          </li>
+          <li class="step-card">
+            <div class="step-num">2</div>
+            <h4 data-i18n="step_2_title">Start Fora on your local Freenet node</h4>
+            <p data-i18n="step_2_desc">Install Freenet and open Fora at 127.0.0.1:7509. Let your local node generate its own brand-new 24-word Master Seed that has never touched any external server.</p>
+          </li>
+          <li class="step-card">
+            <div class="step-num">3</div>
+            <h4 data-i18n="step_3_title">Import as a standalone identity</h4>
+            <p data-i18n="step_3_desc">Open “This device → Identities → Import single identity from 24 words”. You keep the exact same profile, nickname, and membership in the support forum — isolated from your local Master Seed.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="brand">
+        <img src="./fora_logo.svg" alt="" width="22" height="22">
+        <span>Fora</span>
+        <span data-i18n="footer_tagline">— Decentralized forums on Freenet</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/HostFat/Fora" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://freenet.org/" target="_blank" rel="noopener noreferrer">Freenet</a>
+        <a id="footer-gateway-link" href="https://web.freenet.org/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/#/explore" target="_blank" rel="noopener noreferrer" data-i18n="footer_explore">Explore on web.freenet.org</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./i18n.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

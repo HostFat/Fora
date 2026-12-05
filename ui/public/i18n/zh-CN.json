@@ -1621,5 +1621,7 @@
   "Activity, ranking & anti-spam": "活跃度、排序与反垃圾",
   "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "「当前活跃」和「热门（30天）」基于开启活跃度共享的用户自愿发送的隐私友好信号（可在身份设置及各论坛设置中调整）。发布到目录需要工作量证明，并可选择附加 GhostKey 认证。",
   "Local filters & hidden forums": "本地筛选与隐藏论坛",
-  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "「筛选与设置」中的所有选项——最低 PoW/GhostKey 阈值、加权排序以及隐藏论坛列表——仅保存在本设备上，只影响您自己的视图。"
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "「筛选与设置」中的所有选项——最低 PoW/GhostKey 阈值、加权排序以及隐藏论坛列表——仅保存在本设备上，只影响您自己的视图。",
+  "Public gateway mode: keys created here live on the gateway server, not your computer. Never enter your local Master Seed here.": "公共网关模式：在此创建的密钥存储在网关服务器上，而非您的电脑上。切勿在此输入您的本地 Master Seed。",
+  "Export identity": "导出身份"
 }

@@ -1621,5 +1621,7 @@
   "Activity, ranking & anti-spam": "النشاط والترتيب ومكافحة البريد المزعج",
   "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "يعكس «النشط الآن» و«الأبرز (30 يوماً)» إشارات نشاط طوعية تحترم الخصوصية من المستخدمين الذين يفعّلون مشاركة النشاط (يمكن ضبطها في الهويات وإعدادات كل منتدى). يتطلب الإدراج إثبات عمل ويمكن أن يتضمن شهادة GhostKey اختيارياً.",
   "Local filters & hidden forums": "المرشحات المحلية والمنتديات المخفية",
-  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "كل ما في المرشحات والإعدادات — حدود PoW/GhostKey الدنيا والترتيب الموزون وقائمة المنتديات المخفية — يُحفظ على هذا الجهاز فقط ويؤثر فقط على ما تراه أنت."
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "كل ما في المرشحات والإعدادات — حدود PoW/GhostKey الدنيا والترتيب الموزون وقائمة المنتديات المخفية — يُحفظ على هذا الجهاز فقط ويؤثر فقط على ما تراه أنت.",
+  "Public gateway mode: keys created here live on the gateway server, not your computer. Never enter your local Master Seed here.": "وضع البوابة العامة: المفاتيح المنشأة هنا تُحفظ على خادم البوابة وليس على حاسوبك. لا تُدخل أبداً بذرة Master Seed المحلية هنا.",
+  "Export identity": "تصدير الهوية"
 }

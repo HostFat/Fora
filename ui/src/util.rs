@@ -424,6 +424,45 @@ pub fn freenet_open_url(route: &str) -> String {
 /// in `freenet-core` v0.2.172).
 pub const PUBLIC_FREENET_PROXY_ORIGIN: &str = "https://web.freenet.org";
 
+/// Return `true` when `host` (with optional `:port`) represents a remote Freenet
+/// gateway or custom domain rather than a local loopback Freenet node
+/// (`127.0.0.1`, `localhost`, `[::1]`, `0.0.0.0`).
+pub fn is_remote_gateway_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let hostname = if let Some(bracketed) = trimmed.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or("")
+    } else {
+        trimmed.split(':').next().unwrap_or("")
+    }
+    .trim_end_matches('.')
+    .to_ascii_lowercase();
+
+    !(hostname.is_empty()
+        || hostname == "localhost"
+        || hostname.ends_with(".localhost")
+        || hostname == "::1"
+        || hostname == "0.0.0.0"
+        || hostname.starts_with("127."))
+}
+
+/// Return `true` when the browser is currently serving Fora from a remote/public
+/// Freenet gateway (e.g. `web.freenet.org`) rather than a local Freenet node.
+pub fn is_running_on_remote_gateway() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.location().host().ok())
+            .is_some_and(|host| is_remote_gateway_host(&host))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
 /// Return `true` when `host` (with optional `:port`) represents a custom domain
 /// rather than a local Freenet node or the public Freenet web proxy.
 ///
@@ -1370,6 +1409,12 @@ mod share_url_tests {
         assert!(!is_custom_domain_host("try.freenet.org"));
         assert!(is_custom_domain_host("fora.example.org"));
         assert!(is_custom_domain_host("www.fora.example.org:443"));
+        assert!(!is_remote_gateway_host("127.0.0.1:7509"));
+        assert!(!is_remote_gateway_host("localhost:7509"));
+        assert!(!is_remote_gateway_host("[::1]:7509"));
+        assert!(is_remote_gateway_host("web.freenet.org"));
+        assert!(is_remote_gateway_host("try.freenet.org"));
+        assert!(is_remote_gateway_host("fora.example.org"));
 
         assert_eq!(
             external_app_origin_for_host("http:", "127.0.0.1:7509"),

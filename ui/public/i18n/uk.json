@@ -1621,5 +1621,7 @@
   "Activity, ranking & anti-spam": "Активність, рейтинг і антиспам",
   "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "«Активні зараз» і «Топ (30д)» відображають добровільні приватні сигнали активності користувачів, у яких увімкнено обмін активністю (налаштовується в «Ідентичностях» і налаштуваннях форуму). Публікація вимагає Proof-of-Work і може додатково містити атестацію GhostKey.",
   "Local filters & hidden forums": "Локальні фільтри та приховані форуми",
-  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "Усе в розділі «Фільтри та налаштування» — мінімальні пороги PoW/GhostKey, зважений рейтинг і список прихованих форумів — зберігається лише на цьому пристрої й впливає лише на те, що бачите ви."
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "Усе в розділі «Фільтри та налаштування» — мінімальні пороги PoW/GhostKey, зважений рейтинг і список прихованих форумів — зберігається лише на цьому пристрої й впливає лише на те, що бачите ви.",
+  "Public gateway mode: keys created here live on the gateway server, not your computer. Never enter your local Master Seed here.": "Режим публічного шлюзу: створені тут ключі зберігаються на сервері шлюзу, а не на вашому комп'ютері. Ніколи не вводьте тут свій локальний Master Seed.",
+  "Export identity": "Експортувати ідентичність"
 }

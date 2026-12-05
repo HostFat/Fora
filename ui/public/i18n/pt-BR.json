@@ -1621,5 +1621,7 @@
   "Activity, ranking & anti-spam": "Atividade, classificação e antispam",
   "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "Ativos agora e Top (30d) refletem pings de atividade voluntários e respeitosos à privacidade de usuários que mantêm o compartilhamento ativado (configurável em Identidades e nas configurações de cada fórum). A listagem exige Proof-of-Work e pode incluir opcionalmente um atestado GhostKey.",
   "Local filters & hidden forums": "Filtros locais e fóruns ocultos",
-  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "Tudo em Filtros e configurações — limites mínimos de PoW/GhostKey, classificação ponderada e sua lista de fóruns ocultos — fica salvo apenas neste dispositivo e afeta somente o que você vê."
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "Tudo em Filtros e configurações — limites mínimos de PoW/GhostKey, classificação ponderada e sua lista de fóruns ocultos — fica salvo apenas neste dispositivo e afeta somente o que você vê.",
+  "Public gateway mode: keys created here live on the gateway server, not your computer. Never enter your local Master Seed here.": "Modo gateway público: as chaves criadas aqui ficam no servidor do gateway, não no seu computador. Nunca insira seu Master Seed local aqui.",
+  "Export identity": "Exportar identidade"
 }

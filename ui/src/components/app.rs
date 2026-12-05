@@ -1276,6 +1276,7 @@ pub static BOARD_SWITCHER_LAYOUT: GlobalSignal<BoardSwitcherLayout> =
 pub static IMPORT_IDENTITY_MODAL: GlobalSignal<bool> = Global::new(|| false);
 pub static READING_WIDTH: GlobalSignal<ReadingWidth> = Global::new(load_reading_width);
 pub static WIP_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
+pub static GATEWAY_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
 /// Set when the connected Freenet node refuses local delegate secret writes due
 /// to `freenet-core` v0.2.172 degraded KEK mode (`SecretStoreError::KekMismatch`).
 pub static KEK_DEGRADED_NOTICE: GlobalSignal<Option<String>> = Global::new(|| None);
@@ -1888,6 +1889,37 @@ pub fn App() -> Element {
                             title: t("Dismiss notice"),
                             aria_label: t("Dismiss notice"),
                             onclick: move |_| *KEK_DEGRADED_DISMISSED.write() = true,
+                            "×"
+                        }
+                    }
+                }
+                // Public/remote Freenet gateway warning (e.g. web.freenet.org):
+                // delegate secrets live on the remote gateway node, not locally.
+                if crate::util::is_running_on_remote_gateway()
+                    && !*GATEWAY_BANNER_DISMISSED.read()
+                {
+                    div {
+                        class: "flex-shrink-0 flex flex-wrap items-center justify-center gap-2 bg-sky-500/10 border-y border-sky-500/35 px-3 py-1 text-center text-[11px] text-sky-200",
+                        role: "status",
+                        span {
+                            {t("Public gateway mode: keys created here live on the gateway server, not your computer. Never enter your local Master Seed here.")}
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-100 font-medium transition-colors flex-shrink-0",
+                            onclick: move |_| {
+                                crate::components::device_drawer::open(
+                                    crate::components::device_drawer::DeviceTab::Identities,
+                                );
+                            },
+                            {t("Export identity")}
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-1.5 text-sky-200/80 hover:text-sky-100 rounded flex-shrink-0",
+                            title: t("Dismiss notice"),
+                            aria_label: t("Dismiss notice"),
+                            onclick: move |_| *GATEWAY_BANNER_DISMISSED.write() = true,
                             "×"
                         }
                     }

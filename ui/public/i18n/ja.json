@@ -1621,5 +1621,7 @@
   "Activity, ranking & anti-spam": "アクティビティ・ランキング・スパム対策",
   "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "「アクティブ」と「トップ (30日)」は、アクティビティ共有を有効にしているユーザーからの任意かつプライバシーに配慮した信号に基づいています（ID設定やフォーラムごとの設定で変更可能）。掲載には Proof-of-Work が必要で、任意で GhostKey 証明も添付できます。",
   "Local filters & hidden forums": "ローカルフィルターと非表示フォーラム",
-  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "フィルターと設定のすべての項目（最小 PoW/GhostKey 基準、重み付けランキング、非表示フォーラム一覧）はこのデバイスのみに保存され、あなたの表示だけに影響します。"
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "フィルターと設定のすべての項目（最小 PoW/GhostKey 基準、重み付けランキング、非表示フォーラム一覧）はこのデバイスのみに保存され、あなたの表示だけに影響します。",
+  "Public gateway mode: keys created here live on the gateway server, not your computer. Never enter your local Master Seed here.": "公開ゲートウェイモード: ここで作成された鍵はあなたのPCではなくゲートウェイサーバー上に保存されます。ローカルの Master Seed は絶対に入力しないでください。",
+  "Export identity": "IDをエクスポート"
 }
