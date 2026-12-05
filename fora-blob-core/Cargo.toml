@@ -7,7 +7,6 @@ license = "LGPL-3.0"
 [dependencies]
 ciborium.workspace = true
 serde.workspace = true
-ed25519-dalek.workspace = true
+serde_bytes = "0.11"
 freenet-crypto.workspace = true
-blake3.workspace = true
 sha2.workspace = true

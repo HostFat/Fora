@@ -382,4 +382,50 @@ mod tests {
             "winning peer with lower state_hash must emit delta"
         );
     }
+
+    #[test]
+    fn full_one_mib_incompressible_blob_passes_validate_state() {
+        let uploader = SigningKeySet::from_seed(&[11u8; 32], HYBRID_DEFAULT).expect("uploader sk");
+        let uploader_vks = uploader.verifying_keys();
+        let founding_vks = SigningKeySet::from_seed(&[12u8; 32], OWNER_ALGS)
+            .expect("founding sk")
+            .verifying_keys();
+        let current_vks = SigningKeySet::from_seed(&[13u8; 32], OWNER_ALGS)
+            .expect("current sk")
+            .verifying_keys();
+
+        let mut x: u64 = 0xD1B5_4A32_D192_ED03;
+        let payload: Vec<u8> = (0..fora_blob_core::MAX_BLOB_BYTES)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x & 0xff) as u8
+            })
+            .collect();
+        let params = BlobParametersV1::new(
+            sha256(&payload),
+            uploader_key_set_id(&uploader_vks),
+            board_owner_key_set_id(&founding_vks),
+            board_owner_key_set_id(&current_vks),
+        );
+        let state = BlobStateV1::live(&params, "image/png".to_string(), 1024, 1024, payload)
+            .sign_live(&params, &uploader);
+        let params_bytes = encode(&params);
+        let state_bytes = encode(&state);
+        assert!(
+            state_bytes.len() <= MAX_BLOB_STATE_BYTES,
+            "encoded 1 MiB blob ({} bytes) must be <= MAX_BLOB_STATE_BYTES ({MAX_BLOB_STATE_BYTES})",
+            state_bytes.len()
+        );
+        assert_eq!(
+            Contract::validate_state(
+                Parameters::from(params_bytes),
+                State::from(state_bytes),
+                RelatedContracts::default(),
+            )
+            .expect("1 MiB blob passes validate_state"),
+            ValidateResult::Valid
+        );
+    }
 }

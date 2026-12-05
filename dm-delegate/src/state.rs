@@ -30,6 +30,16 @@ const MAX_BACKUP_BYTES: usize = 4 * 1024 * 1024;
 const DM_KEM_COINS_CONTEXT: &str = "fora-v2-dm-kem-coins";
 const MIGRATED_KEM_SEED_CONTEXT: &str = "fora-v2-dm-migrated-kem-seed";
 
+/// Stack-allocated 32-byte key wrapper that wipes its contents via volatile
+/// writes on drop (including across early-return error paths).
+struct ZeroizingKey([u8; 32]);
+
+impl Drop for ZeroizingKey {
+    fn drop(&mut self) {
+        wipe_bytes(&mut self.0);
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LocalDevice {
     pub device: DmDevice,
@@ -461,6 +471,7 @@ impl DmIdentityStateV1 {
 
     fn create_invite(
         &self,
+        conversation_id: [u8; 32],
         invite_id: [u8; 32],
         token: [u8; 32],
         created_at: i64,
@@ -470,6 +481,7 @@ impl DmIdentityStateV1 {
         let identity_sk = signing_key_set_from_seed(&self.identity_seed);
         let invite = DmInvite::new(
             invite_id,
+            conversation_id,
             &identity_sk,
             &token,
             created_at,
@@ -694,11 +706,30 @@ impl DmIdentityStateV1 {
         DmDelegateResponseMsg::Ok
     }
 
-    fn key_for(&self, contract_key: DmContractId, key_version: u32) -> Option<[u8; 32]> {
+    fn key_for(&self, contract_key: DmContractId, key_version: u32) -> Option<ZeroizingKey> {
         self.keys
             .iter()
             .find(|key| key.contract_key == contract_key && key.key_version == key_version)
-            .map(|key| key.key)
+            .map(|key| ZeroizingKey(key.key))
+    }
+
+    fn verify_known_conversation_id(
+        &self,
+        contract_key: DmContractId,
+        conversation_id: [u8; 32],
+    ) -> Result<(), DmDelegateResponseMsg> {
+        if let Some(conv) = self
+            .conversations
+            .iter()
+            .find(|c| c.contract_key == contract_key)
+        {
+            if conv.conversation_id != [0u8; 32] && conv.conversation_id != conversation_id {
+                return Err(DmDelegateResponseMsg::error(
+                    "conversation_id does not match stored conversation",
+                ));
+            }
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -706,6 +737,7 @@ impl DmIdentityStateV1 {
         &self,
         sealer_device: DmDeviceId,
         contract_key: DmContractId,
+        conversation_id: [u8; 32],
         key_version: u32,
         target_member: DmIdentityId,
         target_device: DmDeviceId,
@@ -718,6 +750,9 @@ impl DmIdentityStateV1 {
         }
         if target_kem_pk.alg() != AlgId::X25519_ML_KEM_768 {
             return DmDelegateResponseMsg::error("unsupported target KEM algorithm");
+        }
+        if let Err(error) = self.verify_known_conversation_id(contract_key, conversation_id) {
+            return error;
         }
         let Some(key) = self.key_for(contract_key, key_version) else {
             return DmDelegateResponseMsg::error("conversation key not found");
@@ -744,15 +779,22 @@ impl DmIdentityStateV1 {
             }
         };
         let sealed = match seal_key_bytes(
-            &key,
+            &key.0,
             &shared_key,
-            &sealed_key_aad(contract_key, key_version, target_member, target_device),
+            &sealed_key_aad(
+                contract_key,
+                conversation_id,
+                key_version,
+                target_member,
+                target_device,
+            ),
             &nonce,
         ) {
             Ok(sealed) => sealed,
             Err(error) => return DmDelegateResponseMsg::error(error),
         };
         let record = SealedDmKey {
+            conversation_id,
             key_version,
             member: target_member,
             device: target_device,
@@ -771,9 +813,13 @@ impl DmIdentityStateV1 {
         &mut self,
         device_id: DmDeviceId,
         contract_key: DmContractId,
+        conversation_id: [u8; 32],
         signer_vks: &VerifyingKeySet,
         authorized: &AuthorizedSealedDmKey,
     ) -> (DmDelegateResponseMsg, bool) {
+        if let Err(error) = self.verify_known_conversation_id(contract_key, conversation_id) {
+            return (error, false);
+        }
         if let Err(error) = authorized.verify(signer_vks) {
             return (
                 DmDelegateResponseMsg::error(format!("invalid sealed key signature: {error}")),
@@ -781,6 +827,12 @@ impl DmIdentityStateV1 {
             );
         }
         let record = &authorized.record;
+        if record.conversation_id != conversation_id {
+            return (
+                DmDelegateResponseMsg::error("sealed key belongs to another conversation"),
+                false,
+            );
+        }
         if record.member != self.identity() || record.device != device_id {
             return (
                 DmDelegateResponseMsg::error("sealed key targets another device"),
@@ -812,6 +864,7 @@ impl DmIdentityStateV1 {
             &shared_key,
             &sealed_key_aad(
                 contract_key,
+                conversation_id,
                 record.key_version,
                 record.member,
                 record.device,
@@ -821,7 +874,7 @@ impl DmIdentityStateV1 {
             Ok(key) => key,
             Err(error) => return (DmDelegateResponseMsg::error(error), false),
         };
-        if key == [0u8; 32] {
+        if key.0 == [0u8; 32] {
             return (
                 DmDelegateResponseMsg::error("opened conversation key is empty"),
                 false,
@@ -829,7 +882,7 @@ impl DmIdentityStateV1 {
         }
         let mut mutated = false;
         if let Some(existing) = self.key_for(contract_key, record.key_version) {
-            if existing != key {
+            if existing.0 != key.0 {
                 return (
                     DmDelegateResponseMsg::error(
                         "a different key is already stored for this version",
@@ -847,7 +900,7 @@ impl DmIdentityStateV1 {
             self.keys.push(LocalKey {
                 contract_key,
                 key_version: record.key_version,
-                key,
+                key: key.0,
                 created_at: record.sealed_at,
             });
             mutated = true;
@@ -865,7 +918,7 @@ impl DmIdentityStateV1 {
         }
         (
             DmDelegateResponseMsg::ConversationKey {
-                key: Some(key),
+                key: Some(key.0),
                 key_version: Some(record.key_version),
             },
             mutated,
@@ -877,6 +930,8 @@ impl DmIdentityStateV1 {
         &self,
         device_id: DmDeviceId,
         contract_key: DmContractId,
+        conversation_id: [u8; 32],
+        part: u32,
         key_version: u32,
         plaintext: &[u8],
         content_type: u16,
@@ -889,6 +944,9 @@ impl DmIdentityStateV1 {
         }
         if plaintext.len() > MAX_MESSAGE_BYTES {
             return DmDelegateResponseMsg::error("message plaintext is too large");
+        }
+        if let Err(error) = self.verify_known_conversation_id(contract_key, conversation_id) {
+            return error;
         }
         let Some(key) = self.key_for(contract_key, key_version) else {
             return DmDelegateResponseMsg::error("conversation key not found");
@@ -903,6 +961,8 @@ impl DmIdentityStateV1 {
         let author = self.identity();
         let aad = message_aad(
             contract_key,
+            conversation_id,
+            part,
             author,
             device_id,
             key_version,
@@ -910,7 +970,7 @@ impl DmIdentityStateV1 {
             content_type,
             reply_to,
         );
-        let ciphertext = match encrypt_bytes(&key, plaintext, &aad, &nonce) {
+        let ciphertext = match encrypt_bytes(&key.0, plaintext, &aad, &nonce) {
             Ok(ciphertext) => ciphertext,
             Err(error) => return DmDelegateResponseMsg::error(error),
         };
@@ -919,6 +979,8 @@ impl DmIdentityStateV1 {
         }
         let message = DmMessage {
             id: [0u8; 32],
+            conversation_id,
+            part,
             author,
             device: device_id,
             key_version,
@@ -939,11 +1001,22 @@ impl DmIdentityStateV1 {
     fn decrypt_message(
         &self,
         contract_key: DmContractId,
+        conversation_id: [u8; 32],
+        part: u32,
         device_vks: &VerifyingKeySet,
         message: &AuthorizedDmMessage,
     ) -> DmDelegateResponseMsg {
+        if let Err(error) = self.verify_known_conversation_id(contract_key, conversation_id) {
+            return error;
+        }
         if let Err(error) = message.verify(device_vks) {
             return DmDelegateResponseMsg::error(format!("invalid message signature: {error}"));
+        }
+        if message.message.conversation_id != conversation_id {
+            return DmDelegateResponseMsg::error("message belongs to another conversation");
+        }
+        if message.message.part != part {
+            return DmDelegateResponseMsg::error("message belongs to another conversation part");
         }
         let Some(key) = self.key_for(contract_key, message.message.key_version) else {
             return DmDelegateResponseMsg::error("conversation key not found");
@@ -956,6 +1029,8 @@ impl DmIdentityStateV1 {
         }
         let aad = message_aad(
             contract_key,
+            conversation_id,
+            part,
             message.message.author,
             message.message.device,
             message.message.key_version,
@@ -964,7 +1039,7 @@ impl DmIdentityStateV1 {
             message.message.reply_to,
         );
         match decrypt_bytes(
-            &key,
+            &key.0,
             &message.message.ciphertext,
             &aad,
             &message.message.nonce,
@@ -1467,6 +1542,7 @@ impl DmDelegateStateV1 {
             }
             DmDelegateRequestMsg::CreateInvite {
                 identity,
+                conversation_id,
                 invite_id,
                 token,
                 created_at,
@@ -1481,6 +1557,7 @@ impl DmDelegateStateV1 {
                 };
                 (
                     state.create_invite(
+                        *conversation_id,
                         *invite_id,
                         *token,
                         *created_at,
@@ -1655,6 +1732,7 @@ impl DmDelegateStateV1 {
                 identity,
                 sealer_device,
                 contract_key,
+                conversation_id,
                 key_version,
                 target_member,
                 target_device,
@@ -1672,6 +1750,7 @@ impl DmDelegateStateV1 {
                     state.seal_conversation_key(
                         *sealer_device,
                         *contract_key,
+                        *conversation_id,
                         *key_version,
                         *target_member,
                         *target_device,
@@ -1686,6 +1765,7 @@ impl DmDelegateStateV1 {
                 identity,
                 device_id,
                 contract_key,
+                conversation_id,
                 signer_vks,
                 record,
             } => {
@@ -1693,8 +1773,13 @@ impl DmDelegateStateV1 {
                     Ok(state) => state,
                     Err(error) => return (error, false),
                 };
-                let (response, mutated) =
-                    state.open_conversation_key(*device_id, *contract_key, signer_vks, record);
+                let (response, mutated) = state.open_conversation_key(
+                    *device_id,
+                    *contract_key,
+                    *conversation_id,
+                    signer_vks,
+                    record,
+                );
                 if mutated {
                     self.version = self.version.wrapping_add(1);
                 }
@@ -1704,6 +1789,8 @@ impl DmDelegateStateV1 {
                 identity,
                 device_id,
                 contract_key,
+                conversation_id,
+                part,
                 key_version,
                 plaintext,
                 content_type,
@@ -1721,6 +1808,8 @@ impl DmDelegateStateV1 {
                     state.encrypt_message(
                         *device_id,
                         *contract_key,
+                        *conversation_id,
+                        *part,
                         *key_version,
                         plaintext,
                         *content_type,
@@ -1734,6 +1823,8 @@ impl DmDelegateStateV1 {
             DmDelegateRequestMsg::DecryptMessage {
                 identity,
                 contract_key,
+                conversation_id,
+                part,
                 device_vks,
                 message,
             } => {
@@ -1744,7 +1835,7 @@ impl DmDelegateStateV1 {
                     );
                 };
                 (
-                    state.decrypt_message(*contract_key, device_vks, message),
+                    state.decrypt_message(*contract_key, *conversation_id, *part, device_vks, message),
                     false,
                 )
             }
@@ -1908,20 +1999,25 @@ fn derive_dm_kem_coins(
 
 fn sealed_key_aad(
     contract_key: DmContractId,
+    conversation_id: [u8; 32],
     key_version: u32,
     member: DmIdentityId,
     device: DmDeviceId,
 ) -> Vec<u8> {
     let mut aad = b"fora-v2-dm-sealed-key-aad".to_vec();
     aad.extend_from_slice(&contract_key);
+    aad.extend_from_slice(&conversation_id);
     aad.extend_from_slice(&key_version.to_le_bytes());
     aad.extend_from_slice(&member);
     aad.extend_from_slice(&device);
     aad
 }
 
+#[allow(clippy::too_many_arguments)]
 fn message_aad(
     contract_key: DmContractId,
+    conversation_id: [u8; 32],
+    part: u32,
     author: DmIdentityId,
     device: DmDeviceId,
     key_version: u32,
@@ -1931,6 +2027,8 @@ fn message_aad(
 ) -> Vec<u8> {
     let mut aad = b"fora-dm-message-v1".to_vec();
     aad.extend_from_slice(&contract_key);
+    aad.extend_from_slice(&conversation_id);
+    aad.extend_from_slice(&part.to_le_bytes());
     aad.extend_from_slice(&author);
     aad.extend_from_slice(&device);
     aad.extend_from_slice(&key_version.to_le_bytes());
@@ -1968,7 +2066,7 @@ fn open_key_bytes(
     shared_key: &SharedKey,
     aad: &[u8],
     nonce: &[u8; 24],
-) -> Result<[u8; 32], String> {
+) -> Result<ZeroizingKey, String> {
     let mut plaintext = XChaCha20Poly1305::new((&**shared_key).into())
         .decrypt(
             XNonce::from_slice(nonce),
@@ -1978,12 +2076,12 @@ fn open_key_bytes(
             },
         )
         .map_err(|_| "could not open the conversation key".to_string())?;
-    let key: [u8; 32] = plaintext
+    let key: Result<[u8; 32], _> = plaintext
         .as_slice()
         .try_into()
-        .map_err(|_| "unexpected conversation key length".to_string())?;
+        .map_err(|_| "unexpected conversation key length".to_string());
     wipe_bytes(&mut plaintext);
-    Ok(key)
+    key.map(ZeroizingKey)
 }
 
 fn encrypt_bytes(
@@ -2043,6 +2141,7 @@ mod tests {
         let invite_token = [88u8; 32];
         let invite = match alice.apply(DmDelegateRequestMsg::CreateInvite {
             identity: alice_id,
+            conversation_id: [7u8; 32],
             invite_id: [77u8; 32],
             token: invite_token,
             created_at: 1_000,
@@ -2103,6 +2202,7 @@ mod tests {
             identity: alice_id,
             sealer_device: alice_device.device_id,
             contract_key: [1u8; 32],
+            conversation_id: [7u8; 32],
             key_version: 0,
             target_member: bob_id,
             target_device: bob_device.device_id,
@@ -2117,6 +2217,7 @@ mod tests {
             identity: bob_id,
             device_id: bob_device.device_id,
             contract_key: [1u8; 32],
+            conversation_id: [7u8; 32],
             signer_vks: alice_device.verifying_keys.clone(),
             record: sealed,
         });
@@ -2129,6 +2230,8 @@ mod tests {
             identity: alice_id,
             device_id: alice_device.device_id,
             contract_key: [1u8; 32],
+            conversation_id: [7u8; 32],
+            part: 0,
             key_version: 0,
             plaintext: b"two identities, one message".to_vec(),
             content_type: CONTENT_TYPE_TEXT,
@@ -2152,6 +2255,8 @@ mod tests {
         let decrypted = bob.apply(DmDelegateRequestMsg::DecryptMessage {
             identity: bob_id,
             contract_key: [1u8; 32],
+            conversation_id: [7u8; 32],
+            part: 0,
             device_vks: alice_device.verifying_keys,
             message: encrypted,
         });
@@ -2182,6 +2287,7 @@ mod tests {
             identity: first,
             sealer_device: first_device.device_id,
             contract_key: [1u8; 32],
+            conversation_id: [2u8; 32],
             key_version: 0,
             target_member: second,
             target_device: second_device.device_id,
@@ -2199,6 +2305,7 @@ mod tests {
             identity: second,
             device_id: second_device.device_id,
             contract_key: [1u8; 32],
+            conversation_id: [2u8; 32],
             signer_vks: first_device.verifying_keys.clone(),
             record: key,
         });
@@ -2212,6 +2319,8 @@ mod tests {
             identity: first,
             device_id: first_device.device_id,
             contract_key: [1u8; 32],
+            conversation_id: [2u8; 32],
+            part: 0,
             key_version: 0,
             plaintext: b"hello from the hybrid seal".to_vec(),
             content_type: CONTENT_TYPE_TEXT,
@@ -2227,6 +2336,8 @@ mod tests {
         let response = state.apply(DmDelegateRequestMsg::DecryptMessage {
             identity: second,
             contract_key: [1u8; 32],
+            conversation_id: [2u8; 32],
+            part: 0,
             device_vks: first_device.verifying_keys,
             message,
         });
@@ -2249,6 +2360,7 @@ mod tests {
                 identity: first,
                 sealer_device: first_device.device_id,
                 contract_key: [1u8; 32],
+                conversation_id: [2u8; 32],
                 key_version: 0,
                 target_member: second,
                 target_device: second_device.device_id,
@@ -2266,6 +2378,7 @@ mod tests {
             identity: second,
             device_id: second_device.device_id,
             contract_key: [1u8; 32],
+            conversation_id: [2u8; 32],
             signer_vks: first_device.verifying_keys.clone(),
             record: tampered,
         });
@@ -2275,6 +2388,7 @@ mod tests {
             identity: first,
             device_id: first_device.device_id,
             contract_key: [1u8; 32],
+            conversation_id: [2u8; 32],
             signer_vks: first_device.verifying_keys,
             record: key,
         });
@@ -2600,6 +2714,8 @@ mod tests {
             identity: first,
             device_id: dev_a1.device_id,
             contract_key: contract_a,
+            conversation_id: [10u8; 32],
+            part: 0,
             key_version: 1,
             plaintext: b"post-migration secret".to_vec(),
             content_type: CONTENT_TYPE_TEXT,
@@ -2613,6 +2729,8 @@ mod tests {
         let decrypted = restored.apply(DmDelegateRequestMsg::DecryptMessage {
             identity: first,
             contract_key: contract_a,
+            conversation_id: [10u8; 32],
+            part: 0,
             device_vks: dev_a1.verifying_keys,
             message: encrypted,
         });
@@ -2890,7 +3008,7 @@ mod tests {
         let mut contract = match delegate.apply(DmDelegateRequestMsg::CreateConversation {
             identity: alice_id,
             device_id: alice_device.device_id,
-            conversation_id: [7u8; 32],
+            conversation_id: [2u8; 32],
             created_at: 1_000,
         }) {
             DmDelegateResponseMsg::StateCreated { state } => state,
@@ -2906,6 +3024,8 @@ mod tests {
             identity: alice_id,
             device_id: alice_device.device_id,
             contract_key,
+            conversation_id: [2u8; 32],
+            part: 0,
             key_version: 0,
             plaintext: plaintext.clone(),
             content_type: CONTENT_TYPE_TEXT,
@@ -2937,6 +3057,8 @@ mod tests {
         let decrypted = delegate.apply(DmDelegateRequestMsg::DecryptMessage {
             identity: alice_id,
             contract_key,
+            conversation_id: [2u8; 32],
+            part: 0,
             device_vks: alice_device.verifying_keys,
             message: encrypted,
         });
@@ -2950,6 +3072,8 @@ mod tests {
             identity: alice_id,
             device_id: alice_device.device_id,
             contract_key,
+            conversation_id: [2u8; 32],
+            part: 0,
             key_version: 0,
             plaintext: vec![b'B'; MAX_MESSAGE_BYTES + 1],
             content_type: CONTENT_TYPE_TEXT,
@@ -3089,6 +3213,7 @@ mod tests {
                 identity: alice,
                 sealer_device: alice_dev.device_id,
                 contract_key,
+                conversation_id: [2u8; 32],
                 key_version: 0,
                 target_member: bob,
                 target_device: bob_dev.device_id,
@@ -3106,6 +3231,7 @@ mod tests {
             identity: bob,
             device_id: bob_dev.device_id,
             contract_key,
+            conversation_id: [2u8; 32],
             signer_vks: alice_dev.verifying_keys.clone(),
             record: sealed.clone(),
         });
@@ -3124,8 +3250,9 @@ mod tests {
             identity: bob,
             device_id: bob_dev.device_id,
             contract_key,
-            signer_vks: alice_dev.verifying_keys,
-            record: sealed,
+            conversation_id: [2u8; 32],
+            signer_vks: alice_dev.verifying_keys.clone(),
+            record: sealed.clone(),
         });
         assert!(matches!(
             second_open,
@@ -3135,6 +3262,66 @@ mod tests {
             } if k == [9u8; 32]
         ));
         assert_eq!(state.version, v_after_first);
+
+        // Cross-conversation replay to OpenConversationKey is rejected.
+        let wrong_conv = state.apply(DmDelegateRequestMsg::OpenConversationKey {
+            identity: bob,
+            device_id: bob_dev.device_id,
+            contract_key,
+            conversation_id: [99u8; 32],
+            signer_vks: alice_dev.verifying_keys.clone(),
+            record: sealed,
+        });
+        assert!(matches!(wrong_conv, DmDelegateResponseMsg::Error { .. }));
+
+        // Cross-conversation and cross-part replay to DecryptMessage are rejected.
+        let DmDelegateResponseMsg::MessageCreated { message: msg_p1 } =
+            state.apply(DmDelegateRequestMsg::EncryptMessage {
+                identity: alice,
+                device_id: alice_dev.device_id,
+                contract_key,
+                conversation_id: [2u8; 32],
+                part: 1,
+                key_version: 0,
+                plaintext: b"part 1 msg".to_vec(),
+                content_type: CONTENT_TYPE_TEXT,
+                reply_to: None,
+                created_at: 1_500,
+                nonce: [8u8; 24],
+            })
+        else {
+            panic!("message missing");
+        };
+        let wrong_part = state.apply(DmDelegateRequestMsg::DecryptMessage {
+            identity: bob,
+            contract_key,
+            conversation_id: [2u8; 32],
+            part: 0,
+            device_vks: alice_dev.verifying_keys.clone(),
+            message: msg_p1.clone(),
+        });
+        assert!(matches!(wrong_part, DmDelegateResponseMsg::Error { .. }));
+        let wrong_msg_conv = state.apply(DmDelegateRequestMsg::DecryptMessage {
+            identity: bob,
+            contract_key,
+            conversation_id: [99u8; 32],
+            part: 1,
+            device_vks: alice_dev.verifying_keys.clone(),
+            message: msg_p1.clone(),
+        });
+        assert!(matches!(wrong_msg_conv, DmDelegateResponseMsg::Error { .. }));
+        let ok_p1 = state.apply(DmDelegateRequestMsg::DecryptMessage {
+            identity: bob,
+            contract_key,
+            conversation_id: [2u8; 32],
+            part: 1,
+            device_vks: alice_dev.verifying_keys,
+            message: msg_p1,
+        });
+        assert!(matches!(
+            ok_p1,
+            DmDelegateResponseMsg::Plaintext { bytes } if bytes == b"part 1 msg"
+        ));
     }
 
     #[test]

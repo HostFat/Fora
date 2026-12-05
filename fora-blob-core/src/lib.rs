@@ -100,6 +100,7 @@ pub struct BlobStateV1 {
     pub width: u32,
     pub height: u32,
     /// Payload of a single-contract blob. Empty for a manifest.
+    #[serde(with = "serde_bytes")]
     pub data: Vec<u8>,
     /// Chunks of a larger payload. Empty for a single-contract blob. Both are
     /// skipped when empty so single-contract records keep their bytes.
@@ -1171,5 +1172,42 @@ mod tests {
             dual_retired.validate(&dual_params).is_err(),
             "role field must be cryptographically bound by RetirementV1"
         );
+    }
+
+    #[test]
+    fn full_one_mib_incompressible_blob_serializes_under_state_cap() {
+        let (uploader, founding, current, _) = keys();
+        // Deterministic pseudo-random incompressible 1 MiB payload with values across 0..=255
+        // (including bytes >= 24 that previously expanded to 2 bytes each in CBOR integer arrays).
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let payload: Vec<u8> = (0..MAX_BLOB_BYTES)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x & 0xff) as u8
+            })
+            .collect();
+        let params = BlobParametersV1::new(
+            sha256(&payload),
+            uploader_key_set_id(&uploader.vks),
+            board_owner_key_set_id(&founding.vks),
+            board_owner_key_set_id(&current.vks),
+        );
+        let state = BlobStateV1::live(&params, "image/webp".to_string(), 1920, 1080, payload)
+            .sealed([0x5Au8; 12], 1)
+            .sign_live(&params, &uploader.hybrid_sk);
+        state.validate(&params).expect("1 MiB blob validates");
+
+        let mut encoded = Vec::new();
+        ciborium::ser::into_writer(&state, &mut encoded).expect("cbor encode");
+        assert!(
+            encoded.len() <= MAX_BLOB_STATE_BYTES,
+            "1 MiB blob CBOR ({} bytes) must fit within MAX_BLOB_STATE_BYTES ({MAX_BLOB_STATE_BYTES})",
+            encoded.len()
+        );
+        let decoded: BlobStateV1 =
+            ciborium::de::from_reader(encoded.as_slice()).expect("cbor decode");
+        assert_eq!(decoded, state);
     }
 }

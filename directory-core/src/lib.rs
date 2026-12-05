@@ -65,7 +65,9 @@ pub const MAX_DELISTED_TOMBSTONES: usize = 64;
 pub const MAX_DIRECTORY_STATE_BYTES: usize = 2 * 1024 * 1024;
 /// Size caps for embedded GhostKey credentials.
 pub const MAX_GHOSTKEY_CERT_BYTES: usize = 8 * 1024;
-pub const MAX_GHOSTKEY_SCOPED_PAYLOAD_BYTES: usize = 4 * 1024;
+/// Bound on CBOR-encoded GhostKey `ScopedPayload` (WebApp requestor + directory
+/// binding payload <= ~334 bytes even with a max 128-byte namespace).
+pub const MAX_GHOSTKEY_SCOPED_PAYLOAD_BYTES: usize = 512;
 
 /// Rolling activity retention window in UTC days.
 pub const ACTIVITY_WINDOW_DAYS: u32 = 30;
@@ -1086,6 +1088,25 @@ pub struct DirectorySummaryV1 {
     pub ping_digests: Vec<[u8; 16]>,
 }
 
+struct CountingWriter(usize);
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn cbor_encoded_len<T: Serialize>(value: &T) -> usize {
+    let mut counter = CountingWriter(0);
+    ciborium::ser::into_writer(value, &mut counter).expect("CBOR length measurement");
+    counter.0
+}
+
 fn ping_digest(ping: &DirectoryActivityPingV1) -> [u8; 16] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(&ping.board_owner);
@@ -1163,6 +1184,12 @@ impl DirectoryStateV1 {
         for entry in self.entries.drain(..) {
             let owner = entry.listing.board_owner;
             if entry.listing.delisted {
+                if let Some(active) = active_map.get(&owner) {
+                    if active.listing.version_key() > entry.listing.version_key() {
+                        continue;
+                    }
+                    active_map.remove(&owner);
+                }
                 match delisted_map.get(&owner) {
                     Some(existing) if existing.version_key() >= entry.listing.version_key() => {}
                     _ => {
@@ -1231,42 +1258,9 @@ impl DirectoryStateV1 {
                 }
             }
             let mut pings: Vec<DirectoryActivityPingV1> = deduped.into_values().collect();
-            if pings.len() > MAX_PINGS_PER_BOARD {
-                pings.sort_by(|a, b| {
-                    let rank = |p: &DirectoryActivityPingV1| {
-                        let gk_usd = p
-                            .ghostkey_proof
-                            .as_ref()
-                            .and_then(|g| g.unverified_fingerprint_and_usd())
-                            .map(|(_, u)| u)
-                            .unwrap_or(0);
-                        let pow = params.map(|pr| p.pow_bits(pr)).unwrap_or(0);
-                        (
-                            p.ghostkey_proof.is_some(),
-                            gk_usd,
-                            pow,
-                            p.day,
-                            p.timestamp_ms,
-                            p.author_tag,
-                            p.ghostkey_proof
-                                .as_ref()
-                                .map(DirectoryGhostKeyProofV1::proof_digest),
-                        )
-                    };
-                    rank(b).cmp(&rank(a))
-                });
-                pings.truncate(MAX_PINGS_PER_BOARD);
-            }
-            // Canonical deterministic storage order (independent of GhostKey stripping below
-            // so compact_with_params is an exact fixpoint).
-            pings.sort_by(|a, b| {
-                b.day
-                    .cmp(&a.day)
-                    .then_with(|| b.timestamp_ms.cmp(&a.timestamp_ms))
-                    .then_with(|| b.author_tag.cmp(&a.author_tag))
-            });
-            // Bound embedded GhostKey certificates per board to MAX_GHOSTKEY_PINGS_PER_BOARD,
-            // retaining the newest/highest-value proofs and keeping older entries as lightweight PoW pings.
+            // Bound embedded GhostKey certificates per board to MAX_GHOSTKEY_PINGS_PER_BOARD
+            // BEFORE truncating to MAX_PINGS_PER_BOARD so ping compaction is associative
+            // (`compact(compact(S1) ∪ S2) == compact(S1 ∪ S2)`).
             let gk_indices: Vec<usize> = pings
                 .iter()
                 .enumerate()
@@ -1296,6 +1290,39 @@ impl DirectoryStateV1 {
                     pings[idx].ghostkey_proof = None;
                 }
             }
+            if pings.len() > MAX_PINGS_PER_BOARD {
+                pings.sort_by(|a, b| {
+                    let rank = |p: &DirectoryActivityPingV1| {
+                        let gk_usd = p
+                            .ghostkey_proof
+                            .as_ref()
+                            .and_then(|g| g.unverified_fingerprint_and_usd())
+                            .map(|(_, u)| u)
+                            .unwrap_or(0);
+                        let pow = params.map(|pr| p.pow_bits(pr)).unwrap_or(0);
+                        (
+                            p.ghostkey_proof.is_some(),
+                            gk_usd,
+                            pow,
+                            p.day,
+                            p.timestamp_ms,
+                            p.author_tag,
+                            p.ghostkey_proof
+                                .as_ref()
+                                .map(DirectoryGhostKeyProofV1::proof_digest),
+                        )
+                    };
+                    rank(b).cmp(&rank(a))
+                });
+                pings.truncate(MAX_PINGS_PER_BOARD);
+            }
+            // Canonical deterministic storage order.
+            pings.sort_by(|a, b| {
+                b.day
+                    .cmp(&a.day)
+                    .then_with(|| b.timestamp_ms.cmp(&a.timestamp_ms))
+                    .then_with(|| b.author_tag.cmp(&a.author_tag))
+            });
             entry.recent_pings = pings;
         }
 
@@ -1335,6 +1362,7 @@ impl DirectoryStateV1 {
         //    idempotence (fixpoint) and CRDT commutativity under merge.
         let all_entries: Vec<DirectoryBoardEntryV1> = active_map.into_values().collect();
         let mut keep_owners: HashSet<[u8; 32]> = HashSet::new();
+        let mut bucket_rank: HashMap<[u8; 32], (usize, bool)> = HashMap::new();
 
         // Bucket 2: Top (30d)
         let mut top_idx: Vec<usize> = (0..all_entries.len()).collect();
@@ -1343,8 +1371,10 @@ impl DirectoryStateV1 {
                 .top_30d_rank_key()
                 .cmp(&all_entries[i].top_30d_rank_key())
         });
-        for &i in top_idx.iter().take(MAX_TOP_BUCKET) {
-            keep_owners.insert(all_entries[i].listing.board_owner);
+        for (pos, &i) in top_idx.iter().take(MAX_TOP_BUCKET).enumerate() {
+            let owner = all_entries[i].listing.board_owner;
+            keep_owners.insert(owner);
+            bucket_rank.insert(owner, (pos, true));
         }
 
         // Bucket 1: Active Now (selected from remaining boards not already in Top 30d)
@@ -1356,8 +1386,10 @@ impl DirectoryStateV1 {
                 .active_now_rank_key()
                 .cmp(&all_entries[i].active_now_rank_key())
         });
-        for &i in active_idx.iter().take(MAX_ACTIVE_BUCKET) {
-            keep_owners.insert(all_entries[i].listing.board_owner);
+        for (pos, &i) in active_idx.iter().take(MAX_ACTIVE_BUCKET).enumerate() {
+            let owner = all_entries[i].listing.board_owner;
+            keep_owners.insert(owner);
+            bucket_rank.insert(owner, (pos, false));
         }
 
         let mut kept: Vec<DirectoryBoardEntryV1> = all_entries
@@ -1383,6 +1415,133 @@ impl DirectoryStateV1 {
         }
         delisted_vec.sort_by(|a, b| a.board_owner.cmp(&b.board_owner));
         self.delisted = delisted_vec;
+
+        // 7. Deterministic byte-budget compaction so worst-case valid states under item caps
+        //    never exceed MAX_DIRECTORY_STATE_BYTES (2 MiB).
+        let mut cur_len = cbor_encoded_len(self);
+        if cur_len > MAX_DIRECTORY_STATE_BYTES {
+            // Stage A: strip lowest-ranked ping GhostKey proofs first (pings remain intact as
+            // lightweight PoW records, preserving all board rankings).
+            let mut ping_gks: Vec<(
+                (u32, i64, u32, [u8; 16], [u8; 32], [u8; 32]),
+                usize,
+                usize,
+            )> = Vec::new();
+            for (e_idx, entry) in self.entries.iter().enumerate() {
+                for (p_idx, ping) in entry.recent_pings.iter().enumerate() {
+                    if let Some(ref gk) = ping.ghostkey_proof {
+                        let usd = gk
+                            .unverified_fingerprint_and_usd()
+                            .map(|(_, u)| u)
+                            .unwrap_or(0);
+                        let digest = gk.proof_digest();
+                        ping_gks.push((
+                            (
+                                ping.day,
+                                ping.timestamp_ms,
+                                usd,
+                                ping.author_tag,
+                                entry.listing.board_owner,
+                                digest,
+                            ),
+                            e_idx,
+                            p_idx,
+                        ));
+                    }
+                }
+            }
+            ping_gks.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut gk_cursor = 0usize;
+            while cur_len > MAX_DIRECTORY_STATE_BYTES && gk_cursor < ping_gks.len() {
+                let mut est = cur_len;
+                while est > MAX_DIRECTORY_STATE_BYTES && gk_cursor < ping_gks.len() {
+                    let (_, e_idx, p_idx) = ping_gks[gk_cursor];
+                    gk_cursor += 1;
+                    if let Some(proof) =
+                        self.entries[e_idx].recent_pings[p_idx].ghostkey_proof.take()
+                    {
+                        est = est.saturating_sub(cbor_encoded_len(&proof).saturating_add(15));
+                    }
+                }
+                cur_len = cbor_encoded_len(self);
+            }
+
+            // Stage B: if still over budget, evict lowest-ranked delisted tombstones.
+            if cur_len > MAX_DIRECTORY_STATE_BYTES && !self.delisted.is_empty() {
+                let mut tomb_order: Vec<((u32, i64, u64, [u8; 32], [u8; 32]), [u8; 32])> = self
+                    .delisted
+                    .iter()
+                    .map(|l| {
+                        let pow = params.map(|p| l.pow_bits(p)).unwrap_or(0);
+                        (
+                            (
+                                pow,
+                                l.updated_at,
+                                l.generation,
+                                l.board_owner,
+                                l.sig_digest(),
+                            ),
+                            l.board_owner,
+                        )
+                    })
+                    .collect();
+                tomb_order.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut tomb_cursor = 0usize;
+                while cur_len > MAX_DIRECTORY_STATE_BYTES && tomb_cursor < tomb_order.len() {
+                    let mut est = cur_len;
+                    let mut drop_owners: HashSet<[u8; 32]> = HashSet::new();
+                    while est > MAX_DIRECTORY_STATE_BYTES && tomb_cursor < tomb_order.len() {
+                        let owner = tomb_order[tomb_cursor].1;
+                        tomb_cursor += 1;
+                        if let Some(t) = self.delisted.iter().find(|t| t.board_owner == owner) {
+                            est = est.saturating_sub(cbor_encoded_len(t));
+                            drop_owners.insert(owner);
+                        }
+                    }
+                    self.delisted
+                        .retain(|t| !drop_owners.contains(&t.board_owner));
+                    cur_len = cbor_encoded_len(self);
+                }
+            }
+
+            // Stage C: if still over budget (e.g. 100 boards all carrying max 8 KiB listing
+            // certificates), trim lowest-ranked boards evenly from the bottom of both buckets.
+            if cur_len > MAX_DIRECTORY_STATE_BYTES && !self.entries.is_empty() {
+                let mut entry_order: Vec<((std::cmp::Reverse<usize>, bool, [u8; 32]), [u8; 32])> =
+                    self.entries
+                        .iter()
+                        .map(|e| {
+                            let (pos, in_top) = bucket_rank
+                                .get(&e.listing.board_owner)
+                                .copied()
+                                .unwrap_or((usize::MAX, false));
+                            (
+                                (std::cmp::Reverse(pos), in_top, e.listing.board_owner),
+                                e.listing.board_owner,
+                            )
+                        })
+                        .collect();
+                entry_order.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut entry_cursor = 0usize;
+                while cur_len > MAX_DIRECTORY_STATE_BYTES && entry_cursor < entry_order.len() {
+                    let mut est = cur_len;
+                    let mut drop_owners: HashSet<[u8; 32]> = HashSet::new();
+                    while est > MAX_DIRECTORY_STATE_BYTES && entry_cursor < entry_order.len() {
+                        let owner = entry_order[entry_cursor].1;
+                        entry_cursor += 1;
+                        if let Some(e) =
+                            self.entries.iter().find(|e| e.listing.board_owner == owner)
+                        {
+                            est = est.saturating_sub(cbor_encoded_len(e));
+                            drop_owners.insert(owner);
+                        }
+                    }
+                    self.entries
+                        .retain(|e| !drop_owners.contains(&e.listing.board_owner));
+                    cur_len = cbor_encoded_len(self);
+                }
+            }
+        }
     }
 
     /// Apply a verified delta (listings/delists and activity pings) and compact.
@@ -1492,6 +1651,11 @@ impl DirectoryStateV1 {
         }
 
         // Fixpoint check: canonical compaction must leave a valid state unchanged.
+        if cbor_encoded_len(self) > MAX_DIRECTORY_STATE_BYTES {
+            return Err(format!(
+                "directory state exceeds {MAX_DIRECTORY_STATE_BYTES} bytes"
+            ));
+        }
         let mut canonical = self.clone();
         canonical.compact_with_params(Some(params));
         if &canonical != self {
@@ -2951,5 +3115,277 @@ mod tests {
             ab, ba,
             "ping deduplication with distinct ghostkey proofs must be commutative"
         );
+    }
+
+    #[test]
+    fn worst_case_directory_state_compacts_under_two_mib_and_is_idempotent() {
+        let params = DirectoryParametersV1::default();
+        let (dummy_vks, dummy_sig) = dummy_keys_and_sig();
+        let base_ts = 25_000 * MS_PER_DAY;
+        let big_cert = "A".repeat(MAX_GHOSTKEY_CERT_BYTES);
+        let big_scoped = vec![0x42u8; MAX_GHOSTKEY_SCOPED_PAYLOAD_BYTES];
+
+        let mut state = DirectoryStateV1::default();
+        for i in 0..MAX_DIRECTORY_BOARDS {
+            let owner = synthetic_owner_id(3000 + i as u16);
+            let listing_proof = DirectoryGhostKeyProofV1 {
+                scoped_payload: big_scoped.clone(),
+                signature: Ed25519Signature::from_bytes(&[(i as u8); 64]),
+                certificate_pem: big_cert.clone(),
+            };
+            let listing = DirectoryListingV1 {
+                board_owner: owner,
+                board_owner_keys: dummy_vks.clone(),
+                name: "N".repeat(MAX_BOARD_NAME_BYTES),
+                description: "D".repeat(MAX_DESCRIPTION_BYTES),
+                tag: "t".repeat(MAX_TAG_BYTES),
+                first_listed_at: base_ts,
+                updated_at: base_ts + (i as i64) * 1_000,
+                generation: 1,
+                delisted: false,
+                pow_nonce: i as u64,
+                ghostkey_proof: Some(listing_proof),
+                signature: dummy_sig.clone(),
+            };
+            let mut pings = Vec::with_capacity(MAX_PINGS_PER_BOARD);
+            for p in 0..MAX_PINGS_PER_BOARD {
+                let p_ts = base_ts + (p as i64) * MS_PER_DAY;
+                let day = utc_day_from_ms(p_ts).unwrap();
+                let mut author_tag = [0u8; 16];
+                author_tag[0] = i as u8;
+                author_tag[1] = p as u8;
+                let gk = if p < MAX_GHOSTKEY_PINGS_PER_BOARD {
+                    Some(DirectoryGhostKeyProofV1 {
+                        scoped_payload: big_scoped.clone(),
+                        signature: Ed25519Signature::from_bytes(&[(p as u8); 64]),
+                        certificate_pem: big_cert.clone(),
+                    })
+                } else {
+                    None
+                };
+                pings.push(DirectoryActivityPingV1 {
+                    board_owner: owner,
+                    day,
+                    author_tag,
+                    timestamp_ms: p_ts,
+                    pow_nonce: p as u64,
+                    ghostkey_proof: gk,
+                });
+            }
+            state.entries.push(DirectoryBoardEntryV1 {
+                listing,
+                recent_pings: pings,
+            });
+        }
+        for i in 0..MAX_DELISTED_TOMBSTONES {
+            let owner = synthetic_owner_id(4000 + i as u16);
+            state.delisted.push(DirectoryListingV1 {
+                board_owner: owner,
+                board_owner_keys: dummy_vks.clone(),
+                name: String::new(),
+                description: String::new(),
+                tag: String::new(),
+                first_listed_at: base_ts,
+                updated_at: base_ts + (i as i64) * 1_000,
+                generation: 1,
+                delisted: true,
+                pow_nonce: i as u64,
+                ghostkey_proof: None,
+                signature: dummy_sig.clone(),
+            });
+        }
+
+        let before_len = cbor_encoded_len(&state);
+        assert!(
+            before_len > MAX_DIRECTORY_STATE_BYTES,
+            "uncompacted worst-case state ({before_len} bytes) should exceed 2 MiB"
+        );
+
+        state.compact_with_params(Some(&params));
+        let mut encoded = Vec::new();
+        ciborium::ser::into_writer(&state, &mut encoded).expect("cbor encode");
+        assert!(
+            encoded.len() <= MAX_DIRECTORY_STATE_BYTES,
+            "compacted worst-case state ({} bytes) must fit within MAX_DIRECTORY_STATE_BYTES ({MAX_DIRECTORY_STATE_BYTES})",
+            encoded.len()
+        );
+        assert!(!state.entries.is_empty());
+
+        // Fixpoint / idempotence: compacting again leaves state byte-for-byte identical.
+        let once = state.clone();
+        state.compact_with_params(Some(&params));
+        assert_eq!(state, once, "byte-budget compaction must be an exact fixpoint");
+    }
+
+    #[test]
+    fn ping_compaction_is_associative_across_ghostkey_stripping_and_truncation() {
+        let params = DirectoryParametersV1::default();
+        let (dummy_vks, dummy_sig) = dummy_keys_and_sig();
+        let owner = synthetic_owner_id(5001);
+        let base_ts = 26_000 * MS_PER_DAY;
+        let listing = DirectoryListingV1 {
+            board_owner: owner,
+            board_owner_keys: dummy_vks,
+            name: "Associativity Board".into(),
+            description: String::new(),
+            tag: String::new(),
+            first_listed_at: base_ts,
+            updated_at: base_ts,
+            generation: 1,
+            delisted: false,
+            pow_nonce: 0,
+            ghostkey_proof: None,
+            signature: dummy_sig,
+        };
+
+        // S1: 15 GhostKey pings on day +1 (exceeds MAX_GHOSTKEY_PINGS_PER_BOARD = 12).
+        let mut s1_pings = Vec::new();
+        for i in 0..(MAX_GHOSTKEY_PINGS_PER_BOARD + 3) {
+            let p_ts = base_ts + MS_PER_DAY + (i as i64) * 1_000;
+            let day = utc_day_from_ms(p_ts).unwrap();
+            let mut author_tag = [0u8; 16];
+            author_tag[0] = 1;
+            author_tag[1] = i as u8;
+            s1_pings.push(DirectoryActivityPingV1 {
+                board_owner: owner,
+                day,
+                author_tag,
+                timestamp_ms: p_ts,
+                pow_nonce: i as u64,
+                ghostkey_proof: Some(DirectoryGhostKeyProofV1 {
+                    scoped_payload: vec![i as u8; 16],
+                    signature: Ed25519Signature::from_bytes(&[i as u8; 64]),
+                    certificate_pem: format!("cert-{i}"),
+                }),
+            });
+        }
+
+        // S2: 60 non-GhostKey pings on day +20 (newer & higher day than S1).
+        let mut s2_pings = Vec::new();
+        for i in 0..60 {
+            let p_ts = base_ts + 20 * MS_PER_DAY + (i as i64) * 1_000;
+            let day = utc_day_from_ms(p_ts).unwrap();
+            let mut author_tag = [0u8; 16];
+            author_tag[0] = 2;
+            author_tag[1] = i as u8;
+            s2_pings.push(DirectoryActivityPingV1 {
+                board_owner: owner,
+                day,
+                author_tag,
+                timestamp_ms: p_ts,
+                pow_nonce: i as u64,
+                ghostkey_proof: None,
+            });
+        }
+
+        // Direct: compact(S1 ∪ S2)
+        let mut direct = DirectoryStateV1 {
+            entries: vec![DirectoryBoardEntryV1 {
+                listing: listing.clone(),
+                recent_pings: [s1_pings.clone(), s2_pings.clone()].concat(),
+            }],
+            delisted: Vec::new(),
+        };
+        direct.compact_with_params(Some(&params));
+
+        // Left-nested: compact(compact(S1) ∪ S2)
+        let mut left = DirectoryStateV1 {
+            entries: vec![DirectoryBoardEntryV1 {
+                listing: listing.clone(),
+                recent_pings: s1_pings.clone(),
+            }],
+            delisted: Vec::new(),
+        };
+        left.compact_with_params(Some(&params));
+        left.entries[0].recent_pings.extend(s2_pings.clone());
+        left.compact_with_params(Some(&params));
+
+        // Right-nested: compact(S1 ∪ compact(S2))
+        let mut right = DirectoryStateV1 {
+            entries: vec![DirectoryBoardEntryV1 {
+                listing,
+                recent_pings: s2_pings,
+            }],
+            delisted: Vec::new(),
+        };
+        right.compact_with_params(Some(&params));
+        right.entries[0].recent_pings.extend(s1_pings);
+        right.compact_with_params(Some(&params));
+
+        assert_eq!(
+            left, direct,
+            "compact(compact(S1) ∪ S2) must equal compact(S1 ∪ S2)"
+        );
+        assert_eq!(
+            right, direct,
+            "compact(S1 ∪ compact(S2)) must equal compact(S1 ∪ S2)"
+        );
+        assert_eq!(direct.entries[0].recent_pings.len(), MAX_PINGS_PER_BOARD);
+        assert_eq!(
+            direct.entries[0]
+                .recent_pings
+                .iter()
+                .filter(|p| p.ghostkey_proof.is_some())
+                .count(),
+            MAX_GHOSTKEY_PINGS_PER_BOARD
+        );
+    }
+
+    #[test]
+    fn direct_delisted_listing_after_active_in_entries_reconciles_commutatively() {
+        let params = DirectoryParametersV1::default();
+        let (dummy_vks, dummy_sig) = dummy_keys_and_sig();
+        let owner = synthetic_owner_id(5002);
+        let ts = 27_000 * MS_PER_DAY;
+
+        let make = |generation: u64, delisted: bool| DirectoryBoardEntryV1 {
+            listing: DirectoryListingV1 {
+                board_owner: owner,
+                board_owner_keys: dummy_vks.clone(),
+                name: if delisted { String::new() } else { "Board".into() },
+                description: String::new(),
+                tag: String::new(),
+                first_listed_at: ts,
+                updated_at: ts + (generation as i64) * 1_000,
+                generation,
+                delisted,
+                pow_nonce: generation,
+                ghostkey_proof: None,
+                signature: dummy_sig.clone(),
+            },
+            recent_pings: Vec::new(),
+        };
+
+        // Case 1: newer delisted arrives AFTER active in `entries`.
+        let mut active_then_delist = DirectoryStateV1 {
+            entries: vec![make(1, false), make(2, true)],
+            delisted: Vec::new(),
+        };
+        active_then_delist.compact_with_params(Some(&params));
+        let mut delist_then_active = DirectoryStateV1 {
+            entries: vec![make(2, true), make(1, false)],
+            delisted: Vec::new(),
+        };
+        delist_then_active.compact_with_params(Some(&params));
+        assert_eq!(active_then_delist, delist_then_active);
+        assert!(active_then_delist.entries.is_empty());
+        assert_eq!(active_then_delist.delisted.len(), 1);
+        assert_eq!(active_then_delist.delisted[0].generation, 2);
+
+        // Case 2: older delisted arrives AFTER newer active in `entries`.
+        let mut newer_active_then_old_delist = DirectoryStateV1 {
+            entries: vec![make(3, false), make(2, true)],
+            delisted: Vec::new(),
+        };
+        newer_active_then_old_delist.compact_with_params(Some(&params));
+        let mut old_delist_then_newer_active = DirectoryStateV1 {
+            entries: vec![make(2, true), make(3, false)],
+            delisted: Vec::new(),
+        };
+        old_delist_then_newer_active.compact_with_params(Some(&params));
+        assert_eq!(newer_active_then_old_delist, old_delist_then_newer_active);
+        assert_eq!(newer_active_then_old_delist.entries.len(), 1);
+        assert_eq!(newer_active_then_old_delist.entries[0].listing.generation, 3);
+        assert!(newer_active_then_old_delist.delisted.is_empty());
     }
 }

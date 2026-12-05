@@ -256,7 +256,6 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             reports: network.reports.clone(),
                             resolutions: network.resolutions.clone(),
                             ownership_transfers: network.ownership_transfers.clone(),
-                            transfer_admins: network.transfer_admins.clone(),
                             image_retirements: network.image_retirements.clone(),
                             warnings: network.warnings.clone(),
                             suspensions: network.suspensions.clone(),
@@ -312,7 +311,6 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             reports: network.reports,
                             resolutions: network.resolutions,
                             ownership_transfers: network.ownership_transfers,
-                            transfer_admins: network.transfer_admins,
                             image_retirements: network.image_retirements,
                             warnings: network.warnings,
                             suspensions: network.suspensions,
@@ -346,7 +344,6 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                             reports: network.reports,
                             resolutions: network.resolutions,
                             ownership_transfers: network.ownership_transfers,
-                            transfer_admins: network.transfer_admins,
                             image_retirements: network.image_retirements,
                             warnings: network.warnings,
                             suspensions: network.suspensions,
@@ -624,20 +621,12 @@ pub async fn record_resolution(
 
 fn ownership_snapshot_for_board(
     owner: KeySetId,
-) -> (
-    Vec<fora_core::board_state::ownership::AuthorizedOwnerTransfer>,
-    Vec<fora_core::board_state::admin::AuthorizedAdmin>,
-) {
+) -> Vec<fora_core::board_state::ownership::AuthorizedOwnerTransfer> {
     crate::components::app::BOARDS
         .peek()
         .map
         .get(&owner)
-        .map(|b| {
-            (
-                b.board_state.ownership.transfers.clone(),
-                b.board_state.admin.admins.clone(),
-            )
-        })
+        .map(|b| b.board_state.ownership.transfers.clone())
         .unwrap_or_default()
 }
 
@@ -646,13 +635,12 @@ pub async fn record_image_retirement(
     owner: KeySetId,
     entry: fora_core::board_state::image_retirements::AuthorizedImageRetirement,
 ) -> Result<(), String> {
-    let (ownership_transfers, transfer_admins) = ownership_snapshot_for_board(owner);
+    let ownership_transfers = ownership_snapshot_for_board(owner);
     send_delta(
         owner,
         None,
         ReportFeedDeltaV1 {
             ownership_transfers,
-            transfer_admins,
             image_retirements: vec![entry],
             ..Default::default()
         },
@@ -665,13 +653,12 @@ pub async fn record_warning(
     owner: KeySetId,
     entry: fora_core::board_state::member_moderation::AuthorizedWarning,
 ) -> Result<(), String> {
-    let (ownership_transfers, transfer_admins) = ownership_snapshot_for_board(owner);
+    let ownership_transfers = ownership_snapshot_for_board(owner);
     send_delta(
         owner,
         None,
         ReportFeedDeltaV1 {
             ownership_transfers,
-            transfer_admins,
             warnings: vec![entry],
             ..Default::default()
         },
@@ -684,13 +671,12 @@ pub async fn record_suspension(
     owner: KeySetId,
     entry: fora_core::board_state::member_moderation::AuthorizedSuspension,
 ) -> Result<(), String> {
-    let (ownership_transfers, transfer_admins) = ownership_snapshot_for_board(owner);
+    let ownership_transfers = ownership_snapshot_for_board(owner);
     send_delta(
         owner,
         None,
         ReportFeedDeltaV1 {
             ownership_transfers,
-            transfer_admins,
             suspensions: vec![entry],
             ..Default::default()
         },

@@ -212,6 +212,43 @@ pub(crate) fn build_board_view(
     view
 }
 
+pub(crate) fn verify_participant_record(
+    authority: &TopicAuthorityV1,
+    participant: &AuthorizedParticipantV1,
+    view: &ChatBoardStateV1,
+    params: &TopicParamsV1,
+    board_params: &ChatBoardParametersV1,
+    required: &[AlgId],
+) -> Result<(), String> {
+    let record = &participant.record;
+    if record.member_id != MemberId::from(&record.member_vk) {
+        return Err("participant id does not match its key".to_string());
+    }
+    if record.member_vk.get(AlgId::ED25519).is_none()
+        || record.member_vk.get(AlgId::ML_DSA_65).is_none()
+    {
+        return Err(
+            "participant verifying key must include Ed25519 and ML-DSA-65".to_string(),
+        );
+    }
+    if record.certificate.member.member.id() != record.member_id {
+        return Err("participant certificate is for another member".to_string());
+    }
+    if record.certificate.member.member.member_vk != record.member_vk {
+        return Err("participant key does not match its certificate".to_string());
+    }
+    verify_topic_struct_with_algs(&record, &participant.signature, &record.member_vk, required)
+        .map_err(|error| format!("invalid participant signature: {error}"))?;
+    verify_participant_certificate(
+        authority,
+        view,
+        &record.certificate,
+        record.joined_at,
+        params,
+        board_params,
+    )
+}
+
 pub(crate) fn verify_participants_list(
     authority: &TopicAuthorityV1,
     participants: &[AuthorizedParticipantV1],
@@ -222,41 +259,15 @@ pub(crate) fn verify_participants_list(
     let required = view.required_sig_algs()?;
     let mut ids = HashSet::new();
     for participant in participants {
-        let record = &participant.record;
-        if record.member_id != MemberId::from(&record.member_vk) {
-            return Err("participant id does not match its key".to_string());
-        }
-        if record.member_vk.get(AlgId::ED25519).is_none()
-            || record.member_vk.get(AlgId::ML_DSA_65).is_none()
-        {
-            return Err(
-                "participant verifying key must include Ed25519 and ML-DSA-65".to_string(),
-            );
-        }
-        if record.certificate.member.member.id() != record.member_id {
-            return Err("participant certificate is for another member".to_string());
-        }
-        if record.certificate.member.member.member_vk != record.member_vk {
-            return Err("participant key does not match its certificate".to_string());
-        }
-        verify_topic_struct_with_algs(&record, &participant.signature, &record.member_vk, &required)
-            .map_err(|error| format!("invalid participant signature: {error}"))?;
-        if !ids.insert(record.member_id) {
+        verify_participant_record(authority, participant, view, params, board_params, &required)?;
+        if !ids.insert(participant.record.member_id) {
             return Err("duplicate participant".to_string());
         }
-        verify_participant_certificate(
-            authority,
-            view,
-            &record.certificate,
-            record.joined_at,
-            params,
-            board_params,
-        )?;
     }
     Ok(())
 }
 
-fn verify_board_config_snapshot(
+pub(crate) fn verify_board_config_snapshot(
     authority: &TopicAuthorityV1,
     view: &ChatBoardStateV1,
     board_params: &ChatBoardParametersV1,
@@ -532,6 +543,14 @@ pub(crate) fn verify_participant_certificate(
     let mut chain_verified = false;
     for _ in 0..MAX_JOIN_DEPTH {
         let current_member = &current.member;
+        if current_member.owner_member_id != owner_id {
+            return Err("the member record belongs to another board".to_string());
+        }
+        if current_member.member_vk.get(AlgId::ED25519).is_none()
+            || current_member.member_vk.get(AlgId::ML_DSA_65).is_none()
+        {
+            return Err("member verifying key must include Ed25519 and ML-DSA-65".to_string());
+        }
         let inviter = current_member.invited_by;
         if inviter == owner_id {
             current
@@ -583,6 +602,9 @@ pub(crate) fn verify_token_manager_for(
     at: SystemTime,
 ) -> Result<(), String> {
     let at_ms = system_time_ms(at);
+    if view.ownership.is_deactivated_at(signer, at) {
+        return Err("the invite token signer key was deactivated".to_string());
+    }
     if *signer == authority.ownership.owner_at(board_params, at) {
         return Ok(());
     }
@@ -605,6 +627,41 @@ pub(crate) fn verify_token_manager_for(
                 && grant.assignment.assignment.role_id == grant.role.role.id
                 && !grant.assignment.assignment.revoked
             {
+                if at != SystemTime::UNIX_EPOCH
+                    && grant.role.role.signed_at != SystemTime::UNIX_EPOCH
+                    && system_time_ms(grant.role.role.signed_at) > at_ms
+                {
+                    return Err("role definition is newer than the invite token".to_string());
+                }
+                if at != SystemTime::UNIX_EPOCH
+                    && grant.assignment.assignment.signed_at != SystemTime::UNIX_EPOCH
+                    && system_time_ms(grant.assignment.assignment.signed_at) > at_ms
+                {
+                    return Err("role assignment is newer than the invite token".to_string());
+                }
+                if view.roles.roles.iter().any(|current| {
+                    current.role.id == grant.role.role.id
+                        && (current.role.deleted || !current.role.can_manage_access)
+                        && current.role.generation >= grant.role.role.generation
+                        && (at == SystemTime::UNIX_EPOCH
+                            || current.role.signed_at == SystemTime::UNIX_EPOCH
+                            || system_time_ms(current.role.signed_at) <= at_ms)
+                }) {
+                    return Err(
+                        "the invite token signer's role was deleted or revoked".to_string(),
+                    );
+                }
+                if view.roles.assignments.iter().any(|current| {
+                    current.assignment.role_id == grant.role.role.id
+                        && current.assignment.member_id == *signer
+                        && current.assignment.revoked
+                        && current.assignment.generation >= grant.assignment.assignment.generation
+                        && (at == SystemTime::UNIX_EPOCH
+                            || current.assignment.signed_at == SystemTime::UNIX_EPOCH
+                            || system_time_ms(current.assignment.signed_at) <= at_ms)
+                }) {
+                    return Err("the invite token signer's role assignment was revoked".to_string());
+                }
                 let required = view.required_sig_algs()?;
                 let role_signer = grant.role.signer_id(board_params);
                 let role_key = resolve_signer_key(
@@ -634,18 +691,19 @@ pub(crate) fn verify_token_manager_for(
                     .map_err(|error| format!("invalid role assignment signature: {error}"))?;
                 let assign_at = grant.assignment.assignment.signed_at;
                 let assign_at_ms = system_time_ms(assign_at);
-                if verify_owner_or_admin(
-                    view,
-                    board_params,
-                    &assignment_signer,
-                    grant.assignment.authority.as_deref(),
-                    assign_at,
-                )
-                .is_ok()
-                    || is_owner_or_admin_at(view, board_params, &assignment_signer, assign_at_ms)
-                    || active_roles_of_at(&view.roles, &assignment_signer, assign_at_ms)
-                        .iter()
-                        .any(|role| role.can_manage_access)
+                if !view.ownership.is_deactivated_at(&assignment_signer, assign_at)
+                    && (verify_owner_or_admin(
+                        view,
+                        board_params,
+                        &assignment_signer,
+                        grant.assignment.authority.as_deref(),
+                        assign_at,
+                    )
+                    .is_ok()
+                        || is_owner_or_admin_at(view, board_params, &assignment_signer, assign_at_ms)
+                        || active_roles_of_at(&view.roles, &assignment_signer, assign_at_ms)
+                            .iter()
+                            .any(|role| role.can_manage_access))
                 {
                     return Ok(());
                 }
@@ -1025,7 +1083,8 @@ pub(crate) fn verify_owner_or_admin(
         view.admin.revoked.iter().any(|revocation| {
             revocation.id() == *signer
                 && revocation.revocation.generation >= min_gen
-                && (revocation.revocation.signed_at == SystemTime::UNIX_EPOCH
+                && (at == SystemTime::UNIX_EPOCH
+                    || revocation.revocation.signed_at == SystemTime::UNIX_EPOCH
                     || system_time_ms(revocation.revocation.signed_at) <= at_ms)
         })
     };
@@ -1355,31 +1414,57 @@ pub(crate) fn merge_roles(left: &RolesV1, right: &RolesV1) -> RolesV1 {
     }
 }
 
+fn ban_tie_key(
+    ban: &fora_core::board_state::ban::AuthorizedUserBan,
+) -> ([u8; 32], [u8; 32], [u8; 32], [u8; 32]) {
+    (
+        value_hash(&ban.ban),
+        ban.banned_by.0 .0,
+        sig_tie_hash(&ban.signature),
+        value_hash(ban),
+    )
+}
+
 pub(crate) fn merge_bans(left: &BansV1, right: &BansV1) -> BansV1 {
-    let mut bans: BTreeMap<_, _> = left
-        .0
-        .iter()
-        .map(|ban| (ban.id(), ban.clone()))
-        .collect();
-    for ban in &right.0 {
-        bans.entry(ban.id()).or_insert_with(|| ban.clone());
+    let mut bans: BTreeMap<_, fora_core::board_state::ban::AuthorizedUserBan> = BTreeMap::new();
+    for ban in left.0.iter().chain(right.0.iter()) {
+        let id = ban.id();
+        match bans.get(&id) {
+            Some(existing) if ban_tie_key(existing) <= ban_tie_key(ban) => {}
+            _ => {
+                bans.insert(id, ban.clone());
+            }
+        }
     }
     BansV1(bans.into_values().collect())
+}
+
+fn revocation_tie_key(
+    entry: &fora_core::board_state::ban::AuthorizedBanRevocation,
+) -> (i64, [u8; 32], Option<[u8; 32]>, [u8; 32], [u8; 32]) {
+    (
+        system_time_ms(entry.revocation.revoked_at),
+        entry.revocation.banned_user.0 .0,
+        entry.signer.map(|m| m.0 .0),
+        sig_tie_hash(&entry.signature),
+        value_hash(entry),
+    )
 }
 
 pub(crate) fn merge_revocations(
     left: &BanRevocationsV1,
     right: &BanRevocationsV1,
 ) -> BanRevocationsV1 {
-    let mut revocations: BTreeMap<_, _> = left
-        .revocations
-        .iter()
-        .map(|entry| (entry.revocation.ban_id.clone(), entry.clone()))
-        .collect();
-    for entry in &right.revocations {
-        revocations
-            .entry(entry.revocation.ban_id.clone())
-            .or_insert_with(|| entry.clone());
+    let mut revocations: BTreeMap<_, fora_core::board_state::ban::AuthorizedBanRevocation> =
+        BTreeMap::new();
+    for entry in left.revocations.iter().chain(right.revocations.iter()) {
+        let id = entry.revocation.ban_id.clone();
+        match revocations.get(&id) {
+            Some(existing) if revocation_tie_key(existing) <= revocation_tie_key(entry) => {}
+            _ => {
+                revocations.insert(id, entry.clone());
+            }
+        }
     }
     BanRevocationsV1 {
         revocations: revocations.into_values().collect(),
@@ -1752,12 +1837,20 @@ pub(crate) fn merge_post_entry(
     let id = post.id();
     match posts.get_mut(&id) {
         Some(existing) => {
-            if post.is_erased()
-                && (!existing.is_erased()
-                    || (existing.purged_id == post.purged_id
+            let replace = match (existing.is_erased(), post.is_erased()) {
+                (false, true) => true,
+                (true, false) => false,
+                (true, true) => {
+                    existing.purged_id == post.purged_id
                         && (post.hash(), sig_tie_hash(&post.signature))
-                            < (existing.hash(), sig_tie_hash(&existing.signature))))
-            {
+                            < (existing.hash(), sig_tie_hash(&existing.signature))
+                }
+                (false, false) => {
+                    (post.hash(), sig_tie_hash(&post.signature))
+                        < (existing.hash(), sig_tie_hash(&existing.signature))
+                }
+            };
+            if replace {
                 *existing = post.clone();
             }
         }

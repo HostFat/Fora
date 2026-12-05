@@ -594,26 +594,35 @@ impl OwnershipV1 {
                     .min(max_timelock_secs) as i64)
                     .saturating_mul(1_000);
                 let config_ms = system_time_ms(state.configuration.configuration.updated_at);
-                // Enforce the current configuration's timelock for transfers at or
-                // after `configuration.updated_at` (and for backdated transfers
-                // where the config is NOT validly signed by the post-transfer owner
-                // at `configuration.updated_at`), so raising `succession_timelock_secs`
-                // later never retroactively invalidates completed historical successions.
+                // Enforce the current configuration's timelock for all transfers at or
+                // after `configuration.updated_at`, AND whenever `configuration` was
+                // signed by this transfer's successor (`transfer.to`) or any descendant
+                // owner installed after this emergency succession. Otherwise colluding
+                // admins could bypass any configured timelock by pairing an instant
+                // transfer at `T+1` with a successor-signed configuration at `T+2`.
+                // Only a later configuration validly signed by an owner who ALREADY
+                // held ownership prior to this emergency succession (i.e., a pre-existing
+                // owner who regained ownership and ratified the chain) can relax the
+                // timelock retroactively.
                 let enforce_timelock = if at >= config_ms {
                     true
                 } else {
-                    !self
-                        .owner_key_at(
-                            state,
-                            parameters,
-                            state.configuration.configuration.updated_at,
-                        )
-                        .is_ok_and(|cfg_owner| {
-                            state
-                                .configuration
-                                .verify_signature_with_required(&cfg_owner, &required_algs)
-                                .is_ok()
-                        })
+                    let cfg_owner_id =
+                        self.owner_at(parameters, state.configuration.configuration.updated_at);
+                    let signed_by_pre_succession_owner = known_owner_keys.contains_key(&cfg_owner_id)
+                        && self
+                            .owner_key_at(
+                                state,
+                                parameters,
+                                state.configuration.configuration.updated_at,
+                            )
+                            .is_ok_and(|cfg_owner| {
+                                state
+                                    .configuration
+                                    .verify_signature_with_required(&cfg_owner, &required_algs)
+                                    .is_ok()
+                            });
+                    !signed_by_pre_succession_owner
                 };
                 let mut voters = std::collections::HashSet::new();
                 let mut matured_voters = 0usize;
@@ -2543,6 +2552,127 @@ mod tests {
     }
 
     #[test]
+    fn successor_signed_config_cannot_bypass_succession_timelock() {
+        let mut fixture = fixture();
+        let (admin2_sk, admin2_id) = add_admin(&mut fixture, 3);
+
+        // Founding owner configures a 1-hour succession timelock at T.
+        let mut cfg = fixture.state.configuration.configuration.clone();
+        cfg.configuration_version += 1;
+        cfg.succession_timelock_secs = 3_600;
+        cfg.updated_at = fixture.now;
+        let parent = fixture.state.clone();
+        fixture
+            .state
+            .apply_delta(
+                &parent,
+                &fixture.parameters,
+                &Some(ChatBoardStateV1Delta {
+                    configuration: Some(AuthorizedConfigurationV1::new(cfg.clone(), &fixture.owner_sk)),
+                    ..Default::default()
+                }),
+            )
+            .expect("owner sets succession timelock");
+
+        // Colluding admins attempt an instant emergency succession at T+1s
+        // paired with a successor-signed configuration at T+2s.
+        let t1 = fixture.now + std::time::Duration::from_secs(1);
+        let t2 = fixture.now + std::time::Duration::from_secs(2);
+        let vote1 = succession_vote(
+            fixture.owner_id,
+            admin2_id,
+            admin2_sk.verifying_key(),
+            1,
+            &fixture.admin_sk,
+            t1,
+        );
+        let vote2 = succession_vote(
+            fixture.owner_id,
+            admin2_id,
+            admin2_sk.verifying_key(),
+            1,
+            &admin2_sk,
+            t1,
+        );
+        let instant_succ = AuthorizedOwnerTransfer::new_by_succession(
+            OwnerTransferV1 {
+                from: fixture.owner_id,
+                to: admin2_id,
+                to_key: admin2_sk.verifying_key(),
+                generation: 1,
+                transferred_at: t1,
+                outgoing: OutgoingOwnerAction::Member,
+            },
+            vec![vote1, vote2],
+            &admin2_sk,
+        );
+        let mut succ_cfg = cfg.clone();
+        succ_cfg.configuration_version += 1;
+        succ_cfg.updated_at = t2;
+        let signed_succ_cfg = AuthorizedConfigurationV1::new(succ_cfg.clone(), &admin2_sk);
+
+        // 1) Direct full-state verification must reject T+1 transfer + T+2 successor config.
+        let mut forged_state = fixture.state.clone();
+        forged_state.ownership.transfers.push(instant_succ.clone());
+        forged_state.configuration = signed_succ_cfg.clone();
+        let err = forged_state
+            .ownership
+            .verify(&forged_state, &fixture.parameters)
+            .expect_err("successor-signed config at T+2 must not waive T+1 timelock");
+        assert!(err.contains("timelock"), "unexpected error: {err}");
+
+        // 2) Chaining a voluntary transfer admin2 -> admin1 at T+2 + admin1 config at T+3
+        //    must also be rejected (descendant of the emergency succession).
+        let t3 = fixture.now + std::time::Duration::from_secs(3);
+        let chained = transfer(
+            admin2_id,
+            fixture.admin_id,
+            fixture.admin_sk.verifying_key(),
+            2,
+            t2,
+            &admin2_sk,
+        );
+        let mut chained_cfg = succ_cfg;
+        chained_cfg.configuration_version += 1;
+        chained_cfg.updated_at = t3;
+        let mut forged_chained = fixture.state.clone();
+        forged_chained.ownership.transfers.push(instant_succ.clone());
+        forged_chained.ownership.transfers.push(chained);
+        forged_chained.configuration = AuthorizedConfigurationV1::new(chained_cfg, &fixture.admin_sk);
+        let err2 = forged_chained
+            .ownership
+            .verify(&forged_chained, &fixture.parameters)
+            .expect_err("descendant-signed config at T+3 must not waive T+1 timelock");
+        assert!(err2.contains("timelock"), "unexpected error: {err2}");
+
+        // 3) Combined delta applying both instant transfer and T+2 config (even lowering
+        //    timelock to 0) against existing state must also be rejected!
+        let mut zero_cfg = cfg;
+        zero_cfg.configuration_version += 1;
+        zero_cfg.succession_timelock_secs = 0;
+        zero_cfg.updated_at = t2;
+        let parent = fixture.state.clone();
+        let mut live = fixture.state.clone();
+        assert!(
+            live.apply_delta(
+                &parent,
+                &fixture.parameters,
+                &Some(ChatBoardStateV1Delta {
+                    ownership: Some(OwnershipDelta {
+                        transfers: vec![instant_succ],
+                        deactivations: Vec::new(),
+                        succession_votes: Vec::new(),
+                    }),
+                    configuration: Some(AuthorizedConfigurationV1::new(zero_cfg, &admin2_sk)),
+                    ..Default::default()
+                }),
+            )
+            .is_err(),
+            "combined delta with instant transfer + successor zero-timelock config must fail"
+        );
+    }
+
+    #[test]
     fn raising_timelock_after_succession_does_not_invalidate_historical_transfer() {
         let mut fixture = fixture();
         let (admin2_sk, admin2_id) = add_admin(&mut fixture, 3);
@@ -2586,11 +2716,32 @@ mod tests {
             },
         );
 
-        // New owner later raises succession_timelock_secs to 24 hours.
+        // When the pre-succession owner (founder) later regains ownership and
+        // raises succession_timelock_secs to 24 hours, the historical succession
+        // remains valid because a pre-succession owner ratified the chain.
+        let return_at = transferred_at + std::time::Duration::from_secs(30);
+        let return_transfer = transfer(
+            admin2_id,
+            fixture.owner_id,
+            fixture.owner_sk.verifying_key(),
+            2,
+            return_at,
+            &admin2_sk,
+        );
+        apply(
+            &mut fixture.state,
+            &fixture.parameters,
+            OwnershipDelta {
+                transfers: vec![return_transfer],
+                deactivations: Vec::new(),
+                succession_votes: Vec::new(),
+            },
+        );
+
         let mut cfg = fixture.state.configuration.configuration.clone();
         cfg.configuration_version += 1;
         cfg.succession_timelock_secs = 86_400;
-        cfg.updated_at = transferred_at + std::time::Duration::from_secs(60);
+        cfg.updated_at = return_at + std::time::Duration::from_secs(60);
         let parent = fixture.state.clone();
         fixture
             .state
@@ -2598,15 +2749,15 @@ mod tests {
                 &parent,
                 &fixture.parameters,
                 &Some(ChatBoardStateV1Delta {
-                    configuration: Some(AuthorizedConfigurationV1::new(cfg, &admin2_sk)),
+                    configuration: Some(AuthorizedConfigurationV1::new(cfg, &fixture.owner_sk)),
                     ..Default::default()
                 }),
             )
-            .expect("new owner raises timelock after historical succession");
+            .expect("pre-succession owner raises timelock after historical succession");
         fixture
             .state
             .verify(&fixture.state.clone(), &fixture.parameters)
-            .expect("historical succession still verifies after timelock raise");
+            .expect("historical succession still verifies after pre-succession owner raises timelock");
     }
 }
 

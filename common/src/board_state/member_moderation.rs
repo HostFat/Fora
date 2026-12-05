@@ -17,7 +17,7 @@ use crate::util::{sign_struct, verify_struct, verify_struct_with_algs};
 use crate::ChatBoardStateV1;
 use freenet_scaffold::ComposableState;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Old warnings over this limit are dropped deterministically.
 pub const MAX_WARNINGS_PER_MEMBER: usize = 20;
@@ -103,6 +103,12 @@ pub struct WarningState {
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub struct WarningsSummary {
     pub warnings: BTreeMap<MemberId, WarningState>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub warning_ids: BTreeSet<MessageId>,
+    /// Per-member oldest retained `(created_at, id)` when that member is at
+    /// `MAX_WARNINGS_PER_MEMBER`, stopping anti-entropy spin on evicted warnings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub member_floors: BTreeMap<MemberId, (i64, MessageId)>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -248,8 +254,28 @@ impl ComposableState for WarningsV1 {
         _parent_state: &Self::ParentState,
         _parameters: &Self::Parameters,
     ) -> Self::Summary {
+        let mut by_target: BTreeMap<MemberId, Vec<&AuthorizedWarning>> = BTreeMap::new();
+        for entry in &self.warnings {
+            by_target
+                .entry(entry.warning.target)
+                .or_default()
+                .push(entry);
+        }
+        let mut member_floors = BTreeMap::new();
+        for (target, list) in by_target {
+            if list.len() >= MAX_WARNINGS_PER_MEMBER {
+                if let Some(floor) = list
+                    .into_iter()
+                    .min_by_key(|e| (e.warning.created_at, std::cmp::Reverse(e.id().0 .0)))
+                {
+                    member_floors.insert(target, (floor.warning.created_at, floor.id()));
+                }
+            }
+        }
         WarningsSummary {
             warnings: warning_map(&self.warnings),
+            warning_ids: self.warnings.iter().map(|entry| entry.id()).collect(),
+            member_floors,
         }
     }
 
@@ -264,6 +290,22 @@ impl ComposableState for WarningsV1 {
             .warnings
             .iter()
             .filter(|entry| {
+                let id = entry.id();
+                if old_state.warning_ids.contains(&id) {
+                    return false;
+                }
+                if let Some(&(floor_at, floor_id)) =
+                    old_state.member_floors.get(&entry.warning.target)
+                {
+                    if (entry.warning.created_at, std::cmp::Reverse(id.0 .0))
+                        < (floor_at, std::cmp::Reverse(floor_id.0 .0))
+                    {
+                        return false;
+                    }
+                }
+                if !old_state.warning_ids.is_empty() {
+                    return true;
+                }
                 old_state.warnings.get(&entry.warning.target)
                     != current.get(&entry.warning.target)
             })

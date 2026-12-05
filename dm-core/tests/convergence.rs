@@ -76,6 +76,7 @@ fn invite(fixture: &mut Fixture, invite_id: [u8; 32], token: [u8; 32], now: i64)
     let creator_identity = fixture.creator_identity();
     let invite = DmInvite::new(
         invite_id,
+        fixture.state.meta.conversation_id,
         &creator_identity,
         &token,
         now,
@@ -146,6 +147,8 @@ fn message(
 ) -> AuthorizedDmMessage {
     let message = DmMessage {
         id: [0u8; 32],
+        conversation_id: fixture.state.meta.conversation_id,
+        part: fixture.params.part,
         author: identity_id(author),
         device: device_id(device),
         key_version: 0,
@@ -287,6 +290,8 @@ fn a_message_from_an_unknown_device_is_rejected() {
     let rogue = gen_signing_keys();
     let message = DmMessage {
         id: [0u8; 32],
+        conversation_id: fixture.state.meta.conversation_id,
+        part: fixture.params.part,
         author: identity_id(&fixture.creator_identity()),
         device: device_id(&rogue),
         key_version: 0,
@@ -321,6 +326,8 @@ fn the_message_cap_is_enforced() {
         let text = format!("message {index}");
         let message = DmMessage {
             id: [0u8; 32],
+            conversation_id: fixture.state.meta.conversation_id,
+            part: fixture.params.part,
             author: identity_id(&creator_id),
             device: device_id(&creator_dev),
             key_version: 0,
@@ -354,6 +361,8 @@ fn an_oversized_message_is_rejected() {
     let text = vec![b'x'; MAX_MESSAGE_BYTES + 1];
     let message = DmMessage {
         id: [0u8; 32],
+        conversation_id: fixture.state.meta.conversation_id,
+        part: fixture.params.part,
         author: identity_id(&creator_id),
         device: device_id(&creator_dev),
         key_version: 0,
@@ -486,6 +495,8 @@ fn a_revoked_device_cannot_send_new_messages() {
 
     let message = DmMessage {
         id: [0u8; 32],
+        conversation_id: fixture.state.meta.conversation_id,
+        part: fixture.params.part,
         author: identity_id(&creator_id),
         device: device_id(&creator_dev),
         key_version: 0,
@@ -515,7 +526,14 @@ fn a_generation_pointer_is_signed_and_stored() {
     let mut fixture = fixture();
     let creator_dev = fixture.creator_device();
     let next = [5u8; 32];
-    let generation = DmGenerationV1::new(1, None, Some(next), Some(1_500), &creator_dev);
+    let generation = DmGenerationV1::new(
+        fixture.state.meta.conversation_id,
+        1,
+        None,
+        Some(next),
+        Some(1_500),
+        &creator_dev,
+    );
     fixture
         .state
         .apply_delta(
@@ -532,6 +550,7 @@ fn a_generation_pointer_is_signed_and_stored() {
 }
 
 fn sealed_key(
+    conversation_id: [u8; 32],
     key_version: u32,
     member: DmIdentityId,
     device: DmDeviceId,
@@ -540,6 +559,7 @@ fn sealed_key(
     kem_ct: &KemCiphertext,
 ) -> AuthorizedSealedDmKey {
     let record = SealedDmKey {
+        conversation_id,
         key_version,
         member,
         device,
@@ -606,6 +626,8 @@ fn incremental_delta_sends_only_missing_items_and_respects_message_horizon() {
         let text = format!("new {i}");
         let msg = DmMessage {
             id: [0u8; 32],
+            conversation_id: peer_a.state.meta.conversation_id,
+            part: peer_a.params.part,
             author: identity_id(&creator_id),
             device: device_id(&creator_dev),
             key_version: 0,
@@ -650,6 +672,8 @@ fn message_cap_keeps_newest_messages_and_reply_survives_eviction() {
         let text = format!("msg {i}");
         let msg = DmMessage {
             id: [0u8; 32],
+            conversation_id: base.state.meta.conversation_id,
+            part: base.params.part,
             author: identity_id(&creator_id),
             device: device_id(&creator_dev),
             key_version: 0,
@@ -682,6 +706,8 @@ fn message_cap_keeps_newest_messages_and_reply_survives_eviction() {
         let text = format!("newer {i}");
         let msg = DmMessage {
             id: [0u8; 32],
+            conversation_id: base.state.meta.conversation_id,
+            part: base.params.part,
             author: identity_id(&creator_id),
             device: device_id(&creator_dev),
             key_version: 0,
@@ -741,10 +767,21 @@ fn total_keys_merge_evicts_oldest_deterministically() {
     let mut left = base.clone();
     let mut right = base.clone();
 
+    let conv_id = base.state.meta.conversation_id;
     let half = (MAX_KEYS / 2) as u32;
     // left has key versions 1..=MAX_KEYS
     let left_keys: Vec<_> = (1..=(MAX_KEYS as u32))
-        .map(|v| sealed_key(v, creator_id, creator_dev, 2_000 + v as i64, &creator_dev_sk, &kem_ct))
+        .map(|v| {
+            sealed_key(
+                conv_id,
+                v,
+                creator_id,
+                creator_dev,
+                2_000 + v as i64,
+                &creator_dev_sk,
+                &kem_ct,
+            )
+        })
         .collect();
     left.state
         .apply_delta(
@@ -758,7 +795,17 @@ fn total_keys_merge_evicts_oldest_deterministically() {
 
     // right has key versions (half + 1)..=(half + MAX_KEYS)
     let right_keys: Vec<_> = ((half + 1)..=(half + MAX_KEYS as u32))
-        .map(|v| sealed_key(v, creator_id, creator_dev, 2_000 + v as i64, &creator_dev_sk, &kem_ct))
+        .map(|v| {
+            sealed_key(
+                conv_id,
+                v,
+                creator_id,
+                creator_dev,
+                2_000 + v as i64,
+                &creator_dev_sk,
+                &kem_ct,
+            )
+        })
         .collect();
     right
         .state
@@ -880,6 +927,8 @@ fn max_plaintext_message_with_aead_tag_is_accepted_and_beyond_is_rejected() {
     let valid = AuthorizedDmMessage::new(
         DmMessage {
             id: [0u8; 32],
+            conversation_id: fixture.state.meta.conversation_id,
+            part: fixture.params.part,
             author: identity_id(&creator_id),
             device: device_id(&creator_dev),
             key_version: 0,
@@ -908,6 +957,8 @@ fn max_plaintext_message_with_aead_tag_is_accepted_and_beyond_is_rejected() {
     let oversized_ct = AuthorizedDmMessage::new(
         DmMessage {
             id: [0u8; 32],
+            conversation_id: fixture.state.meta.conversation_id,
+            part: fixture.params.part,
             author: identity_id(&creator_id),
             device: device_id(&creator_dev),
             key_version: 0,
@@ -988,6 +1039,7 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
 
     // Advance root generation to part 1 using `generation_sign_bytes` (same path as DM delegate).
     let mut gen = DmGenerationV1 {
+        conversation_id: f.state.meta.conversation_id,
         generation: 1,
         previous_contract: Some([10u8; 32]),
         next_contract: Some([11u8; 32]),
@@ -1017,6 +1069,8 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
     let m_creator = AuthorizedDmMessage::new(
         DmMessage {
             id: [0u8; 32],
+            conversation_id: f.state.meta.conversation_id,
+            part: part1_params.part,
             author: identity_id(&creator_id),
             device: device_id(&creator_dev),
             key_version: 0,
@@ -1032,6 +1086,8 @@ fn continuation_parts_converge_and_enforce_part_invariants() {
     let m_peer = AuthorizedDmMessage::new(
         DmMessage {
             id: [0u8; 32],
+            conversation_id: f.state.meta.conversation_id,
+            part: part1_params.part,
             author: identity_id(&peer_identity),
             device: device_id(&peer_device),
             key_version: 0,
@@ -1103,6 +1159,8 @@ fn verify_exact_rejects_extra_unrequested_signatures_and_invalid_kem_pk() {
     let mut msg = AuthorizedDmMessage::new(
         DmMessage {
             id: [0u8; 32],
+            conversation_id: f.state.meta.conversation_id,
+            part: f.params.part,
             author: identity_id(&creator_id),
             device: device_id(&creator_dev),
             key_version: 0,
@@ -1337,6 +1395,7 @@ fn merge_invites_evicts_excess_unused_oldest_while_preserving_member_invite() {
         tok[0] = i as u8;
         extra.push(DmInvite::new(
             id,
+            f.state.meta.conversation_id,
             &creator_id,
             &tok,
             2_000 + i as i64 * 100,
@@ -1467,4 +1526,238 @@ fn merge_members_is_symmetric_across_concurrent_different_version_device_updates
     assert_eq!(peer_a.state, ab);
     assert_eq!(peer_b.state, ab);
     assert!(peer_a.state.delta(&peer_b.state.summarize()).is_none());
+}
+
+#[test]
+fn cross_conversation_invite_replay_is_rejected() {
+    let creator_id_seed = random_seed();
+    let creator_dev_seed = random_seed();
+    let creator_id = signing_key_set_from_seed(&creator_id_seed);
+    let creator_dev = signing_key_set_from_seed(&creator_dev_seed);
+    let kem_pk = gen_kem_pk();
+
+    let conv1_id = [0x11u8; 32];
+    let conv2_id = [0x22u8; 32];
+    let params1 = DmParamsV1::root([0xA1u8; 32]);
+    let params2 = DmParamsV1::root([0xA2u8; 32]);
+    let mut conv1 = DmStateV1::new(conv1_id, &creator_id, &creator_dev, kem_pk.clone(), 1_000);
+    let mut conv2 = DmStateV1::new(conv2_id, &creator_id, &creator_dev, kem_pk, 1_000);
+
+    // Creator issues an invite strictly bound to Conv 1.
+    let token = [0x55u8; 32];
+    let conv1_invite = DmInvite::new(
+        [0x77u8; 32],
+        conv1_id,
+        &creator_id,
+        &token,
+        1_100,
+        10_000,
+        None,
+    );
+    conv1
+        .apply_delta(
+            &params1,
+            &DmStateDeltaV1 {
+                invites: Some(vec![conv1_invite.clone()]),
+                ..Default::default()
+            },
+        )
+        .expect("conv1 invite applies to conv1");
+
+    // Replaying Conv 1's signed invite into Conv 2 (same creator!) must fail both apply_delta and verify.
+    let err = conv2
+        .apply_delta(
+            &params2,
+            &DmStateDeltaV1 {
+                invites: Some(vec![conv1_invite.clone()]),
+                ..Default::default()
+            },
+        )
+        .expect_err("conv1 invite must not replay into conv2");
+    assert!(err.contains("another conversation"), "{err}");
+
+    let mut stuffed = conv2.clone();
+    stuffed.invites.invites.push(conv1_invite.clone());
+    assert!(stuffed.verify(&params2).is_err());
+
+    // Mutating conversation_id on the invite without re-signing must fail signature verification.
+    let mut forged = conv1_invite;
+    forged.conversation_id = conv2_id;
+    assert!(conv2
+        .apply_delta(
+            &params2,
+            &DmStateDeltaV1 {
+                invites: Some(vec![forged]),
+                ..Default::default()
+            },
+        )
+        .is_err());
+}
+
+#[test]
+fn cross_conversation_and_cross_part_replay_is_rejected_for_keys_messages_and_generations() {
+    let creator_id_seed = random_seed();
+    let creator_dev_seed = random_seed();
+    let creator_id = signing_key_set_from_seed(&creator_id_seed);
+    let creator_dev = signing_key_set_from_seed(&creator_dev_seed);
+    let creator_identity = identity_id(&creator_id);
+    let creator_device = device_id(&creator_dev);
+    let kem_pk = gen_kem_pk();
+
+    let conv1_id = [0x31u8; 32];
+    let conv2_id = [0x32u8; 32];
+    let params1_p0 = DmParamsV1::root([0xB1u8; 32]);
+    let params1_p1 = DmParamsV1::for_part(conv1_id, creator_identity, 1);
+    let params2_p0 = DmParamsV1::root([0xB2u8; 32]);
+
+    let mut conv1_p0 = DmStateV1::new(conv1_id, &creator_id, &creator_dev, kem_pk.clone(), 1_000);
+    let mut conv1_p1 = conv1_p0.new_continuation_part();
+    let mut conv2_p0 = DmStateV1::new(conv2_id, &creator_id, &creator_dev, kem_pk, 1_000);
+
+    // 1. SealedDmKey bound to Conv 1 cannot replay into Conv 2.
+    let kem_ct = gen_kem_ct();
+    let conv1_key = sealed_key(
+        conv1_id,
+        1,
+        creator_identity,
+        creator_device,
+        1_200,
+        &creator_dev,
+        &kem_ct,
+    );
+    conv1_p0
+        .apply_delta(
+            &params1_p0,
+            &DmStateDeltaV1 {
+                keys: Some(vec![conv1_key.clone()]),
+                ..Default::default()
+            },
+        )
+        .expect("conv1 key applies to conv1");
+    let err = conv2_p0
+        .apply_delta(
+            &params2_p0,
+            &DmStateDeltaV1 {
+                keys: Some(vec![conv1_key]),
+                ..Default::default()
+            },
+        )
+        .expect_err("conv1 sealed key must not replay into conv2");
+    assert!(err.contains("another conversation"), "{err}");
+
+    // 2. DmGenerationV1 bound to Conv 1 cannot replay into Conv 2.
+    let conv1_gen = DmGenerationV1::new(
+        conv1_id,
+        1,
+        None,
+        Some([0x99u8; 32]),
+        Some(1_500),
+        &creator_dev,
+    );
+    conv1_p0
+        .apply_delta(
+            &params1_p0,
+            &DmStateDeltaV1 {
+                generation: Some(conv1_gen.clone()),
+                ..Default::default()
+            },
+        )
+        .expect("conv1 generation applies to conv1");
+    let err = conv2_p0
+        .apply_delta(
+            &params2_p0,
+            &DmStateDeltaV1 {
+                generation: Some(conv1_gen),
+                ..Default::default()
+            },
+        )
+        .expect_err("conv1 generation must not replay into conv2");
+    assert!(err.contains("another conversation"), "{err}");
+
+    // 3. DmMessage bound to (Conv 1, part 0) cannot replay into Conv 2 (part 0) OR Conv 1 (part 1).
+    let conv1_p0_msg = AuthorizedDmMessage::new(
+        DmMessage {
+            id: [0u8; 32],
+            conversation_id: conv1_id,
+            part: 0,
+            author: creator_identity,
+            device: creator_device,
+            key_version: 1,
+            created_at: 1_600,
+            content_type: CONTENT_TYPE_TEXT,
+            ciphertext: b"conv1-part0".to_vec(),
+            nonce: [4u8; 24],
+            reply_to: None,
+            declared_len: 11,
+        },
+        &creator_dev,
+    );
+    conv1_p0
+        .apply_delta(
+            &params1_p0,
+            &DmStateDeltaV1 {
+                messages: Some(vec![conv1_p0_msg.clone()]),
+                ..Default::default()
+            },
+        )
+        .expect("conv1 part 0 message applies to conv1 part 0");
+
+    let err_conv = conv2_p0
+        .apply_delta(
+            &params2_p0,
+            &DmStateDeltaV1 {
+                messages: Some(vec![conv1_p0_msg.clone()]),
+                ..Default::default()
+            },
+        )
+        .expect_err("conv1 message must not replay into conv2");
+    assert!(err_conv.contains("another conversation"), "{err_conv}");
+
+    let err_part = conv1_p1
+        .apply_delta(
+            &params1_p1,
+            &DmStateDeltaV1 {
+                messages: Some(vec![conv1_p0_msg]),
+                ..Default::default()
+            },
+        )
+        .expect_err("part 0 message must not replay into part 1");
+    assert!(err_part.contains("another conversation part"), "{err_part}");
+
+    // A message properly bound to (Conv 1, part 1) applies to part 1 and cannot replay into part 0.
+    let conv1_p1_msg = AuthorizedDmMessage::new(
+        DmMessage {
+            id: [0u8; 32],
+            conversation_id: conv1_id,
+            part: 1,
+            author: creator_identity,
+            device: creator_device,
+            key_version: 1,
+            created_at: 1_700,
+            content_type: CONTENT_TYPE_TEXT,
+            ciphertext: b"conv1-part1".to_vec(),
+            nonce: [5u8; 24],
+            reply_to: None,
+            declared_len: 11,
+        },
+        &creator_dev,
+    );
+    conv1_p1
+        .apply_delta(
+            &params1_p1,
+            &DmStateDeltaV1 {
+                messages: Some(vec![conv1_p1_msg.clone()]),
+                ..Default::default()
+            },
+        )
+        .expect("part 1 message applies to part 1");
+    assert!(conv1_p0
+        .apply_delta(
+            &params1_p0,
+            &DmStateDeltaV1 {
+                messages: Some(vec![conv1_p1_msg]),
+                ..Default::default()
+            },
+        )
+        .is_err());
 }

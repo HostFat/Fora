@@ -183,7 +183,6 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     let delta = SecretShardDeltaV1 {
                         owner_keys: incoming.owner_keys,
                         ownership_transfers: incoming.ownership_transfers,
-                        transfer_admins: incoming.transfer_admins,
                         board_versions: incoming.board_versions,
                         board_secrets: incoming.board_secrets,
                         category_secrets: incoming.category_secrets,
@@ -225,7 +224,6 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         let delta = SecretShardDeltaV1 {
                             owner_keys: incoming.owner_keys,
                             ownership_transfers: incoming.ownership_transfers,
-                            transfer_admins: incoming.transfer_admins,
                             board_versions: incoming.board_versions,
                             board_secrets: incoming.board_secrets,
                             category_secrets: incoming.category_secrets,
@@ -410,7 +408,6 @@ pub async fn publish_board_secrets_from_state(
                 let probe_delta = SecretShardDeltaV1 {
                     owner_keys: owner_keys.clone(),
                     ownership_transfers: board_state.ownership.transfers.clone(),
-                    transfer_admins: board_state.admin.admins.clone(),
                     pq_secrets: vec![per_bucket.clone()],
                     ..Default::default()
                 };
@@ -431,7 +428,6 @@ pub async fn publish_board_secrets_from_state(
         }
         delta.owner_keys = owner_keys.clone();
         delta.ownership_transfers = board_state.ownership.transfers.clone();
-        delta.transfer_admins = board_state.admin.admins.clone();
         publish_secret_shard_delta(owner, bucket, delta).await?;
     }
     Ok(())

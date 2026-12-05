@@ -130,7 +130,7 @@ impl ComposableState for MemberInfoV1 {
                             info.member_info.version > old_ver
                                 || (info.member_info.version == old_ver && local_tie < old_tie)
                         } else {
-                            info.member_info.version != old_ver
+                            info.member_info.version < old_ver
                                 || (info.member_info.version == old_ver && local_tie < old_tie)
                         }
                     }
@@ -771,13 +771,24 @@ mod tests {
         let delta = member_info_v1.delta(&parent_state, &parameters, &old_summary);
         assert_eq!(delta.unwrap().len(), 3);
 
-        // Test with updated version
-        let mut updated_member_info = member_infos[0].clone();
-        updated_member_info.member_info.version = 2;
-        member_info_v1.member_info[0] = updated_member_info;
+        // For non-owners, `apply_delta` keeps the lowest version (dropping higher self-updates),
+        // so raising a non-owner's version to 2 must NOT produce a delta against a peer at version 1.
+        let mut higher_member_info = member_infos[0].clone();
+        higher_member_info.member_info.version = 2;
+        member_info_v1.member_info[0] = higher_member_info;
 
         let delta = member_info_v1.delta(&parent_state, &parameters, &old_summary);
-        assert_eq!(delta.unwrap().len(), 4); // 3 new members + 1 updated member
+        assert_eq!(delta.unwrap().len(), 3); // only the 3 new members; higher non-owner version is skipped
+
+        // Conversely, if the peer holds a higher non-owner version (2) and we hold the lower
+        // canonical version (1), delta MUST include it so peers converge.
+        member_info_v1.member_info[0] = member_infos[0].clone();
+        old_summary.insert(
+            member_infos[0].member_info.member_id,
+            (2, sig_tie_u64(&member_infos[0].signature)),
+        );
+        let delta = member_info_v1.delta(&parent_state, &parameters, &old_summary);
+        assert_eq!(delta.unwrap().len(), 4); // 3 new members + 1 lower-version non-owner member
     }
 
     #[test]
@@ -822,21 +833,34 @@ mod tests {
         let summary = member_info_state.summarize(&parent_state, &parameters);
         assert_eq!(summary.get(&member_id).unwrap().0, 1);
 
-        // Create delta with version 2
+        // Peer holding version 2 must NOT send a delta to a peer at version 1
+        // (avoids anti-entropy spin since non-owner lower version wins).
         let mut updated_state = MemberInfoV1::default();
         updated_state
             .member_info
             .push(authorized_member_info_v2.clone());
 
         let delta = updated_state.delta(&parent_state, &parameters, &summary);
-        assert!(delta.is_some());
-        assert_eq!(delta.as_ref().unwrap().len(), 1);
-        assert_eq!(delta.as_ref().unwrap()[0].member_info.version, 2);
+        assert!(delta.is_none());
 
-        // A self-signed update is dropped: only a moderator override changes
-        // the displayed name.
+        // In the reverse direction, the peer at version 1 sends version 1 to the
+        // peer at version 2 so both converge to version 1 without spinning.
+        let v2_summary = updated_state.summarize(&parent_state, &parameters);
+        let reverse_delta = member_info_state.delta(&parent_state, &parameters, &v2_summary);
+        assert!(reverse_delta.is_some());
+        assert_eq!(reverse_delta.as_ref().unwrap()[0].member_info.version, 1);
+        updated_state
+            .apply_delta(&parent_state, &parameters, &reverse_delta)
+            .unwrap();
+        assert_eq!(updated_state.member_info[0].member_info.version, 1);
+
+        // A direct self-signed higher-version update is still dropped by apply_delta.
         member_info_state
-            .apply_delta(&parent_state, &parameters, &delta)
+            .apply_delta(
+                &parent_state,
+                &parameters,
+                &Some(vec![authorized_member_info_v2]),
+            )
             .unwrap();
         assert_eq!(member_info_state.member_info.len(), 1);
         assert_eq!(member_info_state.member_info[0].member_info.version, 1);

@@ -480,12 +480,16 @@ pub fn identity_id_for_active_profile() -> Option<DmIdentityId> {
 pub async fn decrypt_message(
     identity: DmIdentityId,
     contract_key: [u8; 32],
+    conversation_id: [u8; 32],
+    part: u32,
     device_vks: VerifyingKeySet,
     message: AuthorizedDmMessage,
 ) -> Result<Vec<u8>, String> {
     match send_request(DmDelegateRequestMsg::DecryptMessage {
         identity,
         contract_key,
+        conversation_id,
+        part,
         device_vks,
         message,
     })

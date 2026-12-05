@@ -40,7 +40,7 @@ fn upgrade_summary(u: &AuthorizedUpgradeV1, parent_state: &ChatBoardStateV1) -> 
             .ownership
             .epoch_at(system_time_from_ms(u.upgrade.created_at))
     } else {
-        parent_state.ownership.current_epoch()
+        0
     };
     UpgradeSummaryV1 {
         epoch: u32::try_from(epoch).unwrap_or(u32::MAX),
@@ -167,8 +167,8 @@ impl AuthorizedUpgradeV1 {
         )
     }
 
-    /// Verify against the board's owner at `created_at` (or current owner when
-    /// `created_at == 0`), enforcing SLH-DSA governance signatures.
+    /// Verify against the board's owner at `created_at` (or the founding owner
+    /// when `created_at == 0`), enforcing SLH-DSA governance signatures.
     pub fn verify_against(
         &self,
         parent_state: &ChatBoardStateV1,
@@ -184,9 +184,7 @@ impl AuthorizedUpgradeV1 {
                 system_time_from_ms(self.upgrade.created_at),
             )?
         } else {
-            parent_state
-                .ownership
-                .current_owner_key(parent_state, parameters)?
+            parent_state.founding_owner_keys(parameters)?
         };
         if let Some(ref key) = self.signer_key {
             if key != &owner_key {
@@ -441,5 +439,61 @@ mod tests {
             .apply_delta(&parent, &params, &Some(authorized))
             .expect("post-transfer owner should be allowed to sign upgrade pointer");
         state.verify(&parent, &params).unwrap();
+    }
+
+    #[test]
+    fn epoch_zero_upgrade_continues_to_verify_after_ownership_transfer() {
+        use crate::board_state::ownership::{
+            AuthorizedOwnerTransfer, OutgoingOwnerAction, OwnerTransferV1,
+        };
+
+        let founder = key(10);
+        let successor = key(11);
+        let params = ChatBoardParametersV1 {
+            owner: founder.key_set_id(),
+        };
+        let mut parent = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(founder.verifying_key()),
+            ..ChatBoardStateV1::default()
+        };
+        // Founding owner signs a legacy `created_at == 0` upgrade pointer.
+        let legacy = AuthorizedUpgradeV1::new(create_test_upgrade(founder.member_id()), &founder);
+        let mut state = OptionalUpgradeV1(Some(legacy.clone()));
+        state.verify(&parent, &params).unwrap();
+
+        // Ownership transfers to `successor`.
+        parent.ownership.transfers.push(AuthorizedOwnerTransfer::new(
+            OwnerTransferV1 {
+                from: founder.member_id(),
+                to: successor.member_id(),
+                to_key: successor.verifying_key(),
+                generation: 1,
+                transferred_at: system_time_from_ms(1_000),
+                outgoing: OutgoingOwnerAction::KeepAdmin,
+            },
+            &founder,
+        ));
+
+        // Legacy `created_at == 0` upgrade must STILL verify against founding owner,
+        // summarize at epoch 0, and be superseded by a post-transfer successor upgrade.
+        state
+            .verify(&parent, &params)
+            .expect("created_at == 0 upgrade must still verify after ownership transfer");
+        assert_eq!(state.summarize(&parent, &params).unwrap().epoch, 0);
+
+        let next_upgrade = AuthorizedUpgradeV1::new(
+            UpgradeV1 {
+                owner_member_id: founder.member_id(),
+                version: 1,
+                new_chatboard_address: blake3::hash(b"post_transfer"),
+                new_revision: 39,
+                created_at: 2_000,
+            },
+            &successor,
+        );
+        state
+            .apply_delta(&parent, &params, &Some(next_upgrade.clone()))
+            .expect("post-transfer upgrade supersedes epoch-0 upgrade");
+        assert_eq!(state.0, Some(next_upgrade));
     }
 }

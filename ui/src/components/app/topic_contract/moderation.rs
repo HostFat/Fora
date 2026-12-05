@@ -394,7 +394,7 @@ pub async fn resolve_report(
     } else {
         return Err("only a moderator can resolve a report".to_string());
     };
-    let (ownership_transfers, transfer_admins) =
+    let ownership_transfers =
         crate::components::app::member_contract::ownership_proof_for(&board);
     let generation = index
         .report_resolutions
@@ -421,7 +421,6 @@ pub async fn resolve_report(
         signer_key: Some(signer_sk.verifying_key()),
         authority: authority.clone().map(Box::new),
         ownership_transfers,
-        transfer_admins,
     };
     crate::components::app::moderation_contract::record_resolution(owner, section, authorized)
         .await

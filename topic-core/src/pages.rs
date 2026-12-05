@@ -25,11 +25,12 @@ use crate::{
     enforce_posts_rate_limit_and_cap, has_moderation_power_at, is_member_banned,
     is_member_suspended, is_owner_or_admin_at, merge_action, merge_admins, merge_approval,
     merge_authority, merge_generation, merge_ownership, merge_participant, merge_post_entry,
-    merge_trust, normalize_approvals, normalize_participants, normalize_trust,
-    participant_has_valid_ghostkey_cached, policy_applies_at, post_cycle, resolve_author_key,
-    role_active_at, sign_topic_struct_with_algs, summarize_approvals, summarize_participants,
-    summarize_trust, trust_tie_u64, value_hash, verify_approval_record_common,
-    verify_authority_records, verify_close_proof_authority, verify_owner_or_admin,
+    merge_source_configuration, merge_trust, normalize_approvals, normalize_participants,
+    normalize_trust, participant_has_valid_ghostkey_cached, policy_applies_at, post_cycle,
+    resolve_author_key, role_active_at, sign_topic_struct_with_algs, summarize_approvals,
+    summarize_participants, summarize_trust, trust_tie_u64, value_hash,
+    verify_approval_record_common, verify_authority_records, verify_board_config_snapshot,
+    verify_close_proof_authority, verify_owner_or_admin, verify_participant_record,
     verify_participants_list, verify_posts_rate_limit_state, verify_topic_struct_with_algs,
     verify_trust_records, AuthorizedParticipantV1, AuthorizedTopicActionV1,
     AuthorizedTopicApprovalV1, AuthorizedTopicPostV1, AuthorizedTrustV1, SectionId,
@@ -39,7 +40,7 @@ use crate::{
 };
 use freenet_scaffold::ComposableState;
 use fora_core::board_state::configuration::{
-    DEFAULT_MAX_ANIMATED_IMAGE_BYTES, DEFAULT_MAX_IMAGE_BYTES,
+    AuthorizedConfigurationV1, DEFAULT_MAX_ANIMATED_IMAGE_BYTES, DEFAULT_MAX_IMAGE_BYTES,
 };
 use fora_core::board_state::identity_proof::{post_pow_bits, MAX_POST_POW_BITS};
 use fora_core::board_state::member::MemberId;
@@ -77,6 +78,13 @@ const _: () = assert!(1 + MAX_TOPIC_PAGE_POSTS + 1 + MAX_TOPIC_PAGE_ACTIONS <= M
 
 fn is_zero_u8(v: &u8) -> bool {
     *v == 0
+}
+
+fn has_non_default_required_sig_algs(cfg: &AuthorizedConfigurationV1) -> bool {
+    cfg.configuration
+        .required_sig_algs()
+        .map(|algs| algs.as_slice() != REQUIRED_DEFAULT)
+        .unwrap_or(true)
 }
 
 /// Small signed header that anchors an append-only topic page (`part > 0`) to
@@ -610,21 +618,48 @@ impl TopicPageStateV1 {
     }
 
     /// Strip duplicated authority and participant records once sealed, keeping
-    /// `board_owner_keys`, `ownership`, and `admins` so the seal and post-seal
+    /// `board_owner_keys`, `ownership`, `admins`, and any `source_configuration`
+    /// with non-default `required_sig_algs` so the seal and post-seal
     /// moderation actions remain verifiable. Backfills `signer_key` on pre-seal
-    /// `Edit`/`EditPoll` actions from `participants` before stripping them.
+    /// `Edit`/`EditPoll` actions (and any post-seal actions missing one) from
+    /// `participants` and `authority.member_proofs` before stripping them.
     pub fn compact_for_seal(&mut self) {
         self.normalize();
+        let lookup_member_key = |signer: MemberId,
+                                 participants: &[AuthorizedParticipantV1],
+                                 authority: &TopicAuthorityV1|
+         -> Option<VerifyingKeySet> {
+            if let Some(participant) = participants.iter().find(|p| p.record.member_id == signer) {
+                return Some(participant.record.member_vk.clone());
+            }
+            if authority.root.is_some() {
+                if let Some(proof) = authority
+                    .member_proofs
+                    .iter()
+                    .find(|proof| proof.status.member.member.id() == signer)
+                {
+                    return Some(proof.status.member.member.member_vk.clone());
+                }
+            }
+            None
+        };
         for entry in &mut self.actions {
             if matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
                 && entry.signer_key.is_none()
             {
-                if let Some(participant) = self
-                    .participants
-                    .iter()
-                    .find(|p| p.record.member_id == entry.action.signer)
+                if let Some(vk) =
+                    lookup_member_key(entry.action.signer, &self.participants, &self.authority)
                 {
-                    entry.signer_key = Some(participant.record.member_vk.clone());
+                    entry.signer_key = Some(vk);
+                }
+            }
+        }
+        for entry in &mut self.post_seal_actions {
+            if entry.signer_key.is_none() {
+                if let Some(vk) =
+                    lookup_member_key(entry.action.signer, &self.participants, &self.authority)
+                {
+                    entry.signer_key = Some(vk);
                 }
             }
         }
@@ -635,7 +670,14 @@ impl TopicPageStateV1 {
         self.authority.ban_revocations = Default::default();
         self.authority.suspensions = Default::default();
         self.authority.policy = None;
-        self.authority.source_configuration = None;
+        if self
+            .authority
+            .source_configuration
+            .as_ref()
+            .is_some_and(|cfg| !has_non_default_required_sig_algs(cfg))
+        {
+            self.authority.source_configuration = None;
+        }
         self.authority.root = None;
         self.authority.member_proofs.clear();
         if let Some(seal) = &self.seal {
@@ -863,6 +905,11 @@ impl TopicPageStateV1 {
         board_params: &ChatBoardParametersV1,
     ) -> Result<(), String> {
         let seal = self.seal.as_ref().ok_or("missing topic page seal")?;
+        let unexpected_source_cfg = self
+            .authority
+            .source_configuration
+            .as_ref()
+            .is_some_and(|cfg| !has_non_default_required_sig_algs(cfg));
         if !self.participants.is_empty()
             || !self.trust.is_empty()
             || !self.authority.roles.roles.is_empty()
@@ -871,7 +918,7 @@ impl TopicPageStateV1 {
             || !self.authority.ban_revocations.revocations.is_empty()
             || !self.authority.suspensions.suspensions.is_empty()
             || self.authority.policy.is_some()
-            || self.authority.source_configuration.is_some()
+            || unexpected_source_cfg
             || self.authority.root.is_some()
             || !self.authority.member_proofs.is_empty()
         {
@@ -892,6 +939,15 @@ impl TopicPageStateV1 {
 
         let view = self.board_view(params);
         self.authority.ownership.verify(&view, board_params)?;
+        if let Some(source) = &self.authority.source_configuration {
+            verify_board_config_snapshot(
+                &self.authority,
+                &view,
+                board_params,
+                board_params.owner_id(),
+                source,
+            )?;
+        }
         self.authority.admins.verify(&view, board_params)?;
         verify_page_seal_authority(seal, &view, board_params)?;
 
@@ -1491,6 +1547,7 @@ impl TopicPageStateV1 {
         &mut self,
         params: &TopicParamsV1,
         delta: &TopicPageDeltaV1,
+        full_verify_follows: bool,
     ) -> Result<bool, String> {
         merge_owner_keys(
             &mut self.board_owner_keys,
@@ -1516,6 +1573,18 @@ impl TopicPageStateV1 {
                 Some(existing) if existing == header => {}
                 Some(_) => return Err("topic page header is immutable".to_string()),
             }
+        }
+        if self.header.is_none()
+            && (self.board_owner_keys.is_some()
+                || !delta.participants.is_empty()
+                || !delta.trust.is_empty()
+                || !delta.posts.is_empty()
+                || !delta.actions.is_empty()
+                || !delta.approvals.is_empty()
+                || delta.seal.is_some()
+                || !delta.post_seal_actions.is_empty())
+        {
+            return Err("a topic page without a header cannot carry content".to_string());
         }
 
         let already_closed = was_sealed || self.generation.closed_at.is_some();
@@ -1548,6 +1617,13 @@ impl TopicPageStateV1 {
                     &self.authority.admins,
                     &authority.admins,
                 );
+                let merged_cfg = merge_source_configuration(
+                    &self.authority.ownership,
+                    &self.authority.source_configuration,
+                    &authority.source_configuration,
+                );
+                self.authority.source_configuration =
+                    merged_cfg.filter(has_non_default_required_sig_algs);
             }
             let mut replaced_seal = false;
             let mut ignore_incoming_sealed_content = false;
@@ -1566,35 +1642,43 @@ impl TopicPageStateV1 {
                                 "cannot modify sealed content on a sealed topic page".to_string()
                             );
                         }
+                    } else if compare_seals(incoming_seal, &existing_seal)
+                        == std::cmp::Ordering::Greater
+                    {
+                        if incoming_seal.seal.topic_id != params.topic_id
+                            || incoming_seal.seal.part != params.part
+                            || incoming_seal.seal.next_part != params.part + 1
+                            || incoming_seal.seal.next_part > MAX_PARTS
+                        {
+                            return Err("topic page seal does not match parameters".to_string());
+                        }
+                        if !self.try_apply_sealed_content(incoming_seal, delta)? {
+                            return Err(
+                                "cannot replace an existing topic page seal with different content"
+                                    .to_string(),
+                            );
+                        }
+                        self.seal = Some(incoming_seal.clone());
+                        replaced_seal = true;
                     } else {
+                        // Incoming concurrent seal loses deterministic tie-break:
+                        // verify its authority so forged seals are rejected, then
+                        // ignore its sealed content and keep our winning seal.
                         let board_params = params.board_parameters();
                         let view = self.board_view(params);
                         self.authority.ownership.verify(&view, &board_params)?;
+                        if let Some(source) = &self.authority.source_configuration {
+                            verify_board_config_snapshot(
+                                &self.authority,
+                                &view,
+                                &board_params,
+                                board_params.owner_id(),
+                                source,
+                            )?;
+                        }
                         self.authority.admins.verify(&view, &board_params)?;
                         verify_page_seal_authority(incoming_seal, &view, &board_params)?;
-                        if compare_seals(incoming_seal, &existing_seal)
-                            == std::cmp::Ordering::Greater
-                        {
-                            if incoming_seal.seal.topic_id != params.topic_id
-                                || incoming_seal.seal.part != params.part
-                                || incoming_seal.seal.next_part != params.part + 1
-                                || incoming_seal.seal.next_part > MAX_PARTS
-                            {
-                                return Err("topic page seal does not match parameters".to_string());
-                            }
-                            if !self.try_apply_sealed_content(incoming_seal, delta)? {
-                                return Err(
-                                    "cannot replace an existing topic page seal with different content"
-                                        .to_string(),
-                                );
-                            }
-                            self.seal = Some(incoming_seal.clone());
-                            replaced_seal = true;
-                        } else {
-                            // Incoming concurrent seal loses deterministic tie-break:
-                            // ignore its sealed content and keep our winning seal.
-                            ignore_incoming_sealed_content = true;
-                        }
+                        ignore_incoming_sealed_content = true;
                     }
                 }
             } else if !delta.participants.is_empty()
@@ -1622,11 +1706,32 @@ impl TopicPageStateV1 {
                 self.compact_for_seal();
             }
             // Verify incoming post-seal actions before applying purges/caps.
-            {
+            // If `verify_sealed` will run right after normalize (`full_verify_follows || replaced_seal`),
+            // only verify entries that may be dropped by caps/purges/tie-breaks before then.
+            if !delta.post_seal_actions.is_empty() && self.board_owner_keys.is_some() {
+                let post_seal_may_trim = self.post_seal_actions.len() > MAX_POST_SEAL_ACTIONS;
+                let verify_sealed_follows = full_verify_follows || replaced_seal;
                 let board_params = params.board_parameters();
                 let view = self.board_view(params);
                 let required = view.required_sig_algs()?;
                 for entry in &delta.post_seal_actions {
+                    if (replaced_seal || ignore_incoming_sealed_content)
+                        && !self.posts.contains_key(&entry.action.target)
+                    {
+                        continue;
+                    }
+                    if entry.action.kind == TopicActionKind::Purge
+                        && (!verify_sealed_follows
+                            || post_seal_may_trim
+                            || !self.post_seal_actions.contains(entry))
+                    {
+                        self.verify_post_seal_action_record(entry, &view, &board_params)?;
+                    }
+                }
+                for entry in &delta.post_seal_actions {
+                    if entry.action.kind == TopicActionKind::Purge {
+                        continue;
+                    }
                     if (replaced_seal || ignore_incoming_sealed_content)
                         && !self.posts.contains_key(&entry.action.target)
                     {
@@ -1650,7 +1755,12 @@ impl TopicPageStateV1 {
                         .map_err(|error| format!("invalid post-seal action signature: {error}"))?;
                         continue;
                     }
-                    self.verify_post_seal_action_record(entry, &view, &board_params)?;
+                    if !verify_sealed_follows
+                        || post_seal_may_trim
+                        || !self.post_seal_actions.contains(entry)
+                    {
+                        self.verify_post_seal_action_record(entry, &view, &board_params)?;
+                    }
                 }
             }
             self.enforce_caps();
@@ -1673,12 +1783,6 @@ impl TopicPageStateV1 {
 
         let mut just_sealed = false;
         if let Some(seal) = &delta.seal {
-            // Verify seal authority and match content (incremental merge or full replacement).
-            let board_params = params.board_parameters();
-            let view = self.board_view(params);
-            self.authority.ownership.verify(&view, &board_params)?;
-            self.authority.admins.verify(&view, &board_params)?;
-            verify_page_seal_authority(seal, &view, &board_params)?;
             if seal.seal.topic_id != params.topic_id
                 || seal.seal.part != params.part
                 || seal.seal.next_part != params.part + 1
@@ -1704,55 +1808,123 @@ impl TopicPageStateV1 {
             }
 
             // Verify incoming records before cap/rate-limit trimming (only when unsealed).
-            if self.header.is_some() {
-                let board_params = params.board_parameters();
-                let view = self.board_view(params);
-                let required = view.required_sig_algs()?;
-                let mut gk_cache = HashMap::new();
-                for entry in &delta.actions {
-                    if entry.action.kind == TopicActionKind::Purge {
-                        self.verify_action_record(entry, &view, &board_params)?;
-                    }
-                }
-                for entry in &delta.actions {
-                    if entry.action.kind == TopicActionKind::Purge {
-                        continue;
-                    }
-                    if matches!(
-                        entry.action.kind,
-                        TopicActionKind::Edit
-                            | TopicActionKind::EditPoll
-                            | TopicActionKind::Delete
-                    ) && self.is_purged(entry.action.target)
-                    {
-                        if entry.action.payload != SealedBytes::public(Vec::new())
-                            || entry.action.kind == TopicActionKind::Delete
+            // When `full_verify_follows` is true, records guaranteed to survive into
+            // `next.verify(params)` are left for that single full pass.
+            if self.header.is_some() && self.board_owner_keys.is_some() {
+                let max_posts = self.max_posts().min(MAX_TOPIC_PAGE_POSTS);
+                let posts_may_trim = self.posts.len() > max_posts
+                    || verify_posts_rate_limit_state(&self.authority, &self.posts).is_err();
+                let actions_may_trim = self.actions.len() > MAX_TOPIC_PAGE_ACTIONS || posts_may_trim;
+                let approvals_may_trim =
+                    self.approvals.len() > MAX_TOPIC_PAGE_APPROVALS || posts_may_trim;
+                let participants_may_trim = self.participants.len() > MAX_TOPIC_PAGE_PARTICIPANTS;
+                let has_delta_records = !delta.participants.is_empty()
+                    || !delta.trust.is_empty()
+                    || !delta.actions.is_empty()
+                    || !delta.posts.is_empty()
+                    || !delta.approvals.is_empty();
+
+                if has_delta_records {
+                    let board_params = params.board_parameters();
+                    let view = self.board_view(params);
+                    let required = view.required_sig_algs()?;
+                    let mut gk_cache = HashMap::new();
+
+                    for participant in &delta.participants {
+                        if !full_verify_follows
+                            || participants_may_trim
+                            || !self.participants.contains(participant)
                         {
-                            let key = resolve_signer_key(
+                            verify_participant_record(
+                                &self.authority,
+                                participant,
+                                &view,
+                                params,
+                                &board_params,
+                                &required,
+                            )?;
+                        }
+                    }
+                    if !delta.trust.is_empty() {
+                        let chain = self.section_chain();
+                        if !full_verify_follows || participants_may_trim {
+                            verify_trust_records(
+                                &delta.trust,
+                                &self.participants,
+                                chain,
                                 &view,
                                 &board_params,
-                                &entry.action.signer,
-                                entry.signer_key.as_ref(),
                             )?;
-                            verify_topic_struct_with_algs(
-                                &entry.action,
-                                &entry.signature,
-                                &key,
-                                &required,
-                            )
-                            .map_err(|error| format!("invalid action signature: {error}"))?;
+                        } else {
+                            for entry in &delta.trust {
+                                if !self.trust.contains(entry) {
+                                    verify_trust_records(
+                                        std::slice::from_ref(entry),
+                                        &self.participants,
+                                        chain,
+                                        &view,
+                                        &board_params,
+                                    )?;
+                                }
+                            }
                         }
-                        continue;
                     }
-                    self.verify_action_record(entry, &view, &board_params)?;
-                }
-                for entry in &delta.posts {
-                    let id = entry.id();
-                    if let Some(stored) = self.posts.get(&id) {
-                        if !self.is_purged(id) {
+                    for entry in &delta.actions {
+                        if entry.action.kind == TopicActionKind::Purge
+                            && (!full_verify_follows
+                                || actions_may_trim
+                                || !self.actions.contains(entry))
+                        {
+                            self.verify_action_record(entry, &view, &board_params)?;
+                        }
+                    }
+                    for entry in &delta.actions {
+                        if entry.action.kind == TopicActionKind::Purge {
+                            continue;
+                        }
+                        if matches!(
+                            entry.action.kind,
+                            TopicActionKind::Edit
+                                | TopicActionKind::EditPoll
+                                | TopicActionKind::Delete
+                        ) && self.is_purged(entry.action.target)
+                        {
+                            if entry.action.payload != SealedBytes::public(Vec::new())
+                                || entry.action.kind == TopicActionKind::Delete
+                            {
+                                let key = resolve_signer_key(
+                                    &view,
+                                    &board_params,
+                                    &entry.action.signer,
+                                    entry.signer_key.as_ref(),
+                                )?;
+                                verify_topic_struct_with_algs(
+                                    &entry.action,
+                                    &entry.signature,
+                                    &key,
+                                    &required,
+                                )
+                                .map_err(|error| format!("invalid action signature: {error}"))?;
+                            }
+                            continue;
+                        }
+                        if !full_verify_follows
+                            || actions_may_trim
+                            || !self.actions.contains(entry)
+                        {
+                            self.verify_action_record(entry, &view, &board_params)?;
+                        }
+                    }
+                    for entry in &delta.posts {
+                        let id = entry.id();
+                        if !self.is_purged(id)
+                            && (!full_verify_follows
+                                || posts_may_trim
+                                || self.posts.get(&id) != Some(entry))
+                        {
                             self.verify_post_record(
                                 &id,
-                                stored,
+                                entry,
                                 &view,
                                 &board_params,
                                 params,
@@ -1760,9 +1932,14 @@ impl TopicPageStateV1 {
                             )?;
                         }
                     }
-                }
-                for entry in &delta.approvals {
-                    self.verify_approval_record(entry, &view, &board_params)?;
+                    for entry in &delta.approvals {
+                        if !full_verify_follows
+                            || approvals_may_trim
+                            || !self.approvals.contains(entry)
+                        {
+                            self.verify_approval_record(entry, &view, &board_params)?;
+                        }
+                    }
                 }
             }
             self.enforce_caps();
@@ -1778,6 +1955,38 @@ impl TopicPageStateV1 {
             merge_action(&mut self.post_seal_actions, action);
         }
         if !delta.post_seal_actions.is_empty() {
+            if self.board_owner_keys.is_some() {
+                let post_seal_may_trim = self.post_seal_actions.len() > MAX_POST_SEAL_ACTIONS;
+                let board_params = params.board_parameters();
+                let view = self.board_view(params);
+                let required = view.required_sig_algs()?;
+                for entry in &delta.post_seal_actions {
+                    if !self.posts.contains_key(&entry.action.target) {
+                        continue;
+                    }
+                    if matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
+                        && self.is_purged(entry.action.target)
+                    {
+                        let key = resolve_signer_key(
+                            &view,
+                            &board_params,
+                            &entry.action.signer,
+                            entry.signer_key.as_ref(),
+                        )?;
+                        verify_topic_struct_with_algs(
+                            &entry.action,
+                            &entry.signature,
+                            &key,
+                            &required,
+                        )
+                        .map_err(|error| format!("invalid post-seal action signature: {error}"))?;
+                        continue;
+                    }
+                    if post_seal_may_trim || !self.post_seal_actions.contains(entry) {
+                        self.verify_post_seal_action_record(entry, &view, &board_params)?;
+                    }
+                }
+            }
             self.enforce_caps();
         }
         Ok(just_sealed)
@@ -1870,67 +2079,19 @@ impl TopicPageStateV1 {
         }
         let board_params = params.board_parameters();
         if self.seal.is_some() {
-            if just_sealed || delta.authority.is_some() {
+            if just_sealed {
                 return self.verify_sealed(params, &board_params);
-            }
-            let view = self.board_view(params);
-            for entry in &delta.post_seal_actions {
-                if matches!(entry.action.kind, TopicActionKind::Edit | TopicActionKind::EditPoll)
-                    && self.is_purged(entry.action.target)
-                {
-                    continue;
-                }
-                if self
-                    .post_seal_actions
-                    .iter()
-                    .any(|existing| existing.id() == entry.id())
-                {
-                    self.verify_post_seal_action_record(entry, &view, &board_params)?;
-                }
             }
             return Ok(());
         }
 
-        let view = self.board_view(params);
-        if delta.authority.is_some() {
-            verify_authority_records(&self.authority, &view, &board_params, params)?;
-        }
-        if !delta.participants.is_empty() {
-            verify_participants_list(
-                &self.authority,
-                &self.participants,
-                &view,
-                params,
-                &board_params,
-            )?;
-        }
-        if delta.header.is_some() {
-            self.verify_header_creator(&view, &board_params, params)?;
-        }
-        if !delta.trust.is_empty() {
-            self.verify_trust(&view, &board_params)?;
-        }
-        for entry in &delta.actions {
-            if matches!(
-                entry.action.kind,
-                TopicActionKind::Edit | TopicActionKind::EditPoll | TopicActionKind::Delete
-            ) && self.is_purged(entry.action.target)
-            {
-                continue;
-            }
-            if self.actions.iter().any(|existing| existing.id() == entry.id()) {
-                self.verify_action_record(entry, &view, &board_params)?;
-            }
-        }
-        let mut gk_cache = HashMap::new();
-        for entry in &delta.posts {
-            let id = entry.id();
-            if let Some(stored) = self.posts.get(&id) {
-                self.verify_post_record(&id, stored, &view, &board_params, params, &mut gk_cache)?;
-            }
-        }
+        let has_purge = delta
+            .actions
+            .iter()
+            .any(|entry| entry.action.kind == TopicActionKind::Purge);
         if let Some(proof) = &self.generation.close_proof {
-            if delta.generation.is_some() {
+            if delta.generation.is_some() || has_purge {
+                let view = self.board_view(params);
                 let at_ms = self.deterministic_closed_at();
                 verify_close_proof_authority(
                     &self.authority,
@@ -1943,15 +2104,6 @@ impl TopicPageStateV1 {
                 )?;
             }
         }
-        for entry in &delta.approvals {
-            if self
-                .approvals
-                .iter()
-                .any(|existing| existing.approval.target == entry.approval.target && existing == entry)
-            {
-                self.verify_approval_record(entry, &view, &board_params)?;
-            }
-        }
         Ok(())
     }
 
@@ -1961,7 +2113,7 @@ impl TopicPageStateV1 {
         delta: &TopicPageDeltaV1,
     ) -> Result<(), String> {
         let mut next = self.clone();
-        let _ = next.apply_delta_merge(params, delta)?;
+        let _ = next.apply_delta_merge(params, delta, true)?;
         next.normalize();
         next.verify(params)?;
         *self = next;
@@ -1973,13 +2125,13 @@ impl TopicPageStateV1 {
         params: &TopicParamsV1,
         delta: &TopicPageDeltaV1,
     ) -> Result<(), String> {
-        let mut next = self.clone();
-        let just_sealed = next.apply_delta_merge(params, delta)?;
-        next.normalize();
-        if delta.header.is_some()
+        let needs_full_verify = delta.header.is_some()
             || delta.board_owner_keys.is_some()
-            || delta.authority.is_some()
-        {
+            || delta.authority.is_some();
+        let mut next = self.clone();
+        let just_sealed = next.apply_delta_merge(params, delta, needs_full_verify)?;
+        next.normalize();
+        if needs_full_verify {
             next.verify(params)?;
         } else {
             next.verify_incremental(params, delta, just_sealed)?;
@@ -2034,6 +2186,11 @@ impl TopicPageStateV1 {
                 &self.authority.admins,
                 &other.authority.admins,
             );
+            let merged_source_cfg = merge_source_configuration(
+                &merged_ownership,
+                &self.authority.source_configuration,
+                &other.authority.source_configuration,
+            );
             let merged_gen = merge_generation(&self.generation, &other.generation);
 
             if take_other_sealed {
@@ -2042,6 +2199,7 @@ impl TopicPageStateV1 {
             self.board_owner_keys = merged_owner_keys;
             self.authority.ownership = merged_ownership;
             self.authority.admins = merged_admins;
+            self.authority.source_configuration = merged_source_cfg;
             self.generation = merged_gen;
             merged_post_seal.retain(|action| self.posts.contains_key(&action.action.target));
             self.post_seal_actions = merged_post_seal;
@@ -2158,6 +2316,10 @@ impl TopicPageStateV1 {
             let send_full_sealed_content = self.seal.is_some()
                 && (summary.seal_hash.is_some()
                     || summary.posts.iter().any(|id| !self.posts.contains_key(id))
+                    || summary
+                        .purged_targets
+                        .iter()
+                        .any(|id| self.posts.contains_key(id))
                     || summary
                         .actions
                         .iter()
@@ -2362,15 +2524,15 @@ impl TopicPageStateV1 {
 }
 
 pub fn decode_page_state(bytes: &[u8]) -> Result<TopicPageStateV1, String> {
-    ciborium::de::from_reader(bytes).map_err(|error| error.to_string())
+    fora_core::util::decode_cbor(bytes)
 }
 
 pub fn decode_page_delta(bytes: &[u8]) -> Result<TopicPageDeltaV1, String> {
-    ciborium::de::from_reader(bytes).map_err(|error| error.to_string())
+    fora_core::util::decode_cbor(bytes)
 }
 
 pub fn decode_page_summary(bytes: &[u8]) -> Result<TopicPageSummaryV1, String> {
-    ciborium::de::from_reader(bytes).map_err(|error| error.to_string())
+    fora_core::util::decode_cbor(bytes)
 }
 
 #[cfg(test)]
@@ -4032,5 +4194,229 @@ mod page_tests {
         page.seal = Some(seal);
         page.compact_for_seal();
         assert!(page.verify(&params).is_err());
+    }
+
+    #[test]
+    fn sealing_page_with_custom_required_sig_algs_and_non_participant_moderator_action_verifies() {
+        // #12 High: sealing a TopicPageStateV1 on a board with custom required_sig_algs
+        // (SLH-DSA) and a pre-seal Edit action by a non-participant moderator whose
+        // key came from authority.member_proofs must remain verifiable after compaction.
+        use fora_core::board_state::authority::{AuthorityTreeV1, AuthorizedAuthorityRootV1};
+        use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
+        use fora_core::crypto::{REQUIRED_GOVERNANCE, SIGNING_DOMAIN_BOARD};
+
+        let algs = REQUIRED_GOVERNANCE;
+        let params = page_params(1);
+        let mod_sk = key(42);
+        let mod_id = mod_sk.member_id();
+        let role_id = [0x12u8; 16];
+
+        let cfg = Configuration {
+            owner_member_id: owner().member_id(),
+            configuration_version: 2,
+            updated_at: system_time_from_ms(10),
+            required_sig_algs: algs.iter().map(|a| a.0).collect(),
+            ..Default::default()
+        };
+        let auth_cfg = AuthorizedConfigurationV1::new_with_algs(cfg, &owner(), algs);
+
+        // Build board members + role so mod_sk's key & edit power live in member_proofs
+        // (NOT in page.participants!).
+        let make_board_member = |sk: &ForaSigningKey| {
+            let m = Member {
+                owner_member_id: owner().member_id(),
+                invited_by: owner().member_id(),
+                member_vk: sk.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            };
+            let sig = owner().sign_cbor_with_algs(SIGNING_DOMAIN_BOARD, &m, algs);
+            AuthorizedMember::with_signature(m, sig)
+        };
+        let member_rec = make_board_member(&member());
+        let mod_rec = make_board_member(&mod_sk);
+        let mod_role_payload = Role {
+            id: role_id,
+            name: "Editor".to_string(),
+            generation: 1,
+            can_manage_access: false,
+            can_distribute_keys: false,
+            can_edit_posts: true,
+            can_delete_posts: false,
+            can_close_posts: false,
+            can_pin_posts: false,
+            can_move_posts: false,
+            can_manage_trash: false,
+            can_attach_images: false,
+            can_retire_images: false,
+            scope: Vec::new(),
+            deleted: false,
+            signed_at: system_time_from_ms(10),
+        };
+        let mod_role = AuthorizedRole {
+            signature: owner().sign_cbor_with_algs(SIGNING_DOMAIN_BOARD, &mod_role_payload, algs),
+            role: mod_role_payload,
+            signer: None,
+            signer_key: None,
+            authority: None,
+        };
+        let mod_assign_payload = RoleAssignment {
+            role_id,
+            member_id: mod_id,
+            generation: 1,
+            revoked: false,
+            signed_at: system_time_from_ms(10),
+        };
+        let mod_assign = AuthorizedRoleAssignment {
+            signature: owner().sign_cbor_with_algs(SIGNING_DOMAIN_BOARD, &mod_assign_payload, algs),
+            assignment: mod_assign_payload,
+            signer: None,
+            signer_key: None,
+            authority: None,
+        };
+
+        let mut board = ChatBoardStateV1::default();
+        board.members.members.push(member_rec.clone());
+        board.members.members.push(mod_rec);
+        board.roles.roles.push(mod_role);
+        board.roles.assignments.push(mod_assign);
+        let tree = AuthorityTreeV1::from_board(&board);
+        let mut root_payload = tree.root(10);
+        root_payload.board = params.board_owner;
+        let auth_root = AuthorizedAuthorityRootV1 {
+            signature: owner().sign_cbor_with_algs(SIGNING_DOMAIN_BOARD, &root_payload, algs),
+            root: root_payload,
+            signer: owner().member_id(),
+            signer_key: Some(owner().verifying_key()),
+        };
+        let mod_proofs = tree.proofs_for([&mod_id]);
+
+        let page_header = AuthorizedTopicPageHeaderV1::new_with_algs(
+            TopicPageHeaderV1 {
+                topic_id: params.topic_id,
+                part: 1,
+                header_hash: [0x11u8; 32],
+                previous_hash: [0x22u8; 32],
+                topic_author: owner().member_id(),
+                auto_moderated: false,
+                initial_post_pow_bits: 0,
+                section_chain: Vec::new(),
+                allowed_roles: Vec::new(),
+                images_allowed: true,
+                max_posts: DEFAULT_TOPIC_PAGE_SIZE as u32,
+                creator: owner().member_id(),
+                created_at: 100,
+            },
+            &owner(),
+            algs,
+        );
+        let participant = AuthorizedParticipantV1::new_with_algs(
+            ParticipantRecordV1 {
+                member_id: member().member_id(),
+                member_vk: member().verifying_key(),
+                certificate: ParticipantCertificateV1 {
+                    member: member_rec,
+                    chain: Vec::new(),
+                    token: None,
+                    join_proof: None,
+                    board_config: None,
+                },
+                joined_at: 50,
+            },
+            &member(),
+            algs,
+        );
+        let post = AuthorizedTopicPostV1::new_with_algs(
+            TopicPostV1 {
+                author: member().member_id(),
+                parent: None,
+                content: SealedBytes::public(b"original".to_vec()),
+                images: Vec::new(),
+                post_pow_nonce: None,
+                created_at: 200,
+                nonce: [1u8; 16],
+            },
+            &member(),
+            algs,
+        );
+        let post_id = post.id();
+
+        // Non-participant moderator edits the post with signer_key: None!
+        let mut mod_edit = AuthorizedTopicActionV1::new_with_algs(
+            TopicActionV1 {
+                kind: TopicActionKind::Edit,
+                target: post_id,
+                payload: SealedBytes::public(
+                    encode(&PostEditV1 {
+                        content: SealedBytes::public(b"moderated".to_vec()),
+                    })
+                    .unwrap(),
+                ),
+                generation: 1,
+                created_at: 300,
+                signer: mod_id,
+            },
+            &mod_sk,
+            None,
+            algs,
+        );
+        mod_edit.signer_key = None;
+
+        let mut page = TopicPageStateV1 {
+            version: PROTOCOL_VERSION,
+            board_owner_keys: Some(owner().verifying_key()),
+            header: Some(page_header),
+            authority: TopicAuthorityV1 {
+                source_configuration: Some(auth_cfg),
+                root: Some(auth_root),
+                member_proofs: mod_proofs,
+                ..Default::default()
+            },
+            participants: vec![participant],
+            posts: BTreeMap::from([(post_id, post)]),
+            actions: vec![mod_edit],
+            generation: TopicGenerationV1 {
+                part: 1,
+                closed_at: None,
+                next_part: None,
+                previous_hash: Some([0x22u8; 32]),
+                close_proof: None,
+            },
+            ..Default::default()
+        };
+        page.normalize();
+        page.verify(&params)
+            .expect("unsealed SLH-DSA page with non-participant moderator edit must verify");
+
+        // Owner seals the page with SLH-DSA.
+        let seal = AuthorizedTopicPageSealV1::new_with_algs(
+            page.build_seal(&params, 400).unwrap(),
+            &owner(),
+            None,
+            algs,
+        );
+        page.apply_delta_incremental(
+            &params,
+            &TopicPageDeltaV1 {
+                seal: Some(seal),
+                ..Default::default()
+            },
+        )
+        .expect("sealing SLH-DSA page with non-participant moderator edit must succeed");
+
+        page.verify(&params)
+            .expect("sealed SLH-DSA page must pass full verify()");
+        assert!(page.authority.source_configuration.is_some());
+        assert!(page.authority.member_proofs.is_empty());
+        assert!(page.actions[0].signer_key.is_some());
+
+        // Fresh peer delta bootstrap must also verify cleanly and match byte-for-byte.
+        let bootstrap = page
+            .delta(&TopicPageSummaryV1::default())
+            .expect("bootstrap delta");
+        let mut fresh = TopicPageStateV1::default();
+        fresh.apply_delta_incremental(&params, &bootstrap).unwrap();
+        fresh.verify(&params).unwrap();
+        assert_eq!(fresh, page);
     }
 }

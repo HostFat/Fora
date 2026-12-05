@@ -9,26 +9,27 @@
 //! keeps every shard small (`<= 1 MiB`), lets each member fetch only their own
 //! 1/32 bucket, and keeps the root `fora-contract` free of per-member secrets.
 
-use crate::board_state::admin::AuthorizedAdmin;
 use crate::board_state::category_secrets::CategorySecretSet;
 use crate::board_state::member::MemberId;
 use crate::board_state::member_shards::{
-    member_shard_bucket, merge_owner_keys, merge_ownership_transfers, merge_transfer_admins,
+    member_shard_bucket, merge_owner_keys, merge_ownership_transfers, owner_key_at_epochs,
     verify_admin_proof_standalone_at, verify_category_distributor_proof_standalone_at,
     verify_member_proof, verify_owner_keys_binding, verify_ownership_epochs,
-    verify_trash_proof_standalone_at, MemberProofV1, MAX_TRANSFER_ADMINS, MEMBER_SHARD_COUNT,
+    verify_trash_proof_standalone_at, MemberProofV1, OwnerEpoch, MEMBER_SHARD_COUNT,
 };
 use crate::board_state::message::MessageId;
 use crate::board_state::ownership::{AuthorizedOwnerTransfer, MAX_OWNER_TRANSFERS};
 use crate::board_state::pq_secrets::{AuthorizedPqMemberKey, AuthorizedPqSecretSet, PqScope};
 use crate::board_state::privacy::SecretVersion;
+use crate::board_state::rate_limit::system_time_ms;
 use crate::board_state::secret::{
     AuthorizedEncryptedSecretForMember, AuthorizedSecretVersionRecord,
 };
 use crate::crypto::{sig_tie_hash, sig_tie_u64, KeySetId, SignatureSet, VerifyingKeySet};
 use crate::ChatBoardStateV1;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Fixed number of deterministic secret buckets per board (matches `MEMBER_SHARD_COUNT`).
 pub const SECRET_SHARD_COUNT: u16 = MEMBER_SHARD_COUNT;
@@ -135,9 +136,6 @@ pub struct SecretShardStateV1 {
     /// Founding-to-current ownership transfers so post-transfer owners/admins verify standalone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ownership_transfers: Vec<AuthorizedOwnerTransfer>,
-    /// Admin appointments supporting succession transfers in `ownership_transfers`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub transfer_admins: Vec<AuthorizedAdmin>,
     /// Private board secret version metadata records (newest `MAX_RETAINED_SECRET_VERSIONS`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub board_versions: Vec<AuthorizedSecretVersionRecord>,
@@ -162,8 +160,6 @@ pub struct SecretShardDeltaV1 {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ownership_transfers: Vec<AuthorizedOwnerTransfer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub transfer_admins: Vec<AuthorizedAdmin>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub board_versions: Vec<AuthorizedSecretVersionRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub board_secrets: Vec<AuthorizedEncryptedSecretForMember>,
@@ -179,7 +175,6 @@ impl SecretShardDeltaV1 {
     pub fn is_empty(&self) -> bool {
         self.owner_keys.is_none()
             && self.ownership_transfers.is_empty()
-            && self.transfer_admins.is_empty()
             && self.board_versions.is_empty()
             && self.board_secrets.is_empty()
             && self.category_secrets.is_empty()
@@ -193,25 +188,29 @@ pub struct SecretShardSummaryV1 {
     #[serde(default)]
     pub has_owner_keys: bool,
     #[serde(default)]
-    pub ownership_transfer_gens: BTreeSet<u64>,
+    pub ownership_transfers: BTreeMap<u64, (u64, u64)>,
     #[serde(default)]
-    pub board_versions: BTreeSet<SecretVersion>,
+    pub board_versions: BTreeMap<SecretVersion, u64>,
     #[serde(default)]
-    pub board_secrets: BTreeSet<(SecretVersion, MemberId)>,
+    pub board_secrets: BTreeMap<(SecretVersion, MemberId), u64>,
     #[serde(default)]
-    pub category_versions: BTreeMap<MessageId, BTreeSet<SecretVersion>>,
+    pub category_versions: BTreeMap<MessageId, BTreeMap<SecretVersion, u64>>,
     #[serde(default)]
-    pub category_secrets: BTreeMap<MessageId, BTreeSet<(SecretVersion, MemberId)>>,
+    pub category_secrets: BTreeMap<MessageId, BTreeMap<(SecretVersion, MemberId), u64>>,
     #[serde(default)]
     pub pq_member_keys: BTreeMap<MemberId, (u64, u64)>,
     #[serde(default)]
-    pub pq_sets: BTreeMap<PqScope, (u32, u64)>,
+    pub pq_sets: BTreeMap<PqScope, (u32, u32, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_versions_floor: Option<SecretVersion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_secrets_floor: Option<(SecretVersion, MemberId)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category_sets_floor: Option<MessageId>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub category_versions_floors: BTreeMap<MessageId, SecretVersion>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub category_secrets_floors: BTreeMap<MessageId, (SecretVersion, MemberId)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pq_keys_floor: Option<MemberId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,30 +221,70 @@ fn sig_tie(signature: &SignatureSet) -> u64 {
     sig_tie_u64(signature)
 }
 
+fn owner_epoch_index_at(epochs: &[OwnerEpoch], at_ms: i64) -> usize {
+    epochs
+        .iter()
+        .rposition(|epoch| epoch.valid_from <= at_ms)
+        .unwrap_or(0)
+}
+
+fn current_owner_key(epochs: &[OwnerEpoch]) -> &VerifyingKeySet {
+    &epochs[epochs.len() - 1].key
+}
+
+fn pq_set_epoch(set: &AuthorizedPqSecretSet, transfers: &[AuthorizedOwnerTransfer]) -> u32 {
+    if set.set.signed_at <= 0 {
+        return 0;
+    }
+    transfers
+        .iter()
+        .filter(|t| system_time_ms(t.transfer.transferred_at) <= set.set.signed_at)
+        .count() as u32
+}
+
 fn verify_owner_version_record(
     record: &AuthorizedSecretVersionRecord,
-    owner_keys: &[VerifyingKeySet],
+    owner_epochs: &[OwnerEpoch],
     expected_category: Option<MessageId>,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     if record.record.category_id != expected_category {
         return Err("secret version record category_id does not match scope".to_string());
     }
-    for key in owner_keys {
-        if record.verify_signature(key).is_ok() {
-            return Ok(());
+    let at_ms = system_time_ms(record.record.created_at);
+    let epoch_idx = owner_epoch_index_at(owner_epochs, at_ms);
+    let expected_key = &owner_epochs[epoch_idx].key;
+    record
+        .verify_signature(expected_key)
+        .map_err(|_| "invalid secret version record signature for owner epoch".to_string())?;
+    Ok(epoch_idx)
+}
+
+fn verify_version_epoch_monotonicity(
+    versions: &[AuthorizedSecretVersionRecord],
+    owner_epochs: &[OwnerEpoch],
+) -> Result<(), String> {
+    let mut prev_epoch = 0usize;
+    for v in versions {
+        let epoch = owner_epoch_index_at(owner_epochs, system_time_ms(v.record.created_at));
+        if epoch < prev_epoch {
+            return Err(
+                "secret version from an earlier owner epoch cannot exceed a newer owner's version"
+                    .to_string(),
+            );
         }
+        prev_epoch = epoch;
     }
-    Err("invalid secret version record signature".to_string())
+    Ok(())
 }
 
 fn verify_encrypted_blob_standalone(
     blob: &AuthorizedEncryptedSecretForMember,
     params: &SecretShardParametersV1,
     founding_owner_keys: &VerifyingKeySet,
-    owner_keys: &[VerifyingKeySet],
+    owner_epochs: &[OwnerEpoch],
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
     expected_category: Option<MessageId>,
+    version_epoch_key: Option<&VerifyingKeySet>,
 ) -> Result<(), String> {
     if secret_shard_bucket(&blob.secret.member_id) != params.bucket {
         return Err(format!(
@@ -262,9 +301,15 @@ fn verify_encrypted_blob_standalone(
         return Err("secret blob category_id does not match scope".to_string());
     }
 
-    // Check owner epochs first (handles legacy blobs without explicit signer/signer_key).
-    for key in owner_keys {
-        if blob.verify_signature(key).is_ok() {
+    // Verify against the current active owner (who may distribute any retained
+    // version to new members) or the specific historical owner epoch that created
+    // `blob.secret.secret_version` — never an arbitrary deposed former owner.
+    let active_owner = current_owner_key(owner_epochs);
+    if blob.verify_signature(active_owner).is_ok() {
+        return Ok(());
+    }
+    if let Some(epoch_key) = version_epoch_key {
+        if epoch_key != active_owner && blob.verify_signature(epoch_key).is_ok() {
             return Ok(());
         }
     }
@@ -285,7 +330,6 @@ fn verify_encrypted_blob_standalone(
             signer_key,
             blob.authority.as_deref(),
             ownership_transfers,
-            transfer_admins,
             None,
         )
     } else {
@@ -295,7 +339,6 @@ fn verify_encrypted_blob_standalone(
             signer_key,
             blob.authority.as_deref(),
             ownership_transfers,
-            transfer_admins,
             None,
         )
     }
@@ -305,9 +348,8 @@ fn verify_pq_set_standalone(
     entry: &AuthorizedPqSecretSet,
     params: &SecretShardParametersV1,
     founding_owner_keys: &VerifyingKeySet,
-    owner_keys: &[VerifyingKeySet],
+    owner_epochs: &[OwnerEpoch],
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
 ) -> Result<(), String> {
     if entry.set.version == 0 {
         return Err("PQ secret set version must be positive".to_string());
@@ -327,10 +369,15 @@ fn verify_pq_set_standalone(
         }
         secret.validate_ciphertext()?;
     }
-    for key in owner_keys {
-        if entry.verify_signature_with(key).is_ok() {
-            return Ok(());
-        }
+    let at_ms = (entry.set.signed_at > 0).then_some(entry.set.signed_at);
+    let expected_owner_key = match at_ms {
+        Some(ms) => owner_key_at_epochs(owner_epochs, ms),
+        None => owner_epochs[0].key.clone(),
+    };
+    if entry.signer_key.as_ref().is_none_or(|k| *k == expected_owner_key)
+        && entry.verify_signature_with(&expected_owner_key).is_ok()
+    {
+        return Ok(());
     }
     let signer = entry.signer_id(&crate::board_state::ChatBoardParametersV1 {
         owner: params.owner,
@@ -340,7 +387,6 @@ fn verify_pq_set_standalone(
         .as_ref()
         .ok_or_else(|| "non-owner PQ secret set is missing signer_key".to_string())?;
     entry.verify_signature_with(signer_key)?;
-    let at_ms = (entry.set.signed_at > 0).then_some(entry.set.signed_at);
     match &entry.set.scope {
         PqScope::Board => verify_admin_proof_standalone_at(
             founding_owner_keys,
@@ -348,7 +394,6 @@ fn verify_pq_set_standalone(
             signer_key,
             entry.authority.as_deref(),
             ownership_transfers,
-            transfer_admins,
             at_ms,
         ),
         PqScope::Trash => verify_trash_proof_standalone_at(
@@ -357,7 +402,6 @@ fn verify_pq_set_standalone(
             signer_key,
             entry.authority.as_deref(),
             ownership_transfers,
-            transfer_admins,
             at_ms,
         ),
         PqScope::Category(_) => verify_category_distributor_proof_standalone_at(
@@ -366,7 +410,6 @@ fn verify_pq_set_standalone(
             signer_key,
             entry.authority.as_deref(),
             ownership_transfers,
-            transfer_admins,
             at_ms,
         ),
     }
@@ -376,9 +419,27 @@ fn retain_newest_versions(
     versions: &mut Vec<AuthorizedSecretVersionRecord>,
     blobs: &mut Vec<AuthorizedEncryptedSecretForMember>,
     max_blobs: usize,
+    owner_epochs: &[OwnerEpoch],
 ) {
     versions.sort_by_key(|v| v.record.version);
     versions.dedup_by_key(|v| v.record.version);
+    // Drop any version record from an earlier owner epoch whose version number
+    // is >= a version record signed by a strictly newer owner epoch, preventing
+    // backdated former-owner records from displacing newer owner versions.
+    let mut min_version_for_epoch: HashMap<usize, SecretVersion> = HashMap::new();
+    for v in versions.iter() {
+        let ep = owner_epoch_index_at(owner_epochs, system_time_ms(v.record.created_at));
+        min_version_for_epoch
+            .entry(ep)
+            .and_modify(|m| *m = (*m).min(v.record.version))
+            .or_insert(v.record.version);
+    }
+    versions.retain(|v| {
+        let ep = owner_epoch_index_at(owner_epochs, system_time_ms(v.record.created_at));
+        !min_version_for_epoch
+            .iter()
+            .any(|(&other_ep, &other_min)| other_ep > ep && v.record.version >= other_min)
+    });
     if versions.len() > MAX_RETAINED_SECRET_VERSIONS {
         let drop = versions.len() - MAX_RETAINED_SECRET_VERSIONS;
         versions.drain(0..drop);
@@ -405,9 +466,6 @@ impl SecretShardStateV1 {
         if self.ownership_transfers.len() > MAX_OWNER_TRANSFERS {
             return Err("too many ownership transfers in secret shard".to_string());
         }
-        if self.transfer_admins.len() > MAX_TRANSFER_ADMINS {
-            return Err("too many transfer admins in secret shard".to_string());
-        }
         if self.board_versions.len() > MAX_RETAINED_SECRET_VERSIONS {
             return Err("too many board secret versions in shard".to_string());
         }
@@ -427,7 +485,6 @@ impl SecretShardStateV1 {
             verify_owner_keys_binding(keys, &params.owner)?;
         }
         let has_records = !self.ownership_transfers.is_empty()
-            || !self.transfer_admins.is_empty()
             || !self.board_versions.is_empty()
             || !self.board_secrets.is_empty()
             || !self.category_secrets.is_empty()
@@ -440,30 +497,36 @@ impl SecretShardStateV1 {
             .owner_keys
             .as_ref()
             .ok_or_else(|| "secret shard is missing owner_keys".to_string())?;
-        let owner_epochs = verify_ownership_epochs(
-            founding_owner_keys,
-            &self.ownership_transfers,
-            &self.transfer_admins,
-        )?;
-        let owner_keys: Vec<VerifyingKeySet> = owner_epochs.into_iter().map(|e| e.key).collect();
+        let owner_epochs = verify_ownership_epochs(founding_owner_keys, &self.ownership_transfers)?;
 
         let mut seen_bv = HashSet::new();
+        let mut board_version_keys: HashMap<SecretVersion, VerifyingKeySet> = HashMap::new();
         for v in &self.board_versions {
-            verify_owner_version_record(v, &owner_keys, None)?;
+            let ep = verify_owner_version_record(v, &owner_epochs, None)?;
             if !seen_bv.insert(v.record.version) {
                 return Err("duplicate board secret version".to_string());
             }
+            board_version_keys.insert(v.record.version, owner_epochs[ep].key.clone());
         }
+        if self
+            .board_versions
+            .windows(2)
+            .any(|pair| pair[0].record.version >= pair[1].record.version)
+        {
+            return Err("board secret versions are not in canonical order".to_string());
+        }
+        verify_version_epoch_monotonicity(&self.board_versions, &owner_epochs)?;
+
         let mut seen_bs = HashSet::new();
         for blob in &self.board_secrets {
             verify_encrypted_blob_standalone(
                 blob,
                 params,
                 founding_owner_keys,
-                &owner_keys,
+                &owner_epochs,
                 &self.ownership_transfers,
-                &self.transfer_admins,
                 None,
+                board_version_keys.get(&blob.secret.secret_version),
             )?;
             if !seen_bs.insert((blob.secret.secret_version, blob.secret.member_id)) {
                 return Err("duplicate board secret blob".to_string());
@@ -494,11 +557,13 @@ impl SecretShardStateV1 {
                 return Err("category secret current_version does not match versions".to_string());
             }
             let mut seen_cv = HashSet::new();
+            let mut cat_version_keys: HashMap<SecretVersion, VerifyingKeySet> = HashMap::new();
             for v in &set.versions {
-                verify_owner_version_record(v, &owner_keys, Some(set.category_id))?;
+                let ep = verify_owner_version_record(v, &owner_epochs, Some(set.category_id))?;
                 if !seen_cv.insert(v.record.version) {
                     return Err("duplicate category secret version".to_string());
                 }
+                cat_version_keys.insert(v.record.version, owner_epochs[ep].key.clone());
             }
             if set
                 .versions
@@ -507,16 +572,17 @@ impl SecretShardStateV1 {
             {
                 return Err("category secret versions are not in canonical order".to_string());
             }
+            verify_version_epoch_monotonicity(&set.versions, &owner_epochs)?;
             let mut seen_cs = HashSet::new();
             for blob in &set.encrypted_secrets {
                 verify_encrypted_blob_standalone(
                     blob,
                     params,
                     founding_owner_keys,
-                    &owner_keys,
+                    &owner_epochs,
                     &self.ownership_transfers,
-                    &self.transfer_admins,
                     Some(set.category_id),
+                    cat_version_keys.get(&blob.secret.secret_version),
                 )?;
                 if !seen_cs.insert((blob.secret.secret_version, blob.secret.member_id)) {
                     return Err("duplicate category secret blob".to_string());
@@ -544,9 +610,8 @@ impl SecretShardStateV1 {
                 set,
                 params,
                 founding_owner_keys,
-                &owner_keys,
+                &owner_epochs,
                 &self.ownership_transfers,
-                &self.transfer_admins,
             )?;
             if !seen_pq_scopes.insert(set.set.scope.clone()) {
                 return Err("duplicate PQ secret set scope in shard".to_string());
@@ -559,20 +624,6 @@ impl SecretShardStateV1 {
             .any(|pair| pair[0].transfer.generation >= pair[1].transfer.generation)
         {
             return Err("ownership transfers are not in canonical order".to_string());
-        }
-        if self
-            .transfer_admins
-            .windows(2)
-            .any(|pair| pair[0].admin.id().as_bytes() >= pair[1].admin.id().as_bytes())
-        {
-            return Err("transfer admins are not in canonical order".to_string());
-        }
-        if self
-            .board_versions
-            .windows(2)
-            .any(|pair| pair[0].record.version >= pair[1].record.version)
-        {
-            return Err("board secret versions are not in canonical order".to_string());
         }
         if self.board_secrets.windows(2).any(|pair| {
             (pair[0].secret.secret_version, pair[0].secret.member_id.0 .0)
@@ -614,7 +665,6 @@ impl SecretShardStateV1 {
         let mut next = self.clone();
         merge_owner_keys(&mut next.owner_keys, &delta.owner_keys, &params.owner)?;
         let delta_has_records = !delta.ownership_transfers.is_empty()
-            || !delta.transfer_admins.is_empty()
             || !delta.board_versions.is_empty()
             || !delta.board_secrets.is_empty()
             || !delta.category_secrets.is_empty()
@@ -628,31 +678,57 @@ impl SecretShardStateV1 {
             .owner_keys
             .clone()
             .ok_or_else(|| "secret shard delta is missing owner_keys".to_string())?;
-        merge_ownership_transfers(&mut next.ownership_transfers, &delta.ownership_transfers);
-        merge_transfer_admins(&mut next.transfer_admins, &delta.transfer_admins);
-        let owner_epochs = verify_ownership_epochs(
+        merge_ownership_transfers(
             &founding_owner_keys,
-            &next.ownership_transfers,
-            &next.transfer_admins,
+            &mut next.ownership_transfers,
+            &delta.ownership_transfers,
         )?;
-        let owner_keys: Vec<VerifyingKeySet> = owner_epochs.into_iter().map(|e| e.key).collect();
+        let owner_epochs = verify_ownership_epochs(&founding_owner_keys, &next.ownership_transfers)?;
 
         // Board versions
         for v in &delta.board_versions {
-            verify_owner_version_record(v, &owner_keys, None)?;
+            let incoming_ep = verify_owner_version_record(v, &owner_epochs, None)?;
+            if next.board_versions.iter().any(|existing| {
+                let ep = owner_epoch_index_at(
+                    &owner_epochs,
+                    system_time_ms(existing.record.created_at),
+                );
+                ep > incoming_ep && existing.record.version <= v.record.version
+            }) {
+                return Err(
+                    "deposed former owner cannot inject a higher secret version than a newer owner"
+                        .to_string(),
+                );
+            }
             match next
                 .board_versions
                 .iter_mut()
                 .find(|e| e.record.version == v.record.version)
             {
                 Some(existing) => {
-                    if sig_tie_hash(&v.owner_signature) < sig_tie_hash(&existing.owner_signature) {
+                    let existing_ep = owner_epoch_index_at(
+                        &owner_epochs,
+                        system_time_ms(existing.record.created_at),
+                    );
+                    let take = incoming_ep > existing_ep
+                        || (incoming_ep == existing_ep
+                            && sig_tie_hash(&v.owner_signature)
+                                < sig_tie_hash(&existing.owner_signature));
+                    if take {
                         *existing = v.clone();
                     }
                 }
                 None => next.board_versions.push(v.clone()),
             }
         }
+        let board_version_keys: HashMap<SecretVersion, VerifyingKeySet> = next
+            .board_versions
+            .iter()
+            .map(|v| {
+                let ep = owner_epoch_index_at(&owner_epochs, system_time_ms(v.record.created_at));
+                (v.record.version, owner_epochs[ep].key.clone())
+            })
+            .collect();
 
         // Board secret blobs
         for blob in &delta.board_secrets {
@@ -660,10 +736,10 @@ impl SecretShardStateV1 {
                 blob,
                 params,
                 &founding_owner_keys,
-                &owner_keys,
+                &owner_epochs,
                 &next.ownership_transfers,
-                &next.transfer_admins,
                 None,
+                board_version_keys.get(&blob.secret.secret_version),
             )?;
             match next.board_secrets.iter_mut().find(|e| {
                 e.secret.secret_version == blob.secret.secret_version
@@ -683,26 +759,13 @@ impl SecretShardStateV1 {
             &mut next.board_versions,
             &mut next.board_secrets,
             MAX_BOARD_SECRETS_PER_SHARD,
+            &owner_epochs,
         );
 
         // Category secret sets
         for incoming_set in &delta.category_secrets {
             if incoming_set.versions.is_empty() && incoming_set.encrypted_secrets.is_empty() {
                 return Err("empty category secret set is not allowed in delta".to_string());
-            }
-            for v in &incoming_set.versions {
-                verify_owner_version_record(v, &owner_keys, Some(incoming_set.category_id))?;
-            }
-            for blob in &incoming_set.encrypted_secrets {
-                verify_encrypted_blob_standalone(
-                    blob,
-                    params,
-                    &founding_owner_keys,
-                    &owner_keys,
-                    &next.ownership_transfers,
-                    &next.transfer_admins,
-                    Some(incoming_set.category_id),
-                )?;
             }
             let target_set = match next
                 .category_secrets
@@ -721,22 +784,60 @@ impl SecretShardStateV1 {
                 }
             };
             for v in &incoming_set.versions {
+                let incoming_ep =
+                    verify_owner_version_record(v, &owner_epochs, Some(incoming_set.category_id))?;
+                if target_set.versions.iter().any(|existing| {
+                    let ep = owner_epoch_index_at(
+                        &owner_epochs,
+                        system_time_ms(existing.record.created_at),
+                    );
+                    ep > incoming_ep && existing.record.version <= v.record.version
+                }) {
+                    return Err(
+                        "deposed former owner cannot inject a higher category secret version than a newer owner"
+                            .to_string(),
+                    );
+                }
                 match target_set
                     .versions
                     .iter_mut()
                     .find(|e| e.record.version == v.record.version)
                 {
                     Some(existing) => {
-                        if sig_tie_hash(&v.owner_signature)
-                            < sig_tie_hash(&existing.owner_signature)
-                        {
+                        let existing_ep = owner_epoch_index_at(
+                            &owner_epochs,
+                            system_time_ms(existing.record.created_at),
+                        );
+                        let take = incoming_ep > existing_ep
+                            || (incoming_ep == existing_ep
+                                && sig_tie_hash(&v.owner_signature)
+                                    < sig_tie_hash(&existing.owner_signature));
+                        if take {
                             *existing = v.clone();
                         }
                     }
                     None => target_set.versions.push(v.clone()),
                 }
             }
+            let cat_version_keys: HashMap<SecretVersion, VerifyingKeySet> = target_set
+                .versions
+                .iter()
+                .map(|v| {
+                    let ep =
+                        owner_epoch_index_at(&owner_epochs, system_time_ms(v.record.created_at));
+                    (v.record.version, owner_epochs[ep].key.clone())
+                })
+                .collect();
             for blob in &incoming_set.encrypted_secrets {
+                verify_encrypted_blob_standalone(
+                    blob,
+                    params,
+                    &founding_owner_keys,
+                    &owner_epochs,
+                    &next.ownership_transfers,
+                    Some(incoming_set.category_id),
+                    cat_version_keys.get(&blob.secret.secret_version),
+                )?;
                 match target_set.encrypted_secrets.iter_mut().find(|e| {
                     e.secret.secret_version == blob.secret.secret_version
                         && e.secret.member_id == blob.secret.member_id
@@ -755,6 +856,7 @@ impl SecretShardStateV1 {
                 &mut target_set.versions,
                 &mut target_set.encrypted_secrets,
                 MAX_CATEGORY_SECRETS_PER_SHARD,
+                &owner_epochs,
             );
             target_set.current_version = target_set
                 .versions
@@ -797,26 +899,32 @@ impl SecretShardStateV1 {
             .sort_by_key(|e| *e.member_id().as_bytes());
         next.pq_member_keys.truncate(MAX_PQ_KEYS_PER_SHARD);
 
-        // PQ sealed sets (keep highest version per scope; merge recipients within same version)
+        // PQ sealed sets (keep highest `(owner_epoch, version, Reverse(sig_tie))` per scope)
         for set in &delta.pq_secrets {
             verify_pq_set_standalone(
                 set,
                 params,
                 &founding_owner_keys,
-                &owner_keys,
+                &owner_epochs,
                 &next.ownership_transfers,
-                &next.transfer_admins,
             )?;
+            let incoming_rank = (
+                pq_set_epoch(set, &next.ownership_transfers),
+                set.set.version,
+                Reverse(sig_tie_hash(&set.signature)),
+            );
             match next
                 .pq_secrets
                 .iter_mut()
                 .find(|e| e.set.scope == set.set.scope)
             {
                 Some(existing) => {
-                    let take = set.set.version > existing.set.version
-                        || (set.set.version == existing.set.version
-                            && sig_tie_hash(&set.signature) < sig_tie_hash(&existing.signature));
-                    if take {
+                    let existing_rank = (
+                        pq_set_epoch(existing, &next.ownership_transfers),
+                        existing.set.version,
+                        Reverse(sig_tie_hash(&existing.signature)),
+                    );
+                    if incoming_rank > existing_rank {
                         *existing = set.clone();
                     }
                 }
@@ -852,6 +960,25 @@ impl SecretShardStateV1 {
         } else {
             None
         };
+        let mut category_versions_floors = BTreeMap::new();
+        let mut category_secrets_floors = BTreeMap::new();
+        for c in &self.category_secrets {
+            if c.versions.len() >= MAX_RETAINED_SECRET_VERSIONS {
+                if let Some(min_v) = c.versions.iter().map(|v| v.record.version).min() {
+                    category_versions_floors.insert(c.category_id, min_v);
+                }
+            }
+            if c.encrypted_secrets.len() >= MAX_CATEGORY_SECRETS_PER_SHARD {
+                if let Some(floor) = c
+                    .encrypted_secrets
+                    .iter()
+                    .map(|b| (b.secret.secret_version, b.secret.member_id))
+                    .min_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1 .0 .0.cmp(&a.1 .0 .0)))
+                {
+                    category_secrets_floors.insert(c.category_id, floor);
+                }
+            }
+        }
         let pq_keys_floor = if self.pq_member_keys.len() >= MAX_PQ_KEYS_PER_SHARD {
             self.pq_member_keys
                 .iter()
@@ -867,20 +994,25 @@ impl SecretShardStateV1 {
         };
         SecretShardSummaryV1 {
             has_owner_keys: self.owner_keys.is_some(),
-            ownership_transfer_gens: self
+            ownership_transfers: self
                 .ownership_transfers
                 .iter()
-                .map(|t| t.transfer.generation)
+                .map(|t| (t.transfer.generation, (t.transfer.digest(), sig_tie(&t.signature))))
                 .collect(),
             board_versions: self
                 .board_versions
                 .iter()
-                .map(|v| v.record.version)
+                .map(|v| (v.record.version, sig_tie(&v.owner_signature)))
                 .collect(),
             board_secrets: self
                 .board_secrets
                 .iter()
-                .map(|b| (b.secret.secret_version, b.secret.member_id))
+                .map(|b| {
+                    (
+                        (b.secret.secret_version, b.secret.member_id),
+                        sig_tie(&b.owner_signature),
+                    )
+                })
                 .collect(),
             category_versions: self
                 .category_secrets
@@ -888,7 +1020,10 @@ impl SecretShardStateV1 {
                 .map(|c| {
                     (
                         c.category_id,
-                        c.versions.iter().map(|v| v.record.version).collect(),
+                        c.versions
+                            .iter()
+                            .map(|v| (v.record.version, sig_tie(&v.owner_signature)))
+                            .collect(),
                     )
                 })
                 .collect(),
@@ -900,7 +1035,12 @@ impl SecretShardStateV1 {
                         c.category_id,
                         c.encrypted_secrets
                             .iter()
-                            .map(|b| (b.secret.secret_version, b.secret.member_id))
+                            .map(|b| {
+                                (
+                                    (b.secret.secret_version, b.secret.member_id),
+                                    sig_tie(&b.owner_signature),
+                                )
+                            })
                             .collect(),
                     )
                 })
@@ -913,11 +1053,22 @@ impl SecretShardStateV1 {
             pq_sets: self
                 .pq_secrets
                 .iter()
-                .map(|s| (s.set.scope.clone(), (s.set.version, sig_tie(&s.signature))))
+                .map(|s| {
+                    (
+                        s.set.scope.clone(),
+                        (
+                            pq_set_epoch(s, &self.ownership_transfers),
+                            s.set.version,
+                            sig_tie(&s.signature),
+                        ),
+                    )
+                })
                 .collect(),
             board_versions_floor,
             board_secrets_floor,
             category_sets_floor,
+            category_versions_floors,
+            category_secrets_floors,
             pq_keys_floor,
             pq_sets_floor,
         }
@@ -932,22 +1083,24 @@ impl SecretShardStateV1 {
         let missing_transfers: Vec<AuthorizedOwnerTransfer> = self
             .ownership_transfers
             .iter()
-            .filter(|t| !summary.ownership_transfer_gens.contains(&t.transfer.generation))
+            .filter(|t| {
+                summary
+                    .ownership_transfers
+                    .get(&t.transfer.generation)
+                    .is_none_or(|&(peer_dig, peer_tie)| {
+                        (t.transfer.digest(), sig_tie(&t.signature)) < (peer_dig, peer_tie)
+                    })
+            })
             .cloned()
             .collect();
-        let transfer_admins = if missing_transfers.is_empty() {
-            Vec::new()
-        } else {
-            self.transfer_admins.clone()
-        };
         let board_versions: Vec<AuthorizedSecretVersionRecord> = self
             .board_versions
             .iter()
-            .filter(|v| {
-                !summary.board_versions.contains(&v.record.version)
-                    && summary
-                        .board_versions_floor
-                        .is_none_or(|min_v| v.record.version >= min_v)
+            .filter(|v| match summary.board_versions.get(&v.record.version).copied() {
+                Some(peer_tie) => sig_tie(&v.owner_signature) < peer_tie,
+                None => summary
+                    .board_versions_floor
+                    .is_none_or(|min_v| v.record.version >= min_v),
             })
             .cloned()
             .collect();
@@ -955,26 +1108,29 @@ impl SecretShardStateV1 {
             .board_secrets
             .iter()
             .filter(|b| {
-                if summary
+                match summary
                     .board_secrets
-                    .contains(&(b.secret.secret_version, b.secret.member_id))
+                    .get(&(b.secret.secret_version, b.secret.member_id))
+                    .copied()
                 {
-                    return false;
-                }
-                if let Some(min_v) = summary.board_versions_floor {
-                    if b.secret.secret_version < min_v {
-                        return false;
+                    Some(peer_tie) => sig_tie(&b.owner_signature) < peer_tie,
+                    None => {
+                        if let Some(min_v) = summary.board_versions_floor {
+                            if b.secret.secret_version < min_v {
+                                return false;
+                            }
+                        }
+                        if let Some((floor_v, floor_m)) = summary.board_secrets_floor {
+                            if b.secret.secret_version < floor_v
+                                || (b.secret.secret_version == floor_v
+                                    && b.secret.member_id.0 .0 > floor_m.0 .0)
+                            {
+                                return false;
+                            }
+                        }
+                        true
                     }
                 }
-                if let Some((floor_v, floor_m)) = summary.board_secrets_floor {
-                    if b.secret.secret_version < floor_v
-                        || (b.secret.secret_version == floor_v
-                            && b.secret.member_id.0 .0 > floor_m.0 .0)
-                    {
-                        return false;
-                    }
-                }
-                true
             })
             .cloned()
             .collect();
@@ -990,19 +1146,48 @@ impl SecretShardStateV1 {
                     }
                 }
             }
+            let cat_ver_floor = summary
+                .category_versions_floors
+                .get(&set.category_id)
+                .copied();
+            let cat_sec_floor = summary
+                .category_secrets_floors
+                .get(&set.category_id)
+                .copied();
             let missing_v: Vec<AuthorizedSecretVersionRecord> = set
                 .versions
                 .iter()
-                .filter(|v| !known_v.is_some_and(|s| s.contains(&v.record.version)))
+                .filter(|v| match known_v.and_then(|m| m.get(&v.record.version).copied()) {
+                    Some(peer_tie) => sig_tie(&v.owner_signature) < peer_tie,
+                    None => cat_ver_floor.is_none_or(|min_v| v.record.version >= min_v),
+                })
                 .cloned()
                 .collect();
             let missing_s: Vec<AuthorizedEncryptedSecretForMember> = set
                 .encrypted_secrets
                 .iter()
                 .filter(|b| {
-                    !known_s.is_some_and(|s| {
-                        s.contains(&(b.secret.secret_version, b.secret.member_id))
-                    })
+                    match known_s
+                        .and_then(|m| m.get(&(b.secret.secret_version, b.secret.member_id)).copied())
+                    {
+                        Some(peer_tie) => sig_tie(&b.owner_signature) < peer_tie,
+                        None => {
+                            if let Some(min_v) = cat_ver_floor {
+                                if b.secret.secret_version < min_v {
+                                    return false;
+                                }
+                            }
+                            if let Some((floor_v, floor_m)) = cat_sec_floor {
+                                if b.secret.secret_version < floor_v
+                                    || (b.secret.secret_version == floor_v
+                                        && b.secret.member_id.0 .0 > floor_m.0 .0)
+                                {
+                                    return false;
+                                }
+                            }
+                            true
+                        }
+                    }
                 })
                 .cloned()
                 .collect();
@@ -1035,8 +1220,10 @@ impl SecretShardStateV1 {
             .pq_secrets
             .iter()
             .filter(|s| match summary.pq_sets.get(&s.set.scope).copied() {
-                Some((ver, tie)) => {
-                    s.set.version > ver || (s.set.version == ver && sig_tie(&s.signature) < tie)
+                Some((peer_ep, ver, tie)) => {
+                    let my_ep = pq_set_epoch(s, &self.ownership_transfers);
+                    (my_ep, s.set.version, Reverse(sig_tie(&s.signature)))
+                        > (peer_ep, ver, Reverse(tie))
                 }
                 None => summary
                     .pq_sets_floor
@@ -1049,7 +1236,6 @@ impl SecretShardStateV1 {
         let delta = SecretShardDeltaV1 {
             owner_keys,
             ownership_transfers: missing_transfers,
-            transfer_admins,
             board_versions,
             board_secrets,
             category_secrets,
@@ -1643,5 +1829,205 @@ mod tests {
                 },
             )
             .is_err());
+    }
+
+    #[test]
+    fn deposed_former_owner_cannot_inject_higher_version_secret_after_transfer() {
+        use crate::board_state::ownership::{OutgoingOwnerAction, OwnerTransferV1};
+        use crate::board_state::pq_secrets::PqSecretSet;
+        use crate::board_state::rate_limit::system_time_from_ms;
+
+        let founder = owner_sk();
+        let successor = key_with_seed(500);
+        let (bucket, m1, _, _) = two_keys_same_bucket(600);
+        let params = SecretShardParametersV1 {
+            owner: founder.key_set_id(),
+            bucket,
+        };
+
+        let t_v1 = system_time_from_ms(1_000);
+        let t_transfer = system_time_from_ms(2_000);
+        let t_v2 = system_time_from_ms(3_000);
+        let t_attack_post = system_time_from_ms(4_000);
+        let t_attack_backdated = system_time_from_ms(1_500);
+
+        let transfer = AuthorizedOwnerTransfer::new(
+            OwnerTransferV1 {
+                from: founder.member_id(),
+                to: successor.member_id(),
+                to_key: successor.verifying_key(),
+                generation: 1,
+                transferred_at: t_transfer,
+                outgoing: OutgoingOwnerAction::Member,
+            },
+            &founder,
+        );
+
+        let v1_founder = AuthorizedSecretVersionRecord::new(
+            SecretVersionRecordV1 {
+                version: 1,
+                cipher_spec: BoardCipherSpec::Aes256Gcm,
+                created_at: t_v1,
+                category_id: None,
+            },
+            &founder,
+        );
+        let v2_successor = AuthorizedSecretVersionRecord::new(
+            SecretVersionRecordV1 {
+                version: 2,
+                cipher_spec: BoardCipherSpec::Aes256Gcm,
+                created_at: t_v2,
+                category_id: None,
+            },
+            &successor,
+        );
+        let pq_v2_successor = AuthorizedPqSecretSet::new(
+            PqSecretSet {
+                scope: PqScope::Board,
+                version: 2,
+                secret_version: 2,
+                secrets: Vec::new(),
+                signed_at: 3_000,
+            },
+            &successor,
+        );
+
+        let mut shard = SecretShardStateV1::default();
+        shard
+            .apply_delta(
+                &params,
+                &SecretShardDeltaV1 {
+                    owner_keys: Some(founder.verifying_key()),
+                    ownership_transfers: vec![transfer],
+                    board_versions: vec![v1_founder, v2_successor],
+                    pq_secrets: vec![pq_v2_successor.clone()],
+                    ..Default::default()
+                },
+            )
+            .expect("legitimate historical v1 + post-transfer v2 apply cleanly");
+        shard.verify(&params).unwrap();
+
+        // 1) Deposed founder tries to push version = u32::MAX with post-transfer timestamp.
+        let evil_post_ver = AuthorizedSecretVersionRecord::new(
+            SecretVersionRecordV1 {
+                version: u32::MAX,
+                cipher_spec: BoardCipherSpec::Aes256Gcm,
+                created_at: t_attack_post,
+                category_id: None,
+            },
+            &founder,
+        );
+        assert!(
+            shard
+                .apply_delta(
+                    &params,
+                    &SecretShardDeltaV1 {
+                        board_versions: vec![evil_post_ver],
+                        ..Default::default()
+                    },
+                )
+                .is_err(),
+            "deposed founder post-transfer version must be rejected"
+        );
+
+        // 2) Deposed founder tries to push version = u32::MAX backdated before transfer.
+        let evil_backdated_ver = AuthorizedSecretVersionRecord::new(
+            SecretVersionRecordV1 {
+                version: u32::MAX,
+                cipher_spec: BoardCipherSpec::Aes256Gcm,
+                created_at: t_attack_backdated,
+                category_id: None,
+            },
+            &founder,
+        );
+        assert!(
+            shard
+                .apply_delta(
+                    &params,
+                    &SecretShardDeltaV1 {
+                        board_versions: vec![evil_backdated_ver],
+                        ..Default::default()
+                    },
+                )
+                .is_err(),
+            "deposed founder backdated u32::MAX version must be rejected"
+        );
+
+        // 3) Deposed founder tries to push a blob for successor's v2.
+        let evil_blob = AuthorizedEncryptedSecretForMember::new(
+            EncryptedSecretForMemberV1 {
+                member_id: m1.member_id(),
+                secret_version: 2,
+                ciphertext: vec![9, 9, 9],
+                nonce: [1u8; 12],
+                sender_ephemeral_public_key: [2u8; 32],
+                provider: founder.member_id(),
+                category_id: None,
+            },
+            &founder,
+        );
+        assert!(
+            shard
+                .apply_delta(
+                    &params,
+                    &SecretShardDeltaV1 {
+                        board_secrets: vec![evil_blob],
+                        ..Default::default()
+                    },
+                )
+                .is_err(),
+            "deposed founder cannot sign secret blob for successor's version"
+        );
+
+        // 4) Deposed founder tries to push PQ set with version = u32::MAX (post-transfer
+        //    timestamp rejected; backdated timestamp cannot displace successor's epoch-1 set).
+        let evil_pq_post = AuthorizedPqSecretSet::new(
+            PqSecretSet {
+                scope: PqScope::Board,
+                version: u32::MAX,
+                secret_version: u32::MAX,
+                secrets: Vec::new(),
+                signed_at: 4_000,
+            },
+            &founder,
+        );
+        assert!(
+            shard
+                .apply_delta(
+                    &params,
+                    &SecretShardDeltaV1 {
+                        pq_secrets: vec![evil_pq_post],
+                        ..Default::default()
+                    },
+                )
+                .is_err(),
+            "deposed founder post-transfer PQ set must be rejected"
+        );
+
+        let evil_pq_backdated = AuthorizedPqSecretSet::new(
+            PqSecretSet {
+                scope: PqScope::Board,
+                version: u32::MAX,
+                secret_version: u32::MAX,
+                secrets: Vec::new(),
+                signed_at: 1_500,
+            },
+            &founder,
+        );
+        shard
+            .apply_delta(
+                &params,
+                &SecretShardDeltaV1 {
+                    pq_secrets: vec![evil_pq_backdated],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            shard.pq_secrets,
+            vec![pq_v2_successor],
+            "backdated deposed-owner PQ set must not displace successor's PQ set"
+        );
+        shard.verify(&params).unwrap();
     }
 }

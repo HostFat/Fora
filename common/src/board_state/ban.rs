@@ -778,11 +778,10 @@ impl ComposableState for BansV1 {
             self.0 = temp_bans.0;
         }
 
-        // Sort for deterministic ordering (CRDT convergence requirement)
+        // Sort for deterministic ordering (CRDT convergence requirement, ms-aligned with summary/cap)
         self.0.sort_by(|a, b| {
-            a.ban
-                .banned_at
-                .cmp(&b.ban.banned_at)
+            crate::board_state::rate_limit::system_time_ms(a.ban.banned_at)
+                .cmp(&crate::board_state::rate_limit::system_time_ms(b.ban.banned_at))
                 .then_with(|| a.id().cmp(&b.id()))
         });
 
@@ -803,7 +802,7 @@ impl BansV1 {
     }
 
     /// Deterministically trim bans that exceed a banner's per-window rate limit,
-    /// keeping the earliest canonical bans `(banned_at, ban_id)` per banner so
+    /// keeping the earliest canonical bans `(banned_at_ms, ban_id)` per banner so
     /// merging two valid concurrent states always produces a lawful state.
     pub fn enforce_rate_limit(&mut self, parent_state: &ChatBoardStateV1) {
         let configuration = &parent_state.configuration.configuration;
@@ -819,9 +818,8 @@ impl BansV1 {
         let mut kept = Vec::new();
         for mut list in by_banner.into_values() {
             list.sort_by(|a, b| {
-                a.ban
-                    .banned_at
-                    .cmp(&b.ban.banned_at)
+                crate::board_state::rate_limit::system_time_ms(a.ban.banned_at)
+                    .cmp(&crate::board_state::rate_limit::system_time_ms(b.ban.banned_at))
                     .then_with(|| a.id().cmp(&b.id()))
             });
             let mut accepted_times: Vec<i64> = Vec::new();
@@ -838,9 +836,8 @@ impl BansV1 {
             }
         }
         kept.sort_by(|a, b| {
-            a.ban
-                .banned_at
-                .cmp(&b.ban.banned_at)
+            crate::board_state::rate_limit::system_time_ms(a.ban.banned_at)
+                .cmp(&crate::board_state::rate_limit::system_time_ms(b.ban.banned_at))
                 .then_with(|| a.id().cmp(&b.id()))
         });
         self.0 = kept;
@@ -848,12 +845,12 @@ impl BansV1 {
 
     /// Trim the collection to `max_user_bans`.
     ///
-    /// Eviction is oldest-first (with `BanId` tie-breaking) so every peer drops
-    /// the same entries, except that bans issued by the owner are kept: they are
-    /// signed by the party the parameters name, so an attacker flooding bans
-    /// cannot age out the owner's moderation. If owner bans alone exceed the
-    /// cap, the oldest of those are dropped too, because `verify` refuses an
-    /// over-cap state.
+    /// Eviction is oldest-first (ms-aligned with `BansSummaryV1::retention_floor`
+    /// and `BanId` tie-breaking) so every peer drops the same entries, except
+    /// that bans issued by the owner are kept: they are signed by the party the
+    /// parameters name, so an attacker flooding bans cannot age out the owner's
+    /// moderation. If owner bans alone exceed the cap, the oldest of those are
+    /// dropped too, because `verify` refuses an over-cap state.
     pub fn enforce_cap(
         &mut self,
         parent_state: &ChatBoardStateV1,
@@ -864,9 +861,8 @@ impl BansV1 {
         let max_bans = parent_state.configuration.configuration.max_user_bans;
 
         self.0.sort_by(|a, b| {
-            a.ban
-                .banned_at
-                .cmp(&b.ban.banned_at)
+            crate::board_state::rate_limit::system_time_ms(a.ban.banned_at)
+                .cmp(&crate::board_state::rate_limit::system_time_ms(b.ban.banned_at))
                 .then_with(|| a.id().cmp(&b.id()))
         });
 

@@ -498,9 +498,12 @@ fn handle_export_all_request<S: SecretStore>(
 // - When Plaza requests a signature, it looks up using A's origin -> found
 // - If malicious contract B requests a signature, it looks up using B's origin -> not found
 //
-// The private key never leaves the delegate. The UI only receives:
+// During normal signing operations the private key stays inside the delegate
+// and the UI only receives:
 // - Public keys (via GetPublicKey)
 // - Signatures (via Sign* operations)
+// Origin-scoped secrets (including signing keys) are returned to the attested
+// origin only on explicit user-initiated `ExportAllRequest` backup/migration.
 //
 // ============================================================================
 

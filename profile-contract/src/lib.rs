@@ -252,7 +252,6 @@ mod tests {
         let owner_id = owner.member_id();
         MemberProofV1 {
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             membership: Some(Box::new(MemberShardEntryV1 {
                 member: AuthorizedMember::new(
                     Member {
@@ -267,7 +266,6 @@ mod tests {
                 invite_chain: Vec::new(),
                 invite_token: None,
                 ownership_transfers: Vec::new(),
-                transfer_admins: Vec::new(),
                 board_config: None,
             })),
         }

@@ -2975,4 +2975,826 @@ mod phase4c_security_tests {
         auth.source_configuration = Some(AuthorizedConfigurationV1::new(new_cfg, &new_owner));
         assert!(auth.effective_policy().read_only);
     }
+
+    #[test]
+    fn cross_board_ancestor_in_invite_chain_is_rejected() {
+        // #2 Critical: Board P and Board B share the same current owner (`owner_p`),
+        // where Board B was founded by `owner_b` and transferred to `owner_p`.
+        // Alice is invited ONLY on Board P and must NOT be able to use her Board P
+        // AuthorizedMember as an ancestor to forge Bob's membership on Board B.
+        use fora_core::board_state::admin::{Admin, AuthorizedAdmin};
+        use fora_core::board_state::member::{AuthorizedMember, Member};
+        use fora_core::board_state::ownership::{
+            AuthorizedOwnerTransfer, OutgoingOwnerAction, OwnerTransferV1,
+        };
+
+        let owner_b = ForaSigningKey::from_bytes(&[50u8; 32]);
+        let owner_p = ForaSigningKey::from_bytes(&[51u8; 32]);
+        let alice = ForaSigningKey::from_bytes(&[52u8; 32]);
+        let bob = ForaSigningKey::from_bytes(&[53u8; 32]);
+
+        let params_b = TopicParamsV1::new(owner_b.key_set_id(), [55u8; 32], 0);
+        let header_b = AuthorizedTopicHeaderV1::new(
+            TopicHeaderV1 {
+                topic_id: [55u8; 32],
+                author: owner_b.member_id(),
+                author_key: owner_b.verifying_key(),
+                section: None,
+                section_chain: Vec::new(),
+                title: SealedBytes::public(b"Board B Topic".to_vec()),
+                body: SealedBytes::public(b"Body".to_vec()),
+                images: Vec::new(),
+                auto_moderated: false,
+                initial_post_pow_bits: 0,
+                post_pow_nonce: None,
+                created_at: 100,
+                nonce: [5u8; 16],
+            },
+            &owner_b,
+        );
+        let mut auth_b = TopicAuthorityV1 {
+            policy: Some(AuthorizedTopicPolicyV1::new(
+                TopicPolicyV1::default(),
+                &owner_b,
+            )),
+            ..Default::default()
+        };
+        auth_b.admins.admins.push(AuthorizedAdmin::new(
+            Admin {
+                member_id: owner_p.member_id(),
+                generation: 1,
+                signed_at: at(150),
+            },
+            &owner_b,
+        ));
+        auth_b.ownership.transfers.push(AuthorizedOwnerTransfer::new(
+            OwnerTransferV1 {
+                from: owner_b.member_id(),
+                to: owner_p.member_id(),
+                to_key: owner_p.verifying_key(),
+                generation: 1,
+                transferred_at: at(200),
+                outgoing: OutgoingOwnerAction::Member,
+            },
+            &owner_b,
+        ));
+
+        // Make owner_p a legitimate member of Board B so OwnershipV1::verify passes.
+        let owner_p_member_b = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_b.member_id(),
+                invited_by: owner_b.member_id(),
+                member_vk: owner_p.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &owner_b,
+        );
+        let owner_p_participant_b = AuthorizedParticipantV1::new(
+            ParticipantRecordV1 {
+                member_id: owner_p.member_id(),
+                member_vk: owner_p.verifying_key(),
+                certificate: ParticipantCertificateV1 {
+                    member: owner_p_member_b,
+                    chain: Vec::new(),
+                    token: None,
+                    join_proof: None,
+                    board_config: None,
+                },
+                joined_at: 150,
+            },
+            &owner_p,
+        );
+
+        // Alice invited ONLY on Board P (owner_member_id == owner_p).
+        let alice_on_board_p = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_p.member_id(),
+                invited_by: owner_p.member_id(),
+                member_vk: alice.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &owner_p,
+        );
+        // Alice tries to invite Bob onto Board B using her Board P record as ancestor.
+        let bob_forged_member = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_b.member_id(),
+                invited_by: alice.member_id(),
+                member_vk: bob.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &alice,
+        );
+        let bob_forged_participant = AuthorizedParticipantV1::new(
+            ParticipantRecordV1 {
+                member_id: bob.member_id(),
+                member_vk: bob.verifying_key(),
+                certificate: ParticipantCertificateV1 {
+                    member: bob_forged_member.clone(),
+                    chain: vec![alice_on_board_p],
+                    token: None,
+                    join_proof: None,
+                    board_config: None,
+                },
+                joined_at: 300,
+            },
+            &bob,
+        );
+        let mut forged_state = TopicStateV1 {
+            board_owner_keys: Some(owner_b.verifying_key()),
+            header: Some(header_b.clone()),
+            authority: auth_b.clone(),
+            participants: vec![owner_p_participant_b.clone(), bob_forged_participant],
+            ..Default::default()
+        };
+        forged_state.normalize();
+        let err = forged_state
+            .verify(&params_b)
+            .expect_err("cross-board ancestor in invite chain must be rejected");
+        assert!(
+            err.contains("another board"),
+            "expected cross-board error, got: {err}"
+        );
+
+        // Positive control: when owner_p legitimately invites Alice on Board B
+        // (owner_member_id == owner_b), Bob's chain via Alice verifies cleanly.
+        let alice_on_board_b = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner_b.member_id(),
+                invited_by: owner_p.member_id(),
+                member_vk: alice.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &owner_p,
+        );
+        let bob_valid_participant = AuthorizedParticipantV1::new(
+            ParticipantRecordV1 {
+                member_id: bob.member_id(),
+                member_vk: bob.verifying_key(),
+                certificate: ParticipantCertificateV1 {
+                    member: bob_forged_member,
+                    chain: vec![alice_on_board_b],
+                    token: None,
+                    join_proof: None,
+                    board_config: None,
+                },
+                joined_at: 300,
+            },
+            &bob,
+        );
+        let mut valid_state = TopicStateV1 {
+            board_owner_keys: Some(owner_b.verifying_key()),
+            header: Some(header_b),
+            authority: auth_b,
+            participants: vec![owner_p_participant_b, bob_valid_participant],
+            ..Default::default()
+        };
+        valid_state.normalize();
+        valid_state.verify(&params_b).unwrap();
+    }
+
+    #[test]
+    fn revoked_access_manager_cannot_mint_valid_invite_token_via_stale_proof() {
+        // #10 High: verify_token_manager_for must reject revoked role/admin managers
+        // and deactivated keys even when carrying a stale AuthorityProof.
+        use fora_core::board_state::admin::{
+            Admin, AuthorizedAdmin, AuthorizedAdminRevocation,
+        };
+        use fora_core::board_state::invites::{
+            join_message, AuthorizedInviteToken, InviteToken, JoinProof,
+        };
+        use fora_core::board_state::member::{AuthorizedMember, Member};
+        use fora_core::board_state::ownership::{AuthorizedKeyDeactivation, KeyDeactivationV1};
+        use fora_core::board_state::roles::{
+            AuthorityProof, Role, RoleAssignment, RoleGrantProof,
+        };
+
+        let mgr = ForaSigningKey::from_bytes(&[60u8; 32]);
+        let token_key = ForaSigningKey::from_bytes(&[61u8; 32]);
+        let joiner = ForaSigningKey::from_bytes(&[62u8; 32]);
+        let role_id = [0x60u8; 16];
+
+        let role_v1 = AuthorizedRole::new(
+            Role {
+                id: role_id,
+                name: "Inviter".to_string(),
+                generation: 1,
+                can_manage_access: true,
+                can_distribute_keys: false,
+                can_edit_posts: false,
+                can_delete_posts: false,
+                can_close_posts: false,
+                can_pin_posts: false,
+                can_move_posts: false,
+                can_manage_trash: false,
+                can_attach_images: false,
+                can_retire_images: false,
+                scope: Vec::new(),
+                deleted: false,
+                signed_at: at(100),
+            },
+            &owner(),
+        );
+        let assign_v1 = AuthorizedRoleAssignment::new(
+            RoleAssignment {
+                role_id,
+                member_id: mgr.member_id(),
+                generation: 1,
+                revoked: false,
+                signed_at: at(100),
+            },
+            &owner(),
+        );
+        let stale_role_proof = AuthorityProof {
+            admin: None,
+            grant: Some(Box::new(RoleGrantProof {
+                role: role_v1.clone(),
+                assignment: assign_v1.clone(),
+            })),
+        };
+        let make_token_participant = |minted_at_ms: i64, joined_at_ms: i64, proof: AuthorityProof| {
+            let mut token = AuthorizedInviteToken::signed_by(
+                InviteToken {
+                    id: [0x61u8; 16],
+                    role_id,
+                    verifying_key: token_key.verifying_key(),
+                    label: "invite".to_string(),
+                    not_after: None,
+                    max_uses: None,
+                    generation: 1,
+                    deleted: false,
+                    created_at: Some(at(minted_at_ms)),
+                    includes_category_keys: false,
+                },
+                mgr.member_id(),
+                &mgr,
+            );
+            token.authority = Some(Box::new(proof));
+            let join_proof = JoinProof::new(
+                [0x61u8; 16],
+                &token_key,
+                &join_message(&params().board_owner, &joiner.member_id()),
+            );
+            let member_rec = AuthorizedMember::new(
+                Member {
+                    owner_member_id: owner_id(),
+                    invited_by: joiner.member_id(),
+                    member_vk: joiner.verifying_key(),
+                    join_proof: Some(join_proof.clone()),
+                    open_join: None,
+                },
+                &joiner,
+            );
+            AuthorizedParticipantV1::new(
+                ParticipantRecordV1 {
+                    member_id: joiner.member_id(),
+                    member_vk: joiner.verifying_key(),
+                    certificate: ParticipantCertificateV1 {
+                        member: member_rec,
+                        chain: Vec::new(),
+                        token: Some(token),
+                        join_proof: Some(join_proof),
+                        board_config: None,
+                    },
+                    joined_at: joined_at_ms,
+                },
+                &joiner,
+            )
+        };
+
+        // 1) Role assignment revoked at t=500 -> token minted at t=600 MUST fail.
+        let assign_revoked = AuthorizedRoleAssignment::new(
+            RoleAssignment {
+                role_id,
+                member_id: mgr.member_id(),
+                generation: 2,
+                revoked: true,
+                signed_at: at(500),
+            },
+            &owner(),
+        );
+        let mut revoked_assign_state = base_state();
+        revoked_assign_state.authority.roles.roles.push(role_v1.clone());
+        revoked_assign_state
+            .authority
+            .roles
+            .assignments
+            .push(assign_revoked.clone());
+        revoked_assign_state
+            .participants
+            .push(make_token_participant(600, 700, stale_role_proof.clone()));
+        revoked_assign_state.normalize();
+        assert!(
+            revoked_assign_state.verify(&params()).is_err(),
+            "revoked role assignment manager must not mint tokens at t=600"
+        );
+
+        // Positive control: token minted at t=200 (BEFORE t=500 revocation) still verifies!
+        let mut historical_state = base_state();
+        historical_state.authority.roles.roles.push(role_v1.clone());
+        historical_state
+            .authority
+            .roles
+            .assignments
+            .push(assign_revoked);
+        historical_state
+            .participants
+            .push(make_token_participant(200, 300, stale_role_proof.clone()));
+        historical_state.normalize();
+        historical_state.verify(&params()).unwrap();
+
+        // 2) Role deleted at t=500 -> token minted at t=600 with stale proof MUST fail.
+        let role_deleted = AuthorizedRole::new(
+            Role {
+                deleted: true,
+                generation: 2,
+                signed_at: at(500),
+                ..role_v1.role.clone()
+            },
+            &owner(),
+        );
+        let mut deleted_role_state = base_state();
+        deleted_role_state.authority.roles.roles.push(role_deleted);
+        deleted_role_state
+            .participants
+            .push(make_token_participant(600, 700, stale_role_proof.clone()));
+        deleted_role_state.normalize();
+        assert!(
+            deleted_role_state.verify(&params()).is_err(),
+            "deleted role manager must not mint tokens at t=600"
+        );
+
+        // 3) Admin revoked at t=500 -> token minted at t=600 with stale admin proof MUST fail.
+        let admin_grant = AuthorizedAdmin::new(
+            Admin {
+                member_id: mgr.member_id(),
+                generation: 1,
+                signed_at: at(100),
+            },
+            &owner(),
+        );
+        let admin_rev = AuthorizedAdminRevocation::new_at_with_appointment(
+            mgr.member_id(),
+            2,
+            at(500),
+            Some(at(100)),
+            &owner(),
+        );
+        let stale_admin_proof = AuthorityProof {
+            admin: Some(admin_grant),
+            grant: None,
+        };
+        let mut revoked_admin_state = base_state();
+        revoked_admin_state.authority.roles.roles.push(role_v1.clone());
+        revoked_admin_state.authority.admins.revoked.push(admin_rev);
+        revoked_admin_state
+            .participants
+            .push(make_token_participant(600, 700, stale_admin_proof));
+        revoked_admin_state.normalize();
+        assert!(
+            revoked_admin_state.verify(&params()).is_err(),
+            "revoked admin must not mint tokens at t=600"
+        );
+
+        // 4) Manager key deactivated at t=500 -> token minted at t=600 MUST fail.
+        let mut deact_state = base_state();
+        deact_state.authority.roles.roles.push(role_v1);
+        deact_state.authority.roles.assignments.push(assign_v1);
+        deact_state
+            .authority
+            .ownership
+            .deactivations
+            .push(AuthorizedKeyDeactivation::new(
+                KeyDeactivationV1 {
+                    member: mgr.member_id(),
+                    key: mgr.verifying_key(),
+                    generation: 1,
+                    deactivated_at: at(500),
+                },
+                &owner(),
+            ));
+        deact_state
+            .participants
+            .push(make_token_participant(600, 700, stale_role_proof));
+        deact_state.normalize();
+        assert!(
+            deact_state.verify(&params()).is_err(),
+            "deactivated manager key must not mint tokens at t=600"
+        );
+    }
+
+    #[test]
+    fn merge_bans_and_revocations_are_strictly_commutative_and_associative() {
+        // #13 High: equal BanId bans/revocations with differing fields or randomized
+        // ML-DSA-65 signatures must merge commutatively and associatively.
+        use fora_core::board_state::ban::{
+            AuthorizedBanRevocation, AuthorizedUserBan, BanRevocationV1, UserBan,
+        };
+
+        let admin_a = ForaSigningKey::from_bytes(&[70u8; 32]);
+        let admin_b = ForaSigningKey::from_bytes(&[71u8; 32]);
+        let target = member_id();
+        let ban_payload = UserBan {
+            owner_member_id: owner_id(),
+            banned_at: at(300),
+            banned_user: target,
+            expires_at: None,
+            target_member: None,
+            invite_chain: Vec::new(),
+            banned_ghostkey_fingerprint: None,
+            banned_viso_pk: None,
+        };
+        let ban_1 = AuthorizedUserBan::new(ban_payload.clone(), admin_a.member_id(), &admin_a);
+        let ban_2 = AuthorizedUserBan::new(ban_payload.clone(), admin_b.member_id(), &admin_b);
+        let ban_3 = AuthorizedUserBan::new(ban_payload, owner_id(), &owner());
+        assert_eq!(ban_1.id(), ban_2.id());
+        assert_ne!(ban_1, ban_2);
+
+        let rev_1 = AuthorizedBanRevocation::new(
+            BanRevocationV1 {
+                ban_id: ban_1.id(),
+                banned_user: target,
+                revoked_at: at(400),
+            },
+            &admin_a,
+        );
+        let rev_2 = AuthorizedBanRevocation::new(
+            BanRevocationV1 {
+                ban_id: ban_1.id(),
+                banned_user: target,
+                revoked_at: at(450),
+            },
+            &admin_b,
+        );
+        let rev_3 = AuthorizedBanRevocation::new(
+            BanRevocationV1 {
+                ban_id: ban_1.id(),
+                banned_user: target,
+                revoked_at: at(400),
+            },
+            &owner(),
+        );
+
+        let auth_1 = TopicAuthorityV1 {
+            bans: BansV1(vec![ban_1]),
+            ban_revocations: BanRevocationsV1 {
+                revocations: vec![rev_1],
+            },
+            ..Default::default()
+        };
+        let auth_2 = TopicAuthorityV1 {
+            bans: BansV1(vec![ban_2]),
+            ban_revocations: BanRevocationsV1 {
+                revocations: vec![rev_2],
+            },
+            ..Default::default()
+        };
+        let auth_3 = TopicAuthorityV1 {
+            bans: BansV1(vec![ban_3]),
+            ban_revocations: BanRevocationsV1 {
+                revocations: vec![rev_3],
+            },
+            ..Default::default()
+        };
+
+        let ab = auth_1.merged_with(&auth_2);
+        let ba = auth_2.merged_with(&auth_1);
+        assert_eq!(ab, ba, "merge_bans/merge_revocations must be commutative");
+        assert_eq!(value_hash(&ab), value_hash(&ba));
+
+        let ab_c = ab.merged_with(&auth_3);
+        let a_bc = auth_1.merged_with(&auth_2.merged_with(&auth_3));
+        assert_eq!(
+            ab_c, a_bc,
+            "merge_bans/merge_revocations must be associative"
+        );
+        assert_eq!(value_hash(&ab_c), value_hash(&a_bc));
+    }
+
+    #[test]
+    fn concurrent_part0_seal_and_purge_converge_via_delta() {
+        // #14 High: Peer A seals part 0 while unsealed Peer B concurrently purges a post.
+        // Peer A's delta must send all sealed posts so Peer B does not fail with
+        // "posts_seal digest mismatch", and both peers must converge identically.
+        let mut peer_a = base_state();
+        let p1 = post(&member(), "secret post", 500, 1);
+        let p1_id = p1.id();
+        peer_a
+            .apply_delta_incremental(
+                &params(),
+                &TopicDeltaV1 {
+                    posts: vec![p1],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut peer_b = peer_a.clone();
+
+        // Peer A seals part 0 posts.
+        let seal = AuthorizedTopicPageSealV1::new(
+            peer_a.build_posts_seal(&params(), 1_000).unwrap(),
+            &owner(),
+            None,
+        );
+        peer_a
+            .apply_delta_incremental(
+                &params(),
+                &TopicDeltaV1 {
+                    posts_seal: Some(seal),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Concurrently, unsealed Peer B purges p1 (turning it into canonical_erased).
+        let purge = AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Purge,
+                target: p1_id,
+                payload: SealedBytes::public(Vec::new()),
+                generation: 1,
+                created_at: 900,
+                signer: owner_id(),
+            },
+            &owner(),
+            None,
+        );
+        peer_b
+            .apply_delta_incremental(
+                &params(),
+                &TopicDeltaV1 {
+                    actions: vec![purge],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(peer_b.posts[&p1_id].is_canonical_erased(p1_id));
+
+        // Bidirectional delta sync must succeed without digest mismatch and converge!
+        let delta_a_to_b = peer_a.delta(&peer_b.summarize()).expect("seal delta");
+        peer_b
+            .apply_delta_incremental(&params(), &delta_a_to_b)
+            .expect("peer_b must apply sealed posts delta cleanly");
+        let delta_b_to_a = peer_b.delta(&peer_a.summarize()).expect("purge delta");
+        peer_a
+            .apply_delta_incremental(&params(), &delta_b_to_a)
+            .expect("peer_a must apply purge delta cleanly");
+
+        peer_a.verify(&params()).unwrap();
+        peer_b.verify(&params()).unwrap();
+        assert_eq!(peer_a, peer_b);
+        assert!(peer_a.posts[&p1_id].is_erased());
+        assert!(peer_a.delta(&peer_b.summarize()).is_none());
+        assert!(peer_b.delta(&peer_a.summarize()).is_none());
+    }
+
+    #[test]
+    fn read_only_policy_blocks_non_admin_topic_creation() {
+        // #40 Medium: enforce policy.read_only in TopicStateV1::verify_header_author.
+        use fora_core::board_state::admin::{Admin, AuthorizedAdmin};
+
+        let mut ro_policy = TopicPolicyV1::default();
+        ro_policy.read_only = true;
+        ro_policy.updated_at = 500;
+
+        // 1) Regular member creating a topic at t=600 (>= updated_at 500) -> rejected.
+        let mut member_topic = base_state();
+        member_topic.authority.policy = Some(AuthorizedTopicPolicyV1::new(ro_policy.clone(), &owner()));
+        member_topic.header = Some(AuthorizedTopicHeaderV1::new(
+            TopicHeaderV1 {
+                topic_id: [7u8; 32],
+                author: member_id(),
+                author_key: member().verifying_key(),
+                section: None,
+                section_chain: Vec::new(),
+                title: SealedBytes::public(b"Member Topic".to_vec()),
+                body: SealedBytes::public(b"Body".to_vec()),
+                images: Vec::new(),
+                auto_moderated: false,
+                initial_post_pow_bits: 0,
+                post_pow_nonce: None,
+                created_at: 600,
+                nonce: [2u8; 16],
+            },
+            &member(),
+        ));
+        let err = member_topic
+            .verify(&params())
+            .expect_err("non-admin member must not create topic on read-only board");
+        assert!(err.contains("read-only"), "unexpected error: {err}");
+
+        // 2) Admin creating a topic at t=600 on read-only board -> allowed.
+        let mut admin_topic = member_topic.clone();
+        admin_topic.authority.admins.admins.push(AuthorizedAdmin::new(
+            Admin {
+                member_id: member_id(),
+                generation: 1,
+                signed_at: at(100),
+            },
+            &owner(),
+        ));
+        admin_topic.verify(&params()).unwrap();
+
+        // 3) Regular member topic created BEFORE policy.updated_at (t=400 < 500) -> allowed.
+        let mut historical = member_topic;
+        historical.header = Some(AuthorizedTopicHeaderV1::new(
+            TopicHeaderV1 {
+                topic_id: [7u8; 32],
+                author: member_id(),
+                author_key: member().verifying_key(),
+                section: None,
+                section_chain: Vec::new(),
+                title: SealedBytes::public(b"Historical Topic".to_vec()),
+                body: SealedBytes::public(b"Body".to_vec()),
+                images: Vec::new(),
+                auto_moderated: false,
+                initial_post_pow_bits: 0,
+                post_pow_nonce: None,
+                created_at: 400,
+                nonce: [3u8; 16],
+            },
+            &member(),
+        ));
+        historical.verify(&params()).unwrap();
+    }
+
+    #[test]
+    fn incremental_purge_rechecks_close_proof_and_pre_cap_verifies_participants_and_trust() {
+        // #68 Low:
+        // (1) Purge shifting deterministic_closed_at() must re-verify close_proof authority.
+        use fora_core::board_state::ban::{AuthorizedUserBan, UserBan};
+        use fora_core::board_state::member::{AuthorizedMember, Member};
+
+        let mut state = base_state();
+        // Member was banned from t=150 until t=500 (expires_at = 500).
+        state.authority.bans.0.push(AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: owner_id(),
+                banned_at: at(150),
+                banned_user: member_id(),
+                expires_at: Some(at(500)),
+                target_member: None,
+                invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
+            },
+            owner_id(),
+            &owner(),
+        ));
+        // Add DEFAULT_TOPIC_PAGE_SIZE posts so part 0 is at capacity:
+        // earlier posts at t=200 (by owner), last post at t=800 (by owner).
+        let mut last_post_id = MessageId::from_bytes([0u8; 32]);
+        for i in 0..DEFAULT_TOPIC_PAGE_SIZE {
+            let ts = if i + 1 == DEFAULT_TOPIC_PAGE_SIZE {
+                800
+            } else {
+                200
+            };
+            let entry = post(&owner(), "msg", ts, i as u8);
+            last_post_id = entry.id();
+            state.posts.insert(entry.id(), entry);
+        }
+        // Member (not banned at t=800) signs close_proof.
+        let close_proof = AuthorizedTopicCloseV1::new(
+            TopicCloseV1 {
+                topic_id: params().topic_id,
+                part: 0,
+                next_part: 1,
+                signer: member_id(),
+            },
+            &member(),
+        );
+        state.generation.close_proof = Some(close_proof);
+        state.normalize();
+        state.verify(&params()).unwrap();
+        assert_eq!(state.deterministic_closed_at(), 800);
+
+        // Purging the t=800 post shifts deterministic_closed_at() back to 200,
+        // when `member` WAS banned! Incremental apply must reject this!
+        let purge = AuthorizedTopicActionV1::new(
+            TopicActionV1 {
+                kind: TopicActionKind::Purge,
+                target: last_post_id,
+                payload: SealedBytes::public(Vec::new()),
+                generation: 1,
+                created_at: 900,
+                signer: owner_id(),
+            },
+            &owner(),
+            None,
+        );
+        assert!(
+            state
+                .clone()
+                .apply_delta_incremental(
+                    &params(),
+                    &TopicDeltaV1 {
+                        actions: vec![purge],
+                        ..Default::default()
+                    },
+                )
+                .is_err(),
+            "purge shifting deterministic_closed_at into closer's ban window must fail"
+        );
+
+        // (2) Forged participant (losing tie-break against existing participant) must be
+        // rejected before enforce_caps/normalize drops it.
+        let forged_member_body = Member {
+            owner_member_id: owner_id(),
+            invited_by: owner_id(),
+            member_vk: member().verifying_key(),
+            join_proof: None,
+            open_join: None,
+        };
+        let forged_member = AuthorizedMember::with_signature(
+            forged_member_body.clone(),
+            member().sign_cbor(fora_core::crypto::SIGNING_DOMAIN_BOARD, &forged_member_body), // WRONG signer
+        );
+        let forged_participant = AuthorizedParticipantV1::new(
+            ParticipantRecordV1 {
+                member_id: member_id(),
+                member_vk: member().verifying_key(),
+                certificate: ParticipantCertificateV1 {
+                    member: forged_member,
+                    chain: Vec::new(),
+                    token: None,
+                    join_proof: None,
+                    board_config: None,
+                },
+                joined_at: 999_999, // loses tie-break against existing joined_at=10
+            },
+            &member(),
+        );
+        assert!(
+            base_state()
+                .apply_delta_incremental(
+                    &params(),
+                    &TopicDeltaV1 {
+                        participants: vec![forged_participant],
+                        ..Default::default()
+                    },
+                )
+                .is_err(),
+            "forged losing-tiebreak participant must be rejected"
+        );
+
+        // (3) Forged trust targeting a non-participant must be rejected before enforce_caps trims it.
+        let stranger = ForaSigningKey::from_bytes(&[77u8; 32]);
+        let forged_trust = AuthorizedTrustV1::new(
+            TrustV1 {
+                member_id: stranger.member_id(),
+                trusted: true,
+                generation: 1,
+                signed_by: owner_id(),
+                created_at: 100,
+            },
+            &stranger, // forged signature!
+            None,
+        );
+        assert!(
+            base_state()
+                .apply_delta_incremental(
+                    &params(),
+                    &TopicDeltaV1 {
+                        trust: vec![forged_trust],
+                        ..Default::default()
+                    },
+                )
+                .is_err(),
+            "forged trust targeting non-participant must be rejected before enforce_caps"
+        );
+    }
+
+    #[test]
+    fn merge_post_entry_is_commutative_on_differing_signatures() {
+        // #70 Low: duplicate non-erased posts with differing ML-DSA-65 signatures
+        // must merge deterministically regardless of arrival order.
+        let body = TopicPostV1 {
+            author: member_id(),
+            parent: None,
+            content: SealedBytes::public(b"same post".to_vec()),
+            images: Vec::new(),
+            post_pow_nonce: None,
+            created_at: 500,
+            nonce: [0x70u8; 16],
+        };
+        let p1 = AuthorizedTopicPostV1::new(body.clone(), &member());
+        let p2 = AuthorizedTopicPostV1::new(body, &owner());
+        assert_eq!(p1.id(), p2.id());
+        assert_ne!(p1.signature, p2.signature);
+
+        let mut left = BTreeMap::new();
+        merge_post_entry(&mut left, &p1);
+        merge_post_entry(&mut left, &p2);
+
+        let mut right = BTreeMap::new();
+        merge_post_entry(&mut right, &p2);
+        merge_post_entry(&mut right, &p1);
+
+        assert_eq!(left, right, "merge_post_entry must be commutative");
+    }
 }

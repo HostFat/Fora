@@ -290,6 +290,7 @@ pub async fn create_conversation_with_invite(
     let invite = match dm_delegate::send_request(DmDelegateRequestMsg::CreateInvite {
         identity,
         invite_id,
+        conversation_id: state.meta.conversation_id,
         token,
         created_at,
         expires_at: created_at + 7 * 24 * 60 * 60 * 1000,
@@ -1168,6 +1169,24 @@ async fn encrypt_and_send_dm(
         .into_iter()
         .find(|device| device.revoked_at.is_none())
         .ok_or_else(|| "the DM identity has no active device".to_string())?;
+    let (conversation_id, target_part) = {
+        let convs = DM_CONVERSATIONS.peek();
+        let conv = convs
+            .get(&contract_id)
+            .ok_or_else(|| "unknown DM conversation".to_string())?;
+        let active = conv.active_part();
+        let target_state = if active == 0 {
+            &conv.state
+        } else if let Some(part) = conv.parts.get(&active) {
+            &part.state
+        } else {
+            &conv.state
+        };
+        let needs_rotation =
+            target_state.needs_next_part() && active < fora_dm_core::MAX_DM_PARTS;
+        let part = if needs_rotation { active + 1 } else { active };
+        (conv.state.meta.conversation_id, part)
+    };
     let mut nonce = [0u8; 24];
     OsRng.fill_bytes(&mut nonce);
     let plaintext_copy = plaintext.clone();
@@ -1175,6 +1194,8 @@ async fn encrypt_and_send_dm(
         identity,
         device_id: device.device_id,
         contract_key: key_bytes,
+        conversation_id,
+        part: target_part,
         key_version,
         plaintext: plaintext.into_bytes(),
         content_type,
@@ -1192,7 +1213,14 @@ async fn encrypt_and_send_dm(
     DM_PLAINTEXT_CACHE.with_mut(|cache| {
         cache.insert(msg_id, plaintext_copy);
     });
-    publish_message_with_rotation(contract_id, identity, device.device_id, message).await
+    publish_message_with_rotation(
+        contract_id,
+        identity,
+        device.device_id,
+        target_part,
+        message,
+    )
+    .await
 }
 
 async fn sign_generation_with_device(
@@ -1221,6 +1249,7 @@ async fn publish_message_with_rotation(
     root_id: ContractInstanceId,
     identity: fora_dm_core::DmIdentityId,
     device_id: fora_dm_core::DmDeviceId,
+    target_part: u32,
     message: fora_dm_core::AuthorizedDmMessage,
 ) -> Result<(), String> {
     let (active_part, needs_rotation, root_state, prev_contract_bytes) = {
@@ -1229,12 +1258,12 @@ async fn publish_message_with_rotation(
             .get(&root_id)
             .ok_or_else(|| "unknown DM conversation".to_string())?;
         let active = conv.active_part();
-        let (target_state, prev_key) = if active == 0 {
-            (&conv.state, conv.key)
+        let prev_key = if active == 0 {
+            conv.key
         } else if let Some(part) = conv.parts.get(&active) {
-            (&part.state, part.key)
+            part.key
         } else {
-            (&conv.state, conv.key)
+            conv.key
         };
         let prev_bytes: [u8; 32] = prev_key
             .id()
@@ -1243,14 +1272,14 @@ async fn publish_message_with_rotation(
             .unwrap_or([0u8; 32]);
         (
             active,
-            target_state.needs_next_part() && active < fora_dm_core::MAX_DM_PARTS,
+            target_part > active && target_part <= fora_dm_core::MAX_DM_PARTS,
             conv.state.clone(),
             prev_bytes,
         )
     };
 
     if needs_rotation {
-        let next_part = active_part + 1;
+        let next_part = target_part;
         let creator_id = root_state
             .creator_identity()
             .ok_or_else(|| "DM conversation creator not synced yet".to_string())?;
@@ -1302,6 +1331,7 @@ async fn publish_message_with_rotation(
 
         let next_bytes: [u8; 32] = part_id.as_bytes().try_into().unwrap_or([0u8; 32]);
         let mut gen = fora_dm_core::DmGenerationV1 {
+            conversation_id: root_state.meta.conversation_id,
             generation: next_part,
             previous_contract: Some(prev_contract_bytes),
             next_contract: Some(next_bytes),
@@ -1410,12 +1440,29 @@ pub async fn decrypt_message(
             .as_bytes()
             .try_into()
             .map_err(|_| "contract instance id is not 32 bytes".to_string())?;
-        let device_vks = {
+        let (conversation_id, message_part, device_vks) = {
             let convs = DM_CONVERSATIONS.peek();
             let conv = convs
                 .get(&contract_id)
                 .ok_or_else(|| "unknown DM conversation".to_string())?;
-            conv.state
+            let part = if conv.state.messages.messages.iter().any(|m| m.message.id == msg_id) {
+                0
+            } else {
+                conv.parts
+                    .iter()
+                    .find_map(|(&p, part_state)| {
+                        part_state
+                            .state
+                            .messages
+                            .messages
+                            .iter()
+                            .any(|m| m.message.id == msg_id)
+                            .then_some(p)
+                    })
+                    .unwrap_or(message.message.part)
+            };
+            let vks = conv
+                .state
                 .device(&message.message.author, &message.message.device)
                 .or_else(|| conv.state.device_any(&message.message.device))
                 .or_else(|| {
@@ -1426,9 +1473,18 @@ pub async fn decrypt_message(
                     })
                 })
                 .map(|dev| dev.verifying_keys.clone())
-                .ok_or_else(|| "sender device verifying keys not found in conversation".to_string())?
+                .ok_or_else(|| "sender device verifying keys not found in conversation".to_string())?;
+            (conv.state.meta.conversation_id, part, vks)
         };
-        let bytes = dm_delegate::decrypt_message(identity, key_bytes, device_vks, message).await?;
+        let bytes = dm_delegate::decrypt_message(
+            identity,
+            key_bytes,
+            conversation_id,
+            message_part,
+            device_vks,
+            message,
+        )
+        .await?;
         Ok::<String, String>(String::from_utf8_lossy(&bytes).to_string())
     }
     .await;

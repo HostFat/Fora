@@ -32,6 +32,25 @@ const BOARD_KEY_CONTEXT: &str = "fora-dm-inbox-board-key-v2";
 const BOARD_PROOF_DOMAIN: &[u8] = b"fora-dm-inbox-board-proof-v2\0";
 const POLICY_SIGN_DOMAIN: &[u8] = b"fora-dm-inbox-policy-v2\0";
 
+struct CountingWriter(usize);
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) fn cbor_encoded_len<T: Serialize>(value: &T) -> usize {
+    let mut counter = CountingWriter(0);
+    ciborium::ser::into_writer(value, &mut counter).expect("CBOR length measurement");
+    counter.0
+}
+
 #[derive(Serialize)]
 struct DmInboxEntryIdPayload<'a> {
     recipient_id: &'a KeySetId,
@@ -41,6 +60,7 @@ struct DmInboxEntryIdPayload<'a> {
     nonce: &'a [u8; 12],
     ciphertext: &'a [u8],
     pow_nonce: u64,
+    board_tag: Option<&'a KeySetId>,
 }
 
 /// Derive a blind, recipient-specific signing key from a private board secret
@@ -290,6 +310,7 @@ pub struct DmInboxEntryV1 {
     pub created_at: i64,
     pub ephemeral_pk: [u8; 32],
     pub nonce: [u8; 12],
+    #[serde(with = "serde_bytes")]
     pub ciphertext: Vec<u8>,
     #[serde(default)]
     pub pow_nonce: u64,
@@ -300,7 +321,8 @@ pub struct DmInboxEntryV1 {
 
 impl DmInboxEntryV1 {
     /// Derive the deterministic canonical record ID from payload fields (never
-    /// from randomized PQ signature bytes).
+    /// from randomized PQ signature bytes), including the optional blind board
+    /// commitment tag so entries with differing `board_proof` never collide.
     #[allow(clippy::too_many_arguments)]
     pub fn derive_id(
         recipient_id: &KeySetId,
@@ -310,6 +332,7 @@ impl DmInboxEntryV1 {
         nonce: &[u8; 12],
         ciphertext: &[u8],
         pow_nonce: u64,
+        board_tag: Option<&KeySetId>,
     ) -> [u8; 32] {
         payload_id_hash(
             ENTRY_ID_DOMAIN,
@@ -321,6 +344,7 @@ impl DmInboxEntryV1 {
                 nonce,
                 ciphertext,
                 pow_nonce,
+                board_tag,
             },
         )
     }
@@ -395,6 +419,13 @@ impl DmInboxEntryV1 {
             &ciphertext,
             DM_INBOX_POW_BITS,
         );
+        let board_material = board_secret.map(|secret| {
+            let board_sk = derive_board_commitment_key(secret, recipient_id);
+            let tag_keys = board_sk.token_verifying_key();
+            let tag = identity_key_set_id(&tag_keys);
+            (board_sk, tag_keys, tag)
+        });
+        let board_tag = board_material.as_ref().map(|(_, _, tag)| tag);
         let id = Self::derive_id(
             recipient_id,
             &sender_id,
@@ -403,6 +434,7 @@ impl DmInboxEntryV1 {
             &nonce,
             &ciphertext,
             pow_nonce,
+            board_tag,
         );
         let msg = Self::sign_bytes(
             recipient_id,
@@ -415,10 +447,7 @@ impl DmInboxEntryV1 {
             pow_nonce,
         );
         let signature = sender_sk.sign_raw(SIGNING_DOMAIN_DM_INBOX, &msg, HYBRID_DEFAULT);
-        let board_proof = board_secret.map(|secret| {
-            let board_sk = derive_board_commitment_key(secret, recipient_id);
-            let tag_keys = board_sk.token_verifying_key();
-            let tag = identity_key_set_id(&tag_keys);
+        let board_proof = board_material.map(|(board_sk, tag_keys, tag)| {
             let proof_msg = Self::board_proof_sign_bytes(
                 recipient_id,
                 &id,
@@ -500,6 +529,7 @@ impl DmInboxEntryV1 {
             &self.nonce,
             &self.ciphertext,
             self.pow_nonce,
+            self.board_proof.as_ref().map(|p| &p.tag),
         );
         if self.id != expected_id {
             return Err("dm inbox entry id does not match canonical payload hash".to_string());
@@ -627,6 +657,16 @@ pub struct DmInboxSummaryV1 {
     /// Active policy `(generation, blake3_digest)` when a signed policy is present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<(u64, [u8; 32])>,
+    /// Per-sender minimum retained `(created_at, id)` for senders currently at
+    /// `MAX_DM_INBOX_ENTRIES_PER_SENDER` (prevents anti-entropy spin when per-sender capped).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sender_horizons: BTreeMap<KeySetId, (i64, [u8; 32])>,
+    /// Serialized CBOR byte length of the summarized state (for byte-budget delta filtering).
+    #[serde(default)]
+    pub state_bytes: usize,
+    /// Oldest retained `(created_at, id)` in `entries` when non-empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oldest_entry: Option<(i64, [u8; 32])>,
 }
 
 impl DmInboxStateV1 {
@@ -729,6 +769,11 @@ impl DmInboxStateV1 {
                 return Err("too many dm inbox entries from one sender".to_string());
             }
         }
+        if cbor_encoded_len(self) > MAX_DM_INBOX_STATE_BYTES {
+            return Err(format!(
+                "dm inbox state exceeds {MAX_DM_INBOX_STATE_BYTES} bytes"
+            ));
+        }
         Ok(())
     }
 
@@ -762,13 +807,13 @@ impl DmInboxStateV1 {
         self.recipient_keys = next_recipient_keys;
 
         // Merge policy: keep higher generation, breaking equal-generation ties
-        // deterministically by signature tie hash.
+        // deterministically by policy digest (matching `DmInboxSummaryV1::policy`).
         if let Some(ref incoming) = delta.policy {
             let take = match &self.policy {
                 None => true,
                 Some(existing) => {
-                    (incoming.generation, sig_tie_hash(&incoming.signature))
-                        > (existing.generation, sig_tie_hash(&existing.signature))
+                    (incoming.generation, incoming.digest())
+                        > (existing.generation, existing.digest())
                 }
             };
             if take {
@@ -871,6 +916,16 @@ impl DmInboxStateV1 {
         });
         entries.truncate(MAX_DM_INBOX_ENTRIES);
         self.entries = entries;
+
+        // Deterministic byte-budget compaction: evict oldest entries (and only
+        // as an extreme fallback, oldest dismissals) so worst-case valid states
+        // always serialize within `MAX_DM_INBOX_STATE_BYTES`.
+        while cbor_encoded_len(self) > MAX_DM_INBOX_STATE_BYTES && !self.entries.is_empty() {
+            self.entries.pop();
+        }
+        while cbor_encoded_len(self) > MAX_DM_INBOX_STATE_BYTES && !self.dismissed.is_empty() {
+            self.dismissed.pop();
+        }
         Ok(())
     }
 
@@ -885,6 +940,28 @@ impl DmInboxStateV1 {
         } else {
             None
         };
+        let mut sender_counts: HashMap<KeySetId, (usize, (i64, [u8; 32]))> = HashMap::new();
+        for e in &self.entries {
+            let sender = e.sender_id();
+            let key = (e.created_at, e.id);
+            sender_counts
+                .entry(sender)
+                .and_modify(|(count, oldest)| {
+                    *count += 1;
+                    if key < *oldest {
+                        *oldest = key;
+                    }
+                })
+                .or_insert((1, key));
+        }
+        let sender_horizons: BTreeMap<KeySetId, (i64, [u8; 32])> = sender_counts
+            .into_iter()
+            .filter_map(|(sender, (count, oldest))| {
+                (count >= MAX_DM_INBOX_ENTRIES_PER_SENDER).then_some((sender, oldest))
+            })
+            .collect();
+        let oldest_entry = self.entries.last().map(|e| (e.created_at, e.id));
+        let state_bytes = cbor_encoded_len(self);
         DmInboxSummaryV1 {
             has_recipient_keys: self.recipient_keys.is_some(),
             entry_ids: self.entries.iter().map(|e| e.id).collect(),
@@ -896,6 +973,9 @@ impl DmInboxStateV1 {
             entries_horizon,
             dismissed_horizon,
             policy: self.policy.as_ref().map(|p| (p.generation, p.digest())),
+            sender_horizons,
+            state_bytes,
+            oldest_entry,
         }
     }
 
@@ -911,12 +991,37 @@ impl DmInboxStateV1 {
             .entries
             .iter()
             .filter(|e| {
-                !known_entries.contains(&e.id)
-                    && !summary.dismissed.contains_key(&e.id)
-                    && !summary
-                        .entries_horizon
-                        .is_some_and(|horizon| (e.created_at, e.id) < horizon)
-                    && !dismissed_floor_ts.is_some_and(|floor| e.created_at < floor)
+                if known_entries.contains(&e.id) || summary.dismissed.contains_key(&e.id) {
+                    return false;
+                }
+                if summary
+                    .entries_horizon
+                    .is_some_and(|horizon| (e.created_at, e.id) < horizon)
+                {
+                    return false;
+                }
+                if dismissed_floor_ts.is_some_and(|floor| e.created_at < floor) {
+                    return false;
+                }
+                if summary
+                    .sender_horizons
+                    .get(&e.sender_id())
+                    .is_some_and(|&horizon| (e.created_at, e.id) < horizon)
+                {
+                    return false;
+                }
+                if summary.state_bytes > 0
+                    && summary
+                        .oldest_entry
+                        .is_some_and(|oldest| (e.created_at, e.id) < oldest)
+                {
+                    let extra_bytes = cbor_encoded_len(e)
+                        .saturating_add(usize::from(summary.entry_ids.len() == 23));
+                    if summary.state_bytes.saturating_add(extra_bytes) > MAX_DM_INBOX_STATE_BYTES {
+                        return false;
+                    }
+                }
+                true
             })
             .cloned()
             .collect();
@@ -937,9 +1042,7 @@ impl DmInboxStateV1 {
         let policy = match (&self.policy, summary.policy) {
             (Some(local), None) => Some(local.clone()),
             (Some(local), Some((remote_gen, remote_digest))) => {
-                if local.generation > remote_gen
-                    || (local.generation == remote_gen && local.digest() != remote_digest)
-                {
+                if (local.generation, local.digest()) > (remote_gen, remote_digest) {
                     Some(local.clone())
                 } else {
                     None
@@ -1027,6 +1130,7 @@ mod tests {
             &entry.nonce,
             &entry.ciphertext,
             bad_nonce,
+            None,
         );
         let msg = DmInboxEntryV1::sign_bytes(
             &params.recipient_id,
@@ -1492,5 +1596,288 @@ mod tests {
         // Once converged, deltas in both directions are None (no anti-entropy spin).
         assert!(peer_open.delta(&peer_private.summarize()).is_none());
         assert!(peer_private.delta(&peer_open.summarize()).is_none());
+    }
+
+    #[test]
+    fn worst_case_max_size_entries_compact_within_state_byte_budget() {
+        let recipient_sk = key(140);
+        let params = DmInboxParametersV1::new(recipient_sk.key_set_id());
+        let board_secret = [0x91u8; 32];
+        let tag = derive_board_commitment_tag(&board_secret, &params.recipient_id);
+
+        // Max-size policy with 64 tags.
+        let mut tags = vec![tag];
+        for i in 1..MAX_DM_INBOX_COMMITMENTS {
+            let mut raw = [0u8; 32];
+            raw[0] = i as u8;
+            raw[1] = 0xCC;
+            tags.push(KeySetId::from_bytes(raw));
+        }
+        let policy = DmInboxPolicyV1::new(&recipient_sk, 1, true, tags);
+
+        // 64 dismissals at timestamp 100..164 (so entries at >= 1000 survive dismissal floor).
+        let dismissals: Vec<DmInboxDismissalV1> = (0..MAX_DM_INBOX_DISMISSED)
+            .map(|i| {
+                let mut eid = [0u8; 32];
+                eid[0] = i as u8;
+                eid[1] = 0xDD;
+                DmInboxDismissalV1::new(eid, 100 + i as i64, &recipient_sk)
+            })
+            .collect();
+
+        // 48 max-size (2048-byte incompressible ciphertext) entries with board_proof across 12 senders.
+        let senders: Vec<ForaSigningKey> = (0..(MAX_DM_INBOX_ENTRIES / 4))
+            .map(|idx| key(150 + idx as u8))
+            .collect();
+        let mut entries = Vec::with_capacity(MAX_DM_INBOX_ENTRIES);
+        for i in 0..MAX_DM_INBOX_ENTRIES {
+            let sender = &senders[i / 4];
+            let ct: Vec<u8> = (0..MAX_DM_INBOX_CIPHERTEXT_BYTES)
+                .map(|j| ((i * 31 + j * 17) & 0xff) as u8)
+                .collect();
+            entries.push(DmInboxEntryV1::new_with_board_proof(
+                &params.recipient_id,
+                [0u8; 32],
+                sender,
+                1_000 + i as i64,
+                [i as u8; 32],
+                [i as u8; 12],
+                ct,
+                Some(&board_secret),
+            ));
+        }
+
+        let mut state = DmInboxStateV1::default();
+        state
+            .apply_delta(
+                &params,
+                &DmInboxDeltaV1 {
+                    recipient_keys: Some(recipient_sk.verifying_key()),
+                    entries: entries.clone(),
+                    dismissed: dismissals.clone(),
+                    policy: Some(policy.clone()),
+                },
+            )
+            .expect("apply worst-case delta");
+
+        let mut encoded = Vec::new();
+        ciborium::ser::into_writer(&state, &mut encoded).expect("cbor encode");
+        assert!(
+            encoded.len() <= MAX_DM_INBOX_STATE_BYTES,
+            "compacted worst-case state ({} bytes) must fit within MAX_DM_INBOX_STATE_BYTES ({MAX_DM_INBOX_STATE_BYTES})",
+            encoded.len()
+        );
+        assert!(
+            !state.entries.is_empty(),
+            "compacted state should retain newest entries"
+        );
+        state.verify(&params).expect("compacted state verifies");
+
+        // Verify serde_bytes encodes the 2048-byte ciphertext as a compact CBOR bstr
+        // (~1 byte per byte, not ~2 bytes per byte for CBOR integer arrays).
+        let mut small_ct_entry = entries[0].clone();
+        small_ct_entry.ciphertext = vec![0xFFu8; 1];
+        let ct_delta = cbor_encoded_len(&entries[0]) - cbor_encoded_len(&small_ct_entry);
+        assert!(
+            ct_delta <= MAX_DM_INBOX_CIPHERTEXT_BYTES + 4,
+            "serde_bytes should encode 2048B ciphertext as CBOR bstr (delta {ct_delta} bytes)"
+        );
+
+        // An older entry evicted by the byte budget on `state` must NOT spin in delta sync.
+        let mut peer_old = DmInboxStateV1::default();
+        peer_old
+            .apply_delta(
+                &params,
+                &DmInboxDeltaV1 {
+                    recipient_keys: Some(recipient_sk.verifying_key()),
+                    entries: vec![entries[0].clone()],
+                    dismissed: Vec::new(),
+                    policy: Some(policy),
+                },
+            )
+            .expect("peer_old");
+        assert!(
+            !state.entries.iter().any(|e| e.id == entries[0].id),
+            "oldest entry should have been trimmed by byte budget"
+        );
+        assert!(
+            peer_old.delta(&state.summarize()).is_none(),
+            "peer holding byte-budget-evicted older entry must emit empty delta"
+        );
+    }
+
+    #[test]
+    fn equal_generation_policy_uses_directional_tie_breaker_without_spin() {
+        let recipient_sk = key(180);
+        let params = DmInboxParametersV1::new(recipient_sk.key_set_id());
+        let tag_a = derive_board_commitment_tag(&[1u8; 32], &params.recipient_id);
+        let tag_b = derive_board_commitment_tag(&[2u8; 32], &params.recipient_id);
+        let pol_a = DmInboxPolicyV1::new(&recipient_sk, 1, true, vec![tag_a]);
+        let pol_b = DmInboxPolicyV1::new(&recipient_sk, 1, true, vec![tag_b]);
+        assert_ne!(pol_a.digest(), pol_b.digest());
+
+        let mut peer_a = DmInboxStateV1::default();
+        peer_a
+            .apply_delta(
+                &params,
+                &DmInboxDeltaV1 {
+                    recipient_keys: Some(recipient_sk.verifying_key()),
+                    entries: Vec::new(),
+                    dismissed: Vec::new(),
+                    policy: Some(pol_a.clone()),
+                },
+            )
+            .unwrap();
+        let mut peer_b = DmInboxStateV1::default();
+        peer_b
+            .apply_delta(
+                &params,
+                &DmInboxDeltaV1 {
+                    recipient_keys: Some(recipient_sk.verifying_key()),
+                    entries: Vec::new(),
+                    dismissed: Vec::new(),
+                    policy: Some(pol_b.clone()),
+                },
+            )
+            .unwrap();
+
+        let d_a_to_b = peer_a.delta(&peer_b.summarize());
+        let d_b_to_a = peer_b.delta(&peer_a.summarize());
+        // Exactly ONE side (the higher digest winner) must emit a delta; the loser emits None.
+        assert!(
+            d_a_to_b.is_some() ^ d_b_to_a.is_some(),
+            "equal-generation policies must have a strict directional delta winner"
+        );
+
+        if let Some(d) = d_a_to_b {
+            peer_b.apply_delta(&params, &d).unwrap();
+        }
+        if let Some(d) = d_b_to_a {
+            peer_a.apply_delta(&params, &d).unwrap();
+        }
+        assert_eq!(peer_a, peer_b);
+        assert!(peer_a.delta(&peer_b.summarize()).is_none());
+        assert!(peer_b.delta(&peer_a.summarize()).is_none());
+    }
+
+    #[test]
+    fn board_proof_is_bound_to_entry_id_and_converges_cleanly() {
+        let recipient_sk = key(190);
+        let sender_sk = key(191);
+        let params = DmInboxParametersV1::new(recipient_sk.key_set_id());
+        let secret_a = [0xA1u8; 32];
+        let secret_b = [0xB2u8; 32];
+
+        let unproved = DmInboxEntryV1::new_with_board_proof(
+            &params.recipient_id,
+            [0u8; 32],
+            &sender_sk,
+            5_000,
+            [7u8; 32],
+            [7u8; 12],
+            vec![1, 2, 3, 4],
+            None,
+        );
+        let proved_a = DmInboxEntryV1::new_with_board_proof(
+            &params.recipient_id,
+            [0u8; 32],
+            &sender_sk,
+            5_000,
+            [7u8; 32],
+            [7u8; 12],
+            vec![1, 2, 3, 4],
+            Some(&secret_a),
+        );
+        let proved_b = DmInboxEntryV1::new_with_board_proof(
+            &params.recipient_id,
+            [0u8; 32],
+            &sender_sk,
+            5_000,
+            [7u8; 32],
+            [7u8; 12],
+            vec![1, 2, 3, 4],
+            Some(&secret_b),
+        );
+        assert_ne!(unproved.id, proved_a.id);
+        assert_ne!(proved_a.id, proved_b.id);
+
+        // Stripping board_proof from a proved entry fails verification because id commits to board_tag.
+        let mut stripped = proved_a.clone();
+        stripped.board_proof = None;
+        assert!(stripped.verify(&params).is_err());
+
+        // Two peers holding proved_a vs proved_b converge cleanly via delta exchange.
+        let mut p1 = DmInboxStateV1::default();
+        p1.apply_delta(
+            &params,
+            &DmInboxDeltaV1 {
+                entries: vec![proved_a],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut p2 = DmInboxStateV1::default();
+        p2.apply_delta(
+            &params,
+            &DmInboxDeltaV1 {
+                entries: vec![proved_b],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let d12 = p1.delta(&p2.summarize()).expect("p1 sends proved_a");
+        let d21 = p2.delta(&p1.summarize()).expect("p2 sends proved_b");
+        p2.apply_delta(&params, &d12).unwrap();
+        p1.apply_delta(&params, &d21).unwrap();
+        assert_eq!(p1, p2);
+        assert_eq!(p1.entries.len(), 2);
+        assert!(p1.delta(&p2.summarize()).is_none());
+        assert!(p2.delta(&p1.summarize()).is_none());
+    }
+
+    #[test]
+    fn per_sender_retention_floor_prevents_delta_spin_below_global_cap() {
+        let recipient_sk = key(200);
+        let spammer = key(201);
+        let params = DmInboxParametersV1::new(recipient_sk.key_set_id());
+
+        // Peer A has MAX_DM_INBOX_ENTRIES_PER_SENDER (4) entries from `spammer` at ts 2000..2003
+        // (far below global MAX_DM_INBOX_ENTRIES = 48).
+        let newer: Vec<DmInboxEntryV1> = (0..MAX_DM_INBOX_ENTRIES_PER_SENDER)
+            .map(|i| make_entry(&params.recipient_id, &spammer, 2_000 + i as i64, i as u8))
+            .collect();
+        let mut peer_a = DmInboxStateV1::default();
+        peer_a
+            .apply_delta(
+                &params,
+                &DmInboxDeltaV1 {
+                    entries: newer,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let summary_a = peer_a.summarize();
+        assert!(summary_a.entries_horizon.is_none());
+        assert!(summary_a.sender_horizons.contains_key(&spammer.key_set_id()));
+
+        // Peer B holds an older 5th entry from the exact same sender at ts 1000.
+        let older = make_entry(&params.recipient_id, &spammer, 1_000, 99);
+        let mut peer_b = DmInboxStateV1::default();
+        peer_b
+            .apply_delta(
+                &params,
+                &DmInboxDeltaV1 {
+                    entries: vec![older],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // Peer B must NOT send the evicted 5th entry to Peer A!
+        assert!(
+            peer_b.delta(&summary_a).is_none(),
+            "per-sender retention floor must suppress older entry from capped sender"
+        );
     }
 }

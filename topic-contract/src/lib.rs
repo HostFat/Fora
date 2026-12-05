@@ -12,7 +12,7 @@ use ciborium::ser::into_writer;
 use freenet_stdlib::prelude::*;
 use fora_topic_core::{
     decode_delta, decode_page_delta, decode_page_state, decode_page_summary, decode_params,
-    decode_state, decode_summary, encode, TopicActionKind, TopicPageStateV1, TopicPageSummaryV1,
+    decode_state, decode_summary, encode, TopicPageStateV1, TopicPageSummaryV1,
     TopicStateSummaryV1, TopicStateV1, MAX_TOPIC_PAGE_BYTES, MAX_TOPIC_STATE_BYTES,
 };
 
@@ -57,32 +57,26 @@ fn page_state_bytes(state: &TopicPageStateV1) -> Result<Vec<u8>, ContractError> 
     Ok(bytes)
 }
 
-struct UpdateCtx<S> {
-    current: S,
-    initialized: bool,
-    full_verify: bool,
-}
-
 fn apply_updates<S, FState, FDelta>(
-    ctx: &mut UpdateCtx<S>,
+    current: &mut S,
     data: Vec<UpdateData<'static>>,
     mut apply_state: FState,
     mut apply_delta: FDelta,
 ) -> Result<(), ContractError>
 where
-    FState: FnMut(&mut UpdateCtx<S>, &[u8]) -> Result<(), ContractError>,
-    FDelta: FnMut(&mut UpdateCtx<S>, &[u8]) -> Result<(), ContractError>,
+    FState: FnMut(&mut S, &[u8]) -> Result<(), ContractError>,
+    FDelta: FnMut(&mut S, &[u8]) -> Result<(), ContractError>,
 {
     for update in data {
         match update {
             UpdateData::State(new_state) => {
                 if !new_state.as_ref().is_empty() {
-                    apply_state(ctx, new_state.as_ref())?;
+                    apply_state(current, new_state.as_ref())?;
                 }
             }
             UpdateData::Delta(delta) => {
                 if !delta.as_ref().is_empty() {
-                    apply_delta(ctx, delta.as_ref())?;
+                    apply_delta(current, delta.as_ref())?;
                 }
             }
             UpdateData::StateAndDelta {
@@ -90,10 +84,10 @@ where
                 delta: delta_bytes,
             } => {
                 if !state_bytes.as_ref().is_empty() {
-                    apply_state(ctx, state_bytes.as_ref())?;
+                    apply_state(current, state_bytes.as_ref())?;
                 }
                 if !delta_bytes.as_ref().is_empty() {
-                    apply_delta(ctx, delta_bytes.as_ref())?;
+                    apply_delta(current, delta_bytes.as_ref())?;
                 }
             }
             UpdateData::RelatedState { .. } => {}
@@ -110,11 +104,12 @@ impl ContractInterface for Contract {
         state: State<'static>,
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
+        params.verify().map_err(contract_error)?;
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
-        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         if params.part > 0 {
             check_size(state.as_ref(), MAX_TOPIC_PAGE_BYTES, "topic page state")?;
             let page = decode_page_state(state.as_ref()).map_err(ContractError::Deser)?;
@@ -136,113 +131,68 @@ impl ContractInterface for Contract {
     ) -> Result<UpdateModification<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
+        params.verify().map_err(contract_error)?;
         if params.part > 0 {
             let max_incoming = MAX_TOPIC_PAGE_BYTES * 2;
-            let initialized = !state.as_ref().is_empty();
-            let current = if initialized {
+            let mut current = if !state.as_ref().is_empty() {
                 check_size(state.as_ref(), max_incoming, "topic page state")?;
                 decode_page_state(state.as_ref()).map_err(ContractError::Deser)?
             } else {
                 TopicPageStateV1::default()
             };
-            let mut ctx = UpdateCtx {
-                current,
-                initialized,
-                full_verify: false,
-            };
             apply_updates(
-                &mut ctx,
+                &mut current,
                 data,
-                |ctx, bytes| {
+                |current, bytes| {
                     check_size(bytes, max_incoming, "incoming topic page state")?;
                     let incoming = decode_page_state(bytes).map_err(ContractError::Deser)?;
-                    ctx.current
+                    current
                         .merge(&params, &incoming)
                         .map_err(contract_error)?;
-                    ctx.initialized = true;
-                    ctx.full_verify = true;
                     Ok(())
                 },
-                |ctx, bytes| {
+                |current, bytes| {
                     check_size(bytes, max_incoming, "topic page delta")?;
                     let delta = decode_page_delta(bytes).map_err(ContractError::Deser)?;
-                    if !ctx.initialized
-                        || delta.header.is_some()
-                        || delta.board_owner_keys.is_some()
-                        || delta.authority.is_some()
-                    {
-                        ctx.full_verify = true;
-                    }
-                    ctx.current
+                    current
                         .apply_delta_incremental(&params, &delta)
                         .map_err(contract_error)?;
-                    ctx.initialized = true;
                     Ok(())
                 },
             )?;
-            if ctx.full_verify {
-                ctx.current.verify(&params).map_err(contract_error)?;
-            }
-            let bytes = page_state_bytes(&ctx.current)?;
+            let bytes = page_state_bytes(&current)?;
             return Ok(UpdateModification::valid(bytes.into()));
         }
 
         let max_incoming = MAX_TOPIC_STATE_BYTES * 2;
-        let initialized = !state.as_ref().is_empty();
-        let current = if initialized {
+        let mut current = if !state.as_ref().is_empty() {
             check_size(state.as_ref(), max_incoming, "topic state")?;
             decode_state(state.as_ref()).map_err(ContractError::Deser)?
         } else {
             TopicStateV1::default()
         };
-        let mut ctx = UpdateCtx {
-            current,
-            initialized,
-            full_verify: false,
-        };
         apply_updates(
-            &mut ctx,
+            &mut current,
             data,
-            |ctx, bytes| {
+            |current, bytes| {
                 check_size(bytes, max_incoming, "incoming topic state")?;
                 let incoming = decode_state(bytes).map_err(ContractError::Deser)?;
-                ctx.current
+                current
                     .merge(&params, &incoming)
                     .map_err(contract_error)?;
-                ctx.initialized = true;
-                ctx.full_verify = true;
                 Ok(())
             },
-            |ctx, bytes| {
+            |current, bytes| {
                 check_size(bytes, max_incoming, "topic delta")?;
                 let delta = decode_delta(bytes).map_err(ContractError::Deser)?;
-                if !ctx.initialized
-                    || delta.header.is_some()
-                    || delta.board_owner_keys.is_some()
-                    || delta.authority.is_some()
-                    || delta.actions.iter().any(|a| {
-                        matches!(
-                            a.action.kind,
-                            TopicActionKind::Move
-                                | TopicActionKind::Close
-                                | TopicActionKind::SetPostPow
-                        )
-                    })
-                {
-                    ctx.full_verify = true;
-                }
-                ctx.current
+                current
                     .apply_delta_incremental(&params, &delta)
                     .map_err(contract_error)?;
-                ctx.initialized = true;
                 Ok(())
             },
         )?;
 
-        if ctx.full_verify {
-            ctx.current.verify(&params).map_err(contract_error)?;
-        }
-        let bytes = state_bytes(&ctx.current)?;
+        let bytes = state_bytes(&current)?;
         Ok(UpdateModification::valid(bytes.into()))
     }
 
@@ -252,6 +202,7 @@ impl ContractInterface for Contract {
     ) -> Result<StateSummary<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
+        params.verify().map_err(contract_error)?;
         if state.as_ref().is_empty() {
             return Ok(StateSummary::from(Vec::new()));
         }
@@ -278,11 +229,12 @@ impl ContractInterface for Contract {
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
+        let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
+        params.verify().map_err(contract_error)?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
-        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let params = decode_params(parameters.as_ref()).map_err(ContractError::Deser)?;
         if params.part > 0 {
             check_size(state.as_ref(), MAX_TOPIC_PAGE_BYTES, "topic page state")?;
             check_size(summary.as_ref(), MAX_TOPIC_PAGE_BYTES, "topic page summary")?;
@@ -334,9 +286,9 @@ mod tests {
     use fora_topic_core::{
         AuthorizedParticipantV1, AuthorizedTopicPageHeaderV1, AuthorizedTopicPageSealV1,
         AuthorizedTopicPolicyV1, AuthorizedTopicPostV1, ParticipantCertificateV1,
-        ParticipantRecordV1, TopicAuthorityV1, TopicGenerationV1, TopicPageDeltaV1,
-        TopicPageHeaderV1, TopicParamsV1, TopicPolicyV1, TopicPostV1, DEFAULT_TOPIC_PAGE_SIZE,
-        PROTOCOL_VERSION,
+        ParticipantRecordV1, TopicActionKind, TopicAuthorityV1, TopicGenerationV1,
+        TopicPageDeltaV1, TopicPageHeaderV1, TopicParamsV1, TopicPolicyV1, TopicPostV1,
+        DEFAULT_TOPIC_PAGE_SIZE, PROTOCOL_VERSION,
     };
 
     fn owner() -> ForaSigningKey {
@@ -673,5 +625,52 @@ mod tests {
             ))],
         )
         .is_err());
+    }
+
+    #[test]
+    fn invalid_params_rejected_even_on_empty_state_and_data() {
+        // #69 Low: params.verify() must run unconditionally even on empty state/data.
+        let bad_version = TopicParamsV1 {
+            protocol_version: PROTOCOL_VERSION + 1,
+            board_owner: owner().key_set_id(),
+            topic_id: [1u8; 32],
+            part: 0,
+        };
+        let bad_part = TopicParamsV1 {
+            protocol_version: PROTOCOL_VERSION,
+            board_owner: owner().key_set_id(),
+            topic_id: [1u8; 32],
+            part: fora_topic_core::MAX_PARTS + 1,
+        };
+
+        for bad in [bad_version, bad_part] {
+            let p = Parameters::from(encode(&bad).unwrap());
+            assert!(
+                Contract::validate_state(
+                    p.clone(),
+                    State::from(Vec::new()),
+                    RelatedContracts::default()
+                )
+                .is_err(),
+                "validate_state must reject invalid params on empty state"
+            );
+            assert!(
+                Contract::update_state(p.clone(), State::from(Vec::new()), Vec::new()).is_err(),
+                "update_state must reject invalid params on empty state and data"
+            );
+            assert!(
+                Contract::summarize_state(p.clone(), State::from(Vec::new())).is_err(),
+                "summarize_state must reject invalid params on empty state"
+            );
+            assert!(
+                Contract::get_state_delta(
+                    p,
+                    State::from(Vec::new()),
+                    StateSummary::from(Vec::new())
+                )
+                .is_err(),
+                "get_state_delta must reject invalid params on empty state"
+            );
+        }
     }
 }

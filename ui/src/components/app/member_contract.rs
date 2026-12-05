@@ -11,7 +11,6 @@ use freenet_stdlib::prelude::{
     ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
     UpdateData, WrappedContract, WrappedState,
 };
-use fora_core::board_state::admin::AuthorizedAdmin;
 use fora_core::board_state::member::{AuthorizedMember, MemberId, MembersV1};
 use fora_core::board_state::member_shards::{
     member_shard_bucket, merge_into_members, MemberProofV1, MemberShardDeltaV1, MemberShardEntryV1,
@@ -404,20 +403,8 @@ pub fn records_for_parent_board(
 /// to verify admin-quorum succession transfers inside standalone contracts.
 pub fn ownership_proof_for(
     board: &crate::board_data::BoardData,
-) -> (Vec<AuthorizedOwnerTransfer>, Vec<AuthorizedAdmin>) {
-    let transfers = board.board_state.ownership.transfers.clone();
-    if transfers.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    let has_succession = transfers
-        .iter()
-        .any(|transfer| !transfer.succession_approvals.is_empty());
-    let transfer_admins = if has_succession {
-        board.board_state.admin.admins.clone()
-    } else {
-        Vec::new()
-    };
-    (transfers, transfer_admins)
+) -> Vec<AuthorizedOwnerTransfer> {
+    board.board_state.ownership.transfers.clone()
 }
 
 /// Build a self-verifying `MemberShardEntryV1` from `board` for `member`,
@@ -426,7 +413,7 @@ pub fn build_member_shard_entry(
     board: &crate::board_data::BoardData,
     member: AuthorizedMember,
 ) -> MemberShardEntryV1 {
-    let (ownership_transfers, transfer_admins) = ownership_proof_for(board);
+    let ownership_transfers = ownership_proof_for(board);
     let invite_token = member.member.join_proof.as_ref().and_then(|proof| {
         board
             .board_state
@@ -466,7 +453,6 @@ pub fn build_member_shard_entry(
         invite_chain,
         invite_token,
         ownership_transfers,
-        transfer_admins,
         board_config,
     }
 }
@@ -483,14 +469,13 @@ pub fn build_member_proof(owner: KeySetId, signer_vk: &VerifyingKeySet) -> Optio
         .map
         .get(&owner)
         .cloned()?;
-    let (ownership_transfers, transfer_admins) = ownership_proof_for(&board);
+    let ownership_transfers = ownership_proof_for(&board);
     if ownership_transfers
         .iter()
         .any(|transfer| &transfer.transfer.to_key == signer_vk)
     {
         return Some(MemberProofV1 {
             ownership_transfers,
-            transfer_admins,
             membership: None,
         });
     }
@@ -498,7 +483,6 @@ pub fn build_member_proof(owner: KeySetId, signer_vk: &VerifyingKeySet) -> Optio
         .map(|mut existing| {
             if existing.ownership_transfers.is_empty() && !ownership_transfers.is_empty() {
                 existing.ownership_transfers = ownership_transfers.clone();
-                existing.transfer_admins = transfer_admins.clone();
             }
             existing
         })
@@ -522,7 +506,6 @@ pub fn build_member_proof(owner: KeySetId, signer_vk: &VerifyingKeySet) -> Optio
         })?;
     Some(MemberProofV1 {
         ownership_transfers,
-        transfer_admins,
         membership: Some(Box::new(entry)),
     })
 }

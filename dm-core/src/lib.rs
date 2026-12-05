@@ -183,6 +183,7 @@ fn member_summary_digest(m: &AuthorizedDmMember) -> [u8; 32] {
 fn sealed_key_digest(key: &AuthorizedSealedDmKey) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"fora-dm-key-digest-v2\0");
+    hasher.update(&key.record.conversation_id);
     hasher.update(&key.record.key_version.to_le_bytes());
     hasher.update(&key.record.member);
     hasher.update(&key.record.device);
@@ -249,10 +250,6 @@ pub fn identity_id_from_seed(identity_seed: &[u8; 32]) -> DmIdentityId {
 
 pub fn device_id_from_seed(signing_seed: &[u8; 32]) -> DmDeviceId {
     device_id(&signing_key_set_from_seed(signing_seed))
-}
-
-pub fn token_hash(token: &[u8; 32]) -> [u8; 32] {
-    *blake3::hash(token).as_bytes()
 }
 
 /// Derive the 32-byte Ed25519 verifying key stored in [`DmInvite::invite_verifying_key`]
@@ -582,6 +579,8 @@ pub struct DmMembersV1 {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmInvitePayload {
     pub invite_id: [u8; 32],
+    #[serde(default)]
+    pub conversation_id: [u8; 32],
     pub created_by: DmIdentityId,
     pub invite_verifying_key: [u8; 32],
     pub created_at: i64,
@@ -594,6 +593,8 @@ pub struct DmInvitePayload {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmInvite {
     pub invite_id: [u8; 32],
+    #[serde(default)]
+    pub conversation_id: [u8; 32],
     pub created_by: DmIdentityId,
     pub invite_verifying_key: [u8; 32],
     pub created_at: i64,
@@ -608,6 +609,7 @@ impl DmInvite {
     pub fn unsigned_payload(&self) -> DmInvitePayload {
         DmInvitePayload {
             invite_id: self.invite_id,
+            conversation_id: self.conversation_id,
             created_by: self.created_by,
             invite_verifying_key: self.invite_verifying_key,
             created_at: self.created_at,
@@ -620,6 +622,7 @@ impl DmInvite {
 
     pub fn new(
         invite_id: [u8; 32],
+        conversation_id: [u8; 32],
         created_by: &SigningKeySet,
         token: &[u8; 32],
         created_at: i64,
@@ -628,6 +631,7 @@ impl DmInvite {
     ) -> Self {
         let payload = DmInvitePayload {
             invite_id,
+            conversation_id,
             created_by: identity_id(created_by),
             invite_verifying_key: invite_verifying_key(token),
             created_at,
@@ -639,6 +643,7 @@ impl DmInvite {
         let signature = sign_value(&payload, created_by);
         Self {
             invite_id: payload.invite_id,
+            conversation_id: payload.conversation_id,
             created_by: payload.created_by,
             invite_verifying_key: payload.invite_verifying_key,
             created_at: payload.created_at,
@@ -687,6 +692,8 @@ pub struct DmInvitesV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SealedDmKey {
+    #[serde(default)]
+    pub conversation_id: [u8; 32],
     pub key_version: u32,
     pub member: DmIdentityId,
     pub device: DmDeviceId,
@@ -736,6 +743,10 @@ pub struct DmKeysV1 {
 /// the device's hybrid [`SignatureSet`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmMessagePayload {
+    #[serde(default)]
+    pub conversation_id: [u8; 32],
+    #[serde(default)]
+    pub part: u32,
     pub author: DmIdentityId,
     pub device: DmDeviceId,
     pub key_version: u32,
@@ -760,6 +771,10 @@ pub fn dm_message_id(payload: &DmMessagePayload) -> DmMessageId {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmMessage {
     pub id: DmMessageId,
+    #[serde(default)]
+    pub conversation_id: [u8; 32],
+    #[serde(default)]
+    pub part: u32,
     pub author: DmIdentityId,
     pub device: DmDeviceId,
     pub key_version: u32,
@@ -774,6 +789,8 @@ pub struct DmMessage {
 impl DmMessage {
     pub fn unsigned_payload(&self) -> DmMessagePayload {
         DmMessagePayload {
+            conversation_id: self.conversation_id,
+            part: self.part,
             author: self.author,
             device: self.device,
             key_version: self.key_version,
@@ -864,6 +881,8 @@ pub struct DmReadV1 {
 /// Unsigned generation payload signed by a member device under [`DM_SIGN_DOMAIN`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmGenerationPayload {
+    #[serde(default)]
+    pub conversation_id: [u8; 32],
     pub generation: u32,
     pub previous_contract: Option<DmContractId>,
     pub next_contract: Option<DmContractId>,
@@ -873,6 +892,8 @@ pub struct DmGenerationPayload {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct DmGenerationV1 {
+    #[serde(default)]
+    pub conversation_id: [u8; 32],
     pub generation: u32,
     pub previous_contract: Option<DmContractId>,
     pub next_contract: Option<DmContractId>,
@@ -885,6 +906,7 @@ pub struct DmGenerationV1 {
 impl DmGenerationV1 {
     pub fn unsigned_payload(&self) -> DmGenerationPayload {
         DmGenerationPayload {
+            conversation_id: self.conversation_id,
             generation: self.generation,
             previous_contract: self.previous_contract,
             next_contract: self.next_contract,
@@ -894,6 +916,7 @@ impl DmGenerationV1 {
     }
 
     pub fn new(
+        conversation_id: [u8; 32],
         generation: u32,
         previous_contract: Option<DmContractId>,
         next_contract: Option<DmContractId>,
@@ -901,6 +924,7 @@ impl DmGenerationV1 {
         signer: &SigningKeySet,
     ) -> Self {
         let payload = DmGenerationPayload {
+            conversation_id,
             generation,
             previous_contract,
             next_contract,
@@ -909,6 +933,7 @@ impl DmGenerationV1 {
         };
         let signature = Some(sign_value(&payload, signer));
         Self {
+            conversation_id: payload.conversation_id,
             generation: payload.generation,
             previous_contract: payload.previous_contract,
             next_contract: payload.next_contract,
@@ -1330,7 +1355,7 @@ impl DmStateV1 {
         self.verify_invites()?;
         self.verify_member_invites()?;
         self.verify_keys()?;
-        self.verify_messages()?;
+        self.verify_messages(params)?;
         self.verify_read()?;
         self.verify_generation()?;
         if self.generation.generation > MAX_DM_PARTS {
@@ -1428,6 +1453,9 @@ impl DmStateV1 {
             if !matches!(creator.role, DmRole::Creator) {
                 return Err("only the conversation creator can issue invites".to_string());
             }
+            if invite.conversation_id != self.meta.conversation_id {
+                return Err("invite belongs to another conversation".to_string());
+            }
             invite.verify(&creator.verifying_keys)?;
             if invite.used_at.is_some() != invite.used_by.is_some() {
                 return Err("used invite must specify both used_at and used_by".to_string());
@@ -1465,6 +1493,7 @@ impl DmStateV1 {
             }
             let has_valid_invite = self.invites.invites.iter().any(|invite| {
                 invite.created_by == creator_id
+                    && invite.conversation_id == self.meta.conversation_id
                     && invite.created_at <= member.joined_at
                     && member.joined_at <= invite.expires_at
                     && invite
@@ -1497,6 +1526,9 @@ impl DmStateV1 {
         let mut seen = HashSet::new();
         for (idx, authorized) in self.keys.keys.iter().enumerate() {
             let record = &authorized.record;
+            if record.conversation_id != self.meta.conversation_id {
+                return Err("sealed key belongs to another conversation".to_string());
+            }
             if record.suite != KEY_SUITE_X25519_MLKEM768_XCHACHA20 {
                 return Err("unsupported key suite".to_string());
             }
@@ -1526,7 +1558,7 @@ impl DmStateV1 {
         Ok(())
     }
 
-    fn verify_messages(&self) -> Result<(), String> {
+    fn verify_messages(&self, params: &DmParamsV1) -> Result<(), String> {
         if self.messages.messages.len() > MAX_MESSAGES {
             return Err("message cap reached".to_string());
         }
@@ -1541,6 +1573,12 @@ impl DmStateV1 {
         }
         for (idx, authorized) in self.messages.messages.iter().enumerate() {
             let message = &authorized.message;
+            if message.conversation_id != self.meta.conversation_id {
+                return Err("message belongs to another conversation".to_string());
+            }
+            if message.part != params.part {
+                return Err("message belongs to another conversation part".to_string());
+            }
             if message.declared_len as usize > MAX_MESSAGE_BYTES
                 || message.ciphertext.len() > MAX_MESSAGE_CIPHERTEXT_BYTES
             {
@@ -1602,6 +1640,9 @@ impl DmStateV1 {
         let generation = &self.generation;
         if generation == &DmGenerationV1::default() {
             return Ok(());
+        }
+        if generation.conversation_id != self.meta.conversation_id {
+            return Err("generation belongs to another conversation".to_string());
         }
         let vks = self.device_vks_for_generation(&generation.signer, generation.closed_at)?;
         generation.verify(vks)
@@ -1958,7 +1999,7 @@ impl DmStateV1 {
             next.merge_keys(keys)?;
         }
         if let Some(messages) = &delta.messages {
-            next.merge_messages(messages)?;
+            next.merge_messages(params, messages)?;
         }
         if let Some(read) = &delta.read {
             next.merge_read(read)?;
@@ -2114,6 +2155,9 @@ impl DmStateV1 {
             if !matches!(creator.role, DmRole::Creator) {
                 return Err("only the conversation creator can issue invites".to_string());
             }
+            if invite.conversation_id != self.meta.conversation_id {
+                return Err("invite belongs to another conversation".to_string());
+            }
             invite.verify(&creator.verifying_keys)?;
             if let Some(existing) = self
                 .invites
@@ -2194,6 +2238,9 @@ impl DmStateV1 {
     fn merge_keys(&mut self, incoming: &[AuthorizedSealedDmKey]) -> Result<(), String> {
         for authorized in incoming {
             let record = &authorized.record;
+            if record.conversation_id != self.meta.conversation_id {
+                return Err("sealed key belongs to another conversation".to_string());
+            }
             if record.suite != KEY_SUITE_X25519_MLKEM768_XCHACHA20 {
                 return Err("unsupported key suite".to_string());
             }
@@ -2238,11 +2285,22 @@ impl DmStateV1 {
         Ok(())
     }
 
-    fn merge_messages(&mut self, incoming: &[AuthorizedDmMessage]) -> Result<(), String> {
+    fn merge_messages(
+        &mut self,
+        params: &DmParamsV1,
+        incoming: &[AuthorizedDmMessage],
+    ) -> Result<(), String> {
         if incoming.len() > MAX_MESSAGES {
             return Err("message cap reached; create a new generation".to_string());
         }
         for authorized in incoming {
+            let message = &authorized.message;
+            if message.conversation_id != self.meta.conversation_id {
+                return Err("message belongs to another conversation".to_string());
+            }
+            if message.part != params.part {
+                return Err("message belongs to another conversation part".to_string());
+            }
             if let Some(existing_idx) = self
                 .messages
                 .messages
@@ -2252,7 +2310,6 @@ impl DmStateV1 {
                 if self.messages.messages[existing_idx].signature == authorized.signature {
                     continue;
                 }
-                let message = &authorized.message;
                 let vks = self.device_vks(&message.author, &message.device, message.created_at)?;
                 authorized.verify(vks)?;
                 if sig_digest(&authorized.signature)
@@ -2262,7 +2319,6 @@ impl DmStateV1 {
                 }
                 continue;
             }
-            let message = &authorized.message;
             if message.declared_len as usize > MAX_MESSAGE_BYTES
                 || message.ciphertext.len() > MAX_MESSAGE_CIPHERTEXT_BYTES
             {
@@ -2318,6 +2374,9 @@ impl DmStateV1 {
     fn merge_generation(&mut self, incoming: &DmGenerationV1) -> Result<(), String> {
         if incoming == &DmGenerationV1::default() {
             return Ok(());
+        }
+        if incoming.conversation_id != self.meta.conversation_id {
+            return Err("generation belongs to another conversation".to_string());
         }
         let vks = self.device_vks_for_generation(&incoming.signer, incoming.closed_at)?;
         incoming.verify(vks)?;

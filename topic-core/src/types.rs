@@ -253,21 +253,6 @@ impl AuthorizedTopicHeaderV1 {
         self.signature = empty_signature_set();
     }
 
-    pub fn same_identity(&self, other: &Self) -> bool {
-        self.header.topic_id == other.header.topic_id
-            && self.header.author == other.header.author
-            && self.header.author_key == other.header.author_key
-            && self.header.section == other.header.section
-            && self.header.section_chain == other.header.section_chain
-            && self.header.title == other.header.title
-            && self.header.auto_moderated == other.header.auto_moderated
-            && self.header.initial_post_pow_bits == other.header.initial_post_pow_bits
-            && self.header.post_pow_nonce == other.header.post_pow_nonce
-            && self.header.created_at == other.header.created_at
-            && self.header.nonce == other.header.nonce
-            && self.signature == other.signature
-    }
-
     pub fn hash(&self) -> [u8; 32] {
         self.header.hash()
     }
@@ -769,14 +754,6 @@ impl AuthorizedTopicPostV1 {
         self.post.content = SealedBytes::public(Vec::new());
         self.post.images.clear();
         self.post.post_pow_nonce = None;
-    }
-
-    pub fn same_identity(&self, other: &Self) -> bool {
-        self.post.author == other.post.author
-            && self.post.parent == other.post.parent
-            && self.post.created_at == other.post.created_at
-            && self.post.nonce == other.post.nonce
-            && self.signature == other.signature
     }
 
     pub fn hash(&self) -> [u8; 32] {

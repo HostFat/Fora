@@ -314,18 +314,25 @@ fn verify_role_grant(
         return Err("Role assignment is newer than the record being verified".to_string());
     }
 
-    // Reject proofs for roles deleted or assignments revoked at or before `at`
-    // (or when either the action or the deletion/revocation is epoch-dated).
+    // Reject proofs for roles deleted, modified to remove the required permission/scope,
+    // or assignments revoked at or before `at` (or when either the action or the
+    // deletion/edit/revocation is epoch-dated).
     let at_ms = crate::board_state::rate_limit::system_time_ms(at);
-    if state.roles.roles.iter().any(|current| {
+    if let Some(current) = state.roles.roles.iter().find(|current| {
         current.role.id == grant.role.role.id
-            && current.role.deleted
+            && (current.role.deleted || !qualifies(&current.role))
             && current.role.generation >= grant.role.role.generation
             && (at == SystemTime::UNIX_EPOCH
                 || current.role.signed_at == SystemTime::UNIX_EPOCH
                 || crate::board_state::rate_limit::system_time_ms(current.role.signed_at) <= at_ms)
     }) {
-        return Err("Role was deleted before this action".to_string());
+        if current.role.deleted {
+            return Err("Role was deleted before this action".to_string());
+        }
+        return Err(
+            "Role was modified before this action and no longer grants the required permission or scope"
+                .to_string(),
+        );
     }
     if state.roles.assignments.iter().any(|current| {
         current.assignment.role_id == grant.role.role.id
@@ -1905,5 +1912,115 @@ mod delegation_tests {
         ));
         verify_admin_authority(&state, &params, &admin_id, None, 8, SystemTime::UNIX_EPOCH)
             .expect("the new appointment grants the power");
+    }
+
+    #[test]
+    fn role_permission_removal_and_scope_narrowing_revoke_historical_proof() {
+        let owner = ForaSigningKey::from_bytes(&[10u8; 32]);
+        let mod_sk = ForaSigningKey::from_bytes(&[11u8; 32]);
+        let mod_id = mod_sk.member_id();
+        let params = params(&owner);
+        let section_a = MessageId::from_bytes([0xAAu8; 32]);
+        let section_b = MessageId::from_bytes([0xBBu8; 32]);
+        let t_create = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let t_before_edit = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(150);
+        let t_edit = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(200);
+        let t_after_edit = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(250);
+
+        let mut state = ChatBoardStateV1 {
+            owner_keys: OwnerKeysV1::new(owner.verifying_key()),
+            ..Default::default()
+        };
+        state
+            .members
+            .members
+            .push(member_record(&mod_sk, owner.member_id(), &owner));
+
+        // Gen 1: global moderator with `can_delete_posts` and empty (board-wide) scope.
+        let mut role_v1 = role_record([0x55u8; 16], "mod", false);
+        role_v1.can_delete_posts = true;
+        role_v1.scope = Vec::new();
+        role_v1.signed_at = t_create;
+        state.roles.roles.push(AuthorizedRole::new(role_v1.clone(), &owner));
+        state.roles.assignments.push(AuthorizedRoleAssignment::new(
+            RoleAssignment {
+                role_id: role_v1.id,
+                member_id: mod_id,
+                generation: 1,
+                revoked: false,
+                signed_at: t_create,
+            },
+            &owner,
+        ));
+
+        // Capture historical proof at gen 1.
+        let proof = moderation_authority_proof(&state, &mod_id, ModerationPower::Delete, &[section_b])
+            .expect("gen 1 role grants delete over section_b");
+
+        // Gen 2: narrow scope to `[section_a]` without deleting the role.
+        let mut role_v2 = role_v1.clone();
+        role_v2.generation = 2;
+        role_v2.scope = vec![section_a];
+        role_v2.signed_at = t_edit;
+        state.roles.roles = vec![AuthorizedRole::new(role_v2.clone(), &owner)];
+
+        // Action strictly before the edit still verifies via historical proof.
+        verify_moderation_authority(
+            &state,
+            &params,
+            &mod_id,
+            ModerationPower::Delete,
+            &[section_b],
+            Some(&proof),
+            t_before_edit,
+        )
+        .expect("action before scope narrowing remains valid");
+
+        // Action at/after the edit over narrowed-out `section_b` MUST be rejected.
+        assert!(
+            verify_moderation_authority(
+                &state,
+                &params,
+                &mod_id,
+                ModerationPower::Delete,
+                &[section_b],
+                Some(&proof),
+                t_after_edit,
+            )
+            .is_err(),
+            "historical proof must not bypass scope narrowing"
+        );
+        // Action over still-allowed `section_a` still passes.
+        verify_moderation_authority(
+            &state,
+            &params,
+            &mod_id,
+            ModerationPower::Delete,
+            &[section_a],
+            Some(&proof),
+            t_after_edit,
+        )
+        .expect("section_a remains in scope");
+
+        // Gen 3: remove `can_delete_posts` completely without deleting the role.
+        let mut role_v3 = role_v2;
+        role_v3.generation = 3;
+        role_v3.can_delete_posts = false;
+        role_v3.signed_at = t_edit;
+        state.roles.roles = vec![AuthorizedRole::new(role_v3, &owner)];
+
+        assert!(
+            verify_moderation_authority(
+                &state,
+                &params,
+                &mod_id,
+                ModerationPower::Delete,
+                &[section_a],
+                Some(&proof),
+                t_after_edit,
+            )
+            .is_err(),
+            "historical proof must not bypass permission removal"
+        );
     }
 }

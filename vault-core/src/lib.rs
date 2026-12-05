@@ -64,8 +64,8 @@ pub fn vault_owner_key_id(keys: &VerifyingKeySet) -> [u8; 32] {
 /// Derive the canonical `HYBRID_DEFAULT` (`Ed25519 + ML-DSA-65`) signing key set
 /// for a Personal Vault from a 32-byte HD Master Seed.
 pub fn vault_signing_key_set(master_seed: &[u8; 32]) -> SigningKeySet {
-    let seed = hd::derive_vault_sign_seed(master_seed);
-    SigningKeySet::from_seed(&seed, HYBRID_DEFAULT)
+    let seed = ZeroizeArray(hd::derive_vault_sign_seed(master_seed));
+    SigningKeySet::from_seed(&seed.0, HYBRID_DEFAULT)
         .expect("HYBRID_DEFAULT vault signing key set must derive from 32-byte seed")
 }
 

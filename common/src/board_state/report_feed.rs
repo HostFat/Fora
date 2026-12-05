@@ -7,17 +7,16 @@
 //! signature and the moderator authority against the board state before it
 //! shows an entry.
 
-use crate::board_state::admin::AuthorizedAdmin;
 use crate::board_state::image_retirements::{AuthorizedImageRetirement, MAX_RETIREMENT_REASON};
 use crate::board_state::member::MemberId;
 use crate::board_state::member_moderation::{
     AuthorizedSuspension, AuthorizedWarning, MAX_WARNINGS_PER_MEMBER,
 };
 use crate::board_state::member_shards::{
-    merge_owner_keys, merge_ownership_transfers, merge_transfer_admins, owner_key_at_epochs,
+    merge_owner_keys, merge_ownership_transfers, owner_key_at_epochs,
     verify_image_retire_proof_standalone_at, verify_member_moderation_proof_standalone_at,
     verify_member_proof, verify_moderation_proof_standalone_at, verify_owner_keys_binding,
-    verify_ownership_epochs, MAX_TRANSFER_ADMINS,
+    verify_ownership_epochs,
 };
 use crate::board_state::message::MessageId;
 use crate::board_state::ownership::{AuthorizedOwnerTransfer, MAX_OWNER_TRANSFERS};
@@ -71,8 +70,6 @@ pub struct ReportFeedStateV1 {
     /// board-wide moderation records (`section: None` only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ownership_transfers: Vec<AuthorizedOwnerTransfer>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub transfer_admins: Vec<AuthorizedAdmin>,
     /// Board-level image retirements / hash denylist (`section: None` only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub image_retirements: Vec<AuthorizedImageRetirement>,
@@ -95,8 +92,6 @@ pub struct ReportFeedDeltaV1 {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ownership_transfers: Vec<AuthorizedOwnerTransfer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub transfer_admins: Vec<AuthorizedAdmin>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub image_retirements: Vec<AuthorizedImageRetirement>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<AuthorizedWarning>,
@@ -105,8 +100,8 @@ pub struct ReportFeedDeltaV1 {
 }
 
 /// Compact summary for incremental Freenet state synchronization: maps each
-/// report and resolution key to `(generation, sig_tie)` plus an eviction
-/// retention floor `(is_unresolved, created_at, key)` when at `MAX_REPORT_FEED`.
+/// report and resolution key to `(generation, sig_tie)` plus retention floors
+/// and per-actor quota summaries to prevent anti-entropy spin.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct ReportFeedSummaryV1 {
     #[serde(default)]
@@ -117,8 +112,16 @@ pub struct ReportFeedSummaryV1 {
     pub resolutions: BTreeMap<TopicReportKey, (u64, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_floor: Option<(bool, i64, TopicReportKey)>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub ownership_transfer_gens: BTreeSet<u64>,
+    /// Per-reporter worst retained `(!unresolved, created_at, key)` for non-owner
+    /// reporters at `MAX_REPORTS_PER_REPORTER`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reporter_floors: BTreeMap<MemberId, (bool, i64, TopicReportKey)>,
+    /// Sorted report timestamps for non-owner reporters with `>= MAX_FEED_REPORTS_PER_HOUR`
+    /// reports, so senders avoid re-sending burst-evicted reports.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reporter_timestamps: BTreeMap<MemberId, Vec<i64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ownership_transfers: BTreeMap<u64, (u64, u64)>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub image_retirement_ids: BTreeSet<MessageId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +130,9 @@ pub struct ReportFeedSummaryV1 {
     pub warning_ids: BTreeSet<MessageId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warnings_floor: Option<(i64, MessageId)>,
+    /// Per-member oldest retained warning `(created_at, id)` when at `MAX_WARNINGS_PER_MEMBER`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub warning_member_floors: BTreeMap<MemberId, (i64, MessageId)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub suspensions: BTreeMap<MemberId, (u64, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -229,7 +235,6 @@ fn verify_resolution(
         key,
         entry.authority.as_deref(),
         &entry.ownership_transfers,
-        &entry.transfer_admins,
         Some(value.created_at),
     )
 }
@@ -297,7 +302,6 @@ fn verify_image_retirement_standalone(
     params: &ModerationParametersV1,
     owner_keys: &VerifyingKeySet,
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
 ) -> Result<(), String> {
     let retirement = &entry.retirement;
     if retirement.reason.chars().count() > MAX_RETIREMENT_REASON {
@@ -325,7 +329,6 @@ fn verify_image_retirement_standalone(
         signer_key,
         entry.authority.as_deref(),
         ownership_transfers,
-        transfer_admins,
         Some(retirement.created_at),
     )
 }
@@ -335,12 +338,11 @@ fn verify_warning_standalone(
     params: &ModerationParametersV1,
     owner_keys: &VerifyingKeySet,
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
 ) -> Result<(), String> {
     let board_params = crate::board_state::ChatBoardParametersV1 {
         owner: params.owner,
     };
-    let epochs = verify_ownership_epochs(owner_keys, ownership_transfers, transfer_admins)?;
+    let epochs = verify_ownership_epochs(owner_keys, ownership_transfers)?;
     let founding_owner = board_params.owner_id();
     let current_owner = epochs
         .last()
@@ -369,7 +371,6 @@ fn verify_warning_standalone(
         signer_key,
         entry.authority.as_deref(),
         ownership_transfers,
-        transfer_admins,
         Some(entry.warning.created_at),
     )
 }
@@ -379,12 +380,11 @@ fn verify_suspension_standalone(
     params: &ModerationParametersV1,
     owner_keys: &VerifyingKeySet,
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
 ) -> Result<(), String> {
     let board_params = crate::board_state::ChatBoardParametersV1 {
         owner: params.owner,
     };
-    let epochs = verify_ownership_epochs(owner_keys, ownership_transfers, transfer_admins)?;
+    let epochs = verify_ownership_epochs(owner_keys, ownership_transfers)?;
     let founding_owner = board_params.owner_id();
     let current_owner = epochs
         .last()
@@ -416,7 +416,6 @@ fn verify_suspension_standalone(
         signer_key,
         entry.authority.as_deref(),
         ownership_transfers,
-        transfer_admins,
         Some(entry.suspension.created_at),
     )
 }
@@ -427,8 +426,7 @@ impl ReportFeedStateV1 {
             && (!self.image_retirements.is_empty()
                 || !self.warnings.is_empty()
                 || !self.suspensions.is_empty()
-                || !self.ownership_transfers.is_empty()
-                || !self.transfer_admins.is_empty())
+                || !self.ownership_transfers.is_empty())
         {
             return Err(
                 "board-wide moderation records are only allowed on section: None feed".to_string(),
@@ -442,9 +440,6 @@ impl ReportFeedStateV1 {
         }
         if self.ownership_transfers.len() > MAX_OWNER_TRANSFERS {
             return Err("too many ownership transfers".to_string());
-        }
-        if self.transfer_admins.len() > MAX_TRANSFER_ADMINS {
-            return Err("too many transfer admins".to_string());
         }
         if self.image_retirements.len() > MAX_IMAGE_RETIREMENTS {
             return Err("too many image retirements".to_string());
@@ -461,7 +456,6 @@ impl ReportFeedStateV1 {
         let has_records = !self.reports.is_empty()
             || !self.resolutions.is_empty()
             || !self.ownership_transfers.is_empty()
-            || !self.transfer_admins.is_empty()
             || !self.image_retirements.is_empty()
             || !self.warnings.is_empty()
             || !self.suspensions.is_empty();
@@ -472,12 +466,8 @@ impl ReportFeedStateV1 {
             .owner_keys
             .as_ref()
             .ok_or_else(|| "report feed is missing owner_keys".to_string())?;
-        if !self.ownership_transfers.is_empty() || !self.transfer_admins.is_empty() {
-            verify_ownership_epochs(
-                owner_keys,
-                &self.ownership_transfers,
-                &self.transfer_admins,
-            )?;
+        if !self.ownership_transfers.is_empty() {
+            verify_ownership_epochs(owner_keys, &self.ownership_transfers)?;
         }
         let mut reports = HashSet::new();
         for entry in &self.reports {
@@ -504,7 +494,6 @@ impl ReportFeedStateV1 {
                 params,
                 owner_keys,
                 &self.ownership_transfers,
-                &self.transfer_admins,
             )?;
             if !retirement_ids.insert(entry.id()) {
                 return Err("duplicate image retirement".to_string());
@@ -513,13 +502,7 @@ impl ReportFeedStateV1 {
         let mut warning_ids = HashSet::new();
         let mut warnings_per_member: BTreeMap<MemberId, usize> = BTreeMap::new();
         for entry in &self.warnings {
-            verify_warning_standalone(
-                entry,
-                params,
-                owner_keys,
-                &self.ownership_transfers,
-                &self.transfer_admins,
-            )?;
+            verify_warning_standalone(entry, params, owner_keys, &self.ownership_transfers)?;
             if !warning_ids.insert(entry.id()) {
                 return Err("duplicate warning".to_string());
             }
@@ -531,13 +514,7 @@ impl ReportFeedStateV1 {
         }
         let mut suspension_targets = HashSet::new();
         for entry in &self.suspensions {
-            verify_suspension_standalone(
-                entry,
-                params,
-                owner_keys,
-                &self.ownership_transfers,
-                &self.transfer_admins,
-            )?;
+            verify_suspension_standalone(entry, params, owner_keys, &self.ownership_transfers)?;
             if !suspension_targets.insert(entry.suspension.target) {
                 return Err("duplicate suspension for target".to_string());
             }
@@ -548,13 +525,6 @@ impl ReportFeedStateV1 {
             .any(|pair| pair[0].transfer.generation >= pair[1].transfer.generation)
         {
             return Err("ownership transfers are not in canonical normalized order".to_string());
-        }
-        if self
-            .transfer_admins
-            .windows(2)
-            .any(|pair| pair[0].admin.id().as_bytes() >= pair[1].admin.id().as_bytes())
-        {
-            return Err("transfer admins are not in canonical normalized order".to_string());
         }
         if self
             .reports
@@ -608,8 +578,7 @@ impl ReportFeedStateV1 {
             && (!delta.image_retirements.is_empty()
                 || !delta.warnings.is_empty()
                 || !delta.suspensions.is_empty()
-                || !delta.ownership_transfers.is_empty()
-                || !delta.transfer_admins.is_empty())
+                || !delta.ownership_transfers.is_empty())
         {
             return Err(
                 "board-wide moderation records are only allowed on section: None feed".to_string(),
@@ -620,7 +589,6 @@ impl ReportFeedStateV1 {
         let delta_has_records = !delta.reports.is_empty()
             || !delta.resolutions.is_empty()
             || !delta.ownership_transfers.is_empty()
-            || !delta.transfer_admins.is_empty()
             || !delta.image_retirements.is_empty()
             || !delta.warnings.is_empty()
             || !delta.suspensions.is_empty();
@@ -632,14 +600,13 @@ impl ReportFeedStateV1 {
             .owner_keys
             .clone()
             .ok_or_else(|| "report feed delta is missing owner_keys".to_string())?;
-        merge_ownership_transfers(&mut next.ownership_transfers, &delta.ownership_transfers);
-        merge_transfer_admins(&mut next.transfer_admins, &delta.transfer_admins);
-        if !next.ownership_transfers.is_empty() || !next.transfer_admins.is_empty() {
-            verify_ownership_epochs(
-                &owner_keys,
-                &next.ownership_transfers,
-                &next.transfer_admins,
-            )?;
+        merge_ownership_transfers(
+            &owner_keys,
+            &mut next.ownership_transfers,
+            &delta.ownership_transfers,
+        )?;
+        if !next.ownership_transfers.is_empty() {
+            verify_ownership_epochs(&owner_keys, &next.ownership_transfers)?;
         }
         for entry in &delta.reports {
             verify_report(entry, &owner_keys)?;
@@ -662,7 +629,6 @@ impl ReportFeedStateV1 {
                 params,
                 &owner_keys,
                 &next.ownership_transfers,
-                &next.transfer_admins,
             )?;
             let id = entry.id();
             match next.image_retirements.iter_mut().find(|e| e.id() == id) {
@@ -675,13 +641,7 @@ impl ReportFeedStateV1 {
             }
         }
         for entry in &delta.warnings {
-            verify_warning_standalone(
-                entry,
-                params,
-                &owner_keys,
-                &next.ownership_transfers,
-                &next.transfer_admins,
-            )?;
+            verify_warning_standalone(entry, params, &owner_keys, &next.ownership_transfers)?;
             let id = entry.id();
             match next.warnings.iter_mut().find(|e| e.id() == id) {
                 Some(existing) => {
@@ -693,13 +653,7 @@ impl ReportFeedStateV1 {
             }
         }
         for entry in &delta.suspensions {
-            verify_suspension_standalone(
-                entry,
-                params,
-                &owner_keys,
-                &next.ownership_transfers,
-                &next.transfer_admins,
-            )?;
+            verify_suspension_standalone(entry, params, &owner_keys, &next.ownership_transfers)?;
             match next
                 .suspensions
                 .iter_mut()
@@ -775,16 +729,12 @@ impl ReportFeedStateV1 {
         }
 
         // Drop resolutions whose reports were evicted.
+        // Because `next.reports.len() <= MAX_REPORT_FEED == MAX_REPORT_FEED_RESOLUTIONS`
+        // and every resolution key is unique and references a live report, the
+        // resolution count is automatically bounded by `MAX_REPORT_FEED_RESOLUTIONS`.
         let live_reports: HashSet<TopicReportKey> = next.reports.iter().map(report_key).collect();
         next.resolutions
             .retain(|entry| live_reports.contains(&resolution_key(entry)));
-        if next.resolutions.len() > MAX_REPORT_FEED_RESOLUTIONS {
-            next.resolutions.sort_by(|a, b| {
-                (b.resolution.created_at, resolution_key(b))
-                    .cmp(&(a.resolution.created_at, resolution_key(a)))
-            });
-            next.resolutions.truncate(MAX_REPORT_FEED_RESOLUTIONS);
-        }
 
         // Deterministic caps for board-wide moderation lists.
         if next.image_retirements.len() > MAX_IMAGE_RETIREMENTS {
@@ -882,6 +832,53 @@ impl ReportFeedStateV1 {
         } else {
             None
         };
+        let owner_id = self.owner_keys.as_ref().map(MemberId::from);
+        let mut reports_by_reporter: BTreeMap<MemberId, Vec<&AuthorizedTopicReportV1>> =
+            BTreeMap::new();
+        for entry in &self.reports {
+            if Some(entry.report.reporter) != owner_id {
+                reports_by_reporter
+                    .entry(entry.report.reporter)
+                    .or_default()
+                    .push(entry);
+            }
+        }
+        let mut reporter_floors = BTreeMap::new();
+        let mut reporter_timestamps = BTreeMap::new();
+        for (reporter, list) in reports_by_reporter {
+            if list.len() >= MAX_REPORTS_PER_REPORTER {
+                if let Some(floor) = list
+                    .iter()
+                    .map(|entry| {
+                        let key = report_key(entry);
+                        (!resolved_set.contains(&key), entry.report.created_at, key)
+                    })
+                    .min()
+                {
+                    reporter_floors.insert(reporter, floor);
+                }
+            }
+            if list.len() >= MAX_FEED_REPORTS_PER_HOUR {
+                let mut times: Vec<i64> = list.iter().map(|e| e.report.created_at).collect();
+                times.sort_unstable();
+                reporter_timestamps.insert(reporter, times);
+            }
+        }
+        let mut warnings_by_member: BTreeMap<MemberId, Vec<&AuthorizedWarning>> = BTreeMap::new();
+        for w in &self.warnings {
+            warnings_by_member.entry(w.warning.target).or_default().push(w);
+        }
+        let mut warning_member_floors = BTreeMap::new();
+        for (member, list) in warnings_by_member {
+            if list.len() >= MAX_WARNINGS_PER_MEMBER {
+                if let Some(floor) = list
+                    .into_iter()
+                    .min_by_key(|e| (e.warning.created_at, std::cmp::Reverse(e.id())))
+                {
+                    warning_member_floors.insert(member, (floor.warning.created_at, floor.id()));
+                }
+            }
+        }
         ReportFeedSummaryV1 {
             has_owner_keys: self.owner_keys.is_some(),
             reports: self
@@ -900,15 +897,18 @@ impl ReportFeedStateV1 {
                 })
                 .collect(),
             retention_floor,
-            ownership_transfer_gens: self
+            reporter_floors,
+            reporter_timestamps,
+            ownership_transfers: self
                 .ownership_transfers
                 .iter()
-                .map(|t| t.transfer.generation)
+                .map(|t| (t.transfer.generation, (t.transfer.digest(), sig_tie(&t.signature))))
                 .collect(),
             image_retirement_ids: self.image_retirements.iter().map(|e| e.id()).collect(),
             image_retirements_floor,
             warning_ids: self.warnings.iter().map(|e| e.id()).collect(),
             warnings_floor,
+            warning_member_floors,
             suspensions: self
                 .suspensions
                 .iter()
@@ -943,9 +943,29 @@ impl ReportFeedStateV1 {
                                 && sig_tie(&entry.signature) < tie)
                     }
                     None => {
+                        let rank = (!resolved_set.contains(&key), entry.report.created_at, key);
                         if let Some((floor_unres, floor_at, floor_key)) = summary.retention_floor {
-                            let rank = (!resolved_set.contains(&key), entry.report.created_at, key);
                             if rank < (floor_unres, floor_at, floor_key) {
+                                return false;
+                            }
+                        }
+                        if let Some(&(floor_unres, floor_at, floor_key)) =
+                            summary.reporter_floors.get(&entry.report.reporter)
+                        {
+                            if rank < (floor_unres, floor_at, floor_key) {
+                                return false;
+                            }
+                        }
+                        if let Some(times) = summary.reporter_timestamps.get(&entry.report.reporter)
+                        {
+                            let t = entry.report.created_at;
+                            let prior_in_window = times
+                                .iter()
+                                .filter(|&&prev| {
+                                    prev <= t && t.saturating_sub(prev) < REPORT_RATE_WINDOW_MS
+                                })
+                                .count();
+                            if prior_in_window >= MAX_FEED_REPORTS_PER_HOUR {
                                 return false;
                             }
                         }
@@ -979,14 +999,16 @@ impl ReportFeedStateV1 {
         let ownership_transfers: Vec<AuthorizedOwnerTransfer> = self
             .ownership_transfers
             .iter()
-            .filter(|t| !summary.ownership_transfer_gens.contains(&t.transfer.generation))
+            .filter(|t| {
+                summary
+                    .ownership_transfers
+                    .get(&t.transfer.generation)
+                    .is_none_or(|&(peer_dig, peer_tie)| {
+                        (t.transfer.digest(), sig_tie(&t.signature)) < (peer_dig, peer_tie)
+                    })
+            })
             .cloned()
             .collect();
-        let transfer_admins = if ownership_transfers.is_empty() {
-            Vec::new()
-        } else {
-            self.transfer_admins.clone()
-        };
         let image_retirements: Vec<AuthorizedImageRetirement> = self
             .image_retirements
             .iter()
@@ -1015,6 +1037,15 @@ impl ReportFeedStateV1 {
                     return false;
                 }
                 if let Some((floor_at, floor_id)) = summary.warnings_floor {
+                    if (e.warning.created_at, std::cmp::Reverse(id))
+                        < (floor_at, std::cmp::Reverse(floor_id))
+                    {
+                        return false;
+                    }
+                }
+                if let Some(&(floor_at, floor_id)) =
+                    summary.warning_member_floors.get(&e.warning.target)
+                {
                     if (e.warning.created_at, std::cmp::Reverse(id))
                         < (floor_at, std::cmp::Reverse(floor_id))
                     {
@@ -1064,7 +1095,6 @@ impl ReportFeedStateV1 {
                 reports,
                 resolutions,
                 ownership_transfers,
-                transfer_admins,
                 image_retirements,
                 warnings,
                 suspensions,
@@ -1132,8 +1162,6 @@ impl ReportFeedStateV1 {
     fn normalize(&mut self) {
         self.ownership_transfers
             .sort_by_key(|t| t.transfer.generation);
-        self.transfer_admins
-            .sort_by_key(|a| *a.admin.id().as_bytes());
         self.reports.sort_by_key(|entry| {
             (
                 *entry.report.topic_id.as_bytes(),
@@ -1176,7 +1204,6 @@ mod tests {
         let owner_id = owner.member_id();
         Some(Box::new(MemberProofV1 {
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             membership: Some(Box::new(MemberShardEntryV1 {
                 member: AuthorizedMember::new(
                     Member {
@@ -1191,7 +1218,6 @@ mod tests {
                 invite_chain: Vec::new(),
                 invite_token: None,
                 ownership_transfers: Vec::new(),
-                transfer_admins: Vec::new(),
                 board_config: None,
             })),
         }))
@@ -1240,7 +1266,6 @@ mod tests {
             signer_key: Some(resolver.verifying_key()),
             authority: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
         }
     }
 

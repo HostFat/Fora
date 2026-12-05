@@ -193,6 +193,19 @@ pub struct SectionState {
     pub generation: u64,
     pub deleted: bool,
     pub digest: i64,
+    #[serde(default)]
+    pub sig_tie: [u8; 32],
+}
+
+fn section_rank(
+    entry: &AuthorizedSectionV1,
+) -> (u64, bool, std::cmp::Reverse<i64>, std::cmp::Reverse<[u8; 32]>) {
+    (
+        entry.section.generation,
+        entry.section.deleted,
+        std::cmp::Reverse(entry.digest()),
+        std::cmp::Reverse(crate::crypto::sig_tie_hash(&entry.signature)),
+    )
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
@@ -326,6 +339,38 @@ impl SectionsV1 {
         self.sort();
     }
 
+    /// Deterministically break any parent-pointer cycles formed by concurrent
+    /// edits by iteratively dropping the cycle participant with the largest
+    /// `SectionId`. Order-independent so concurrent merges always converge.
+    fn break_parent_cycles(&mut self) {
+        loop {
+            let mut cycle_nodes: Vec<SectionId> = Vec::new();
+            for entry in &self.sections {
+                let mut seen = HashSet::new();
+                let mut current = entry.section.parent;
+                for _ in 0..self.sections.len() {
+                    let Some(id) = current else {
+                        break;
+                    };
+                    if id == entry.section.id {
+                        cycle_nodes.push(entry.section.id);
+                        break;
+                    }
+                    if !seen.insert(id) {
+                        break;
+                    }
+                    current = self
+                        .section_including_deleted(&id)
+                        .and_then(|section| section.parent);
+                }
+            }
+            let Some(drop_id) = cycle_nodes.into_iter().max() else {
+                break;
+            };
+            self.sections.retain(|entry| entry.section.id != drop_id);
+        }
+    }
+
     fn retain_valid(
         &mut self,
         state: &ChatBoardStateV1,
@@ -334,13 +379,16 @@ impl SectionsV1 {
         let mut sections = std::mem::take(&mut self.sections);
         sections.retain(|entry| self.verify_entry(state, parameters, entry).is_ok());
         self.sections = sections;
-        self.sections.sort_by_key(|entry| {
-            (
-                entry.section.id.0 .0,
-                std::cmp::Reverse(entry.section.generation),
-            )
+        self.sections.sort_by(|a, b| {
+            a.section
+                .id
+                .0
+                 .0
+                .cmp(&b.section.id.0 .0)
+                .then_with(|| section_rank(b).cmp(&section_rank(a)))
         });
         self.sections.dedup_by_key(|entry| entry.section.id);
+        self.break_parent_cycles();
         self.enforce_cap_and_sort();
     }
 }
@@ -413,6 +461,7 @@ impl ComposableState for SectionsV1 {
                             generation: entry.section.generation,
                             deleted: entry.section.deleted,
                             digest: entry.digest(),
+                            sig_tie: crate::crypto::sig_tie_hash(&entry.signature),
                         },
                     )
                 })
@@ -431,13 +480,17 @@ impl ComposableState for SectionsV1 {
             .sections
             .iter()
             .filter(|entry| {
-                let state = SectionState {
-                    generation: entry.section.generation,
-                    deleted: entry.section.deleted,
-                    digest: entry.digest(),
-                };
+                let my_rank = section_rank(entry);
                 match old_state_summary.sections.get(&entry.section.id) {
-                    Some(known) => *known != state,
+                    Some(known) => {
+                        let known_rank = (
+                            known.generation,
+                            known.deleted,
+                            std::cmp::Reverse(known.digest),
+                            std::cmp::Reverse(known.sig_tie),
+                        );
+                        my_rank > known_rank
+                    }
                     None => {
                         if let Some((floor_active, floor_id)) = old_state_summary.retention_floor {
                             if section_retention_rank(entry)
@@ -474,13 +527,7 @@ impl ComposableState for SectionsV1 {
                     .find(|existing| existing.section.id == entry.section.id)
                 {
                     Some(existing) => {
-                        let take = entry.section.generation > existing.section.generation
-                            || (entry.section.generation == existing.section.generation
-                                && entry.section.deleted && !existing.section.deleted)
-                            || (entry.section.generation == existing.section.generation
-                                && entry.section.deleted == existing.section.deleted
-                                && entry.digest() < existing.digest());
-                        if take {
+                        if section_rank(entry) > section_rank(existing) {
                             *existing = entry.clone();
                         }
                     }
@@ -490,6 +537,7 @@ impl ComposableState for SectionsV1 {
         }
         self.sort();
         self.sections.dedup_by_key(|entry| entry.section.id);
+        self.break_parent_cycles();
         self.enforce_cap_and_sort();
         Ok(())
     }
@@ -710,5 +758,67 @@ mod tests {
                 .sort_order,
             50
         );
+    }
+
+    #[test]
+    fn concurrent_parent_cycle_breaks_deterministically_and_delta_is_directional() {
+        let state = board();
+        let mut base = SectionsV1::default();
+        base.sections
+            .push(AuthorizedSectionV1::new(section(1, None), &owner(), None));
+        base.sections
+            .push(AuthorizedSectionV1::new(section(2, None), &owner(), None));
+
+        // Peer A sets 1.parent = 2 (gen 2); Peer B concurrently sets 2.parent = 1 (gen 2).
+        let mut s1_v2 = section(1, Some(2));
+        s1_v2.generation = 2;
+        let mut peer_a = base.clone();
+        peer_a
+            .apply_delta(
+                &state,
+                &params(),
+                &Some(SectionsDelta {
+                    sections: vec![AuthorizedSectionV1::new(s1_v2, &owner(), None)],
+                }),
+            )
+            .unwrap();
+
+        let mut s2_v2 = section(2, Some(1));
+        s2_v2.generation = 2;
+        let mut peer_b = base.clone();
+        peer_b
+            .apply_delta(
+                &state,
+                &params(),
+                &Some(SectionsDelta {
+                    sections: vec![AuthorizedSectionV1::new(s2_v2, &owner(), None)],
+                }),
+            )
+            .unwrap();
+
+        // Merging in either order breaks the cycle identically and verifies cleanly.
+        let mut ab = peer_a.clone();
+        let d_ba = peer_b
+            .delta(&state, &params(), &ab.summarize(&state, &params()))
+            .expect("peer B has gen-2 update for section 2");
+        ab.apply_delta(&state, &params(), &Some(d_ba)).unwrap();
+
+        let mut ba = peer_b.clone();
+        let d_ab = peer_a
+            .delta(&state, &params(), &ba.summarize(&state, &params()))
+            .expect("peer A has gen-2 update for section 1");
+        ba.apply_delta(&state, &params(), &Some(d_ab)).unwrap();
+
+        assert_eq!(ab, ba);
+        ab.verify(&state, &params())
+            .expect("merged sections must be acyclic and verify");
+        // Larger SectionId ([2;32]) was dropped to break the cycle.
+        assert!(ab.exists(&SectionId::from_bytes([1u8; 32])));
+        assert!(!ab.exists(&SectionId::from_bytes([2u8; 32])));
+
+        // Directional delta: stale peer at `base` must NOT send gen-1 section 1 to peer A (gen-2).
+        assert!(base
+            .delta(&state, &params(), &peer_a.summarize(&state, &params()))
+            .is_none());
     }
 }

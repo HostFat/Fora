@@ -625,14 +625,12 @@ mod tests {
         );
         let proof = MemberProofV1 {
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             membership: Some(Box::new(
                 crate::board_state::member_shards::MemberShardEntryV1 {
                     member,
                     invite_chain: Vec::new(),
                     invite_token: None,
                     ownership_transfers: Vec::new(),
-                    transfer_admins: Vec::new(),
                     board_config: None,
                 },
             )),

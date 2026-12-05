@@ -77,13 +77,11 @@ fn member_proof(
     );
     let proof = MemberProofV1 {
         ownership_transfers: Vec::new(),
-        transfer_admins: Vec::new(),
         membership: Some(Box::new(MemberShardEntryV1 {
             member: authorized.clone(),
             invite_chain: Vec::new(),
             invite_token: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         })),
     };
@@ -245,7 +243,6 @@ fn slo_sharded_members_and_profiles_budgets() {
                 invite_chain: Vec::new(),
                 invite_token: None,
                 ownership_transfers: Vec::new(),
-                transfer_admins: Vec::new(),
                 board_config: None,
             }],
         };
@@ -411,7 +408,6 @@ fn slo_sharded_activity_and_moderation_feeds() {
             signer_key: Some(owner_vk.clone()),
             authority: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
         };
         let r_delta = ReportFeedDeltaV1 {
             reports: vec![rep],

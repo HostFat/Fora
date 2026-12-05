@@ -10,13 +10,10 @@
 //! - each shard entry is self-verifying (carrying its invite chain or invite
 //!   token) so the contract validates deltas without fetching the other shards.
 
-use crate::board_state::admin::AuthorizedAdmin;
 use crate::board_state::configuration::AuthorizedConfigurationV1;
 use crate::board_state::invites::{join_message, AuthorizedInviteToken};
 use crate::board_state::member::{AuthorizedMember, MemberId, MembersV1};
-use crate::board_state::ownership::{
-    AuthorizedOwnerTransfer, MAX_OWNER_TRANSFERS, MAX_SUCCESSION_VOTES,
-};
+use crate::board_state::ownership::{AuthorizedOwnerTransfer, MAX_OWNER_TRANSFERS};
 use crate::board_state::rate_limit::system_time_ms;
 use crate::board_state::roles::AuthorityProof;
 use crate::board_state::ChatBoardParametersV1;
@@ -26,7 +23,7 @@ use crate::crypto::{
 use crate::util::verify_struct;
 use crate::ChatBoardStateV1;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Fixed number of deterministic member buckets per board.
 pub const MEMBER_SHARD_COUNT: u16 = 64;
@@ -34,8 +31,6 @@ pub const MEMBER_SHARD_COUNT: u16 = 64;
 pub const MAX_MEMBERS_PER_SHARD: usize = 400;
 /// Maximum invite-chain depth accepted inside one shard entry.
 pub const MAX_MEMBER_INVITE_CHAIN: usize = 16;
-/// Unified cap on owner-signed admin records carried in standalone proof snapshots.
-pub const MAX_TRANSFER_ADMINS: usize = MAX_SUCCESSION_VOTES;
 /// Maximum nested authority proof depth when verifying delegated invite tokens
 /// inside a standalone shard contract.
 const MAX_SHARD_AUTHORITY_DEPTH: u8 = 8;
@@ -128,10 +123,6 @@ pub struct MemberShardEntryV1 {
     /// on boards that never transferred ownership.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ownership_transfers: Vec<AuthorizedOwnerTransfer>,
-    /// Admin appointment records needed to verify admin-quorum succession
-    /// transfers inside `ownership_transfers`. Empty for normal transfers.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub transfer_admins: Vec<AuthorizedAdmin>,
     /// Owner-signed board configuration snapshot needed to verify an Open Join
     /// entry independently inside a standalone shard or topic contract.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,8 +136,6 @@ pub struct MemberShardEntryV1 {
 pub struct MemberProofV1 {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ownership_transfers: Vec<AuthorizedOwnerTransfer>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub transfer_admins: Vec<AuthorizedAdmin>,
     /// Membership entry proving the member's invite chain or invite token.
     /// `None` only when the subject is itself a verified owner in
     /// `ownership_transfers`.
@@ -177,17 +166,13 @@ pub fn owner_key_at_epochs(epochs: &[OwnerEpoch], at_ms: i64) -> VerifyingKeySet
 ///
 /// Standalone proofs do not carry a full board admin roster or authority root
 /// commitment, so emergency admin-quorum succession transfers cannot be safely
-/// verified from caller-supplied `transfer_admins` alone and are rejected here.
+/// verified standalone and are rejected here.
 pub fn verify_ownership_epochs(
     founding_owner: &VerifyingKeySet,
     transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
 ) -> Result<Vec<OwnerEpoch>, String> {
     if transfers.len() > MAX_OWNER_TRANSFERS {
         return Err("ownership transfer chain exceeds maximum length".to_string());
-    }
-    if transfer_admins.len() > MAX_TRANSFER_ADMINS {
-        return Err("too many transfer admin records in standalone proof".to_string());
     }
     let mut epochs: Vec<OwnerEpoch> = vec![OwnerEpoch {
         key: founding_owner.clone(),
@@ -240,66 +225,112 @@ pub fn verify_ownership_epochs(
         last_time = at;
     }
 
-    // Verify every carried `transfer_admins` record against the verified owner
-    // epochs so unauthenticated/forged admin records can never be injected.
-    let mut seen_admins = HashSet::with_capacity(transfer_admins.len());
-    for admin in transfer_admins {
-        if !seen_admins.insert(admin.admin.id()) {
-            return Err("duplicate transfer admin record in standalone proof".to_string());
-        }
-        let at_ms = system_time_ms(admin.admin.signed_at);
-        let owner_key = owner_key_at_epochs(&epochs, at_ms);
-        admin
-            .verify_signature(&owner_key)
-            .map_err(|e| format!("invalid transfer admin signature in standalone proof: {e}"))?;
-    }
-
     Ok(epochs)
 }
 
-/// Deterministically merge incoming ownership transfer snapshots into `target`,
-/// deduplicating by generation (lowest `sig_tie_hash` wins) and capping at
-/// `MAX_OWNER_TRANSFERS`.
+/// Deterministically merge incoming ownership transfer snapshots into `target`
+/// using canonical `OwnershipV1::cleanup` ordering (`(generation, digest, sig_tie_hash)`),
+/// truncating broken suffixes on gen-1 forks while rejecting forged incoming transfers.
 pub fn merge_ownership_transfers(
+    founding_owner: &VerifyingKeySet,
     target: &mut Vec<AuthorizedOwnerTransfer>,
     incoming: &[AuthorizedOwnerTransfer],
-) {
-    for transfer in incoming {
-        match target
-            .iter_mut()
-            .find(|t| t.transfer.generation == transfer.transfer.generation)
+) -> Result<(), String> {
+    if incoming.is_empty() {
+        return Ok(());
+    }
+    for entry in incoming {
+        if !entry.succession_approvals.is_empty() {
+            return Err(
+                "emergency succession transfers cannot be verified in standalone proofs without a full board authority commitment"
+                    .to_string(),
+            );
+        }
+        if entry.transfer.generation == 0
+            || entry.transfer.generation > MAX_OWNER_TRANSFERS as u64
         {
-            Some(existing) => {
-                if sig_tie_hash(&transfer.signature) < sig_tie_hash(&existing.signature) {
-                    *existing = transfer.clone();
-                }
-            }
-            None => target.push(transfer.clone()),
+            return Err("standalone ownership transfer generation is out of range".to_string());
+        }
+        if entry.transfer.to == entry.transfer.from {
+            return Err("owner cannot transfer board to itself".to_string());
+        }
+        if MemberId::from(&entry.transfer.to_key) != entry.transfer.to {
+            return Err("ownership transfer target key does not match id".to_string());
         }
     }
-    target.sort_by_key(|t| t.transfer.generation);
-    target.truncate(MAX_OWNER_TRANSFERS);
-}
 
-/// Deterministically merge incoming `transfer_admins` snapshots into `target`,
-/// deduplicating by admin `MemberId` (highest generation, then lowest
-/// `sig_tie_hash`) and capping at `MAX_TRANSFER_ADMINS`.
-pub fn merge_transfer_admins(target: &mut Vec<AuthorizedAdmin>, incoming: &[AuthorizedAdmin]) {
-    for admin in incoming {
-        match target.iter_mut().find(|a| a.admin.id() == admin.admin.id()) {
-            Some(existing) => {
-                let take = admin.admin.generation > existing.admin.generation
-                    || (admin.admin.generation == existing.admin.generation
-                        && sig_tie_hash(&admin.signature) < sig_tie_hash(&existing.signature));
-                if take {
-                    *existing = admin.clone();
-                }
-            }
-            None => target.push(admin.clone()),
+    let mut candidates: Vec<AuthorizedOwnerTransfer> = target
+        .iter()
+        .chain(incoming.iter())
+        .cloned()
+        .collect();
+    candidates.sort_by_key(|entry| {
+        (
+            entry.transfer.generation,
+            entry.transfer.digest(),
+            sig_tie_hash(&entry.signature),
+        )
+    });
+    candidates.dedup();
+
+    // Verify that every incoming transfer belongs to at least one cryptographically
+    // valid chain rooted at `founding_owner` in `target ∪ incoming` so forged
+    // transfers are rejected while valid concurrent forks merge cleanly.
+    let mut valid_keys_by_gen: HashMap<u64, Vec<(MemberId, VerifyingKeySet, i64)>> = HashMap::new();
+    valid_keys_by_gen.insert(
+        0,
+        vec![(MemberId::from(founding_owner), founding_owner.clone(), 0)],
+    );
+    let mut verified_candidates: Vec<AuthorizedOwnerTransfer> = Vec::new();
+    for entry in &candidates {
+        let gen = entry.transfer.generation;
+        let at = system_time_ms(entry.transfer.transferred_at);
+        let extends_valid_parent = valid_keys_by_gen
+            .get(&(gen - 1))
+            .is_some_and(|parents| {
+                parents.iter().any(|(from_id, from_key, prev_at)| {
+                    *from_id == entry.transfer.from
+                        && at >= *prev_at
+                        && entry.verify_signature(from_key).is_ok()
+                })
+            });
+        if extends_valid_parent {
+            valid_keys_by_gen.entry(gen).or_default().push((
+                entry.transfer.to,
+                entry.transfer.to_key.clone(),
+                at,
+            ));
+            verified_candidates.push(entry.clone());
         }
     }
-    target.sort_by_key(|a| *a.admin.id().as_bytes());
-    target.truncate(MAX_TRANSFER_ADMINS);
+    for entry in incoming {
+        if !verified_candidates.contains(entry) {
+            return Err("invalid or unchained ownership transfer in delta".to_string());
+        }
+    }
+
+    // Canonical `OwnershipV1::cleanup` chain selection: lowest `(digest, sig_tie_hash)`
+    // at each sequential generation wins, truncating broken suffixes on forks.
+    let mut canonical: Vec<AuthorizedOwnerTransfer> = Vec::new();
+    for generation in 1..=(MAX_OWNER_TRANSFERS as u64) {
+        let mut accepted = false;
+        for entry in verified_candidates
+            .iter()
+            .filter(|entry| entry.transfer.generation == generation)
+        {
+            canonical.push(entry.clone());
+            if verify_ownership_epochs(founding_owner, &canonical).is_ok() {
+                accepted = true;
+                break;
+            }
+            canonical.pop();
+        }
+        if !accepted {
+            break;
+        }
+    }
+    *target = canonical;
+    Ok(())
 }
 
 /// Verify an ownership transfer chain starting at `founding_owner` and return
@@ -307,9 +338,8 @@ pub fn merge_transfer_admins(target: &mut Vec<AuthorizedAdmin>, incoming: &[Auth
 pub fn verify_ownership_chain(
     founding_owner: &VerifyingKeySet,
     transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
 ) -> Result<Vec<VerifyingKeySet>, String> {
-    let epochs = verify_ownership_epochs(founding_owner, transfers, transfer_admins)?;
+    let epochs = verify_ownership_epochs(founding_owner, transfers)?;
     let mut keys = Vec::with_capacity(epochs.len());
     for epoch in epochs {
         if !keys.contains(&epoch.key) {
@@ -334,11 +364,7 @@ pub fn verify_member_proof(
         return Ok(());
     }
     let proof = proof.ok_or_else(|| "non-owner record requires a membership proof".to_string())?;
-    let owner_epochs = verify_ownership_epochs(
-        board_owner,
-        &proof.ownership_transfers,
-        &proof.transfer_admins,
-    )?;
+    let owner_epochs = verify_ownership_epochs(board_owner, &proof.ownership_transfers)?;
     if owner_epochs.iter().any(|epoch| epoch.key == *member_vk) {
         return Ok(());
     }
@@ -361,7 +387,6 @@ pub fn verify_moderation_proof_standalone(
     signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
 ) -> Result<(), String> {
     verify_moderation_proof_standalone_at(
         board_owner,
@@ -369,7 +394,6 @@ pub fn verify_moderation_proof_standalone(
         signer_key,
         proof,
         ownership_transfers,
-        transfer_admins,
         None,
     )
 }
@@ -383,7 +407,6 @@ pub fn verify_moderation_proof_standalone_at(
     signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
     at_ms: Option<i64>,
 ) -> Result<(), String> {
     verify_role_proof_standalone_at(
@@ -392,7 +415,6 @@ pub fn verify_moderation_proof_standalone_at(
         signer_key,
         proof,
         ownership_transfers,
-        transfer_admins,
         at_ms,
         |role| role.can_delete_posts || role.can_manage_trash,
         "report resolution",
@@ -407,7 +429,6 @@ pub fn verify_image_retire_proof_standalone_at(
     signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
     at_ms: Option<i64>,
 ) -> Result<(), String> {
     verify_role_proof_standalone_at(
@@ -416,7 +437,6 @@ pub fn verify_image_retire_proof_standalone_at(
         signer_key,
         proof,
         ownership_transfers,
-        transfer_admins,
         at_ms,
         |role| role.can_retire_images,
         "image retirement",
@@ -431,7 +451,6 @@ pub fn verify_member_moderation_proof_standalone_at(
     signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
     at_ms: Option<i64>,
 ) -> Result<(), String> {
     verify_role_proof_standalone_at(
@@ -440,7 +459,6 @@ pub fn verify_member_moderation_proof_standalone_at(
         signer_key,
         proof,
         ownership_transfers,
-        transfer_admins,
         at_ms,
         |role| role.can_delete_posts || role.can_manage_trash,
         "member moderation",
@@ -455,7 +473,6 @@ pub fn verify_admin_proof_standalone_at(
     signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
     at_ms: Option<i64>,
 ) -> Result<(), String> {
     verify_role_proof_standalone_at(
@@ -464,7 +481,6 @@ pub fn verify_admin_proof_standalone_at(
         signer_key,
         proof,
         ownership_transfers,
-        transfer_admins,
         at_ms,
         |_| false,
         "board secret distribution",
@@ -479,7 +495,6 @@ pub fn verify_trash_proof_standalone_at(
     signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
     at_ms: Option<i64>,
 ) -> Result<(), String> {
     verify_role_proof_standalone_at(
@@ -488,7 +503,6 @@ pub fn verify_trash_proof_standalone_at(
         signer_key,
         proof,
         ownership_transfers,
-        transfer_admins,
         at_ms,
         |role| role.can_manage_trash,
         "trash secret distribution",
@@ -503,7 +517,6 @@ pub fn verify_category_distributor_proof_standalone_at(
     signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
     at_ms: Option<i64>,
 ) -> Result<(), String> {
     verify_role_proof_standalone_at(
@@ -512,7 +525,6 @@ pub fn verify_category_distributor_proof_standalone_at(
         signer_key,
         proof,
         ownership_transfers,
-        transfer_admins,
         at_ms,
         |role| role.can_distribute_keys,
         "category secret distribution",
@@ -528,7 +540,6 @@ pub fn verify_distributor_proof_standalone_at(
     signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
     at_ms: Option<i64>,
 ) -> Result<(), String> {
     verify_role_proof_standalone_at(
@@ -537,7 +548,6 @@ pub fn verify_distributor_proof_standalone_at(
         signer_key,
         proof,
         ownership_transfers,
-        transfer_admins,
         at_ms,
         |role| role.can_distribute_keys || role.can_manage_trash,
         "secret distribution",
@@ -551,7 +561,6 @@ fn verify_role_proof_standalone_at(
     signer_key: &VerifyingKeySet,
     proof: Option<&AuthorityProof>,
     ownership_transfers: &[AuthorizedOwnerTransfer],
-    transfer_admins: &[AuthorizedAdmin],
     at_ms: Option<i64>,
     role_allows: impl Fn(&crate::board_state::roles::Role) -> bool,
     action_label: &str,
@@ -559,7 +568,7 @@ fn verify_role_proof_standalone_at(
     if MemberId::from(signer_key) != *signer {
         return Err(format!("{action_label} signer key does not match signer id"));
     }
-    let owner_epochs = verify_ownership_epochs(board_owner, ownership_transfers, transfer_admins)?;
+    let owner_epochs = verify_ownership_epochs(board_owner, ownership_transfers)?;
     let valid_owner_key = match at_ms {
         Some(ms) => owner_key_at_epochs(&owner_epochs, ms),
         None => owner_epochs
@@ -683,11 +692,7 @@ impl MemberShardEntryV1 {
                 params.bucket
             ));
         }
-        let owner_epochs = verify_ownership_epochs(
-            owner_keys,
-            &self.ownership_transfers,
-            &self.transfer_admins,
-        )?;
+        let owner_epochs = verify_ownership_epochs(owner_keys, &self.ownership_transfers)?;
         self.verify_against_epochs(owner_keys, &owner_epochs)
     }
 
@@ -1080,12 +1085,21 @@ pub struct MemberShardDeltaV1 {
     pub entries: Vec<MemberShardEntryV1>,
 }
 
+fn entry_tie(e: &MemberShardEntryV1) -> ([u8; 32], [u8; 32]) {
+    let sig = sig_tie_hash(&e.member.signature);
+    let mut bytes = Vec::new();
+    let _ = ciborium::ser::into_writer(e, &mut bytes);
+    (sig, *blake3::hash(&bytes).as_bytes())
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct MemberShardSummaryV1 {
     #[serde(default)]
     pub has_owner_keys: bool,
+    /// Map from `MemberId` to canonical `entry_tie` `(sig_tie_hash, cbor_blake3)`
+    /// so concurrent entries for the same member converge directionally over delta sync.
     #[serde(default)]
-    pub member_ids: BTreeSet<MemberId>,
+    pub member_ties: BTreeMap<MemberId, ([u8; 32], [u8; 32])>,
     /// Maximum retained `MemberId` when the shard is at `MAX_MEMBERS_PER_SHARD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_floor: Option<MemberId>,
@@ -1159,12 +1173,6 @@ impl MemberShardStateV1 {
                         continue;
                     }
                     entry.verify(params, owner_keys)?;
-                    let entry_tie = |e: &MemberShardEntryV1| {
-                        let sig = sig_tie_hash(&e.member.signature);
-                        let mut bytes = Vec::new();
-                        let _ = ciborium::ser::into_writer(e, &mut bytes);
-                        (sig, *blake3::hash(&bytes).as_bytes())
-                    };
                     if entry_tie(entry) < entry_tie(existing) {
                         by_id.insert(key, entry.clone());
                     }
@@ -1191,7 +1199,11 @@ impl MemberShardStateV1 {
         };
         MemberShardSummaryV1 {
             has_owner_keys: self.owner_keys.is_some(),
-            member_ids: self.entries.iter().map(MemberShardEntryV1::member_id).collect(),
+            member_ties: self
+                .entries
+                .iter()
+                .map(|entry| (entry.member_id(), entry_tie(entry)))
+                .collect(),
             retention_floor,
         }
     }
@@ -1205,8 +1217,8 @@ impl MemberShardStateV1 {
             .iter()
             .filter(|entry| {
                 let id = entry.member_id();
-                if summary.member_ids.contains(&id) {
-                    return false;
+                if let Some(peer_tie) = summary.member_ties.get(&id) {
+                    return entry_tie(entry) < *peer_tie;
                 }
                 if let Some(max_id) = summary.retention_floor {
                     if id.as_bytes() > max_id.as_bytes() {
@@ -1411,7 +1423,6 @@ mod tests {
             invite_chain: Vec::new(),
             invite_token: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         };
 
@@ -1456,7 +1467,6 @@ mod tests {
             invite_chain: Vec::new(),
             invite_token: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         };
         let mut state = MemberShardStateV1::default();
@@ -1497,7 +1507,6 @@ mod tests {
             invite_chain: vec![alice_member],
             invite_token: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         };
         let mut state = MemberShardStateV1::default();
@@ -1562,7 +1571,6 @@ mod tests {
             invite_chain: Vec::new(),
             invite_token: Some(token.clone()),
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         };
         let mut state = MemberShardStateV1::default();
@@ -1641,7 +1649,6 @@ mod tests {
                 invite_chain: Vec::new(),
                 invite_token: None,
                 ownership_transfers: Vec::new(),
-                transfer_admins: Vec::new(),
                 board_config: None,
             },
             MemberShardEntryV1 {
@@ -1649,7 +1656,6 @@ mod tests {
                 invite_chain: Vec::new(),
                 invite_token: None,
                 ownership_transfers: Vec::new(),
-                transfer_admins: Vec::new(),
                 board_config: None,
             },
         ];
@@ -1713,7 +1719,6 @@ mod tests {
             invite_chain: Vec::new(),
             invite_token: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         };
         let mut state = MemberShardStateV1::default();
@@ -1779,7 +1784,6 @@ mod tests {
             invite_chain: Vec::new(),
             invite_token: Some(forged_token),
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         };
         let mut state = MemberShardStateV1::default();
@@ -1866,7 +1870,6 @@ mod tests {
             invite_chain: Vec::new(),
             invite_token: Some(admin_token),
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         };
         let bob_params = MemberShardParametersV1 {
@@ -1958,7 +1961,6 @@ mod tests {
             invite_chain: Vec::new(),
             invite_token: Some(mgr_token),
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         };
         let carol_params = MemberShardParametersV1 {
@@ -2025,31 +2027,14 @@ mod tests {
             invite_chain: Vec::new(),
             invite_token: None,
             ownership_transfers: vec![direct_transfer.clone()],
-            transfer_admins: Vec::new(),
             board_config: None,
         };
         entry
             .verify(&params, &founding_vk)
             .expect("member invited by post-transfer owner verifies");
 
-        // 2) Emergency succession transfers cannot be verified from caller-supplied
-        // transfer_admins in standalone proofs without a full board authority commitment.
-        let admin2_rec = AuthorizedAdmin::new(
-            Admin {
-                member_id: admin2_id,
-                generation: 1,
-                signed_at: t1,
-            },
-            &admin1,
-        );
-        let succ_rec = AuthorizedAdmin::new(
-            Admin {
-                member_id: successor_id,
-                generation: 1,
-                signed_at: t1,
-            },
-            &admin1,
-        );
+        // 2) Emergency succession transfers cannot be verified in standalone proofs
+        // without a full board authority commitment.
         let vote1 = AuthorizedSuccessionVoteV1::new(
             SuccessionVoteV1 {
                 from: admin1_id,
@@ -2101,7 +2086,6 @@ mod tests {
             invite_chain: Vec::new(),
             invite_token: None,
             ownership_transfers: vec![direct_transfer.clone(), succession_transfer.clone()],
-            transfer_admins: vec![admin2_rec, succ_rec],
             board_config: None,
         };
         assert!(
@@ -2118,7 +2102,7 @@ mod tests {
             },
             &founding,
         );
-        let epochs = verify_ownership_epochs(&founding_vk, &[direct_transfer], &[]).unwrap();
+        let epochs = verify_ownership_epochs(&founding_vk, &[direct_transfer]).unwrap();
         assert!(
             MemberShardEntryV1::verify_standalone_admin_authority(
                 &epochs,
@@ -2158,7 +2142,6 @@ mod tests {
             invite_chain: Vec::new(),
             invite_token: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         };
 
@@ -2254,7 +2237,6 @@ mod tests {
             invite_chain: Vec::new(),
             invite_token: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: Some(auth_cfg.clone()),
         };
         let shard_params = MemberShardParametersV1 {
@@ -2360,7 +2342,6 @@ mod tests {
             invite_chain: Vec::new(),
             invite_token: Some(invite_token.clone()),
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         };
         let params = MemberShardParametersV1 {
@@ -2410,36 +2391,157 @@ mod tests {
     }
 
     #[test]
-    fn verify_ownership_epochs_rejects_forged_transfer_admins_and_accepts_valid() {
-        use crate::board_state::admin::Admin;
+    fn merge_ownership_transfers_truncates_broken_suffix_on_gen1_fork() {
+        use crate::board_state::ownership::{OutgoingOwnerAction, OwnerTransferV1};
+        use crate::board_state::rate_limit::system_time_from_ms;
 
-        let owner = key(50);
-        let owner_vk = owner.verifying_key();
-        let attacker = key(51);
-        let admin_sk = key(52);
+        let founder = key(60);
+        let a = key(61);
+        let b = key(62);
+        let c = key(63);
+        let founder_vk = founder.verifying_key();
 
-        let forged_admin = AuthorizedAdmin::new(
-            Admin {
-                member_id: admin_sk.member_id(),
+        let t1_a = AuthorizedOwnerTransfer::new(
+            OwnerTransferV1 {
+                from: founder.member_id(),
+                to: a.member_id(),
+                to_key: a.verifying_key(),
                 generation: 1,
-                signed_at: SystemTime::UNIX_EPOCH,
+                transferred_at: system_time_from_ms(1_000),
+                outgoing: OutgoingOwnerAction::Member,
             },
-            &attacker,
+            &founder,
         );
-        assert!(
-            verify_ownership_epochs(&owner_vk, &[], &[forged_admin]).is_err(),
-            "unverified/forged transfer_admins must be rejected"
+        let t1_b = AuthorizedOwnerTransfer::new(
+            OwnerTransferV1 {
+                from: founder.member_id(),
+                to: b.member_id(),
+                to_key: b.verifying_key(),
+                generation: 1,
+                transferred_at: system_time_from_ms(1_000),
+                outgoing: OutgoingOwnerAction::Member,
+            },
+            &founder,
+        );
+        // Determine which gen-1 fork has the lower canonical (digest, sig_tie) and put a gen-2
+        // suffix on the LOSING fork so merging must truncate the broken gen-2 suffix.
+        let (winner, loser, loser_sk) = if (t1_a.transfer.digest(), sig_tie_hash(&t1_a.signature))
+            < (t1_b.transfer.digest(), sig_tie_hash(&t1_b.signature))
+        {
+            (t1_a, t1_b, &b)
+        } else {
+            (t1_b, t1_a, &a)
+        };
+        let t2_on_loser = AuthorizedOwnerTransfer::new(
+            OwnerTransferV1 {
+                from: loser_sk.member_id(),
+                to: c.member_id(),
+                to_key: c.verifying_key(),
+                generation: 2,
+                transferred_at: system_time_from_ms(2_000),
+                outgoing: OutgoingOwnerAction::Member,
+            },
+            loser_sk,
         );
 
-        let valid_admin = AuthorizedAdmin::new(
-            Admin {
-                member_id: admin_sk.member_id(),
-                generation: 1,
-                signed_at: SystemTime::UNIX_EPOCH,
+        let mut chain_ab = vec![loser.clone(), t2_on_loser.clone()];
+        merge_ownership_transfers(&founder_vk, &mut chain_ab, &[winner.clone()])
+            .expect("gen-1 fork merge must succeed and truncate broken suffix");
+        assert_eq!(chain_ab, vec![winner.clone()]);
+        verify_ownership_epochs(&founder_vk, &chain_ab).unwrap();
+
+        let mut chain_ba = vec![winner.clone()];
+        merge_ownership_transfers(&founder_vk, &mut chain_ba, &[loser, t2_on_loser])
+            .expect("reverse order merge must also succeed");
+        assert_eq!(chain_ba, chain_ab);
+    }
+
+    #[test]
+    fn member_shard_delta_converges_concurrent_entries_for_same_member() {
+        let owner = key(70);
+        let inviter = key(71);
+        let bob = key(72);
+        let owner_vk = owner.verifying_key();
+        let params = MemberShardParametersV1 {
+            owner: owner.key_set_id(),
+            bucket: member_shard_bucket(&bob.member_id()),
+        };
+        let inviter_member = AuthorizedMember::new(
+            Member {
+                owner_member_id: owner.member_id(),
+                invited_by: owner.member_id(),
+                member_vk: inviter.verifying_key(),
+                join_proof: None,
+                open_join: None,
             },
             &owner,
         );
-        verify_ownership_epochs(&owner_vk, &[], &[valid_admin])
-            .expect("owner-signed transfer_admins verifies cleanly");
+        // Two valid entries for Bob: one invited directly by owner, one by inviter.
+        let entry_direct = MemberShardEntryV1 {
+            member: AuthorizedMember::new(
+                Member {
+                    owner_member_id: owner.member_id(),
+                    invited_by: owner.member_id(),
+                    member_vk: bob.verifying_key(),
+                    join_proof: None,
+                    open_join: None,
+                },
+                &owner,
+            ),
+            invite_chain: Vec::new(),
+            invite_token: None,
+            ownership_transfers: Vec::new(),
+            board_config: None,
+        };
+        let entry_chain = MemberShardEntryV1 {
+            member: AuthorizedMember::new(
+                Member {
+                    owner_member_id: owner.member_id(),
+                    invited_by: inviter.member_id(),
+                    member_vk: bob.verifying_key(),
+                    join_proof: None,
+                    open_join: None,
+                },
+                &inviter,
+            ),
+            invite_chain: vec![inviter_member],
+            invite_token: None,
+            ownership_transfers: Vec::new(),
+            board_config: None,
+        };
+        let mut peer_a = MemberShardStateV1::default();
+        peer_a
+            .apply_delta(
+                &params,
+                &MemberShardDeltaV1 {
+                    owner_keys: Some(owner_vk.clone()),
+                    entries: vec![entry_direct],
+                },
+            )
+            .unwrap();
+        let mut peer_b = MemberShardStateV1::default();
+        peer_b
+            .apply_delta(
+                &params,
+                &MemberShardDeltaV1 {
+                    owner_keys: Some(owner_vk),
+                    entries: vec![entry_chain],
+                },
+            )
+            .unwrap();
+
+        // Exactly one direction produces a delta, and applying it converges both peers with zero spin!
+        let d_ab = peer_a.delta(&peer_b.summarize());
+        let d_ba = peer_b.delta(&peer_a.summarize());
+        assert_ne!(d_ab.is_some(), d_ba.is_some(), "tie-break must be strictly directional");
+        if let Some(d) = d_ab {
+            peer_b.apply_delta(&params, &d).unwrap();
+        }
+        if let Some(d) = d_ba {
+            peer_a.apply_delta(&params, &d).unwrap();
+        }
+        assert_eq!(peer_a, peer_b);
+        assert!(peer_a.delta(&peer_b.summarize()).is_none());
+        assert!(peer_b.delta(&peer_a.summarize()).is_none());
     }
 }

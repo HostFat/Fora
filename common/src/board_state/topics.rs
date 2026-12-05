@@ -235,8 +235,6 @@ pub struct AuthorizedTopicReportResolutionV1 {
     pub authority: Option<Box<AuthorityProof>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ownership_transfers: Vec<crate::board_state::ownership::AuthorizedOwnerTransfer>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub transfer_admins: Vec<crate::board_state::admin::AuthorizedAdmin>,
     pub signature: SignatureSet,
 }
 

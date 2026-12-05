@@ -151,9 +151,10 @@ impl ContractInterface for ActivityContract {
     }
 
     fn summarize_state(
-        _parameters: Parameters<'static>,
+        parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let activity = if state.as_ref().is_empty() {
             ActivityStateV1::default()
         } else {
@@ -169,10 +170,11 @@ impl ContractInterface for ActivityContract {
     }
 
     fn get_state_delta(
-        _parameters: Parameters<'static>,
+        parameters: Parameters<'static>,
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         check_size(state.as_ref(), MAX_STATE_BYTES, "activity state")?;
         check_size(summary.as_ref(), MAX_STATE_BYTES, "activity summary")?;
         if state.as_ref().is_empty() {

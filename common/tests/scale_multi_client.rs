@@ -310,7 +310,6 @@ fn bench_member_proof(member_sk: &ForaSigningKey) -> MemberProofV1 {
     let owner_id = owner_sk.member_id();
     MemberProofV1 {
         ownership_transfers: Vec::new(),
-        transfer_admins: Vec::new(),
         membership: Some(Box::new(MemberShardEntryV1 {
             member: AuthorizedMember::new(
                 Member {
@@ -325,7 +324,6 @@ fn bench_member_proof(member_sk: &ForaSigningKey) -> MemberProofV1 {
             invite_chain: Vec::new(),
             invite_token: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         })),
     }
@@ -416,7 +414,6 @@ fn moderation_feed(section: Option<MessageId>) -> ReportFeedStateV1 {
             signer_key: Some(owner_key.verifying_key()),
             authority: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
         });
     }
     let mut state = ReportFeedStateV1::default();
@@ -966,7 +963,6 @@ fn membership_scenario(members: usize, sections: usize) {
             invite_chain: Vec::new(),
             invite_token: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         });
     }
@@ -1001,7 +997,6 @@ fn membership_scenario(members: usize, sections: usize) {
             invite_chain: Vec::new(),
             invite_token: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             board_config: None,
         }],
     };

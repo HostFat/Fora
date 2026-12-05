@@ -27,3 +27,10 @@ description = "Pre-Phase-4 PQ DM delegate before revocation and join-proof harde
 date = "2026-12-05"
 delegate_key = "5481bc537b8dcfd7d648119414198f1419baee4a1ef5293ab6c64cf28e3445b6"
 code_hash = "c20326dd5d2b92acfbcc7629a046c91097859eda0a88ce45d074fef362a793d2"
+
+[[entry]]
+version = "V4"
+description = "Pre-Pass-2 DM delegate before conversation_id/part binding and key zeroization"
+date = "2026-12-05"
+delegate_key = "b35f8f0af01c08b6339fcce7f10791b2d400be081471ed5769c879817cccafed"
+code_hash = "b3e74434177aeeda2c1745c1859ed0840fe40cba9ea9d59902050e07e1328e7d"

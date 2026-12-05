@@ -31,7 +31,6 @@ fn state_into_delta(next: SecretShardStateV1) -> SecretShardDeltaV1 {
     SecretShardDeltaV1 {
         owner_keys: next.owner_keys,
         ownership_transfers: next.ownership_transfers,
-        transfer_admins: next.transfer_admins,
         board_versions: next.board_versions,
         board_secrets: next.board_secrets,
         category_secrets: next.category_secrets,
@@ -219,6 +218,11 @@ impl ContractInterface for SecretContract {
             None => Ok(StateDelta::from(Vec::new())),
         }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn fora_secret_contract_revision() -> u32 {
+    fora_core::CONTRACT_REVISION
 }
 
 #[cfg(test)]

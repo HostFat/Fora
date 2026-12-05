@@ -207,14 +207,23 @@ impl ComposableState for BoardModeV1 {
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 pub struct ChatBoardStateV1 {
     // WARNING: The order of these fields is important for the purposes of the #[composable] macro.
-    // `owner_keys` must be first, followed by `configuration`, `admin`, `ownership`, `bans`,
+    // `owner_keys` must be first, followed by `ownership`, `configuration`, `admin`, `bans`,
     // `ban_revocations`, `roles`, `invites`, `members`, `member_info`, `category_secrets`,
     // `secrets`, etc.
-    // This is due to interdependencies between the fields and the order in which they must be applied in
-    // the `apply_delta` function. DO NOT reorder fields without fully understanding the implications.
+    // `ownership` precedes `configuration` and `admin` so combined deltas/merges carrying an
+    // ownership transfer alongside new-owner configuration/admin updates resolve the new owner's
+    // key cleanly, and so ownership verification always runs against the pre-update configuration
+    // (preventing a combined delta from waiving `succession_timelock_secs`).
+    // CBOR encodes struct fields by name in a map, so this ordering is wire-compatible.
     /// Founding owner's full hybrid [`VerifyingKeySet`], bound to `ChatBoardParametersV1.owner`.
     #[serde(default)]
     pub owner_keys: OwnerKeysV1,
+
+    /// Signed ownership chain. Applied right after `owner_keys` and before
+    /// `configuration`, `admin`, and all other fields that resolve the owner
+    /// at signing time.
+    #[serde(default)]
+    pub ownership: crate::board_state::ownership::OwnershipV1,
 
     /// Configures things like maximum message length, can be updated by the owner.
     pub configuration: AuthorizedConfigurationV1,
@@ -222,12 +231,6 @@ pub struct ChatBoardStateV1 {
     /// A list of all administrators
     /// Administrator can ban, remove content
     pub admin: AdminsV1,
-
-    /// Signed ownership chain. After `admin`, so a transfer that promotes its
-    /// target in the same update verifies the appointment, and before the
-    /// fields that resolve the owner at signing time.
-    #[serde(default)]
-    pub ownership: crate::board_state::ownership::OwnershipV1,
 
     /// A list of recently banned members, a banned member can't be present in the
     /// members list and will be removed from it ifc necessary.
@@ -630,6 +633,18 @@ impl ChatBoardStateV1 {
         delta: &ChatBoardStateV1Delta,
         parameters: &ChatBoardParametersV1,
     ) -> Result<(), String> {
+        // Configuration or ownership changes can affect cross-field invariants
+        // across every field (required signature algorithms, caps, owner key
+        // resolution, and `authority_root`), so never skip cross-field checks.
+        if delta.configuration.is_some() || delta.ownership.is_some() {
+            if self.authority_root_matches(parameters) {
+                self.verify_without_authority_records(parameters)?;
+            } else {
+                <Self as ComposableState>::verify(self, self, parameters)?;
+            }
+            return Ok(());
+        }
+
         self.configuration.verify(self, parameters)?;
         self.admin.verify(self, parameters)?;
         self.ownership.verify(self, parameters)?;
@@ -641,8 +656,7 @@ impl ChatBoardStateV1 {
             || delta.invites.is_some()
             || delta.members.is_some()
             || delta.suspensions.is_some()
-            || delta.admin.is_some()
-            || delta.ownership.is_some();
+            || delta.admin.is_some();
         // The owner re-signs the root before syncing, so an authority change
         // normally arrives with a matching root and skips the per-record
         // signature checks. A member-driven change without the new root keeps
@@ -694,14 +708,7 @@ impl ChatBoardStateV1 {
         if delta.mail_addresses.is_some() {
             self.mail_addresses.verify(self, parameters)?;
         }
-        if (delta.authority_root.is_some()
-            || delta.members.is_some()
-            || delta.roles.is_some()
-            || delta.bans.is_some()
-            || delta.ban_revocations.is_some()
-            || delta.suspensions.is_some())
-            && !root_matches
-        {
+        if (delta.authority_root.is_some() || authority_changed) && !root_matches {
             self.authority_root.verify(self, parameters)?;
         }
         if delta.topic_pages.is_some() {
@@ -819,37 +826,6 @@ impl ChatBoardStateV1 {
         if self.admin.admins.len() > max_admins {
             self.admin.admins.sort_by_key(|a| a.admin.id());
             self.admin.admins.truncate(max_admins);
-        }
-
-        // The current owner has every admin power implicitly. A later signed
-        // revocation (written after a self-handover) makes the old admin
-        // record removable; ownership verification then reads the revocation
-        // instead. Keep the record until that tombstone exists, or a transfer
-        // would stop verifying.
-        let current_owner = self.ownership.current_owner(parameters);
-        if self
-            .admin
-            .admins
-            .iter()
-            .any(|admin| admin.admin.id() == current_owner)
-        {
-            let transfer_at = self
-                .ownership
-                .transfers
-                .last()
-                .map(|entry| entry.transfer.transferred_at);
-            let revoked_after = self.admin.revoked.iter().any(|revocation| {
-                revocation.id() == current_owner
-                    && match transfer_at {
-                        Some(at) => revocation.revocation.signed_at > at,
-                        None => true,
-                    }
-            });
-            if revoked_after {
-                self.admin
-                    .admins
-                    .retain(|admin| admin.admin.id() != current_owner);
-            }
         }
 
         // 5c-bis. An admin proof stops vouching for records once the owner
@@ -982,16 +958,14 @@ impl ChatBoardStateV1 {
     /// or deleted unreferenced invite tokens are pruned deterministically.
     pub const EXPIRED_RECORD_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 
-    /// Deterministic state-clock watermark derived strictly from owner-signed
-    /// timestamps inside `self` (never wall clock, and never moderator-signed
-    /// timestamps that could be inflated to prematurely purge records).
+    /// Deterministic, strictly monotonic state-clock watermark derived only from
+    /// non-droppable owner-signed timestamps inside `self` (`configuration.updated_at`
+    /// and `ownership.transfers[*].transferred_at`). Excludes wall clock, moderator-signed
+    /// timestamps, and droppable `authority_root.epoch` so CRDT merges stay associative.
     pub fn deterministic_watermark_ms(&self) -> i64 {
         let mut max_ms = crate::board_state::rate_limit::system_time_ms(
             self.configuration.configuration.updated_at,
         );
-        if let Some(root) = &self.authority_root.0 {
-            max_ms = max_ms.max(root.root.epoch);
-        }
         for transfer in &self.ownership.transfers {
             max_ms = max_ms.max(crate::board_state::rate_limit::system_time_ms(
                 transfer.transfer.transferred_at,

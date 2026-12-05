@@ -244,6 +244,8 @@ mod tests {
         let msg1 = AuthorizedDmMessage::new(
             DmMessage {
                 id: [0u8; 32],
+                conversation_id: [7u8; 32],
+                part: 0,
                 author: identity_id(&creator_id_sk),
                 device: device_id(&creator_dev_sk),
                 key_version: 0,
@@ -288,6 +290,8 @@ mod tests {
         let msg2 = AuthorizedDmMessage::new(
             DmMessage {
                 id: [0u8; 32],
+                conversation_id: [7u8; 32],
+                part: 0,
                 author: identity_id(&creator_id_sk),
                 device: device_id(&creator_dev_sk),
                 key_version: 0,
@@ -375,6 +379,8 @@ mod tests {
         let msg = AuthorizedDmMessage::new(
             DmMessage {
                 id: [0u8; 32],
+                conversation_id: conv_id,
+                part: part1_params.part,
                 author: identity_id(&creator_id_sk),
                 device: device_id(&creator_dev_sk),
                 key_version: 0,

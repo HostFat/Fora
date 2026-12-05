@@ -8,7 +8,6 @@ edition = "2021"
 license = "LGPL-3.0"
 
 [dependencies]
-serde = { version = "1.0.130", features = ["derive"] }
 ciborium = "0.2.2"
 freenet-stdlib = { version = "0.12.1", features = ["contract"] }
 fora-core = { path = "../common", features = ["contract-wasm"] }

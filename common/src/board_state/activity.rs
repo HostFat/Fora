@@ -75,6 +75,10 @@ pub struct ActivitySummaryV1 {
     pub entries: BTreeMap<(MessageId, u32), (u64, i64, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention_floor: Option<(i64, MessageId, u32)>,
+    /// Per-author worst retained `(last_activity, topic_id, part)` for non-owner
+    /// authors at `MAX_ACTIVITY_ENTRIES_PER_AUTHOR`, preventing per-author quota spin.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub author_floors: BTreeMap<MemberId, (i64, MessageId, u32)>,
 }
 
 fn sig_tie(signature: &SignatureSet) -> u64 {
@@ -245,6 +249,34 @@ impl ActivityStateV1 {
         } else {
             None
         };
+        let owner_id = self.owner_keys.as_ref().map(MemberId::from);
+        let mut by_author: BTreeMap<MemberId, Vec<&ActivityEntryV1>> = BTreeMap::new();
+        for entry in &self.entries {
+            if let Some(signer) = entry.activity.signer {
+                if Some(signer) != owner_id {
+                    by_author.entry(signer).or_default().push(entry);
+                }
+            }
+        }
+        let mut author_floors = BTreeMap::new();
+        for (author, list) in by_author {
+            if list.len() >= MAX_ACTIVITY_ENTRIES_PER_AUTHOR {
+                if let Some(tail) = list.into_iter().max_by(|left, right| {
+                    right
+                        .activity
+                        .activity
+                        .last_activity
+                        .cmp(&left.activity.activity.last_activity)
+                        .then_with(|| left.topic_id.cmp(&right.topic_id))
+                        .then_with(|| left.part.cmp(&right.part))
+                }) {
+                    author_floors.insert(
+                        author,
+                        (tail.activity.activity.last_activity, tail.topic_id, tail.part),
+                    );
+                }
+            }
+        }
         ActivitySummaryV1 {
             has_owner_keys: self.owner_keys.is_some(),
             entries: self
@@ -253,6 +285,7 @@ impl ActivityStateV1 {
                 .map(|entry| (entry.key(), entry.summary_tuple()))
                 .collect(),
             retention_floor,
+            author_floors,
         }
     }
 
@@ -273,13 +306,25 @@ impl ActivityStateV1 {
                             && sig_tie(&entry.activity.signature) < known_sig)
                 }
                 None => {
+                    let last = entry.activity.activity.last_activity;
                     if let Some((floor_last, floor_topic, floor_part)) = summary.retention_floor {
-                        let last = entry.activity.activity.last_activity;
                         if last < floor_last
                             || (last == floor_last
                                 && (entry.topic_id, entry.part) > (floor_topic, floor_part))
                         {
                             return false;
+                        }
+                    }
+                    if let Some(signer) = entry.activity.signer {
+                        if let Some(&(floor_last, floor_topic, floor_part)) =
+                            summary.author_floors.get(&signer)
+                        {
+                            if last < floor_last
+                                || (last == floor_last
+                                    && (entry.topic_id, entry.part) > (floor_topic, floor_part))
+                            {
+                                return false;
+                            }
                         }
                     }
                     true
@@ -572,13 +617,11 @@ mod tests {
         );
         let proof = MemberProofV1 {
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
             membership: Some(Box::new(MemberShardEntryV1 {
                 member: auth_member,
                 invite_chain: Vec::new(),
                 invite_token: None,
                 ownership_transfers: Vec::new(),
-                transfer_admins: Vec::new(),
                 board_config: None,
             })),
         };

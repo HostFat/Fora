@@ -641,3 +641,215 @@ fn post_apply_cleanup_guards_current_owner_in_ban_filter() {
     assert_eq!(state.bans.0[0].id(), ban_by_new_owner.id());
     state.verify(&state, &params).unwrap();
 }
+
+#[test]
+fn combined_ownership_transfer_configuration_and_admin_delta_applies_and_merges_cleanly() {
+    use crate::board_state::admin::{Admin, AdminsDelta, AuthorizedAdmin};
+    use crate::board_state::ownership::{
+        AuthorizedOwnerTransfer, OutgoingOwnerAction, OwnerTransferV1, OwnershipDelta,
+    };
+    use crate::board_state::ChatBoardStateV1Delta;
+    use std::time::{Duration, SystemTime};
+
+    let founder_sk = ForaSigningKey::from_bytes(&[11u8; 32]);
+    let successor_sk = ForaSigningKey::from_bytes(&[12u8; 32]);
+    let admin2_sk = ForaSigningKey::from_bytes(&[13u8; 32]);
+    let founder_id = founder_sk.member_id();
+    let successor_id = successor_sk.member_id();
+    let admin2_id = admin2_sk.member_id();
+    let params = ChatBoardParametersV1 {
+        owner: founder_sk.key_set_id(),
+    };
+
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    let t_transfer = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
+    let t_cfg = SystemTime::UNIX_EPOCH + Duration::from_secs(300);
+    let t_admin2 = SystemTime::UNIX_EPOCH + Duration::from_secs(400);
+
+    let mut base = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(founder_sk.verifying_key()),
+        configuration: AuthorizedConfigurationV1::new(
+            Configuration {
+                owner_member_id: founder_id,
+                ..Default::default()
+            },
+            &founder_sk,
+        ),
+        ..Default::default()
+    };
+    base.members.members.push(AuthorizedMember::new(
+        Member {
+            owner_member_id: founder_id,
+            invited_by: founder_id,
+            member_vk: successor_sk.verifying_key(),
+            join_proof: None,
+            open_join: None,
+        },
+        &founder_sk,
+    ));
+    base.admin.admins.push(AuthorizedAdmin::new(
+        Admin {
+            member_id: successor_id,
+            generation: 1,
+            signed_at: t0,
+        },
+        &founder_sk,
+    ));
+    base.normalize(&params).unwrap();
+
+    // Build a single combined delta carrying ownership transfer + successor-signed
+    // configuration + successor-signed admin appointment.
+    let transfer = AuthorizedOwnerTransfer::new(
+        OwnerTransferV1 {
+            from: founder_id,
+            to: successor_id,
+            to_key: successor_sk.verifying_key(),
+            generation: 1,
+            transferred_at: t_transfer,
+            outgoing: OutgoingOwnerAction::Member,
+        },
+        &founder_sk,
+    );
+    let mut next_cfg = base.configuration.configuration.clone();
+    next_cfg.configuration_version += 1;
+    next_cfg.max_admins = 12;
+    next_cfg.updated_at = t_cfg;
+    let auth_cfg = AuthorizedConfigurationV1::new(next_cfg, &successor_sk);
+    let new_admin = AuthorizedAdmin::new(
+        Admin {
+            member_id: admin2_id,
+            generation: 1,
+            signed_at: t_admin2,
+        },
+        &successor_sk,
+    );
+
+    let mut via_delta = base.clone();
+    via_delta
+        .apply_delta(
+            &base,
+            &params,
+            &Some(ChatBoardStateV1Delta {
+                ownership: Some(OwnershipDelta {
+                    transfers: vec![transfer],
+                    deactivations: Vec::new(),
+                    succession_votes: Vec::new(),
+                }),
+                configuration: Some(auth_cfg),
+                admin: Some(AdminsDelta::new(vec![new_admin])),
+                ..Default::default()
+            }),
+        )
+        .expect("combined ownership + configuration + admin delta must succeed");
+    via_delta.verify(&via_delta, &params).unwrap();
+    assert_eq!(via_delta.ownership.current_owner(&params), successor_id);
+    assert_eq!(via_delta.configuration.configuration.max_admins, 12);
+    assert!(via_delta.admin.admins.iter().any(|a| a.admin.id() == admin2_id));
+
+    // Merging `via_delta` into a stale peer at `base` must also succeed cleanly.
+    let mut peer = base.clone();
+    peer.merge(&base, &params, &via_delta)
+        .expect("merging transferred+reconfigured state into base peer must succeed");
+    assert_eq!(peer, via_delta);
+
+    // CBOR map round-trip remains wire-compatible after field reordering.
+    // Note: governance SLH-DSA signatures exceed ciborium's default 4 KiB scratch
+    // buffer, so deserialize with a 16 KiB scratch buffer.
+    let mut bytes = Vec::new();
+    ciborium::ser::into_writer(&via_delta, &mut bytes).unwrap();
+    let mut scratch = vec![0u8; 16 * 1024];
+    let decoded: ChatBoardStateV1 =
+        ciborium::de::from_reader_with_buffer(bytes.as_slice(), &mut scratch).unwrap();
+    assert_eq!(decoded, via_delta);
+}
+
+#[test]
+fn watermark_excludes_droppable_authority_root_so_pruning_is_associative() {
+    use crate::board_state::authority::{AuthorityTreeV1, AuthorizedAuthorityRootV1};
+    use crate::board_state::member_moderation::{AuthorizedSuspension, SuspensionV1};
+    use crate::board_state::rate_limit::system_time_from_ms;
+    use crate::board_state::reports::ReportReason;
+
+    let owner_sk = ForaSigningKey::from_bytes(&[21u8; 32]);
+    let m1_sk = ForaSigningKey::from_bytes(&[22u8; 32]);
+    let m2_sk = ForaSigningKey::from_bytes(&[23u8; 32]);
+    let owner_id = owner_sk.member_id();
+    let params = ChatBoardParametersV1 {
+        owner: owner_sk.key_set_id(),
+    };
+
+    let base_ms = 10_000i64;
+    let mut base = ChatBoardStateV1 {
+        owner_keys: OwnerKeysV1::new(owner_sk.verifying_key()),
+        configuration: AuthorizedConfigurationV1::new(
+            Configuration {
+                owner_member_id: owner_id,
+                updated_at: system_time_from_ms(base_ms),
+                ..Default::default()
+            },
+            &owner_sk,
+        ),
+        ..Default::default()
+    };
+    base.members.members.push(AuthorizedMember::new(
+        Member {
+            owner_member_id: owner_id,
+            invited_by: owner_id,
+            member_vk: m1_sk.verifying_key(),
+            join_proof: None,
+            open_join: None,
+        },
+        &owner_sk,
+    ));
+    base.normalize(&params).unwrap();
+
+    // State A: carries an authority_root with a far-future epoch (> 30 days ahead).
+    let mut a = base.clone();
+    let far_future_epoch = ChatBoardStateV1::EXPIRED_RECORD_RETENTION_MS * 4;
+    let root = AuthorityTreeV1::from_board(&a).root(far_future_epoch);
+    a.authority_root.0 = Some(AuthorizedAuthorityRootV1::new(root, &owner_sk));
+    assert_eq!(a.deterministic_watermark_ms(), base_ms);
+
+    // State B: adds member m2 (which invalidates A's authority_root on merge).
+    let mut b = base.clone();
+    b.members.members.push(AuthorizedMember::new(
+        Member {
+            owner_member_id: owner_id,
+            invited_by: owner_id,
+            member_vk: m2_sk.verifying_key(),
+            join_proof: None,
+            open_join: None,
+        },
+        &owner_sk,
+    ));
+    b.normalize(&params).unwrap();
+
+    // State C: adds a suspension that expired at 2_000ms (older than far_future - 30d,
+    // but NOT older than base_ms - 30d).
+    let mut c = base.clone();
+    c.suspensions.suspensions.push(AuthorizedSuspension::new(
+        SuspensionV1 {
+            target: m1_sk.member_id(),
+            reason: ReportReason::Spam,
+            until: 2_000,
+            created_at: 1_000,
+            generation: 1,
+        },
+        &owner_sk,
+    ));
+    c.normalize(&params).unwrap();
+
+    // (A ⊔ C) ⊔ B == A ⊔ (C ⊔ B)
+    let mut ac = a.clone();
+    ac.merge(&a, &params, &c).unwrap();
+    let mut ac_b = ac.clone();
+    ac_b.merge(&ac, &params, &b).unwrap();
+
+    let mut cb = c.clone();
+    cb.merge(&c, &params, &b).unwrap();
+    let mut a_cb = a.clone();
+    a_cb.merge(&a, &params, &cb).unwrap();
+
+    assert_eq!(ac_b, a_cb);
+    assert_eq!(ac_b.suspensions.suspensions.len(), 1);
+}

@@ -86,7 +86,6 @@ impl ContractInterface for ModerationContract {
                             reports: next.reports,
                             resolutions: next.resolutions,
                             ownership_transfers: next.ownership_transfers,
-                            transfer_admins: next.transfer_admins,
                             image_retirements: next.image_retirements,
                             warnings: next.warnings,
                             suspensions: next.suspensions,
@@ -128,7 +127,6 @@ impl ContractInterface for ModerationContract {
                                 reports: next.reports,
                                 resolutions: next.resolutions,
                                 ownership_transfers: next.ownership_transfers,
-                                transfer_admins: next.transfer_admins,
                                 image_retirements: next.image_retirements,
                                 warnings: next.warnings,
                                 suspensions: next.suspensions,
@@ -160,9 +158,10 @@ impl ContractInterface for ModerationContract {
     }
 
     fn summarize_state(
-        _parameters: Parameters<'static>,
+        parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         let feed = if state.as_ref().is_empty() {
             ReportFeedStateV1::default()
         } else {
@@ -178,10 +177,11 @@ impl ContractInterface for ModerationContract {
     }
 
     fn get_state_delta(
-        _parameters: Parameters<'static>,
+        parameters: Parameters<'static>,
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
+        check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
         check_size(state.as_ref(), MAX_STATE_BYTES, "moderation state")?;
         check_size(summary.as_ref(), MAX_STATE_BYTES, "moderation summary")?;
         if state.as_ref().is_empty() {
@@ -256,7 +256,6 @@ mod tests {
         } else {
             Some(Box::new(MemberProofV1 {
                 ownership_transfers: Vec::new(),
-                transfer_admins: Vec::new(),
                 membership: Some(Box::new(MemberShardEntryV1 {
                     member: AuthorizedMember::new(
                         Member {
@@ -271,7 +270,6 @@ mod tests {
                     invite_chain: Vec::new(),
                     invite_token: None,
                     ownership_transfers: Vec::new(),
-                    transfer_admins: Vec::new(),
                     board_config: None,
                 })),
             }))
@@ -304,7 +302,6 @@ mod tests {
             signer_key: Some(resolver.verifying_key()),
             authority: None,
             ownership_transfers: Vec::new(),
-            transfer_admins: Vec::new(),
         }
     }
 

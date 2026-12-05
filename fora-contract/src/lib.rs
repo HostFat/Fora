@@ -134,7 +134,9 @@ impl ContractInterface for Contract {
                             chat_state.mode,
                             fora_core::board_state::BoardModeV1::SectionedTopicIndex
                         )
-                        && delta.version.is_none();
+                        && delta.version.is_none()
+                        && delta.configuration.is_none()
+                        && delta.ownership.is_none();
                     chat_state
                         .apply_delta(&chat_state.clone(), &parameters, &Some(delta.clone()))
                         .map_err(|e| ContractError::InvalidUpdateWithInfo {
