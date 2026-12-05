@@ -165,6 +165,9 @@ pub fn RolesSection() -> Element {
         if can_define_roles {
             div { class: "bg-surface rounded-lg p-3 mb-3 flex flex-wrap items-center gap-2",
                 input {
+                    id: "roles-new-role-name",
+                    name: "role_name",
+                    aria_label: t("New role name"),
                     class: "flex-1 min-w-40 px-3 py-2 bg-panel border border-border rounded-lg text-text placeholder-text-muted",
                     placeholder: t("New role name"),
                     value: "{role_name}",
@@ -175,6 +178,8 @@ pub fn RolesSection() -> Element {
                         class: "flex items-center gap-2 text-sm text-text-muted cursor-pointer",
                         title: t("Members with this role can create/revoke invite links and assign roles to other members."),
                         input {
+                            id: "roles-new-manages",
+                            name: "role_manages",
                             r#type: "checkbox",
                             checked: *role_manages.read(),
                             onchange: move |evt| role_manages.set(evt.checked()),
@@ -193,6 +198,8 @@ pub fn RolesSection() -> Element {
                         class: "flex items-center gap-2 text-sm text-text-muted cursor-pointer",
                         title: t("Members with this role automatically share restricted-section decryption keys with authorized members even when the owner is offline."),
                         input {
+                            id: "roles-new-distributes",
+                            name: "role_distributes",
                             r#type: "checkbox",
                             checked: *role_distributes.read(),
                             onchange: move |evt| role_distributes.set(evt.checked()),
@@ -208,7 +215,7 @@ pub fn RolesSection() -> Element {
                 }
                 div { class: "w-full flex flex-wrap items-center gap-3 text-sm text-text-muted",
                     label { class: "flex items-center gap-1.5 cursor-pointer",
-                        input { r#type: "checkbox", checked: *role_delete.read(), onchange: move |e| role_delete.set(e.checked()) }
+                        input { id: "roles-new-delete", name: "role_delete", r#type: "checkbox", checked: *role_delete.read(), onchange: move |e| role_delete.set(e.checked()) }
                         span { class: "px-1.5 py-0.5 rounded bg-accent/15 text-accent text-xs font-medium", {t("delete")} }
                         span { class: "text-xs", {t("Delete & approve posts")} }
                     }
@@ -231,6 +238,8 @@ pub fn RolesSection() -> Element {
                                 rsx! {
                                     label { key: "{scope_id:?}", class: "flex items-center gap-2 text-xs text-text-muted",
                                         input {
+                                            id: "roles-new-scope-{scope_id:?}",
+                                            name: "role_scope",
                                             r#type: "checkbox",
                                             checked: checked,
                                             onchange: move |e| {
@@ -404,6 +413,8 @@ pub fn RolesSection() -> Element {
                                                             class: "flex items-center gap-1.5 cursor-pointer",
                                                             title: t("Can delete posts and approve/reject pending posts in scoped sections."),
                                                             input {
+                                                                id: "role-edit-delete-{role_id:?}",
+                                                                name: "role_edit_delete",
                                                                 r#type: "checkbox",
                                                                 checked: can_delete_posts,
                                                                 onchange: move |evt| {
@@ -427,6 +438,8 @@ pub fn RolesSection() -> Element {
                                                         class: "flex items-center gap-1.5 cursor-pointer",
                                                         title: t("Allow this role's members to distribute the keys of restricted sections to new members. The owner can always do it."),
                                                         input {
+                                                            id: "role-edit-distributes-{role_id:?}",
+                                                            name: "role_edit_distributes",
                                                             r#type: "checkbox",
                                                             checked: distributes,
                                                             onchange: move |evt| {
@@ -447,6 +460,8 @@ pub fn RolesSection() -> Element {
                                                         class: "flex items-center gap-1.5 cursor-pointer",
                                                         title: t("Members with this role can see and restore trashed items. Permanent purge stays with the owner and admins."),
                                                         input {
+                                                            id: "role-edit-trash-{role_id:?}",
+                                                            name: "role_edit_trash",
                                                             r#type: "checkbox",
                                                             checked: role.role.can_manage_trash,
                                                             onchange: move |evt| {
@@ -467,6 +482,8 @@ pub fn RolesSection() -> Element {
                                                         class: "flex items-center gap-1.5 cursor-pointer",
                                                         title: t("Members with this role can attach images to posts. A section that forbids images still wins."),
                                                         input {
+                                                            id: "role-edit-images-{role_id:?}",
+                                                            name: "role_edit_images",
                                                             r#type: "checkbox",
                                                             checked: role.role.can_attach_images,
                                                             onchange: move |evt| {
@@ -487,6 +504,8 @@ pub fn RolesSection() -> Element {
                                                         class: "flex items-center gap-1.5 cursor-pointer",
                                                         title: t("Members with this role can retire an image for the whole forum, including images uploaded by others."),
                                                         input {
+                                                            id: "role-edit-retire-{role_id:?}",
+                                                            name: "role_edit_retire",
                                                             r#type: "checkbox",
                                                             checked: role.role.can_retire_images,
                                                             onchange: move |evt| {
@@ -518,6 +537,8 @@ pub fn RolesSection() -> Element {
                                                             rsx! {
                                                                 label { key: "{id:?}", class: "flex items-center gap-2 text-xs text-text-muted",
                                                                     input {
+                                                                        id: "role-edit-scope-{role_id:?}-{id:?}",
+                                                                        name: "role_edit_scope",
                                                                         r#type: "checkbox",
                                                                         checked: checked,
                                                                         onchange: move |evt| {
@@ -596,6 +617,9 @@ pub fn RolesSection() -> Element {
                                         } else {
                                             div { class: "mt-2 space-y-1.5",
                                                 input {
+                                                    id: "role-assign-search-{role_id:?}",
+                                                    name: "role_assign_search",
+                                                    aria_label: t("Assign member: search by name or ID…"),
                                                     r#type: "text",
                                                     class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded text-sm text-text placeholder-text-muted",
                                                     placeholder: t("Assign member: search by name or ID…"),
@@ -773,6 +797,9 @@ pub fn InviteLinksSection() -> Element {
         } else {
         div { class: "bg-surface rounded-lg p-3 mb-3 flex flex-wrap items-center gap-2",
             select {
+                id: "invite-link-role",
+                name: "invite_link_role",
+                aria_label: t("Choose a role"),
                 class: "flex-1 min-w-40 px-3 py-2 bg-panel border border-border rounded-lg text-text text-sm",
                 value: "{link_role}",
                 onchange: move |evt| link_role.set(evt.value()),
@@ -785,12 +812,18 @@ pub fn InviteLinksSection() -> Element {
                 }
             }
             input {
+                id: "invite-link-max-uses",
+                name: "invite_link_max_uses",
+                aria_label: t("Max uses (blank = ∞)"),
                 class: "w-32 px-3 py-2 bg-panel border border-border rounded-lg text-text text-sm",
                 placeholder: t("Max uses (blank = ∞)"),
                 value: "{link_max}",
                 oninput: move |evt| link_max.set(evt.value()),
             }
             input {
+                id: "invite-link-label",
+                name: "invite_link_label",
+                aria_label: t("Label (e.g. Twitter, forum, October)"),
                 class: "flex-1 min-w-40 px-3 py-2 bg-panel border border-border rounded-lg text-text text-sm",
                 placeholder: t("Label (e.g. Twitter, forum, October)"),
                 maxlength: "80",
@@ -802,6 +835,8 @@ pub fn InviteLinksSection() -> Element {
                     label {
                         class: "flex items-center gap-2 text-sm text-text-muted",
                         input {
+                            id: "invite-link-embed-keys",
+                            name: "invite_link_embed_keys",
                             r#type: "checkbox",
                             checked: *link_includes_keys.read(),
                             onchange: move |evt| link_includes_keys.set(evt.checked()),
@@ -856,6 +891,9 @@ pub fn InviteLinksSection() -> Element {
                 }
                 div { class: "flex items-center gap-2",
                     input {
+                        id: "invite-link-created-url",
+                        name: "invite_link_url",
+                        aria_label: t("Copy"),
                         class: "flex-1 min-w-0 px-2 py-1 bg-surface border border-border rounded text-xs font-mono text-text",
                         readonly: true,
                         value: "{url}",
@@ -936,6 +974,9 @@ pub fn InviteLinksSection() -> Element {
                                         if editing_this {
                                             div { class: "flex items-center gap-2 mt-2",
                                                 input {
+                                                    id: "invite-link-rename-{short_id}",
+                                                    name: "invite_link_rename",
+                                                    aria_label: t("Label (e.g. Twitter, forum, October)"),
                                                     class: "flex-1 min-w-0 px-2 py-1 bg-panel border border-border rounded text-xs text-text",
                                                     maxlength: "80",
                                                     value: "{label_edit}",

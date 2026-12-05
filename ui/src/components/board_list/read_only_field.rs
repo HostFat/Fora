@@ -74,6 +74,8 @@ pub fn ReadOnlyField(board_vk: KeySetId, config: Configuration, is_owner: bool) 
         div { class: "mt-4",
             label { class: "flex items-start gap-3 cursor-pointer",
                 input {
+                    id: "board-read-only-mode",
+                    name: "read_only_mode",
                     r#type: "checkbox",
                     checked: read_only,
                     disabled: !is_owner || busy(),

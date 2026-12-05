@@ -247,13 +247,13 @@ impl ResponseHandler {
                     info!("Received response from LEGACY delegate - checking for migration data");
                 }
 
-                info!(
+                debug!(
                     "Received delegate response from API with key: {:?} containing {} values",
                     key,
                     values.len()
                 );
                 for (i, v) in values.iter().enumerate() {
-                    info!("Processing delegate response value #{}", i);
+                    debug!("Processing delegate response value #{}", i);
                     if crate::components::app::ghostkey::is_ghostkey_delegate_key(key.bytes()) {
                         if let OutboundDelegateMsg::ApplicationMessage(app_msg) = v {
                             if !crate::components::app::ghostkey::complete_pending_response(
@@ -293,7 +293,7 @@ impl ResponseHandler {
                     }
                     match v {
                         OutboundDelegateMsg::ApplicationMessage(app_msg) => {
-                            info!(
+                            debug!(
                                 "Delegate response is an ApplicationMessage ({} bytes), processed flag: {}",
                                 app_msg.payload.len(),
                                 app_msg.processed

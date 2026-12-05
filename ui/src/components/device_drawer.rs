@@ -512,6 +512,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                     if renaming.read().as_deref() == Some(profile.id.as_str()) {
                                         div { class: "flex items-center gap-2",
                                             input {
+                                                id: "{id_prefix}-rename-profile-{profile.id}",
+                                                name: "rename-profile-{profile.id}",
+                                                aria_label: t("Identity name"),
                                                 class: "flex-1 min-w-24 px-2 py-1.5 bg-surface border border-border rounded-lg text-text text-xs",
                                                 dir: "auto",
                                                 value: "{rename_text}",
@@ -851,8 +854,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                         && profile.ghostkey_fingerprint.is_some()
                                                     {
                                                         div { class: "mt-2 pt-2 border-t border-border/50",
-                                                            label { class: "flex items-start gap-2 cursor-pointer",
+                                                            label {
+                                                                r#for: "{id_prefix}-profile-dir-ping-ghostkey-{profile.id}",
+                                                                class: "flex items-start gap-2 cursor-pointer",
                                                                 input {
+                                                                    id: "{id_prefix}-profile-dir-ping-ghostkey-{profile.id}",
+                                                                    name: "directory-ping-ghostkey-{profile.id}",
                                                                     r#type: "checkbox",
                                                                     class: "w-3.5 h-3.5 mt-0.5 rounded border-border accent-accent flex-shrink-0",
                                                                     checked: profile.directory_ping_ghostkey,
@@ -884,6 +891,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                         if let Some(default_target) = next_pow_opt {
                                                             div { class: "mt-2 pt-2 border-t border-border/60 flex flex-wrap items-center gap-2",
                                                                 select {
+                                                                    id: "{id_prefix}-raise-pow-target-{profile.id}",
+                                                                    name: "raise-pow-target-{profile.id}",
+                                                                    aria_label: if cur_bits > 0 { t("Raise PoW") } else { t("Add PoW") },
                                                                     class: "px-2 py-1 bg-surface border border-border rounded-lg text-xs text-text",
                                                                     disabled: *pow_mining.read(),
                                                                     value: "{(*raise_target_bits.read()).max(default_target)}",
@@ -1009,6 +1019,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                 }
                                 div { class: "flex flex-col sm:flex-row gap-2",
                                     input {
+                                        id: "{id_prefix}-new-identity-name",
+                                        name: "new-identity-name",
+                                        aria_label: t("New identity name"),
                                         r#type: "text",
                                         class: "flex-1 min-w-0 px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
                                         placeholder: t("New identity name"),
@@ -1017,6 +1030,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         oninput: move |evt| new_id_name.set(evt.value()),
                                     }
                                     select {
+                                        id: "{id_prefix}-new-identity-pow",
+                                        name: "new-identity-pow",
+                                        aria_label: t("Add PoW"),
                                         class: "px-2.5 py-1.5 bg-surface border border-border rounded-lg text-xs text-text",
                                         disabled: *pow_mining.read(),
                                         value: "{new_id_pow_bits}",
@@ -1235,8 +1251,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         {t("Get a GhostKey ↗")}
                                     }
                                 }
-                                label { class: "flex items-start gap-2.5 cursor-pointer pt-1",
+                                label {
+                                    r#for: "{id_prefix}-new-identity-standalone",
+                                    class: "flex items-start gap-2.5 cursor-pointer pt-1",
                                     input {
+                                        id: "{id_prefix}-new-identity-standalone",
+                                        name: "new-identity-standalone",
                                         r#type: "checkbox",
                                         class: "mt-0.5 w-3.5 h-3.5 rounded border-border accent-accent",
                                         checked: *new_id_standalone.read(),
@@ -1258,6 +1278,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                     }
                                     div { class: "mt-2 space-y-2",
                                         input {
+                                            id: "{id_prefix}-import-single-name",
+                                            name: "import-single-name",
+                                            aria_label: t("Identity name"),
                                             r#type: "text",
                                             class: "w-full px-2.5 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder:text-text-muted",
                                             placeholder: t("Identity name"),
@@ -1265,6 +1288,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                             oninput: move |evt| import_single_name.set(evt.value()),
                                         }
                                         textarea {
+                                            id: "{id_prefix}-import-single-words",
+                                            name: "import-single-words",
+                                            aria_label: t("Import single identity from 24 words"),
                                             class: "w-full h-16 px-2.5 py-1.5 bg-surface border border-border rounded-lg text-xs font-mono text-text placeholder:text-text-muted resize-none",
                                             placeholder: t("Paste 24 BIP-39 words for this standalone key…"),
                                             value: "{import_single_words}",
@@ -1316,6 +1342,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                     }
                                     div { class: "mt-2 flex items-center gap-2",
                                         input {
+                                            id: "{id_prefix}-viso-site-contract-id",
+                                            name: "viso-site-contract-id",
+                                            aria_label: t("Viso site contract ID"),
                                             r#type: "text",
                                             class: "flex-1 min-w-0 px-2.5 py-1 bg-surface border border-border rounded-lg text-[11px] font-mono text-text",
                                             value: "{viso_id_draft}",
@@ -1470,6 +1499,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         }
                                         select {
                                             id: "device-topics-per-page",
+                                            name: "topics-per-page",
                                             class: "w-full px-2.5 py-1.5 bg-surface border border-border rounded-lg text-sm text-text",
                                             value: "{*crate::components::app::TOPICS_PER_PAGE.read()}",
                                             onchange: move |evt| {
@@ -1490,6 +1520,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         }
                                         select {
                                             id: "device-replies-per-page",
+                                            name: "replies-per-page",
                                             class: "w-full px-2.5 py-1.5 bg-surface border border-border rounded-lg text-sm text-text",
                                             value: "{*crate::components::app::REPLIES_PER_PAGE.read()}",
                                             onchange: move |evt| {
@@ -1514,8 +1545,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         h3 { class: "text-sm font-semibold text-text",
                                             {t("Public Directory activity")}
                                         }
-                                        label { class: "flex items-start gap-2.5 cursor-pointer",
+                                        label {
+                                            r#for: "{id_prefix}-share-directory-activity",
+                                            class: "flex items-start gap-2.5 cursor-pointer",
                                             input {
+                                                id: "{id_prefix}-share-directory-activity",
+                                                name: "share-directory-activity",
                                                 r#type: "checkbox",
                                                 class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
                                                 checked: share_dir_default,
@@ -1535,10 +1570,14 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                             }
                                         }
                                         div { class: "pt-2 border-t border-border/50 flex items-center justify-between gap-2 flex-wrap",
-                                            label { class: "text-xs font-medium text-text",
+                                            label {
+                                                r#for: "{id_prefix}-directory-ping-pow-bits",
+                                                class: "text-xs font-medium text-text",
                                                 {t("Outgoing ping Proof-of-Work")}
                                             }
                                             select {
+                                                id: "{id_prefix}-directory-ping-pow-bits",
+                                                name: "directory-ping-pow-bits",
                                                 class: "px-2.5 py-1 bg-surface border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
                                                 value: "{dir_prefs.send_ping_pow_bits}",
                                                 onchange: move |evt| {
@@ -1698,8 +1737,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                             }
                                             div { class: "pt-2.5 border-t border-border/60 space-y-2",
                                                 div { class: "flex items-start justify-between gap-3 flex-wrap",
-                                                    label { class: "flex items-start gap-2.5 cursor-pointer flex-1 min-w-0",
+                                                    label {
+                                                        r#for: "{id_prefix}-vault-sync-enabled",
+                                                        class: "flex items-start gap-2.5 cursor-pointer flex-1 min-w-0",
                                                         input {
+                                                            id: "{id_prefix}-vault-sync-enabled",
+                                                            name: "vault-sync-enabled",
                                                             r#type: "checkbox",
                                                             class: "mt-0.5 w-4 h-4 rounded border-border accent-accent",
                                                             checked: vault_sync_on,
@@ -1757,6 +1800,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 {t("Enter your 24-word BIP-39 recovery phrase to restore your HD identities, encrypted Personal Vault, and HD-owned forums onto this device.")}
                                             }
                                             textarea {
+                                                id: "{id_prefix}-restore-24-words",
+                                                name: "restore-24-words",
+                                                aria_label: t("Restore from 24 words"),
                                                 class: "w-full h-20 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-mono text-text placeholder:text-text-muted resize-none",
                                                 placeholder: t("word1 word2 word3 … (24 English BIP-39 words)"),
                                                 disabled: *restore_24_busy.read(),
@@ -1818,9 +1864,13 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                 p { class: "text-xs text-text-muted",
                                     {t("Downloads an encrypted file containing identities, private-forum keys, DM keys, drafts and local settings. Forum content stays on Freenet; uploaded images and composer queues are not included. Without the passphrase below, the keys inside cannot be read.")}
                                 }
-                                label { class: "flex flex-col gap-1 text-xs text-text-muted",
+                                label {
+                                    r#for: "{id_prefix}-backup-passphrase",
+                                    class: "flex flex-col gap-1 text-xs text-text-muted",
                                     span { {t("Backup passphrase")} }
                                     input {
+                                        id: "{id_prefix}-backup-passphrase",
+                                        name: "backup-passphrase",
                                         r#type: "password",
                                         autocomplete: "new-password",
                                         value: "{backup_passphrase}",
@@ -1828,9 +1878,13 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         oninput: move |event| backup_passphrase.set(event.value()),
                                     }
                                 }
-                                label { class: "flex flex-col gap-1 text-xs text-text-muted",
+                                label {
+                                    r#for: "{id_prefix}-backup-confirm-passphrase",
+                                    class: "flex flex-col gap-1 text-xs text-text-muted",
                                     span { {t("Confirm passphrase")} }
                                     input {
+                                        id: "{id_prefix}-backup-confirm-passphrase",
+                                        name: "backup-confirm-passphrase",
                                         r#type: "password",
                                         autocomplete: "new-password",
                                         value: "{backup_confirm}",
@@ -1929,6 +1983,9 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                             }
                                         }
                                         textarea {
+                                            id: "{id_prefix}-backup-text-preview",
+                                            name: "backup-text-preview",
+                                            aria_label: t("Paste this string in Restore on your local Freenet node or another browser:"),
                                             class: "w-full h-24 bg-surface border border-border rounded-lg p-2.5 text-[11px] font-mono text-text resize-none",
                                             readonly: true,
                                             value: "{text}",
@@ -1942,10 +1999,13 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                 p { class: "text-xs text-text-muted",
                                     {t("Forums and DM identities in the file are merged into this device. Existing forums with the same key are replaced by the copy in the backup.")}
                                 }
-                                label { class: "flex flex-col gap-1 text-xs text-text-muted",
+                                label {
+                                    r#for: "{id_prefix}-fora-backup-file",
+                                    class: "flex flex-col gap-1 text-xs text-text-muted",
                                     span { {t("Backup file")} }
                                     input {
                                         id: "{id_prefix}-fora-backup-file",
+                                        name: "fora-backup-file",
                                         r#type: "file",
                                         accept: ".cbor",
                                         class: "block w-full text-xs text-text-muted",
@@ -1961,9 +2021,13 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                 if let Some(name) = backup_name.read().as_ref() {
                                     p { class: "text-xs text-text", {tf("Selected: {name}", &[("name", name)])} }
                                 }
-                                label { class: "flex flex-col gap-1 text-xs text-text-muted",
+                                label {
+                                    r#for: "{id_prefix}-restore-backup-text",
+                                    class: "flex flex-col gap-1 text-xs text-text-muted",
                                     span { {t("Or paste encrypted backup text")} }
                                     textarea {
+                                        id: "{id_prefix}-restore-backup-text",
+                                        name: "restore-backup-text",
                                         class: "w-full h-20 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-mono text-text placeholder:text-text-muted resize-none",
                                         placeholder: "FORABK01:...",
                                         value: "{restore_text}",
@@ -1976,9 +2040,13 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                 if let Some(error) = backup_error.read().as_ref() {
                                     p { class: "text-xs text-red-400", "{error}" }
                                 }
-                                label { class: "flex flex-col gap-1 text-xs text-text-muted",
+                                label {
+                                    r#for: "{id_prefix}-restore-passphrase",
+                                    class: "flex flex-col gap-1 text-xs text-text-muted",
                                     span { {t("Restore passphrase")} }
                                     input {
+                                        id: "{id_prefix}-restore-passphrase",
+                                        name: "restore-passphrase",
                                         r#type: "password",
                                         autocomplete: "current-password",
                                         value: "{restore_passphrase}",
@@ -2243,12 +2311,17 @@ fn MailTab(profile_id: ReadSignal<String>, id_prefix: &'static str) -> Element {
             }
 
             div { class: "rounded-xl border border-border bg-panel p-4 space-y-3",
-                label { class: "block text-sm font-medium text-text", {t("Address on this profile")} }
+                label {
+                    r#for: "{id_prefix}-mail-address",
+                    class: "block text-sm font-medium text-text",
+                    {t("Address on this profile")}
+                }
                 p { class: "text-xs text-text-muted",
                     {t("Paste the address Mail shows in its share dialog: name@address, or the bare inbox address.")}
                 }
                 input {
                     id: "{id_prefix}-mail-address",
+                    name: "mail-address",
                     class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text font-mono text-sm",
                     dir: "auto",
                     placeholder: t("name@address"),

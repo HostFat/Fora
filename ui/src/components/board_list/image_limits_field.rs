@@ -95,6 +95,8 @@ pub fn ImageLimitsField(
                 label { class: "text-xs text-text-muted",
                     {t("Per post")}
                     input {
+                        id: "board-image-limit-per-post",
+                        name: "max_images_per_post",
                         r#type: "number",
                         min: "1",
                         max: "8",
@@ -111,6 +113,8 @@ pub fn ImageLimitsField(
                 label { class: "text-xs text-text-muted",
                     {t("Static MiB")}
                     input {
+                        id: "board-image-limit-static-mib",
+                        name: "max_static_image_mib",
                         r#type: "number",
                         min: "1",
                         max: "8",
@@ -127,6 +131,8 @@ pub fn ImageLimitsField(
                 label { class: "text-xs text-text-muted",
                     {t("Animated MiB")}
                     input {
+                        id: "board-image-limit-animated-mib",
+                        name: "max_animated_image_mib",
                         r#type: "number",
                         min: "1",
                         max: "20",

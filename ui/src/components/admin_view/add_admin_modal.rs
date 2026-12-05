@@ -199,8 +199,14 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                     } else {
                         // Member selection dropdown
                         div { class: "mb-4",
-                            label { class: "block text-sm text-text-muted mb-2", {t("Select Member")} }
+                            label {
+                                r#for: "add-admin-member-select",
+                                class: "block text-sm text-text-muted mb-2",
+                                {t("Select Member")}
+                            }
                             select {
+                                id: "add-admin-member-select",
+                                name: "member_id",
                                 class: "w-full bg-surface border border-border rounded-lg px-3 py-2 text-text focus:outline-none focus:ring-2 focus:ring-accent",
                                 onchange: move |evt| {
                                     // `MemberId`'s Display and FromStr use
@@ -243,6 +249,9 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
                 }
                 // Close button
                 button {
+                    r#type: "button",
+                    title: t("Close"),
+                    aria_label: t("Close"),
                     class: "absolute top-3 right-3 p-1 text-text-muted hover:text-text transition-colors",
                     onclick: move |_| on_close.call(()),
                     crate::components::icons::Ld {

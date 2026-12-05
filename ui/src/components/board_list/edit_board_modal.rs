@@ -21,7 +21,15 @@ use std::ops::Deref;
 /// - Per-forum GhostKey ping override (only shown when the posting identity on
 ///   this forum has a linked GhostKey)
 #[component]
-fn BoardDirectoryActivityControls(board_vk: KeySetId) -> Element {
+fn BoardDirectoryActivityControls(
+    board_vk: KeySetId,
+    #[props(default = false)] is_modal: bool,
+) -> Element {
+    let id_prefix = if is_modal {
+        "edit-board-modal"
+    } else {
+        "board-settings"
+    };
     let share_dir_activity = crate::components::app::share_directory_activity_for_board(&board_vk);
     let has_dir_override =
         crate::components::app::share_directory_activity_override(&board_vk).is_some();
@@ -54,8 +62,12 @@ fn BoardDirectoryActivityControls(board_vk: KeySetId) -> Element {
     rsx! {
         div { class: "space-y-3",
             div { class: "flex items-start justify-between gap-2",
-                label { class: "flex items-start gap-3 cursor-pointer flex-1",
+                label {
+                    r#for: "{id_prefix}-dir-share-activity",
+                    class: "flex items-start gap-3 cursor-pointer flex-1",
                     input {
+                        id: "{id_prefix}-dir-share-activity",
+                        name: "board-dir-share-activity",
                         r#type: "checkbox",
                         class: "mt-0.5 w-4 h-4 rounded border-border accent-accent",
                         checked: share_dir_activity,
@@ -99,10 +111,14 @@ fn BoardDirectoryActivityControls(board_vk: KeySetId) -> Element {
             if share_dir_activity {
                 div { class: "pl-7 space-y-2.5",
                     div { class: "flex items-center justify-between gap-2 flex-wrap",
-                        label { class: "text-xs text-text-muted",
+                        label {
+                            r#for: "{id_prefix}-dir-ping-pow",
+                            class: "text-xs text-text-muted",
                             {t("Outgoing ping Proof-of-Work")}
                         }
                         select {
+                            id: "{id_prefix}-dir-ping-pow",
+                            name: "board-dir-ping-pow",
                             class: "px-2.5 py-1 bg-surface border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
                             value: "{pow_select_val}",
                             onchange: move |evt| {
@@ -129,7 +145,9 @@ fn BoardDirectoryActivityControls(board_vk: KeySetId) -> Element {
 
                     if let Some((_id_name, gk_usd, id_default_on)) = identity_gk_default {
                         div { class: "flex items-center justify-between gap-2 flex-wrap",
-                            label { class: "text-xs text-text-muted",
+                            label {
+                                r#for: "{id_prefix}-dir-ping-ghostkey",
+                                class: "text-xs text-text-muted",
                                 {if let Some(usd) = gk_usd {
                                     tf("GhostKey on pings here (🛡 ${usd})", &[("usd", &usd.to_string())])
                                 } else {
@@ -137,6 +155,8 @@ fn BoardDirectoryActivityControls(board_vk: KeySetId) -> Element {
                                 }}
                             }
                             select {
+                                id: "{id_prefix}-dir-ping-ghostkey",
+                                name: "board-dir-ping-ghostkey",
                                 class: "px-2.5 py-1 bg-surface border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
                                 value: "{gk_select_val}",
                                 onchange: move |evt| {
@@ -281,6 +301,16 @@ pub fn BoardSettingsContent(
     } else {
         "max-w-2xl bg-panel border border-border/70 rounded-xl p-5 sm:p-6"
     };
+    let id_prefix = if is_modal {
+        "edit-board-modal"
+    } else {
+        "board-settings"
+    };
+    let contact_mail_id = if is_modal {
+        "edit-board-modal-contact-mail"
+    } else {
+        "board-contact-mail"
+    };
 
     let is_owner = *user_is_owner.read();
     let is_current_board = crate::components::app::CURRENT_BOARD.read().owner_key == Some(board_vk);
@@ -410,7 +440,11 @@ pub fn BoardSettingsContent(
                             div { class: "space-y-2.5",
                                 div {
                                     div { class: "flex items-center justify-between mb-1",
-                                        label { class: "block text-xs font-medium text-text-muted", {t("Short description (optional)")} }
+                                        label {
+                                            r#for: "{id_prefix}-dir-description",
+                                            class: "block text-xs font-medium text-text-muted",
+                                            {t("Short description (optional)")}
+                                        }
                                         span {
                                             class: if dir_desc.read().len() > fora_directory_core::MAX_DESCRIPTION_BYTES {
                                                 "text-[11px] text-red-400"
@@ -421,6 +455,8 @@ pub fn BoardSettingsContent(
                                         }
                                     }
                                     input {
+                                        id: "{id_prefix}-dir-description",
+                                        name: "board-dir-description",
                                         class: "w-full px-2.5 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder:text-text-muted",
                                         dir: "auto",
                                         value: "{dir_desc}",
@@ -430,7 +466,11 @@ pub fn BoardSettingsContent(
                                 }
                                 div {
                                     div { class: "flex items-center justify-between mb-1",
-                                        label { class: "block text-xs font-medium text-text-muted", {t("Language or topic tag (optional)")} }
+                                        label {
+                                            r#for: "{id_prefix}-dir-tag",
+                                            class: "block text-xs font-medium text-text-muted",
+                                            {t("Language or topic tag (optional)")}
+                                        }
                                         span {
                                             class: if dir_tag.read().len() > fora_directory_core::MAX_TAG_BYTES {
                                                 "text-[11px] text-red-400"
@@ -441,6 +481,8 @@ pub fn BoardSettingsContent(
                                         }
                                     }
                                     input {
+                                        id: "{id_prefix}-dir-tag",
+                                        name: "board-dir-tag",
                                         class: "w-full px-2.5 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder:text-text-muted",
                                         value: "{dir_tag}",
                                         placeholder: t("e.g. en, it, tech, privacy"),
@@ -451,10 +493,14 @@ pub fn BoardSettingsContent(
                                 // Anti-spam Proof-of-Work difficulty + optional GhostKey
                                 div { class: "rounded-lg border border-border/60 bg-surface/40 p-3 space-y-2.5",
                                     div { class: "flex items-center justify-between gap-2 flex-wrap",
-                                        label { class: "text-xs font-medium text-text",
+                                        label {
+                                            r#for: "{id_prefix}-dir-pow-bits",
+                                            class: "text-xs font-medium text-text",
                                             {t("Proof-of-Work difficulty")}
                                         }
                                         select {
+                                            id: "{id_prefix}-dir-pow-bits",
+                                            name: "board-dir-pow-bits",
                                             class: "px-2.5 py-1 bg-surface border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
                                             disabled: *dir_busy.read(),
                                             value: "{dir_pow_bits}",
@@ -475,8 +521,12 @@ pub fn BoardSettingsContent(
                                     }
 
                                     div { class: "pt-2 border-t border-border/40 space-y-1.5",
-                                        label { class: "flex items-start gap-2.5 cursor-pointer",
+                                        label {
+                                            r#for: "{id_prefix}-dir-attach-ghostkey",
+                                            class: "flex items-start gap-2.5 cursor-pointer",
                                             input {
+                                                id: "{id_prefix}-dir-attach-ghostkey",
+                                                name: "board-dir-attach-ghostkey",
                                                 r#type: "checkbox",
                                                 class: "mt-0.5 w-4 h-4 rounded border-border accent-accent",
                                                 disabled: *dir_busy.read(),
@@ -499,8 +549,12 @@ pub fn BoardSettingsContent(
                                             }
                                         }
                                         if *dir_attach_gk.read() && existing_gk.is_some() {
-                                            label { class: "flex items-center gap-2 pl-6 cursor-pointer",
+                                            label {
+                                                r#for: "{id_prefix}-dir-replace-ghostkey",
+                                                class: "flex items-center gap-2 pl-6 cursor-pointer",
                                                 input {
+                                                    id: "{id_prefix}-dir-replace-ghostkey",
+                                                    name: "board-dir-replace-ghostkey",
                                                     r#type: "checkbox",
                                                     class: "w-3.5 h-3.5 rounded border-border accent-accent",
                                                     disabled: *dir_busy.read(),
@@ -737,7 +791,7 @@ pub fn BoardSettingsContent(
                             }
 
                             div { class: "pt-3 border-t border-border/50",
-                                BoardDirectoryActivityControls { board_vk }
+                                BoardDirectoryActivityControls { board_vk, is_modal }
                             }
                         }
                     }
@@ -768,11 +822,12 @@ pub fn BoardSettingsContent(
                     div { class: "pt-2 border-t border-border/50 space-y-1",
                         label {
                             class: "block text-xs font-medium text-text-muted",
-                            r#for: "board-contact-mail",
+                            r#for: "{contact_mail_id}",
                             {t("Freenet Mail contact")}
                         }
                         input {
-                            id: "board-contact-mail",
+                            id: "{contact_mail_id}",
+                            name: "board-contact-mail",
                             class: "w-full px-2.5 py-1.5 bg-surface border border-border rounded-lg text-text font-mono text-xs disabled:opacity-75",
                             dir: "auto",
                             placeholder: t("Not set by owner"),
@@ -789,7 +844,7 @@ pub fn BoardSettingsContent(
                         open_join_enabled: config.open_join_enabled,
                     }
                     div { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
-                        BoardDirectoryActivityControls { board_vk }
+                        BoardDirectoryActivityControls { board_vk, is_modal }
                     }
                 }
             }
@@ -814,11 +869,14 @@ pub fn BoardSettingsContent(
                     if let Some(board_data) = editing_board.read().as_ref() {
                         div {
                             label {
+                                r#for: "{id_prefix}-public-key",
                                 class: "block text-xs font-medium text-text-muted mb-1",
                                 title: t("Ed25519 public key (Curve25519 elliptic curve)"),
                                 {t("Forum Public Key")}
                             }
                             input {
+                                id: "{id_prefix}-public-key",
+                                name: "board-public-key",
                                 r#type: "text",
                                 readonly: true,
                                 class: "w-full px-3 py-1.5 bg-surface border border-border rounded-lg text-text-muted text-xs font-mono cursor-text select-all",
@@ -855,10 +913,13 @@ pub fn BoardSettingsContent(
                         }
                         div {
                             label {
+                                r#for: "{id_prefix}-contract-id",
                                 class: "block text-xs font-medium text-text-muted mb-1",
                                 {t("Contract ID")}
                             }
                             input {
+                                id: "{id_prefix}-contract-id",
+                                name: "board-contract-id",
                                 r#type: "text",
                                 readonly: true,
                                 class: "w-full px-3 py-1.5 bg-surface border border-border rounded-lg text-text-muted text-xs font-mono cursor-text select-all",
@@ -874,11 +935,14 @@ pub fn BoardSettingsContent(
                                 rsx! {
                                     div {
                                         label {
+                                            r#for: "{id_prefix}-public-preview-link",
                                             class: "block text-xs font-medium text-text-muted mb-1",
                                             {t("Public preview link (read-only)")}
                                         }
                                         div { class: "flex gap-2",
                                             input {
+                                                id: "{id_prefix}-public-preview-link",
+                                                name: "board-public-preview-link",
                                                 r#type: "text",
                                                 readonly: true,
                                                 class: "flex-1 min-w-0 px-3 py-1.5 bg-surface border border-border rounded-lg text-text-muted text-xs font-mono cursor-text select-all",
@@ -906,11 +970,14 @@ pub fn BoardSettingsContent(
                                 Some(rsx! {
                                     div {
                                         label {
+                                            r#for: "{id_prefix}-secret-version",
                                             class: "block text-xs font-medium text-text-muted mb-1",
                                             {t("Secret Version")}
                                         }
                                         div { class: "flex items-center gap-2",
                                             input {
+                                                id: "{id_prefix}-secret-version",
+                                                name: "board-secret-version",
                                                 r#type: "text",
                                                 readonly: true,
                                                 class: "flex-1 min-w-0 px-3 py-1.5 bg-surface border border-border rounded-lg text-text-muted text-xs font-mono cursor-text select-all",

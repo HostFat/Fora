@@ -809,9 +809,9 @@ pub fn MembersView() -> Element {
                             class: "inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg bg-surface border border-border cursor-pointer flex-shrink-0",
                             title: t("Clear selection"),
                             input {
+                                id: "members-clear-selection",
+                                name: "members_clear_selection",
                                 r#type: "checkbox",
-                                class: "w-4 h-4 accent-accent cursor-pointer",
-                                checked: true,
                                 onchange: move |_| {
                                     selected_members.write().clear();
                                     browse_selection_mode.set(false);
@@ -840,6 +840,9 @@ pub fn MembersView() -> Element {
                         }
                     }
                     input {
+                        id: "members-search-input",
+                        name: "members_search",
+                        aria_label: t("Search members by name or ID…"),
                         r#type: "text",
                         class: "flex-1 min-w-0 px-3 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50",
                         placeholder: t("Search members by name or ID…"),
@@ -1198,6 +1201,8 @@ pub fn MembersView() -> Element {
                                             class: "pl-2.5 py-2 flex items-center cursor-pointer flex-shrink-0",
                                             onclick: move |evt| evt.stop_propagation(),
                                             input {
+                                                id: "member-select-{member_id}",
+                                                name: "selected_members",
                                                 r#type: "checkbox",
                                                 class: "w-4 h-4 accent-accent cursor-pointer",
                                                 checked: is_selected,

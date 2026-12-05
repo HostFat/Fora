@@ -171,6 +171,9 @@ fn GhostKeyMinUsdSelector(
             div { class: "inline-flex items-center gap-1",
                 span { class: "text-xs text-text-muted", "$" }
                 input {
+                    id: "{key_prefix}-custom-usd",
+                    name: "ghostkey_custom_usd",
+                    aria_label: t("Minimum GhostKey value:"),
                     r#type: "number",
                     min: "1",
                     max: "10000",
@@ -228,6 +231,8 @@ pub fn BoardFeatureSwitchesField(
         div { class: "space-y-3",
             label { class: "flex items-start gap-3 cursor-pointer",
                 input {
+                    id: "board-feature-reactions",
+                    name: "reactions_enabled",
                     r#type: "checkbox",
                     checked: reactions_enabled,
                     disabled: !is_owner || busy(),
@@ -247,6 +252,8 @@ pub fn BoardFeatureSwitchesField(
             }
             label { class: "flex items-start gap-3 cursor-pointer",
                 input {
+                    id: "board-feature-auto-moderated",
+                    name: "auto_moderated_topics",
                     r#type: "checkbox",
                     checked: auto_moderated_topics,
                     disabled: !is_owner || busy(),
@@ -266,6 +273,8 @@ pub fn BoardFeatureSwitchesField(
             }
             label { class: "flex items-start gap-3 cursor-pointer",
                 input {
+                    id: "board-feature-personal-invites",
+                    name: "personal_invites_enabled",
                     r#type: "checkbox",
                     checked: personal_invites_enabled,
                     disabled: !is_owner || busy(),
@@ -307,10 +316,17 @@ pub fn PublicForumLinkCard(board_vk: KeySetId, open_join_enabled: bool) -> Eleme
         t("Share this link for read-only preview. New members still need an invite link to join.")
     };
 
+    let link_input_id = format!(
+        "public-forum-link-{}",
+        bs58::encode(board_vk.as_bytes()).into_string()
+    );
+
     rsx! {
         div { class: "rounded-lg border border-accent/30 bg-accent/5 p-3 space-y-2",
             div { class: "space-y-0.5",
-                label { class: "block text-xs font-semibold text-text",
+                label {
+                    r#for: "{link_input_id}",
+                    class: "block text-xs font-semibold text-text",
                     "{heading}"
                 }
                 p { class: "text-[11px] text-text-muted",
@@ -319,6 +335,8 @@ pub fn PublicForumLinkCard(board_vk: KeySetId, open_join_enabled: bool) -> Eleme
             }
             div { class: "flex items-center gap-2",
                 input {
+                    id: "{link_input_id}",
+                    name: "public_forum_link",
                     r#type: "text",
                     readonly: true,
                     class: "flex-1 min-w-0 px-2.5 py-1.5 bg-surface border border-border rounded-lg text-text text-xs font-mono cursor-text select-all",
@@ -397,10 +415,14 @@ pub fn BoardEntryPolicyField(
 
             // Unified entry policy dropdown
             div { class: "space-y-1.5",
-                label { class: "block text-xs font-medium text-text",
+                label {
+                    r#for: "board-entry-policy-select",
+                    class: "block text-xs font-medium text-text",
                     {t("Forum entry policy")}
                 }
                 select {
+                    id: "board-entry-policy-select",
+                    name: "entry_policy",
                     class: "w-full sm:max-w-md px-2.5 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",
                     value: "{entry_mode}",
                     disabled: !is_owner || busy(),
@@ -506,6 +528,8 @@ pub fn BoardEntryPolicyField(
                     if open_join_enabled {
                         label { class: "flex items-start gap-2.5 cursor-pointer",
                             input {
+                                id: "board-allow-invites-without-ghostkey",
+                                name: "allow_invites_without_ghostkey",
                                 r#type: "checkbox",
                                 checked: allow_invites_without_ghostkey,
                                 disabled: !is_owner || busy(),
@@ -535,10 +559,14 @@ pub fn BoardEntryPolicyField(
             } else if is_public {
                 // Identity PoW + optional GhostKey bypass controls
                 div { class: "space-y-1.5 pl-4 border-l-2 border-border/60",
-                    label { class: "block text-xs font-medium text-text",
+                    label {
+                        r#for: "board-min-identity-pow",
+                        class: "block text-xs font-medium text-text",
                         {t("Minimum Identity PoW to join")}
                     }
                     select {
+                        id: "board-min-identity-pow",
+                        name: "min_identity_pow_bits",
                         class: "w-full sm:max-w-xs px-2.5 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",
                         value: "{min_identity_pow_bits}",
                         disabled: !is_owner || busy(),
@@ -581,6 +609,8 @@ pub fn BoardEntryPolicyField(
                     if min_identity_pow_bits > 0 {
                         label { class: "flex items-start gap-2.5 pt-1 cursor-pointer",
                             input {
+                                id: "board-require-pow-for-invites",
+                                name: "require_pow_for_invites",
                                 r#type: "checkbox",
                                 checked: require_pow_for_invites,
                                 disabled: !is_owner || busy(),
@@ -609,6 +639,8 @@ pub fn BoardEntryPolicyField(
                     div { class: "pt-1 space-y-2",
                         label { class: "flex items-start gap-2.5 cursor-pointer",
                             input {
+                                id: "board-ghostkey-bypass-join",
+                                name: "ghostkey_bypass_join",
                                 r#type: "checkbox",
                                 checked: ghostkey_bypass_min_usd.is_some(),
                                 disabled: !is_owner || busy(),
@@ -659,10 +691,14 @@ pub fn BoardEntryPolicyField(
 
             // Board-wide posting PoW (applies to both public and private boards)
             div { class: "space-y-1.5 pt-1",
-                label { class: "block text-xs font-medium text-text",
+                label {
+                    r#for: "board-min-post-pow",
+                    class: "block text-xs font-medium text-text",
                     {t("Minimum Posting PoW (topics & replies)")}
                 }
                 select {
+                    id: "board-min-post-pow",
+                    name: "min_post_pow_bits",
                     class: "w-full sm:max-w-xs px-2.5 py-1.5 rounded-lg bg-surface border border-border text-xs text-text",
                     value: "{min_post_pow_bits}",
                     disabled: !is_owner || busy(),
@@ -701,6 +737,8 @@ pub fn BoardEntryPolicyField(
             if min_post_pow_bits > 0 {
                 label { class: "flex items-start gap-2.5 cursor-pointer",
                     input {
+                        id: "board-ghostkey-bypasses-post-pow",
+                        name: "ghostkey_bypasses_post_pow",
                         r#type: "checkbox",
                         checked: ghostkey_bypasses_post_pow,
                         disabled: !is_owner || busy(),

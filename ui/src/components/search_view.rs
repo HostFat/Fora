@@ -316,12 +316,18 @@ fn TopicSearchView() -> Element {
                 div { class: "{crate::components::app::READING_WIDTH.read().container_class()} py-4 sm:py-6 flex-1",
                     div { class: "flex flex-wrap gap-2 mb-4",
                         input {
+                            id: "search-query-input",
+                            name: "search_query",
+                            aria_label: t("Search titles and previews"),
                             class: "flex-1 min-w-48 px-3 py-2 bg-panel border border-border rounded-lg text-text placeholder-text-muted",
                             placeholder: t("Search titles and previews"),
                             value: "{query}",
                             oninput: move |evt| query.set(evt.value()),
                         }
                         input {
+                            id: "search-author-input",
+                            name: "search_author",
+                            aria_label: t("Author"),
                             class: "w-44 px-3 py-2 bg-panel border border-border rounded-lg text-text placeholder-text-muted",
                             placeholder: t("Author"),
                             value: "{author}",
@@ -330,6 +336,9 @@ fn TopicSearchView() -> Element {
                     }
                     div { class: "flex flex-wrap items-center gap-2 mb-4 text-xs",
                         select {
+                            id: "search-section-select",
+                            name: "search_section",
+                            aria_label: t("All sections"),
                             class: "px-2 py-1.5 bg-panel border border-border rounded-lg text-text",
                             value: "{section_index}",
                             onchange: move |evt| {
@@ -343,6 +352,8 @@ fn TopicSearchView() -> Element {
                         label { class: "flex items-center gap-1 text-text-muted",
                             {t("From")}
                             input {
+                                id: "search-from-date",
+                                name: "search_from_date",
                                 r#type: "date",
                                 class: "px-2 py-1.5 bg-panel border border-border rounded-lg text-text",
                                 value: "{from_date}",
@@ -352,6 +363,8 @@ fn TopicSearchView() -> Element {
                         label { class: "flex items-center gap-1 text-text-muted",
                             {t("To")}
                             input {
+                                id: "search-to-date",
+                                name: "search_to_date",
                                 r#type: "date",
                                 class: "px-2 py-1.5 bg-panel border border-border rounded-lg text-text",
                                 value: "{to_date}",

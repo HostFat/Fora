@@ -16,11 +16,24 @@ pub fn CreateBoardModal() -> Element {
     // Optional opt-out from the HD Master Seed & encrypted Personal Vault.
     let mut standalone_board = use_signal(|| false);
     let mut was_open = use_signal(|| false);
+    let mut opened_hash = use_signal(String::new);
 
     use_effect(move || {
         let open_now = CREATE_BOARD_MODAL.read().show;
+        let current_hash = crate::components::app::CURRENT_HASH
+            .read()
+            .clone();
         if open_now && !*was_open.peek() {
             error_msg.set(None);
+            opened_hash.set(current_hash);
+        } else if open_now && *was_open.peek() && *opened_hash.peek() != current_hash {
+            // Close the modal automatically if the user navigates to another route.
+            error_msg.set(None);
+            CREATE_BOARD_MODAL.with_mut(|modal| {
+                modal.show = false;
+            });
+            was_open.set(false);
+            return;
         }
         if *was_open.peek() != open_now {
             was_open.set(open_now);
@@ -220,13 +233,19 @@ pub fn CreateBoardModal() -> Element {
 
                     div {
                         div { class: "flex items-center justify-between mb-1",
-                            label { class: "block text-sm font-medium text-text", {t("Forum Name")} }
+                            label {
+                                r#for: "create-board-name",
+                                class: "block text-sm font-medium text-text",
+                                {t("Forum Name")}
+                            }
                             span {
                                 class: if board_name.read().len() > 100 { "text-xs text-red-400" } else { "text-xs text-text-muted" },
                                 {tf("{used}/100 bytes", &[("used", &board_name.read().len().to_string())])}
                             }
                         }
                         input {
+                            id: "create-board-name",
+                            name: "board_name",
                             class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent",
                             dir: "auto",
                             value: "{board_name}",
@@ -237,8 +256,14 @@ pub fn CreateBoardModal() -> Element {
 
                     if !profiles.is_empty() {
                         div {
-                            label { class: "block text-sm font-medium text-text mb-1", {t("Identity")} }
+                            label {
+                                r#for: "create-board-identity",
+                                class: "block text-sm font-medium text-text mb-1",
+                                {t("Identity")}
+                            }
                             select {
+                                id: "create-board-identity",
+                                name: "board_identity",
                                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text text-sm focus:outline-none focus:ring-2 focus:ring-accent/50",
                                 value: "{selected_profile}",
                                 onchange: move |evt| {
@@ -297,13 +322,19 @@ pub fn CreateBoardModal() -> Element {
 
                     div {
                         div { class: "flex items-center justify-between mb-1",
-                            label { class: "block text-sm font-medium text-text", {t("Your Nickname")} }
+                            label {
+                                r#for: "create-board-nickname",
+                                class: "block text-sm font-medium text-text",
+                                {t("Your Nickname")}
+                            }
                             span {
                                 class: if nickname.read().len() > 50 { "text-xs text-red-400" } else { "text-xs text-text-muted" },
                                 {tf("{used}/50 bytes", &[("used", &nickname.read().len().to_string())])}
                             }
                         }
                         input {
+                            id: "create-board-nickname",
+                            name: "nickname",
                             class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent",
                             dir: "auto",
                             value: "{nickname}",
@@ -314,6 +345,8 @@ pub fn CreateBoardModal() -> Element {
 
                     label { class: "flex items-start gap-3 cursor-pointer",
                         input {
+                            id: "create-board-private",
+                            name: "is_private",
                             r#type: "checkbox",
                             class: "mt-0.5 w-4 h-4 rounded border-border text-accent focus:ring-accent/50",
                             checked: *is_private.read(),
@@ -341,6 +374,8 @@ pub fn CreateBoardModal() -> Element {
                         }
                         label { class: "flex items-start gap-3 cursor-pointer mt-2.5",
                             input {
+                                id: "create-board-standalone",
+                                name: "standalone_board",
                                 r#type: "checkbox",
                                 class: "mt-0.5 w-4 h-4 rounded border-border text-accent focus:ring-accent/50",
                                 checked: *standalone_board.read(),

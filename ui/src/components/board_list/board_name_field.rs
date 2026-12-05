@@ -139,13 +139,19 @@ pub fn BoardNameField(board_vk: KeySetId, config: Configuration, is_owner: bool)
     rsx! {
         div { class: "mb-4",
             div { class: "flex items-center justify-between mb-2",
-                label { class: "block text-sm font-medium text-text-muted", {t("Forum Name")} }
+                label {
+                    r#for: "board-settings-name",
+                    class: "block text-sm font-medium text-text-muted",
+                    {t("Forum Name")}
+                }
                 span {
                     class: if board_name.read().len() > max_board_name { "text-xs text-red-400" } else { "text-xs text-text-muted" },
                     {tf("{used}/{max} bytes", &[("used", &board_name.read().len().to_string()), ("max", &max_board_name.to_string())])}
                 }
             }
             input {
+                id: "board-settings-name",
+                name: "board_name",
                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent disabled:opacity-50 disabled:cursor-not-allowed",
                 dir: "auto",
                 value: "{board_name}",

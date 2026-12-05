@@ -118,11 +118,14 @@ pub fn ContactMailField(
 
     rsx! {
         div { class: "mb-4",
-            label { class: "block text-sm font-medium text-text-muted mb-2",
+            label {
+                r#for: "board-contact-mail",
+                class: "block text-sm font-medium text-text-muted mb-2",
                 {t("Freenet Mail contact")}
             }
             input {
                 id: "board-contact-mail",
+                name: "board_contact_mail",
                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text font-mono text-sm disabled:opacity-50",
                 dir: "auto",
                 placeholder: t("name@address"),

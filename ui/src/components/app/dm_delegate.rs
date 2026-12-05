@@ -5,7 +5,7 @@
 //! the operations the DM UI will use.
 
 use crate::components::app::{BOARDS, CURRENT_BOARD};
-use dioxus::logger::tracing::{error, info, warn};
+use dioxus::logger::tracing::{debug, error, info, warn};
 use dioxus::prelude::{Global, GlobalSignal, ReadableExt};
 use freenet_stdlib::client_api::ClientRequest::DelegateOp;
 use freenet_stdlib::client_api::DelegateRequest;
@@ -329,7 +329,7 @@ fn active_profile_seed() -> Option<[u8; 32]> {
         .or_else(|| boards.map.values().find(|board| !board.spectator));
     let profile = board.and_then(|board| boards.profile_for_board(board)).cloned();
     if let Some(profile) = &profile {
-        info!("DM active profile: {}", profile.name);
+        debug!("DM active profile: {}", profile.name);
     }
     profile
         .map(|profile| profile.signing_key.to_bytes())
@@ -548,11 +548,25 @@ pub async fn decrypt_message(
 /// Called when a board becomes active, so the DM identity follows the visible
 /// profile even if the delegate was registered while no board was selected.
 pub fn ensure_identity_for_active_board() {
+    // Fast-path: if the active profile's DM identity was already ensured and
+    // no setup is currently running, avoid spawning redundant delegate RPCs on
+    // every sub-route navigation within the same forum.
+    if !ENSURE_RUNNING.load(Ordering::SeqCst) {
+        if let Some(seed) = active_profile_seed() {
+            if LAST_ENSURED_PROFILE
+                .lock()
+                .map(|ensured| *ensured == Some(seed))
+                .unwrap_or(false)
+            {
+                return;
+            }
+        }
+    }
     if ENSURE_RUNNING.swap(true, Ordering::SeqCst) {
         ENSURE_DIRTY.store(true, Ordering::SeqCst);
         return;
     }
-    info!("DM identity: board became active");
+    debug!("DM identity: board became active");
     wasm_bindgen_futures::spawn_local(async {
         struct EnsureRunningGuard;
         impl Drop for EnsureRunningGuard {

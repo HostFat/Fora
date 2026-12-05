@@ -555,7 +555,7 @@ impl FreenetSynchronizer {
                                 // Log more details based on response type
                                 match &host_response {
                                     HostResponse::DelegateResponse { key, values } => {
-                                        info!(
+                                        debug!(
                                             "Delegate response with key: {:?}, values count: {}",
                                             key,
                                             values.len()
@@ -565,10 +565,10 @@ impl FreenetSynchronizer {
                                                 OutboundDelegateMsg::ApplicationMessage(
                                                     app_msg,
                                                 ) => {
-                                                    info!("Value #{} is ApplicationMessage, processed: {}, payload size: {}",
+                                                    debug!("Value #{} is ApplicationMessage, processed: {}, payload size: {}",
                                                           i, app_msg.processed, app_msg.payload.len());
                                                 }
-                                                _ => info!("Value #{} is: {:?}", i, v),
+                                                _ => debug!("Value #{} is: {:?}", i, v),
                                             }
                                         }
                                     }

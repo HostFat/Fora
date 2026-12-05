@@ -742,6 +742,9 @@ pub fn ExploreView() -> Element {
                                     Ld { icon: LdSearch, size: 14 }
                                 }
                                 input {
+                                    id: "explore-search-input",
+                                    name: "explore_search",
+                                    aria_label: t("Search public forums by name, description, or tag…"),
                                     r#type: "text",
                                     class: "w-full pl-9 pr-8 py-1.5 rounded-lg bg-surface border border-border text-sm text-text placeholder:text-text-muted focus:outline-none focus:border-accent",
                                     placeholder: t("Search public forums by name, description, or tag…"),
@@ -1120,6 +1123,8 @@ pub fn ExploreView() -> Element {
                             div { class: "rounded-lg bg-surface border border-border p-3 space-y-2.5",
                                 label { class: "flex items-start gap-2.5 cursor-pointer",
                                     input {
+                                        id: "explore-hide-inactive-30d",
+                                        name: "hide_inactive_30d",
                                         r#type: "checkbox",
                                         class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
                                         checked: filter_prefs.hide_inactive_30d,
@@ -1141,6 +1146,8 @@ pub fn ExploreView() -> Element {
 
                                 label { class: "flex items-start gap-2.5 cursor-pointer pt-2 border-t border-border/50",
                                     input {
+                                        id: "explore-weighted-ranking",
+                                        name: "weighted_ranking",
                                         r#type: "checkbox",
                                         class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
                                         checked: filter_prefs.weighted_ranking,
@@ -1162,10 +1169,14 @@ pub fn ExploreView() -> Element {
 
                                 div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-border/50",
                                     div {
-                                        label { class: "block text-[11px] font-medium text-text-muted mb-1",
+                                        label {
+                                            r#for: "explore-max-per-ghostkey",
+                                            class: "block text-[11px] font-medium text-text-muted mb-1",
                                             {t("Max forums per GhostKey")}
                                         }
                                         select {
+                                            id: "explore-max-per-ghostkey",
+                                            name: "max_per_ghostkey",
                                             class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
                                             value: "{filter_prefs.max_per_ghostkey}",
                                             onchange: move |evt| {
@@ -1183,10 +1194,14 @@ pub fn ExploreView() -> Element {
                                         }
                                     }
                                     div {
-                                        label { class: "block text-[11px] font-medium text-text-muted mb-1",
+                                        label {
+                                            r#for: "explore-min-activity-30d",
+                                            class: "block text-[11px] font-medium text-text-muted mb-1",
                                             {t("Minimum activity (30d)")}
                                         }
                                         select {
+                                            id: "explore-min-activity-30d",
+                                            name: "min_matching_pings_30d",
                                             class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
                                             value: "{filter_prefs.min_matching_pings_30d}",
                                             onchange: move |evt| {
@@ -1212,10 +1227,14 @@ pub fn ExploreView() -> Element {
                                 }
                                 div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2.5",
                                     div {
-                                        label { class: "block text-[11px] font-medium text-text-muted mb-1",
+                                        label {
+                                            r#for: "explore-min-listing-pow",
+                                            class: "block text-[11px] font-medium text-text-muted mb-1",
                                             {t("Minimum listing PoW")}
                                         }
                                         select {
+                                            id: "explore-min-listing-pow",
+                                            name: "min_listing_pow_bits",
                                             class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
                                             value: "{filter_prefs.min_listing_pow_bits}",
                                             onchange: move |evt| {
@@ -1233,10 +1252,14 @@ pub fn ExploreView() -> Element {
                                         }
                                     }
                                     div {
-                                        label { class: "block text-[11px] font-medium text-text-muted mb-1",
+                                        label {
+                                            r#for: "explore-min-listing-ghostkey",
+                                            class: "block text-[11px] font-medium text-text-muted mb-1",
                                             {t("Minimum listing GhostKey")}
                                         }
                                         select {
+                                            id: "explore-min-listing-ghostkey",
+                                            name: "min_listing_ghostkey_usd",
                                             class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
                                             value: "{filter_prefs.min_listing_ghostkey_usd}",
                                             onchange: move |evt| {
@@ -1257,6 +1280,8 @@ pub fn ExploreView() -> Element {
                                 }
                                 label { class: "flex items-center gap-2 cursor-pointer",
                                     input {
+                                        id: "explore-listing-require-ghostkey",
+                                        name: "listing_require_ghostkey",
                                         r#type: "checkbox",
                                         class: "w-3.5 h-3.5 rounded border-border accent-accent",
                                         checked: filter_prefs.listing_require_ghostkey,
@@ -1296,10 +1321,14 @@ pub fn ExploreView() -> Element {
                                 }
                                 div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2.5",
                                     div {
-                                        label { class: "block text-[11px] font-medium text-text-muted mb-1",
+                                        label {
+                                            r#for: "explore-min-ping-pow",
+                                            class: "block text-[11px] font-medium text-text-muted mb-1",
                                             {t("Minimum ping PoW")}
                                         }
                                         select {
+                                            id: "explore-min-ping-pow",
+                                            name: "min_ping_pow_bits",
                                             class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
                                             value: "{filter_prefs.min_ping_pow_bits}",
                                             onchange: move |evt| {
@@ -1316,10 +1345,14 @@ pub fn ExploreView() -> Element {
                                         }
                                     }
                                     div {
-                                        label { class: "block text-[11px] font-medium text-text-muted mb-1",
+                                        label {
+                                            r#for: "explore-min-ping-ghostkey",
+                                            class: "block text-[11px] font-medium text-text-muted mb-1",
                                             {t("Minimum ping GhostKey")}
                                         }
                                         select {
+                                            id: "explore-min-ping-ghostkey",
+                                            name: "min_ping_ghostkey_usd",
                                             class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
                                             value: "{filter_prefs.min_ping_ghostkey_usd}",
                                             onchange: move |evt| {
@@ -1339,6 +1372,8 @@ pub fn ExploreView() -> Element {
                                 }
                                 label { class: "flex items-center gap-2 cursor-pointer",
                                     input {
+                                        id: "explore-ping-require-ghostkey",
+                                        name: "ping_require_ghostkey",
                                         r#type: "checkbox",
                                         class: "w-3.5 h-3.5 rounded border-border accent-accent",
                                         checked: filter_prefs.ping_require_ghostkey,
@@ -1388,11 +1423,15 @@ pub fn ExploreView() -> Element {
                                 }
                             }
                             div { class: "space-y-2",
-                                label { class: "block text-xs font-medium text-text-muted",
+                                label {
+                                    r#for: "explore-blacklist-input",
+                                    class: "block text-xs font-medium text-text-muted",
                                     {t("Add a forum to hide by ID or link")}
                                 }
                                 div { class: "flex items-center gap-2",
                                     input {
+                                        id: "explore-blacklist-input",
+                                        name: "blacklist_board",
                                         r#type: "text",
                                         class: "flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-surface border border-border text-xs sm:text-sm text-text placeholder:text-text-muted font-mono focus:outline-none focus:border-accent",
                                         placeholder: t("Forum ID (base58) or /forum/… link"),
