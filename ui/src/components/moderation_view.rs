@@ -82,7 +82,7 @@ pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Elem
                 owner_vk,
                 &board.board_state.topics,
             );
-        let queue_members: Vec<MemberId> = board
+        let mut queue_members: Vec<MemberId> = board
             .board_state
             .topics
             .reports
@@ -96,6 +96,12 @@ pub fn ModerationView(#[props(default)] initial_tab: ReadSignal<String>) -> Elem
             })
             .map(|entry| entry.report.reporter)
             .collect();
+        for ban in &board.board_state.bans.0 {
+            queue_members.push(ban.ban.banned_user);
+            queue_members.push(ban.banned_by);
+        }
+        queue_members.sort();
+        queue_members.dedup();
         let prefetch_key = (owner_vk, missing_sections, queue_members);
         if last_prefetch.peek().as_ref() != Some(&prefetch_key) {
             let (owner_vk_req, missing_sections, queue_members) = prefetch_key.clone();

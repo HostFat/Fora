@@ -75,15 +75,16 @@ pub fn is_web_container_response(response: &ContractResponse) -> bool {
     let Some(wc_id) = web_container_instance_id() else {
         return false;
     };
-    let key = match response {
+    let id = match response {
         ContractResponse::GetResponse { key, .. }
         | ContractResponse::PutResponse { key }
         | ContractResponse::UpdateResponse { key, .. }
         | ContractResponse::UpdateNotification { key, .. }
-        | ContractResponse::SubscribeResponse { key, .. } => key,
+        | ContractResponse::SubscribeResponse { key, .. } => key.id(),
+        ContractResponse::NotFound { instance_id } => instance_id,
         _ => return false,
     };
-    *key.id() == wc_id
+    *id == wc_id
 }
 
 /// Handle responses for the web-container contract so they never fall through

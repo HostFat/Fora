@@ -111,6 +111,7 @@ pub fn is_secret_contract_response(response: &ContractResponse) -> bool {
         | ContractResponse::UpdateResponse { key, .. }
         | ContractResponse::UpdateNotification { key, .. }
         | ContractResponse::SubscribeResponse { key, .. } => is_known_secret_contract(key.id()),
+        ContractResponse::NotFound { instance_id } => is_known_secret_contract(instance_id),
         _ => false,
     }
 }
@@ -283,6 +284,11 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 }))
                 .await;
             }
+        }
+        ContractResponse::NotFound { instance_id } => {
+            dioxus::logger::tracing::debug!(
+                "Secret shard contract not found on network yet: {instance_id}"
+            );
         }
         _ => {}
     }

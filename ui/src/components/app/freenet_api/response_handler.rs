@@ -22,7 +22,7 @@ use crate::components::app::sync_info::{BoardSyncStatus, SYNC_INFO};
 use crate::components::app::{BOARDS, BOARDS_LOADED, DELEGATE_HAD_BOARDS};
 use crate::util::owner_vk_to_contract_key;
 use ciborium::de::from_reader;
-use dioxus::logger::tracing::{error, info, warn};
+use dioxus::logger::tracing::{debug, error, info, warn};
 use dioxus::prelude::ReadableExt;
 
 use freenet_stdlib::client_api::{ContractResponse, HostResponse};
@@ -231,6 +231,9 @@ impl ResponseHandler {
                             );
                         }
                     }
+                }
+                ContractResponse::NotFound { instance_id } => {
+                    debug!("Contract not found on network: {}", instance_id);
                 }
                 _ => {
                     info!("Unhandled contract response: {:?}", contract_response);

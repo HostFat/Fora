@@ -8,9 +8,9 @@ use crate::components::app::chat_delegate::set_up_chat_delegate;
 use crate::components::app::sync_info::{BoardSyncStatus, SYNC_INFO};
 use crate::components::app::{BOARDS, SYNC_STATUS, WEB_API};
 use crate::util::{owner_vk_to_contract_key, sleep};
-use dioxus::logger::tracing::{error, info, warn};
+use dioxus::logger::tracing::{debug, error, info, warn};
 use dioxus::prelude::*;
-use freenet_stdlib::client_api::HostResponse;
+use freenet_stdlib::client_api::{ContractResponse, HostResponse};
 use freenet_stdlib::prelude::OutboundDelegateMsg;
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use futures::StreamExt;
@@ -541,10 +541,16 @@ impl FreenetSynchronizer {
                         }
                     }
                     SynchronizerMessage::ApiResponse(response) => {
-                        info!("Received API response");
+                        debug!("Received API response");
                         match response {
                             Ok(host_response) => {
-                                info!("Processing valid API response");
+                                let is_not_found = matches!(
+                                    &host_response,
+                                    HostResponse::ContractResponse(ContractResponse::NotFound { .. })
+                                );
+                                if !is_not_found {
+                                    debug!("Processing valid API response");
+                                }
 
                                 // Log more details based on response type
                                 match &host_response {
@@ -566,7 +572,12 @@ impl FreenetSynchronizer {
                                             }
                                         }
                                     }
-                                    _ => info!("Other response type: {:?}", host_response),
+                                    HostResponse::ContractResponse(ContractResponse::NotFound {
+                                        instance_id,
+                                    }) => {
+                                        debug!("ContractResponse::NotFound({instance_id})");
+                                    }
+                                    _ => debug!("Other response type: {:?}", host_response),
                                 }
 
                                 match response_handler.handle_api_response(host_response).await {
@@ -615,7 +626,7 @@ impl FreenetSynchronizer {
                                         error!("Error handling API response: {}", e);
                                     }
                                 }
-                                info!("Finished processing API response");
+                                debug!("Finished processing API response");
                             }
                             Err(e) => {
                                 error!("Received error in API response: {}", e);

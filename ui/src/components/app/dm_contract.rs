@@ -452,8 +452,12 @@ pub async fn publish_delta(
     })
 }
 
+fn is_dm_instance_id(id: &ContractInstanceId) -> bool {
+    DM_CONVERSATIONS.peek().contains_key(id) || DM_PART_INDEX.peek().contains_key(id)
+}
+
 fn is_dm_key(key: &ContractKey) -> bool {
-    DM_CONVERSATIONS.read().contains_key(key.id()) || DM_PART_INDEX.read().contains_key(key.id())
+    is_dm_instance_id(key.id())
 }
 
 /// Ensure continuation `part > 0` for `root_id` is registered and fetched/subscribed.
@@ -582,6 +586,7 @@ pub fn is_dm_contract_response(response: &ContractResponse) -> bool {
         | ContractResponse::UpdateResponse { key, .. }
         | ContractResponse::UpdateNotification { key, .. }
         | ContractResponse::SubscribeResponse { key, .. } => is_dm_key(key),
+        ContractResponse::NotFound { instance_id } => is_dm_instance_id(instance_id),
         _ => false,
     }
 }

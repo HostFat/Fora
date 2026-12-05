@@ -72,6 +72,7 @@ pub fn is_directory_contract_response(response: &ContractResponse) -> bool {
         | ContractResponse::UpdateResponse { key, .. }
         | ContractResponse::UpdateNotification { key, .. }
         | ContractResponse::SubscribeResponse { key, .. } => *key.id() == expected,
+        ContractResponse::NotFound { instance_id } => *instance_id == expected,
         _ => false,
     }
 }
@@ -594,6 +595,12 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             *DIRECTORY_LOADING.write() = false;
         }
         ContractResponse::SubscribeResponse { .. } => {}
+        ContractResponse::NotFound { instance_id } => {
+            *DIRECTORY_LOADING.write() = false;
+            dioxus::logger::tracing::debug!(
+                "Directory contract not found on network yet: {instance_id}"
+            );
+        }
         ContractResponse::UpdateNotification { update, .. } => {
             let mut merged = DIRECTORY_STATE.peek().clone();
             match update {

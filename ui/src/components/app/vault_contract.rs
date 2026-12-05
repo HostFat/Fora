@@ -156,6 +156,15 @@ pub fn is_vault_contract_response(response: &ContractResponse) -> bool {
             }
         }
     }
+    if let ContractResponse::NotFound { instance_id } = response {
+        if PENDING_GAP_PROBES
+            .lock()
+            .ok()
+            .is_some_and(|m| m.contains_key(instance_id))
+        {
+            return true;
+        }
+    }
     let Some(expected) = active_vault_contract_id() else {
         return false;
     };
@@ -165,6 +174,7 @@ pub fn is_vault_contract_response(response: &ContractResponse) -> bool {
         | ContractResponse::UpdateResponse { key, .. }
         | ContractResponse::UpdateNotification { key, .. }
         | ContractResponse::SubscribeResponse { key, .. } => *key.id() == expected,
+        ContractResponse::NotFound { instance_id } => *instance_id == expected,
         _ => false,
     }
 }
@@ -173,7 +183,6 @@ pub fn is_vault_contract_response(response: &ContractResponse) -> bool {
 /// `Update` fails with contract-not-found on the network. If we previously
 /// believed the vault was published (`PUBLISHED_ON_NETWORK == true`), reset the
 /// flag and schedule a fallback `Put`.
-#[allow(dead_code)]
 pub fn notify_vault_get_not_found() {
     if let Ok(mut slot) = RESTORE_WAITER.lock() {
         if let Some(tx) = slot.take() {
@@ -302,6 +311,19 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::SubscribeResponse { subscribed, .. } => {
             debug!("Personal vault subscribed={subscribed}");
+        }
+        ContractResponse::NotFound { instance_id } => {
+            let was_gap_probe = PENDING_GAP_PROBES
+                .lock()
+                .ok()
+                .and_then(|mut m| m.remove(&instance_id))
+                .is_some();
+            if was_gap_probe {
+                debug!("HD gap probe board not found on network: {instance_id}");
+            } else {
+                debug!("Personal vault contract not found on network: {instance_id}");
+                notify_vault_get_not_found();
+            }
         }
         _ => {}
     }

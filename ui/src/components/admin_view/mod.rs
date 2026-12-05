@@ -37,10 +37,10 @@ pub fn AdminView(tab: ReadSignal<String>) -> Element {
     }
     use_effect(move || {
         let current_tab = tab.read();
-        if matches!(
-            current_tab.as_str(),
-            "" | "admins" | "bans" | "ownership" | "links" | "audit" | "moderation"
-        ) {
+        // Only tabs that enumerate/search the full member directory need a
+        // full shard scan. Moderation loads targeted shards for reporters/bans,
+        // and OwnershipView triggers its own shard load on mount.
+        if matches!(current_tab.as_str(), "admins" | "roles") {
             if let Some(owner) = CURRENT_BOARD.read().owner_key {
                 crate::util::safe_spawn_local(async move {
                     crate::components::app::member_contract::load_all_member_shards(owner).await;

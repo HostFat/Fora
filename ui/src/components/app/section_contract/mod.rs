@@ -614,6 +614,7 @@ pub fn is_section_contract_response(response: &ContractResponse) -> bool {
         | ContractResponse::UpdateResponse { key, .. }
         | ContractResponse::UpdateNotification { key, .. }
         | ContractResponse::SubscribeResponse { key, .. } => is_known_section_board(key.id()),
+        ContractResponse::NotFound { instance_id } => is_known_section_board(instance_id),
         _ => false,
     }
 }

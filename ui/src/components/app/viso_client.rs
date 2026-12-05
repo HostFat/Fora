@@ -49,28 +49,45 @@ fn remove_viso_waiter(instance_id: &ContractInstanceId, waiter_id: u64) {
 }
 
 pub fn is_viso_persona_response(resp: &ContractResponse) -> bool {
-    let ContractResponse::GetResponse { key, .. } = resp else {
-        return false;
+    let instance_id = match resp {
+        ContractResponse::GetResponse { key, .. } => key.id(),
+        ContractResponse::NotFound { instance_id } => instance_id,
+        _ => return false,
     };
     PENDING_VISO_FETCHES
         .lock()
         .ok()
-        .is_some_and(|map| map.contains_key(key.id()))
+        .is_some_and(|map| map.contains_key(instance_id))
 }
 
 pub fn handle_viso_persona_response(resp: ContractResponse) {
-    let ContractResponse::GetResponse { key, state, .. } = resp else {
-        return;
-    };
-    let senders = PENDING_VISO_FETCHES
-        .lock()
-        .ok()
-        .and_then(|mut map| map.remove(key.id()));
-    if let Some(list) = senders {
-        let bytes = state.to_vec();
-        for (_, tx) in list {
-            let _ = tx.send(Ok(bytes.clone()));
+    match resp {
+        ContractResponse::GetResponse { key, state, .. } => {
+            let senders = PENDING_VISO_FETCHES
+                .lock()
+                .ok()
+                .and_then(|mut map| map.remove(key.id()));
+            if let Some(list) = senders {
+                let bytes = state.to_vec();
+                for (_, tx) in list {
+                    let _ = tx.send(Ok(bytes.clone()));
+                }
+            }
         }
+        ContractResponse::NotFound { instance_id } => {
+            let senders = PENDING_VISO_FETCHES
+                .lock()
+                .ok()
+                .and_then(|mut map| map.remove(&instance_id));
+            if let Some(list) = senders {
+                for (_, tx) in list {
+                    let _ = tx.send(Err(
+                        "Viso persona contract not found on Freenet.".to_string()
+                    ));
+                }
+            }
+        }
+        _ => {}
     }
 }
 

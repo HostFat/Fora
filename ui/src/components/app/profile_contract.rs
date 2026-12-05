@@ -22,15 +22,34 @@ use fora_core::board_state::profiles::{
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1};
 use fora_core::crypto::{KeySetId, VerifyingKeySet};
 use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
 
 use crate::components::app::send_client_request;
 use crate::constants::{contract_key_for, load_contract_code, WasmAsset};
 use crate::util::to_cbor_vec;
 
-/// Cooldown before retrying a GET for an unsynced (previously missing) shard.
+/// Cooldown before retrying an in-flight GET for an unsynced shard.
 const UNSYNCED_RETRY_COOLDOWN_MS: i64 = 10_000;
-/// Maximum profile shard buckets kept in RAM across all boards (LRU evicted).
-const MAX_CACHED_PROFILE_SHARDS: usize = 32;
+/// Cooldown before retrying a targeted GET for a shard that returned NotFound.
+const TARGETED_NOT_FOUND_COOLDOWN_MS: i64 = 15_000;
+/// Cooldown before retrying a full-directory scan GET for an empty/NotFound shard.
+const FULL_SCAN_NOT_FOUND_COOLDOWN_MS: i64 = 60_000;
+/// Maximum populated profile shard buckets kept in RAM across all boards
+/// (must be >= `PROFILE_SHARD_COUNT` so a full scan never evicts its own board).
+const MAX_CACHED_PROFILE_SHARDS: usize = 128;
+/// Maximum pending/negative-cache fetch records tracked outside reactive signals.
+const MAX_PENDING_PROFILE_SHARD_FETCHES: usize = 512;
+
+#[derive(Clone)]
+struct PendingProfileShardFetch {
+    params: ProfileShardParametersV1,
+    last_fetch: i64,
+    not_found_at: Option<i64>,
+}
+
+static PENDING_PROFILE_SHARDS: LazyLock<
+    Mutex<HashMap<ContractInstanceId, PendingProfileShardFetch>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn now_ms() -> i64 {
     fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
@@ -43,7 +62,13 @@ fn evict_profile_shards(protect: ContractInstanceId) {
             let victim = shards
                 .iter()
                 .filter(|(id, board)| **id != protect && !board.dirty)
-                .min_by_key(|(_, board)| board.last_fetch)
+                .min_by_key(|(_, board)| {
+                    (
+                        board.synced,
+                        !board.state.entries.is_empty() || !board.state.mail_addresses.is_empty(),
+                        board.last_fetch,
+                    )
+                })
                 .map(|(id, _)| *id);
             match victim {
                 Some(id) => {
@@ -75,6 +100,9 @@ pub static PROFILE_SHARDS: GlobalSignal<HashMap<ContractInstanceId, ProfileShard
 /// Reset cached sync/subscription flags after a WebSocket disconnect so the
 /// next load/view re-subscribes without discarding cached UI state.
 pub fn reset_sync_state_on_disconnect() {
+    if let Ok(mut pending) = PENDING_PROFILE_SHARDS.lock() {
+        pending.clear();
+    }
     PROFILE_SHARDS.with_mut(|shards| {
         for board in shards.values_mut() {
             board.synced = false;
@@ -101,7 +129,11 @@ async fn profile_shard_contract(
 }
 
 pub fn is_known_profile_contract(key: &ContractInstanceId) -> bool {
-    PROFILE_SHARDS.read().contains_key(key)
+    PROFILE_SHARDS.peek().contains_key(key)
+        || PENDING_PROFILE_SHARDS
+            .lock()
+            .ok()
+            .is_some_and(|pending| pending.contains_key(key))
 }
 
 pub fn is_profile_contract_response(response: &ContractResponse) -> bool {
@@ -113,11 +145,16 @@ pub fn is_profile_contract_response(response: &ContractResponse) -> bool {
         | ContractResponse::SubscribeResponse { key, .. } => {
             is_known_profile_contract(key.id())
         }
+        ContractResponse::NotFound { instance_id } => is_known_profile_contract(instance_id),
         _ => false,
     }
 }
 
-pub async fn load_profile_shard(owner: KeySetId, bucket: u16) -> Result<(), String> {
+async fn load_profile_shard_inner(
+    owner: KeySetId,
+    bucket: u16,
+    not_found_cooldown_ms: i64,
+) -> Result<(), String> {
     if bucket >= PROFILE_SHARD_COUNT {
         return Err(format!("profile shard bucket {bucket} out of range"));
     }
@@ -125,26 +162,52 @@ pub async fn load_profile_shard(owner: KeySetId, bucket: u16) -> Result<(), Stri
     let contract_id = *key.id();
     let now = now_ms();
     // Read-only loads never PUT an empty shard contract; only
-    // `record_member_info` creates a shard on demand. Skip buckets that are
-    // already synced or were requested recently.
-    let should_skip = PROFILE_SHARDS.read().get(&contract_id).is_some_and(|board| {
-        board.synced || now.saturating_sub(board.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS
-    });
-    if should_skip {
+    // `record_member_info`/`record_mail_address` create a shard on demand.
+    // Skip buckets that are already synced or were requested/confirmed-missing
+    // within their cooldown window.
+    if PROFILE_SHARDS
+        .peek()
+        .get(&contract_id)
+        .is_some_and(|board| board.synced)
+    {
         return Ok(());
     }
     let params = ProfileShardParametersV1 { owner, bucket };
-    PROFILE_SHARDS.with_mut(|shards| {
-        let entry = shards.entry(contract_id).or_insert(ProfileShardBoard {
-            params,
-            state: ProfileStateV1::default(),
-            synced: false,
-            dirty: false,
-            last_fetch: now,
-        });
-        entry.last_fetch = now;
-    });
-    evict_profile_shards(contract_id);
+    {
+        let mut pending = PENDING_PROFILE_SHARDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = pending.get(&contract_id) {
+            if let Some(nf_at) = existing.not_found_at {
+                if now.saturating_sub(nf_at) < not_found_cooldown_ms {
+                    return Ok(());
+                }
+            } else if now.saturating_sub(existing.last_fetch) < UNSYNCED_RETRY_COOLDOWN_MS {
+                return Ok(());
+            }
+        }
+        pending.insert(
+            contract_id,
+            PendingProfileShardFetch {
+                params,
+                last_fetch: now,
+                not_found_at: None,
+            },
+        );
+        while pending.len() > MAX_PENDING_PROFILE_SHARD_FETCHES {
+            let victim = pending
+                .iter()
+                .filter(|(id, _)| **id != contract_id)
+                .min_by_key(|(_, entry)| entry.last_fetch)
+                .map(|(id, _)| *id);
+            match victim {
+                Some(id) => {
+                    pending.remove(&id);
+                }
+                None => break,
+            }
+        }
+    }
     send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
         key: contract_id,
         return_contract_code: false,
@@ -153,6 +216,10 @@ pub async fn load_profile_shard(owner: KeySetId, bucket: u16) -> Result<(), Stri
     }))
     .await
     .map_err(|error| format!("get profile shard {bucket}: {error}"))
+}
+
+pub async fn load_profile_shard(owner: KeySetId, bucket: u16) -> Result<(), String> {
+    load_profile_shard_inner(owner, bucket, TARGETED_NOT_FOUND_COOLDOWN_MS).await
 }
 
 /// Load only the profile buckets that contain the given member ids.
@@ -171,20 +238,26 @@ pub async fn load_profile_shards_for(
 
 /// Lazily load all profile buckets of a board (GET-only, no PUT of empty
 /// contracts), used by views that enumerate the full member list. Synced and
-/// recently attempted unsynced buckets are skipped by `load_profile_shard`.
+/// recently requested/missing buckets are skipped.
 pub async fn load_all_profile_shards(owner: KeySetId) {
     for bucket in 0..PROFILE_SHARD_COUNT {
-        let _ = load_profile_shard(owner, bucket).await;
+        let _ = load_profile_shard_inner(owner, bucket, FULL_SCAN_NOT_FOUND_COOLDOWN_MS).await;
     }
 }
 
 pub async fn handle_contract_response(response: ContractResponse) -> Result<(), String> {
     match response {
         ContractResponse::GetResponse { key, state, .. } => {
+            let pending_params = PENDING_PROFILE_SHARDS
+                .lock()
+                .ok()
+                .and_then(|mut pending| pending.remove(key.id()))
+                .map(|entry| entry.params);
             let params = PROFILE_SHARDS
-                .read()
+                .peek()
                 .get(key.id())
                 .map(|board| board.params.clone())
+                .or(pending_params)
                 .ok_or_else(|| "unknown profile shard key".to_string())?;
             let network = if state.as_ref().is_empty() {
                 ProfileStateV1::default()
@@ -195,41 +268,49 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             network
                 .verify(&params)
                 .map_err(|error| format!("profile shard state does not verify: {error}"))?;
+            let now = now_ms();
             let mut hydrated_mail: Option<(KeySetId, Vec<AuthorizedMailAddress>)> = None;
             PROFILE_SHARDS.with_mut(|shards| {
-                if let Some(board) = shards.get_mut(key.id()) {
-                    // A Get can still carry the state from before our delta.
-                    // The shard is additive, so merging keeps the local entry.
-                    board.state = if board.dirty {
-                        let mut merged = board.state.clone();
-                        let delta = ProfileDeltaV1 {
-                            owner_keys: network.owner_keys.clone(),
-                            entries: network.entries.clone(),
-                            mail_addresses: network.mail_addresses.clone(),
-                        };
-                        if merged.apply_delta(&params, &delta).is_ok() {
-                            merged
-                        } else {
-                            network
-                        }
+                let board = shards.entry(*key.id()).or_insert_with(|| ProfileShardBoard {
+                    params: params.clone(),
+                    state: ProfileStateV1::default(),
+                    synced: false,
+                    dirty: false,
+                    last_fetch: now,
+                });
+                // A Get can still carry the state from before our delta.
+                // The shard is additive, so merging keeps the local entry.
+                board.state = if board.dirty {
+                    let mut merged = board.state.clone();
+                    let delta = ProfileDeltaV1 {
+                        owner_keys: network.owner_keys.clone(),
+                        entries: network.entries.clone(),
+                        mail_addresses: network.mail_addresses.clone(),
+                    };
+                    if merged.apply_delta(&params, &delta).is_ok() {
+                        merged
                     } else {
                         network
-                    };
-                    board.synced = true;
-                    if !board.state.mail_addresses.is_empty() {
-                        hydrated_mail = Some((
-                            params.owner,
-                            board
-                                .state
-                                .mail_addresses
-                                .iter()
-                                .cloned()
-                                .map(ProfileMailEntryV1::into_authorized)
-                                .collect(),
-                        ));
                     }
+                } else {
+                    network
+                };
+                board.synced = true;
+                board.last_fetch = now;
+                if !board.state.mail_addresses.is_empty() {
+                    hydrated_mail = Some((
+                        params.owner,
+                        board
+                            .state
+                            .mail_addresses
+                            .iter()
+                            .cloned()
+                            .map(ProfileMailEntryV1::into_authorized)
+                            .collect(),
+                    ));
                 }
             });
+            evict_profile_shards(*key.id());
             if let Some((owner, mail_entries)) = hydrated_mail {
                 crate::components::app::BOARDS.with_mut(|boards| {
                     if let Some(board_data) = boards.map.get_mut(&owner) {
@@ -240,6 +321,18 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     }
                 });
             }
+        }
+        ContractResponse::NotFound { instance_id } => {
+            let now = now_ms();
+            if let Ok(mut pending) = PENDING_PROFILE_SHARDS.lock() {
+                if let Some(entry) = pending.get_mut(&instance_id) {
+                    entry.not_found_at = Some(now);
+                    entry.last_fetch = now;
+                }
+            }
+            dioxus::logger::tracing::debug!(
+                "Profile shard contract not found on network (empty bucket): {instance_id}"
+            );
         }
         ContractResponse::PutResponse { key }
         | ContractResponse::UpdateResponse { key, .. } => {
@@ -419,6 +512,9 @@ pub async fn record_member_info(
         entries: vec![entry],
         ..Default::default()
     };
+    if let Ok(mut pending) = PENDING_PROFILE_SHARDS.lock() {
+        pending.remove(&contract_id);
+    }
     let now = now_ms();
     let mut apply_err: Option<String> = None;
     PROFILE_SHARDS.with_mut(|shards| {
@@ -434,7 +530,9 @@ pub async fn record_member_info(
             return;
         }
         board.dirty = true;
+        board.last_fetch = now;
     });
+    evict_profile_shards(contract_id);
     if let Some(error) = apply_err {
         return Err(format!("apply profile shard delta failed: {error}"));
     }
@@ -500,6 +598,9 @@ pub async fn record_mail_address(
         entries: Vec::new(),
         mail_addresses: vec![entry],
     };
+    if let Ok(mut pending) = PENDING_PROFILE_SHARDS.lock() {
+        pending.remove(&contract_id);
+    }
     let now = now_ms();
     let mut apply_err: Option<String> = None;
     PROFILE_SHARDS.with_mut(|shards| {
@@ -515,7 +616,9 @@ pub async fn record_mail_address(
             return;
         }
         board.dirty = true;
+        board.last_fetch = now;
     });
+    evict_profile_shards(contract_id);
     if let Some(error) = apply_err {
         return Err(format!("apply profile mail delta failed: {error}"));
     }

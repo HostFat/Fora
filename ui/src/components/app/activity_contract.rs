@@ -144,6 +144,7 @@ pub fn is_activity_contract_response(response: &ContractResponse) -> bool {
         | ContractResponse::UpdateResponse { key, .. }
         | ContractResponse::UpdateNotification { key, .. }
         | ContractResponse::SubscribeResponse { key, .. } => is_known_activity_contract(key.id()),
+        ContractResponse::NotFound { instance_id } => is_known_activity_contract(instance_id),
         _ => false,
     }
 }
@@ -242,6 +243,11 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             });
         }
         ContractResponse::SubscribeResponse { .. } => {}
+        ContractResponse::NotFound { instance_id } => {
+            dioxus::logger::tracing::debug!(
+                "Activity feed contract not found on network yet: {instance_id}"
+            );
+        }
         ContractResponse::UpdateNotification { key, update } => {
             let Some((params, mut activity)) = ACTIVITY_BOARDS
                 .read()

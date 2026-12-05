@@ -442,6 +442,7 @@ pub fn is_topic_contract_response(response: &ContractResponse) -> bool {
         | ContractResponse::UpdateResponse { key, .. }
         | ContractResponse::UpdateNotification { key, .. }
         | ContractResponse::SubscribeResponse { key, .. } => is_known_topic(key.id()),
+        ContractResponse::NotFound { instance_id } => is_known_topic(instance_id),
         _ => false,
     }
 }
