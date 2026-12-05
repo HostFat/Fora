@@ -1596,5 +1596,13 @@
   "Use identity default (Off)": "Kimlik varsayılanını kullan (Kapalı)",
   "Attach on this forum": "Bu forumda ekle",
   "Do not attach here": "Burada ekleme",
-  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "Giden etkinlik paylaşımı varsayılanlarınız Kimlikler (Cihaz ayarları) altında, forum bazlı ayarlar ise Forum Ayarları'nda yer alır."
+  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "Giden etkinlik paylaşımı varsayılanlarınız Kimlikler (Cihaz ayarları) altında, forum bazlı ayarlar ise Forum Ayarları'nda yer alır.",
+  "Connected": "Bağlandı",
+  "Connecting…": "Bağlanıyor…",
+  "Disconnected": "Bağlantı kesildi",
+  "Connection error": "Bağlantı hatası",
+  "Connected to Freenet node": "Freenet düğümüne bağlı",
+  "Connecting to Freenet node…": "Freenet düğümüne bağlanıyor…",
+  "Disconnected from Freenet node. Click to reconnect.": "Freenet düğümüyle bağlantı kesildi. Yeniden bağlanmak için tıklayın.",
+  "Freenet node connection error: {error}. Click to retry.": "Freenet düğümü bağlantı hatası: {error}. Tekrar denemek için tıklayın."
 }

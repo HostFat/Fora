@@ -1596,5 +1596,13 @@
   "Use identity default (Off)": "استفاده از پیش‌فرض هویت (خاموش)",
   "Attach on this forum": "پیوست در این انجمن",
   "Do not attach here": "اینجا پیوست نشود",
-  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "تنظیمات پیش‌فرض اشتراک‌گذاری فعالیت شما در بخش «هویت‌ها» (تنظیمات دستگاه) و تنظیمات اختصاصی هر انجمن در «تنظیمات انجمن» قرار دارد."
+  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "تنظیمات پیش‌فرض اشتراک‌گذاری فعالیت شما در بخش «هویت‌ها» (تنظیمات دستگاه) و تنظیمات اختصاصی هر انجمن در «تنظیمات انجمن» قرار دارد.",
+  "Connected": "متصل",
+  "Connecting…": "در حال اتصال…",
+  "Disconnected": "قطع شده",
+  "Connection error": "خطای اتصال",
+  "Connected to Freenet node": "متصل به گره Freenet",
+  "Connecting to Freenet node…": "در حال اتصال به گره Freenet…",
+  "Disconnected from Freenet node. Click to reconnect.": "اتصال به گره Freenet قطع شد. برای اتصال مجدد کلیک کنید.",
+  "Freenet node connection error: {error}. Click to retry.": "خطای اتصال به گره Freenet: {error}. برای تلاش مجدد کلیک کنید."
 }

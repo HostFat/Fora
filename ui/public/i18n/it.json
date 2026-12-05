@@ -1596,5 +1596,13 @@
   "Use identity default (Off)": "Usa default identità (Disattivo)",
   "Attach on this forum": "Allega su questo forum",
   "Do not attach here": "Non allegare qui",
-  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "I default per la tua condivisione attività si trovano in Identità (Impostazioni dispositivo), con personalizzazioni per singolo forum in Impostazioni forum."
+  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "I default per la tua condivisione attività si trovano in Identità (Impostazioni dispositivo), con personalizzazioni per singolo forum in Impostazioni forum.",
+  "Connected": "Connesso",
+  "Connecting…": "Connessione…",
+  "Disconnected": "Disconnesso",
+  "Connection error": "Errore di connessione",
+  "Connected to Freenet node": "Connesso al nodo Freenet",
+  "Connecting to Freenet node…": "Connessione al nodo Freenet…",
+  "Disconnected from Freenet node. Click to reconnect.": "Disconnesso dal nodo Freenet. Clicca per riconnettere.",
+  "Freenet node connection error: {error}. Click to retry.": "Errore di connessione al nodo Freenet: {error}. Clicca per riprovare."
 }

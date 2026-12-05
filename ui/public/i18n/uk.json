@@ -1596,5 +1596,13 @@
   "Use identity default (Off)": "За замовчуванням особистості (Вимк.)",
   "Attach on this forum": "Прикріплювати на цьому форумі",
   "Do not attach here": "Не прикріплювати тут",
-  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "Налаштування надсилання вашої активності за замовчуванням розташовані в розділі «Особистості» (Налаштування пристрою), а перевизначення — у Налаштуваннях форуму."
+  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "Налаштування надсилання вашої активності за замовчуванням розташовані в розділі «Особистості» (Налаштування пристрою), а перевизначення — у Налаштуваннях форуму.",
+  "Connected": "Підключено",
+  "Connecting…": "Підключення…",
+  "Disconnected": "Відключено",
+  "Connection error": "Помилка підключення",
+  "Connected to Freenet node": "Підключено до вузла Freenet",
+  "Connecting to Freenet node…": "Підключення до вузла Freenet…",
+  "Disconnected from Freenet node. Click to reconnect.": "Відключено від вузла Freenet. Натисніть, щоб перепідключитися.",
+  "Freenet node connection error: {error}. Click to retry.": "Помилка підключення до вузла Freenet: {error}. Натисніть, щоб повторити."
 }

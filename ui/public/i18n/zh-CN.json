@@ -1596,5 +1596,13 @@
   "Use identity default (Off)": "使用身份默认（关闭）",
   "Attach on this forum": "在此论坛附带",
   "Do not attach here": "不在此附带",
-  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "你的活跃度发送默认设置位于「身份」（设备设置）中，并可在「论坛设置」中按论坛覆盖。"
+  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "你的活跃度发送默认设置位于「身份」（设备设置）中，并可在「论坛设置」中按论坛覆盖。",
+  "Connected": "已连接",
+  "Connecting…": "正在连接…",
+  "Disconnected": "已断开",
+  "Connection error": "连接错误",
+  "Connected to Freenet node": "已连接到 Freenet 节点",
+  "Connecting to Freenet node…": "正在连接到 Freenet 节点…",
+  "Disconnected from Freenet node. Click to reconnect.": "已与 Freenet 节点断开连接。点击重新连接。",
+  "Freenet node connection error: {error}. Click to retry.": "Freenet 节点连接错误：{error}。点击重试。"
 }

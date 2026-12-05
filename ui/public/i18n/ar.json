@@ -1596,5 +1596,13 @@
   "Use identity default (Off)": "استخدام افتراضي الهوية (معطّل)",
   "Attach on this forum": "إرفاق في هذا المنتدى",
   "Do not attach here": "عدم الإرفاق هنا",
-  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "توجد الإعدادات الافتراضية لمشاركة نشاطك ضمن «الهويات» (إعدادات الجهاز)، مع إمكانية التخصيص لكل منتدى في إعدادات المنتدى."
+  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "توجد الإعدادات الافتراضية لمشاركة نشاطك ضمن «الهويات» (إعدادات الجهاز)، مع إمكانية التخصيص لكل منتدى في إعدادات المنتدى.",
+  "Connected": "متصل",
+  "Connecting…": "جارٍ الاتصال…",
+  "Disconnected": "غير متصل",
+  "Connection error": "خطأ في الاتصال",
+  "Connected to Freenet node": "متصل بعقدة Freenet",
+  "Connecting to Freenet node…": "جارٍ الاتصال بعقدة Freenet…",
+  "Disconnected from Freenet node. Click to reconnect.": "تم قطع الاتصال بعقدة Freenet. انقر لإعادة الاتصال.",
+  "Freenet node connection error: {error}. Click to retry.": "خطأ في الاتصال بعقدة Freenet: {error}. انقر لإعادة المحاولة."
 }

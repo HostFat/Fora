@@ -1596,5 +1596,13 @@
   "Use identity default (Off)": "Identitäts-Standard verwenden (Aus)",
   "Attach on this forum": "In diesem Forum anhängen",
   "Do not attach here": "Hier nicht anhängen",
-  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "Deine Standardeinstellungen für die Aktivitätsfreigabe findest du unter Identitäten (Geräteeinstellungen), mit forenspezifischen Ausnahmen in den Foreneinstellungen."
+  "Your outgoing activity sharing defaults live under Identities (Device settings), with per-forum overrides in Forum Settings.": "Deine Standardeinstellungen für die Aktivitätsfreigabe findest du unter Identitäten (Geräteeinstellungen), mit forenspezifischen Ausnahmen in den Foreneinstellungen.",
+  "Connected": "Verbunden",
+  "Connecting…": "Verbinde…",
+  "Disconnected": "Getrennt",
+  "Connection error": "Verbindungsfehler",
+  "Connected to Freenet node": "Mit dem Freenet-Knoten verbunden",
+  "Connecting to Freenet node…": "Verbinde mit dem Freenet-Knoten…",
+  "Disconnected from Freenet node. Click to reconnect.": "Vom Freenet-Knoten getrennt. Klicken zum erneuten Verbinden.",
+  "Freenet node connection error: {error}. Click to retry.": "Freenet-Knoten-Verbindungsfehler: {error}. Klicken zum erneuten Versuch."
 }

@@ -1904,14 +1904,16 @@ pub fn App() -> Element {
 }
 
 /// Compact classic-forum footer placed at the bottom of scrollable views:
-/// `[logo] Fora · About · [Theme ▾]`.
+/// `[logo] Fora – [● Connected] – About – [Theme ▾] – [Language ▾]`.
 #[component]
 pub fn AppFooter() -> Element {
     let mut open = use_signal(|| false);
     let mut lang_open = use_signal(|| false);
     let current = *APP_THEME.read();
+    let is_dark = current.is_dark();
     let current_lang_pref = *crate::i18n::LANGUAGE_PREF.read();
     let resolved_locale = current_lang_pref.resolve();
+    let sync_status = SYNC_STATUS.read().clone();
 
     rsx! {
         footer { class: "mt-auto w-full border-t border-border/60 bg-bg/60 px-4 py-3 text-xs text-text-muted",
@@ -1923,6 +1925,80 @@ pub fn AppFooter() -> Element {
                         alt: "",
                     }
                     span { class: "font-medium text-text", "Fora" }
+                }
+                span { class: "text-border", "–" }
+                match sync_status {
+                    SynchronizerStatus::Connected => rsx! {
+                        span {
+                            class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-icon-success/35 bg-icon-success/10 text-icon-success font-medium",
+                            role: "status",
+                            aria_live: "polite",
+                            title: t("Connected to Freenet node"),
+                            span {
+                                class: "w-2 h-2 rounded-full bg-icon-success flex-shrink-0",
+                                style: if is_dark {
+                                    "box-shadow: 0 0 6px var(--theme-icon-success);"
+                                } else {
+                                    ""
+                                },
+                            }
+                            span { {t("Connected")} }
+                        }
+                    },
+                    SynchronizerStatus::Connecting => rsx! {
+                        span {
+                            class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-icon-warn/35 bg-icon-warn/10 text-icon-warn font-medium",
+                            role: "status",
+                            aria_live: "polite",
+                            title: t("Connecting to Freenet node…"),
+                            span {
+                                class: "w-2 h-2 rounded-full bg-icon-warn animate-pulse flex-shrink-0",
+                                style: if is_dark {
+                                    "box-shadow: 0 0 6px var(--theme-icon-warn);"
+                                } else {
+                                    ""
+                                },
+                            }
+                            span { {t("Connecting…")} }
+                        }
+                    },
+                    SynchronizerStatus::Disconnected => rsx! {
+                        button {
+                            r#type: "button",
+                            class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-icon-danger/35 bg-icon-danger/10 hover:bg-icon-danger/20 text-icon-danger font-medium transition-colors cursor-pointer",
+                            role: "status",
+                            aria_live: "polite",
+                            title: t("Disconnected from Freenet node. Click to reconnect."),
+                            onclick: move |_| {
+                                let _ = SYNCHRONIZER
+                                    .peek()
+                                    .get_message_sender()
+                                    .unbounded_send(SynchronizerMessage::Connect);
+                            },
+                            span { class: "w-2 h-2 rounded-full bg-icon-danger flex-shrink-0" }
+                            span { {t("Disconnected")} }
+                        }
+                    },
+                    SynchronizerStatus::Error(err) => rsx! {
+                        button {
+                            r#type: "button",
+                            class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-icon-danger/35 bg-icon-danger/10 hover:bg-icon-danger/20 text-icon-danger font-medium transition-colors cursor-pointer",
+                            role: "status",
+                            aria_live: "polite",
+                            title: tf(
+                                "Freenet node connection error: {error}. Click to retry.",
+                                &[("error", &err)],
+                            ),
+                            onclick: move |_| {
+                                let _ = SYNCHRONIZER
+                                    .peek()
+                                    .get_message_sender()
+                                    .unbounded_send(SynchronizerMessage::Connect);
+                            },
+                            span { class: "w-2 h-2 rounded-full bg-icon-danger flex-shrink-0" }
+                            span { {t("Connection error")} }
+                        }
+                    },
                 }
                 span { class: "text-border", "–" }
                 button {
