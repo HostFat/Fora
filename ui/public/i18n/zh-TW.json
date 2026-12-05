@@ -1461,5 +1461,8 @@
   "← Back to {section}": "← 返回 {section}",
   "← Topics": "← 主題清單",
   "↑↓ select · Enter insert · Esc close": "↑↓ 選擇 · Enter 插入 · Esc 關閉",
-  "− Additional Options...": "− 收合更多選項…"
+  "− Additional Options...": "− 收合更多選項…",
+  "Syncing forum…": "正在同步論壇…",
+  "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "自訂網域僅隔離執行單一 Freenet 應用程式，因此無法直接從自訂網域存取 GhostKeys。請在本機 Freenet 節點或 web.freenet.org 開啟 Fora 以綁定 GhostKey。",
+  "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "您的 Freenet 節點正處於 KEK 降級模式：對身分與論壇的本機變更無法儲存。請在節點上執行 `freenet secrets kek-status`（若執行 `kek-reset`，可透過 24 字助記詞備份還原）。"
 }

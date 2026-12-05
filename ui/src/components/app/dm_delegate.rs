@@ -146,6 +146,9 @@ pub fn fail_pending_for_legacy_dm_error(error_msg: &str) -> bool {
 }
 
 pub fn complete_dm_pending(request_id: u64, response: DmDelegateResponseMsg) -> bool {
+    if let DmDelegateResponseMsg::Error { ref message } = response {
+        crate::components::app::report_if_kek_degraded(message);
+    }
     let Ok(mut pending) = PENDING.lock() else {
         return false;
     };

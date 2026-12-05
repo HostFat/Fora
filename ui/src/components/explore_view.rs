@@ -14,13 +14,16 @@ use crate::components::app::{
     unhide_directory_board, BOARDS, CURRENT_BOARD, DIRECTORY_HIDDEN_BOARDS,
     SHARE_DIRECTORY_ACTIVITY,
 };
+use crate::components::board_list::{
+    board_badge_style, board_initials, short_board_id, BoardMonogram,
+};
 use crate::components::icons::{BackHomeIcons, Ld};
 use crate::i18n::{t, tf};
 use crate::util::format_dm_message_time;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdClock, LdEyeOff, LdFlame, LdGlobe, LdLink, LdNewspaper, LdRefreshCw, LdSearch, LdSettings,
-    LdSparkles, LdUsers, LdX,
+    LdClock, LdEyeOff, LdFlame, LdGlobe, LdLink, LdRefreshCw, LdSearch, LdSettings, LdSparkles,
+    LdUsers, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_directory_core::{DirectoryBoardEntryV1, MS_PER_DAY};
@@ -85,10 +88,12 @@ fn DirectoryBoardCard(
     now: i64,
 ) -> Element {
     let owner_bytes = entry.listing.board_owner;
-    let already_joined = BOARDS
-        .read()
-        .map
-        .contains_key(&KeySetId::from_bytes(owner_bytes));
+    let owner_key = KeySetId::from_bytes(owner_bytes);
+    let board_id_b58 = bs58::encode(owner_bytes).into_string();
+    let short_id = short_board_id(&board_id_b58);
+    let initials = board_initials(&entry.listing.name);
+    let badge_style = board_badge_style(&owner_key);
+    let already_joined = BOARDS.read().map.contains_key(&owner_key);
     let score_7d = entry.score_7d(ref_day);
     let score_30d = entry.score_30d(ref_day);
     let last_act = entry.last_activity_at();
@@ -96,14 +101,12 @@ fn DirectoryBoardCard(
     let last_act_label = format_dm_message_time(last_act);
     let listed_label = format_short_date(entry.listing.first_listed_at);
 
-    let has_badges = !entry.listing.tag.is_empty() || is_new || already_joined;
-
     rsx! {
         div { class: "rounded-xl border border-border bg-panel hover:border-accent/50 transition-colors p-4 flex flex-col gap-2.5",
             div { class: "flex items-start justify-between gap-2.5",
                 div { class: "flex items-start gap-2.5 min-w-0 flex-1",
-                    div { class: "w-8 h-8 rounded-lg bg-accent/12 border border-accent/25 text-accent flex items-center justify-center flex-shrink-0 mt-0.5",
-                        Ld { icon: LdNewspaper, size: 16 }
+                    div { class: "mt-0.5 flex-shrink-0",
+                        BoardMonogram { initials, badge_style, compact: false }
                     }
                     div { class: "min-w-0 flex-1",
                         button {
@@ -116,22 +119,25 @@ fn DirectoryBoardCard(
                                 "{entry.listing.name}"
                             }
                         }
-                        if has_badges {
-                            div { class: "flex items-center gap-1.5 flex-wrap mt-1",
-                                if !entry.listing.tag.is_empty() {
-                                    span { class: "px-2 py-0.5 rounded-full bg-surface border border-border text-[11px] text-text-muted font-medium",
-                                        "#{entry.listing.tag}"
-                                    }
+                        div { class: "flex items-center gap-1.5 flex-wrap mt-1",
+                            span {
+                                class: "font-mono text-[11px] text-text-muted",
+                                title: "{board_id_b58}",
+                                "{short_id}"
+                            }
+                            if !entry.listing.tag.is_empty() {
+                                span { class: "px-2 py-0.5 rounded-full bg-surface border border-border text-[11px] text-text-muted font-medium",
+                                    "#{entry.listing.tag}"
                                 }
-                                if is_new {
-                                    span { class: "px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold uppercase tracking-wide",
-                                        {t("New")}
-                                    }
+                            }
+                            if is_new {
+                                span { class: "px-1.5 py-0.5 rounded-full bg-accent/15 text-accent text-[10px] font-semibold uppercase tracking-wide",
+                                    {t("New")}
                                 }
-                                if already_joined {
-                                    span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-accent/40 text-accent text-[10px] font-medium",
-                                        {t("Joined")}
-                                    }
+                            }
+                            if already_joined {
+                                span { class: "px-1.5 py-0.5 rounded-full bg-surface border border-accent/40 text-accent text-[10px] font-medium",
+                                    {t("Joined")}
                                 }
                             }
                         }

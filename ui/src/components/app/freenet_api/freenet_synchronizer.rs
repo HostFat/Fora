@@ -482,6 +482,11 @@ impl FreenetSynchronizer {
                                     info!("Legacy DM delegate not found error - skipping unavailable generation");
                                 }
 
+                                // Detect degraded KEK mode on local nodes (freenet-core >= 0.2.172)
+                                if crate::components::app::report_if_kek_degraded(&err_str) {
+                                    warn!("Detected Freenet node degraded KEK mode: {err_str}");
+                                }
+
                                 // Special handling for "not supported" errors
                                 if err_str.contains("not supported") {
                                     warn!("Detected 'not supported' WebSocket operation. This may indicate API version mismatch.");

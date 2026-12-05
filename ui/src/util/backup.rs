@@ -266,7 +266,12 @@ pub async fn import_bytes(bytes: &[u8], passphrase: &str) -> Result<usize, Strin
                 }
                 // An imported board must not stay tombstoned from an earlier removal:
                 // the next load would drop the copy the backup just restored.
-                boards.removed.retain(|key| !imported_keys.contains(key));
+                let import_now = fora_core::board_state::rate_limit::system_time_ms(
+                    crate::util::get_current_system_time(),
+                );
+                for key in &imported_keys {
+                    boards.mark_board_joined(*key, import_now);
+                }
                 boards.auto_renew_images = backup.boards.auto_renew_images;
                 boards.last_auto_renew_at = backup.boards.last_auto_renew_at;
                 for hash in backup.boards.blocked_image_hashes {

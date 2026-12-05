@@ -424,6 +424,8 @@ pub struct VaultBoardEntry {
     pub invite_chain: Vec<AuthorizedMember>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_member_info: Option<AuthorizedMemberInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_name: Option<String>,
     #[serde(default)]
     pub updated_at_ms: i64,
 }
@@ -444,6 +446,10 @@ pub struct VaultPayloadV1 {
     pub boards: Vec<VaultBoardEntry>,
     #[serde(default)]
     pub removed_boards: Vec<KeySetId>,
+    /// Epoch-ms timestamp of each board removal so deletions win over older
+    /// snapshots while later re-joins cleanly override earlier removals.
+    #[serde(default)]
+    pub removed_board_timestamps: BTreeMap<KeySetId, i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm_backup: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -463,6 +469,7 @@ impl Default for VaultPayloadV1 {
             profiles: Vec::new(),
             boards: Vec::new(),
             removed_boards: Vec::new(),
+            removed_board_timestamps: BTreeMap::new(),
             dm_backup: None,
             ui_prefs_json: None,
         }
@@ -540,6 +547,20 @@ pub fn build_vault_payload(
             .iter()
             .map(|(k, &v)| (k.clone(), v))
             .collect();
+        let cached_name = crate::util::ecies::unseal_bytes_with_secrets(
+            &bd.board_state.configuration.configuration.display.name,
+            &bd.secrets,
+        )
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
+        .filter(|name| {
+            !name.is_empty()
+                && !(name == "Default Board Name"
+                    && bd.board_state.configuration.configuration.configuration_version == 0
+                    && bd.board_state.sections.sections.is_empty()
+                    && bd.board_state.topics.entries.is_empty())
+        });
+        let updated_at_ms = boards.joined_at.get(&owner_vk).copied().unwrap_or(0);
         vault_boards.push(VaultBoardEntry {
             owner_vk,
             owner_hd_index: bd.owner_hd_index,
@@ -553,10 +574,21 @@ pub fn build_vault_payload(
             self_authorized_member: bd.self_authorized_member.clone(),
             invite_chain: bd.invite_chain.clone(),
             self_member_info: bd.self_member_info.clone(),
-            updated_at_ms: now_ms(),
+            cached_name,
+            updated_at_ms,
         });
     }
     vault_boards.sort_by(|a, b| a.owner_vk.as_bytes().cmp(b.owner_vk.as_bytes()));
+
+    let fallback_rem_ts = now_ms();
+    let mut removed_board_timestamps = BTreeMap::new();
+    for vk in &boards.removed {
+        if boards.map.contains_key(vk) {
+            continue;
+        }
+        let ts = boards.removed_at.get(vk).copied().unwrap_or(fallback_rem_ts);
+        removed_board_timestamps.insert(*vk, ts);
+    }
 
     let bounded_dm = dm_backup.filter(|b| b.len() <= MAX_VAULT_DM_BACKUP_BYTES);
 
@@ -566,7 +598,8 @@ pub fn build_vault_payload(
         next_board_owner_index: store.next_board_owner_index,
         profiles,
         boards: vault_boards,
-        removed_boards: boards.removed.clone(),
+        removed_boards: removed_board_timestamps.keys().copied().collect(),
+        removed_board_timestamps,
         dm_backup: bounded_dm,
         ui_prefs_json,
     }
@@ -714,18 +747,100 @@ pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> 
                 if ex.self_member_info.is_none() {
                     ex.self_member_info = b.self_member_info.clone();
                 }
+                if ex.cached_name.is_none() || (b.cached_name.is_some() && b.updated_at_ms > ex.updated_at_ms) {
+                    if b.cached_name.is_some() {
+                        ex.cached_name = b.cached_name.clone();
+                    }
+                }
             })
             .or_insert_with(|| b.clone());
     }
 
-    let mut removed = local.removed_boards.clone();
+    // Collect board removal tombstones with their latest timestamps from both
+    // sides, ignoring stale tombstones on a side that currently holds the board.
+    let local_active: std::collections::HashSet<[u8; 32]> = local
+        .boards
+        .iter()
+        .map(|b| *b.owner_vk.as_bytes())
+        .collect();
+    let remote_active: std::collections::HashSet<[u8; 32]> = remote
+        .boards
+        .iter()
+        .map(|b| *b.owner_vk.as_bytes())
+        .collect();
+    let mut removed_ts: BTreeMap<[u8; 32], (KeySetId, i64)> = BTreeMap::new();
+    for vk in &local.removed_boards {
+        if local_active.contains(vk.as_bytes()) {
+            continue;
+        }
+        let ts = local.removed_board_timestamps.get(vk).copied().unwrap_or(0);
+        removed_ts
+            .entry(*vk.as_bytes())
+            .and_modify(|(_, cur)| {
+                if ts > *cur {
+                    *cur = ts;
+                }
+            })
+            .or_insert((*vk, ts));
+    }
+    for (vk, &ts) in &local.removed_board_timestamps {
+        if local_active.contains(vk.as_bytes()) {
+            continue;
+        }
+        removed_ts
+            .entry(*vk.as_bytes())
+            .and_modify(|(_, cur)| {
+                if ts > *cur {
+                    *cur = ts;
+                }
+            })
+            .or_insert((*vk, ts));
+    }
     for vk in &remote.removed_boards {
-        if !removed.contains(vk) {
-            removed.push(*vk);
+        if remote_active.contains(vk.as_bytes()) {
+            continue;
+        }
+        let ts = remote.removed_board_timestamps.get(vk).copied().unwrap_or(0);
+        removed_ts
+            .entry(*vk.as_bytes())
+            .and_modify(|(_, cur)| {
+                if ts > *cur {
+                    *cur = ts;
+                }
+            })
+            .or_insert((*vk, ts));
+    }
+    for (vk, &ts) in &remote.removed_board_timestamps {
+        if remote_active.contains(vk.as_bytes()) {
+            continue;
+        }
+        removed_ts
+            .entry(*vk.as_bytes())
+            .and_modify(|(_, cur)| {
+                if ts > *cur {
+                    *cur = ts;
+                }
+            })
+            .or_insert((*vk, ts));
+    }
+
+    // Reconcile removals against active entries:
+    // - A removal wins when `rem_ts >= board.updated_at_ms` (or when a legacy
+    //   un-timestamped local removal targets a board absent locally).
+    // - A genuinely newer re-join (`board.updated_at_ms > rem_ts`) clears the
+    //   older removal tombstone.
+    let mut surviving_removed_ts: BTreeMap<KeySetId, i64> = BTreeMap::new();
+    for (vk_bytes, (vk, rem_ts)) in removed_ts {
+        let drop_board = match boards_by_vk.get(&vk_bytes) {
+            Some(entry) => rem_ts >= entry.updated_at_ms,
+            None => true,
+        };
+        if drop_board {
+            boards_by_vk.remove(&vk_bytes);
+            surviving_removed_ts.insert(vk, rem_ts);
         }
     }
-    // Any board present in the active merged map is not removed.
-    removed.retain(|vk| !boards_by_vk.contains_key(vk.as_bytes()));
+    let removed: Vec<KeySetId> = surviving_removed_ts.keys().copied().collect();
 
     let max_profile_idx = profiles_by_idx
         .keys()
@@ -753,6 +868,7 @@ pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> 
         profiles: profiles_by_idx.into_values().collect(),
         boards: boards_by_vk.into_values().collect(),
         removed_boards: removed,
+        removed_board_timestamps: surviving_removed_ts,
         dm_backup: local.dm_backup.clone().or_else(|| remote.dm_backup.clone()),
         ui_prefs_json: local
             .ui_prefs_json
@@ -800,7 +916,9 @@ fn apply_vault_payload_to_local_inner(
     });
 
     let mut newly_added_boards: Vec<KeySetId> = Vec::new();
+    let mut removed_current_board = false;
     let mut profile_by_idx: HashMap<u32, IdentityProfile> = HashMap::new();
+    let current_board_vk = crate::components::app::CURRENT_BOARD.peek().owner_key;
 
     BOARDS.with_mut(|boards| {
         for vp in &payload.profiles {
@@ -827,7 +945,40 @@ fn apply_vault_payload_to_local_inner(
             }
         }
 
+        // Apply remote board removals when they are at least as recent as our
+        // local join timestamp (and never touch standalone local boards).
+        let active_in_payload: std::collections::HashSet<KeySetId> =
+            payload.boards.iter().map(|b| b.owner_vk).collect();
+        for vk in &payload.removed_boards {
+            if active_in_payload.contains(vk) {
+                continue;
+            }
+            let rem_ts = payload.removed_board_timestamps.get(vk).copied().unwrap_or(0);
+            let should_remove = match boards.map.get(vk) {
+                Some(bd) if !bd.standalone => {
+                    let local_joined = boards.joined_at.get(vk).copied().unwrap_or(0);
+                    rem_ts >= local_joined
+                }
+                _ => false,
+            };
+            if should_remove {
+                boards.mark_board_removed(*vk, rem_ts);
+                if current_board_vk == Some(*vk) {
+                    removed_current_board = true;
+                }
+            }
+        }
+
         for vb in &payload.boards {
+            // Respect a deliberate local removal unless the vault entry was
+            // explicitly re-joined after the local removal timestamp.
+            if boards.removed.contains(&vb.owner_vk) && !boards.map.contains_key(&vb.owner_vk) {
+                let local_rem_ts = boards.removed_at.get(&vb.owner_vk).copied().unwrap_or(0);
+                if vb.updated_at_ms <= local_rem_ts {
+                    continue;
+                }
+            }
+
             // Reconstruct owner_sk if HD-owned
             let owner_sk = vb.owner_hd_index.map(|j| {
                 let mut seed = derive_board_owner_seed(master_seed, j);
@@ -898,9 +1049,19 @@ fn apply_vault_payload_to_local_inner(
                     .iter()
                     .map(|(k, &v)| (k.clone(), v))
                     .collect();
+                let mut board_state = ChatBoardStateV1::default();
+                if let Some(ref name) = vb.cached_name {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        board_state.configuration.configuration.display.name =
+                            fora_core::board_state::privacy::SealedBytes::public(
+                                trimmed.as_bytes().to_vec(),
+                            );
+                    }
+                }
                 let board_data = BoardData {
                     owner_vk: vb.owner_vk,
-                    board_state: ChatBoardStateV1::default(),
+                    board_state,
                     self_sk,
                     owner_sk: owner_sk.clone(),
                     owner_profile_id: if owner_sk.is_some() {
@@ -932,7 +1093,7 @@ fn apply_vault_payload_to_local_inner(
                     owner_hd_index: vb.owner_hd_index,
                     standalone: false,
                 };
-                boards.removed.retain(|k| *k != vb.owner_vk);
+                boards.mark_board_joined(vb.owner_vk, vb.updated_at_ms);
                 boards.map.insert(vb.owner_vk, board_data);
                 if vb.archived {
                     boards.set_archived(vb.owner_vk, true);
@@ -943,8 +1104,20 @@ fn apply_vault_payload_to_local_inner(
         }
     });
 
-    for vk in newly_added_boards {
-        SYNC_INFO.with_mut(|si| si.register_new_board(vk));
+    if removed_current_board {
+        crate::components::app::select_board(None);
+    }
+
+    if !newly_added_boards.is_empty() {
+        for vk in newly_added_boards {
+            SYNC_INFO.with_mut(|si| si.register_new_board(vk));
+        }
+        let sender = crate::components::app::SYNCHRONIZER
+            .peek()
+            .get_message_sender();
+        let _ = sender.unbounded_send(
+            crate::components::app::freenet_api::freenet_synchronizer::SynchronizerMessage::ProcessBoards,
+        );
     }
 
     stats
@@ -978,6 +1151,7 @@ mod tests {
             }],
             boards: vec![],
             removed_boards: vec![],
+            removed_board_timestamps: BTreeMap::new(),
             dm_backup: None,
             ui_prefs_json: Some("{\"theme\":\"dark\"}".to_string()),
         };
@@ -1015,6 +1189,8 @@ mod tests {
             current_board_key: None,
             profiles: Vec::new(),
             removed: Vec::new(),
+            removed_at: HashMap::new(),
+            joined_at: HashMap::new(),
             board_order: Vec::new(),
             archived: Vec::new(),
             client_features: crate::board_data::ClientFeatures::default(),
@@ -1089,9 +1265,11 @@ mod tests {
                 self_authorized_member: None,
                 invite_chain: vec![],
                 self_member_info: None,
+                cached_name: Some("Board 1".to_string()),
                 updated_at_ms: 100,
             }],
             removed_boards: vec![],
+            removed_board_timestamps: BTreeMap::new(),
             dm_backup: None,
             ui_prefs_json: None,
         };
@@ -1126,9 +1304,11 @@ mod tests {
                 self_authorized_member: None,
                 invite_chain: vec![],
                 self_member_info: None,
+                cached_name: Some("Board 2".to_string()),
                 updated_at_ms: 200,
             }],
             removed_boards: vec![],
+            removed_board_timestamps: BTreeMap::new(),
             dm_backup: None,
             ui_prefs_json: None,
         };
@@ -1140,5 +1320,59 @@ mod tests {
         assert_eq!(merged.profiles[0].name, "NewName");
         assert_eq!(merged.profiles[0].mail_address.as_deref(), Some("alice@mail"));
         assert_eq!(merged.boards.len(), 2);
+    }
+
+    #[test]
+    fn merge_vault_payloads_honors_removal_over_stale_remote_and_allows_rejoin() {
+        let deleted_vk = KeySetId::from_bytes([10u8; 32]);
+        let kept_vk = KeySetId::from_bytes([11u8; 32]);
+
+        let make_entry = |vk: KeySetId, name: &str, updated_at_ms: i64| VaultBoardEntry {
+            owner_vk: vk,
+            owner_hd_index: Some(0),
+            profile_hd_index: Some(0),
+            derived_identity: false,
+            secrets: BTreeMap::new(),
+            current_secret_version: None,
+            category_secrets: BTreeMap::new(),
+            archived: false,
+            order_index: Some(0),
+            self_authorized_member: None,
+            invite_chain: vec![],
+            self_member_info: None,
+            cached_name: Some(name.to_string()),
+            updated_at_ms,
+        };
+
+        // Remote still has `deleted_vk` from t=100; local deleted it at t=200 and added `kept_vk`.
+        let remote = VaultPayloadV1 {
+            boards: vec![make_entry(deleted_vk, "Old Forum", 100)],
+            ..Default::default()
+        };
+        let local_after_delete = VaultPayloadV1 {
+            boards: vec![make_entry(kept_vk, "First test", 250)],
+            removed_boards: vec![deleted_vk],
+            removed_board_timestamps: BTreeMap::from([(deleted_vk, 200)]),
+            ..Default::default()
+        };
+
+        let merged = merge_vault_payloads(&local_after_delete, &remote);
+        assert_eq!(merged.boards.len(), 1);
+        assert_eq!(merged.boards[0].owner_vk, kept_vk);
+        assert_eq!(merged.removed_boards, vec![deleted_vk]);
+        assert_eq!(merged.removed_board_timestamps.get(&deleted_vk), Some(&200));
+
+        // Later at t=500 the user re-joins `deleted_vk`: re-join must win over the t=200 tombstone.
+        let local_rejoined = VaultPayloadV1 {
+            boards: vec![
+                make_entry(kept_vk, "First test", 250),
+                make_entry(deleted_vk, "Old Forum", 500),
+            ],
+            ..Default::default()
+        };
+        let merged_rejoin = merge_vault_payloads(&local_rejoined, &merged);
+        assert_eq!(merged_rejoin.boards.len(), 2);
+        assert!(merged_rejoin.removed_boards.is_empty());
+        assert!(merged_rejoin.removed_board_timestamps.is_empty());
     }
 }

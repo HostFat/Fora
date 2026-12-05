@@ -148,7 +148,13 @@ fn current_location_bases() -> Result<(String, String, String, String), String> 
         let host = loc.host().unwrap_or_else(|_| "127.0.0.1:7509".to_string());
         let pathname = loc.pathname().unwrap_or_else(|_| "/".to_string());
         let origin = format!("{protocol}//{host}");
-        let return_base = format!("{origin}{pathname}");
+        let is_custom = crate::util::is_custom_domain_host(&host);
+        let viso_origin = crate::util::external_app_origin_for_host(&protocol, &host);
+        let return_base = if is_custom {
+            format!("{origin}/")
+        } else {
+            format!("{origin}{pathname}")
+        };
         let canonical_base = format!(
             "http://127.0.0.1:7509/v1/contract/web/{}/",
             crate::util::DEFAULT_SITE_CONTRACT_ID
@@ -163,7 +169,7 @@ fn current_location_bases() -> Result<(String, String, String, String), String> 
         } else {
             return_base.clone()
         };
-        Ok((origin, return_base.clone(), return_base, effective_canonical))
+        Ok((viso_origin, return_base.clone(), return_base, effective_canonical))
     }
     #[cfg(not(target_arch = "wasm32"))]
     {

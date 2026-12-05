@@ -123,6 +123,7 @@ pub async fn join_public_board_open(
         board.self_authorized_member = Some(authorized_member.clone());
         board.invite_chain.clear();
         board.self_member_info = Some(authorized_info.clone());
+        boards.mark_board_joined(owner_vk, joined_at);
     });
     if let Some(err) = apply_err {
         return Err(err);

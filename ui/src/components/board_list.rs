@@ -71,7 +71,7 @@ pub(super) struct BoardListEntry {
     pub unread_count: usize,
 }
 
-fn board_badge_style(board_key: &KeySetId) -> &'static str {
+pub(crate) fn board_badge_style(board_key: &KeySetId) -> &'static str {
     let bytes = board_key.as_bytes();
     let hash = (bytes[0] as usize)
         .wrapping_mul(31)
@@ -81,7 +81,7 @@ fn board_badge_style(board_key: &KeySetId) -> &'static str {
     BOARD_BADGE_PALETTE[hash % BOARD_BADGE_PALETTE.len()]
 }
 
-fn board_initials(name: &str) -> String {
+pub(crate) fn board_initials(name: &str) -> String {
     let words: Vec<&str> = name.split_whitespace().filter(|w| !w.is_empty()).collect();
     if words.len() >= 2 {
         let a = words[0].chars().find(|c| c.is_alphanumeric());
@@ -103,7 +103,7 @@ fn board_initials(name: &str) -> String {
     }
 }
 
-fn short_board_id(board_id: &str) -> String {
+pub(crate) fn short_board_id(board_id: &str) -> String {
     if board_id.len() <= 10 {
         board_id.to_string()
     } else {
@@ -135,7 +135,23 @@ pub(super) fn collect_board_entries() -> Vec<BoardListEntry> {
                 t("Read-only forum — loading…")
             } else {
                 match unseal_bytes_with_secrets(sealed_name, &board_data.secrets) {
-                    Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+                    Ok(bytes) => {
+                        let decoded = String::from_utf8_lossy(&bytes).to_string();
+                        if decoded == "Default Board Name"
+                            && board_data
+                                .board_state
+                                .configuration
+                                .configuration
+                                .configuration_version
+                                == 0
+                            && board_data.board_state.sections.sections.is_empty()
+                            && board_data.board_state.topics.entries.is_empty()
+                        {
+                            t("Syncing forum…")
+                        } else {
+                            decoded
+                        }
+                    }
                     Err(_) => tf("Private forum — key missing ({id}…)", &[("id", &board_id[..6])]),
                 }
             };
@@ -416,7 +432,7 @@ pub(super) fn navigate_to_board(board_key: KeySetId) {
 }
 
 #[component]
-pub(super) fn BoardMonogram(
+pub(crate) fn BoardMonogram(
     initials: String,
     badge_style: &'static str,
     compact: bool,
@@ -437,12 +453,13 @@ pub(super) fn BoardMonogram(
 /// Drop the local copy of a board and its tombstones. The board itself, the
 /// membership and the contract state are untouched.
 fn remove_board_from_device(board_key: KeySetId) {
+    let removed_now = fora_core::board_state::rate_limit::system_time_ms(
+        crate::util::get_current_system_time(),
+    );
     BOARDS.with_mut(|boards| {
-        boards.map.remove(&board_key);
-        if !boards.removed.contains(&board_key) {
-            boards.removed.push(board_key);
-        }
+        boards.mark_board_removed(board_key, removed_now);
     });
+    crate::components::app::vault_contract::schedule_vault_publish();
     let was_current = CURRENT_BOARD.read().owner_key == Some(board_key);
     if was_current {
         crate::components::app::select_board(None);

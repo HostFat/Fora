@@ -196,6 +196,8 @@ pub fn create_example_boards() -> Boards {
         current_board_key: None,
         profiles,
         removed: Vec::new(),
+        removed_at: HashMap::new(),
+        joined_at: HashMap::new(),
         board_order: Vec::new(),
         archived: Vec::new(),
         client_features: crate::board_data::ClientFeatures::default(),

@@ -1461,5 +1461,8 @@
   "← Back to {section}": "→ بازگشت به {section}",
   "← Topics": "→ موضوعات",
   "↑↓ select · Enter insert · Esc close": "↑↓ انتخاب · Enter درج · Esc بستن",
-  "− Additional Options...": "− گزینه‌های بیشتر..."
+  "− Additional Options...": "− گزینه‌های بیشتر...",
+  "Syncing forum…": "در حال همگام‌سازی انجمن…",
+  "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "به دلیل اینکه هر دامنه سفارشی فقط به یک برنامه Freenet محدود است، دسترسی مستقیم به GhostKeys از دامنه سفارشی ممکن نیست. برای اتصال GhostKey، برنامه Fora را از گره محلی Freenet یا web.freenet.org باز کنید.",
+  "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "گره Freenet شما در حالت KEK تنزل‌یافته اجرا می‌شود: تغییرات محلی هویت‌ها و انجمن‌ها ذخیره نمی‌شوند. دستور `freenet secrets kek-status` را روی گره اجرا کنید (یا در صورت اجرای `kek-reset` با پشتیبان ۲۴ کلمه‌ای بازیابی کنید)."
 }

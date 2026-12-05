@@ -1461,5 +1461,8 @@
   "← Back to {section}": "← Torna a {section}",
   "← Topics": "← Discussioni",
   "↑↓ select · Enter insert · Esc close": "↑↓ seleziona · Invio inserisci · Esc chiudi",
-  "− Additional Options...": "− Opzioni aggiuntive..."
+  "− Additional Options...": "− Opzioni aggiuntive...",
+  "Syncing forum…": "Sincronizzazione forum…",
+  "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "GhostKeys non è accessibile direttamente da un dominio personalizzato perché ogni dominio personalizzato è isolato a una sola app Freenet. Apri Fora dal tuo nodo Freenet locale o da web.freenet.org per collegare una GhostKey.",
+  "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "Il tuo nodo Freenet è in modalità KEK degradata: le modifiche locali a identità e forum non possono essere salvate. Esegui `freenet secrets kek-status` sul nodo (oppure ripristina dal backup di 24 parole se esegui `kek-reset`)."
 }

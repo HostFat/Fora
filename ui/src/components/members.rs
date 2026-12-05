@@ -2157,7 +2157,10 @@ pub fn ImportIdentityModal(is_active: Signal<bool>) -> Element {
                 // root profile, that profile is the one to keep; the board's
                 // member key may be derived from it and is not a profile.
                 BOARDS.with_mut(|boards| {
-                    boards.removed.retain(|vk| *vk != owner_key);
+                    let now = fora_core::board_state::rate_limit::system_time_ms(
+                        crate::util::get_current_system_time(),
+                    );
+                    boards.mark_board_joined(owner_key, now);
                     if profile_id.is_none() {
                         boards.remember_profile(imported_profile);
                     }

@@ -1461,5 +1461,8 @@
   "← Back to {section}": "← Back to {section}",
   "← Topics": "← Topics",
   "↑↓ select · Enter insert · Esc close": "↑↓ select · Enter insert · Esc close",
-  "− Additional Options...": "− Additional Options..."
+  "− Additional Options...": "− Additional Options...",
+  "Syncing forum…": "Syncing forum…",
+  "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.",
+  "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`)."
 }

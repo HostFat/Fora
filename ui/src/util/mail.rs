@@ -83,7 +83,8 @@ pub fn normalize_address(input: &str) -> Result<String, &'static str> {
     })
 }
 
-/// The bookmarkable Freenet Mail URL on the node that serves this page.
+/// The bookmarkable Freenet Mail URL on the node that serves this page
+/// (or `https://web.freenet.org` when running on an isolated custom domain).
 pub fn app_url() -> String {
     #[cfg(target_arch = "wasm32")]
     {
@@ -96,7 +97,8 @@ pub fn app_url() -> String {
                 .location()
                 .host()
                 .unwrap_or_else(|_| "127.0.0.1:7509".to_string());
-            return format!("{scheme}//{host}/v1/contract/web/{MAIL_CONTAINER_ID}/");
+            let origin = crate::util::external_app_origin_for_host(&scheme, &host);
+            return format!("{origin}/v1/contract/web/{MAIL_CONTAINER_ID}/");
         }
     }
     format!("http://127.0.0.1:7509/v1/contract/web/{MAIL_CONTAINER_ID}/")

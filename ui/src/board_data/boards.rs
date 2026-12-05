@@ -335,6 +335,14 @@ pub struct Boards {
     /// them when its save merges the stored map.
     #[serde(default)]
     pub removed: Vec<KeySetId>,
+    /// Epoch-ms timestamps when each board in `removed` was removed locally,
+    /// used to order removals vs. later re-joins across synced HD vaults.
+    #[serde(default)]
+    pub removed_at: HashMap<KeySetId, i64>,
+    /// Epoch-ms timestamps when each board was created/joined/imported locally,
+    /// used to order re-joins vs. earlier vault removals.
+    #[serde(default)]
+    pub joined_at: HashMap<KeySetId, i64>,
     /// Local display order for the board switcher.
     #[serde(default)]
     pub board_order: Vec<KeySetId>,
@@ -468,6 +476,32 @@ impl Boards {
     /// removal tombstone must not drop it on the next load.
     pub fn clear_removed_for_present(&mut self) {
         self.removed.retain(|key| !self.map.contains_key(key));
+        self.removed_at.retain(|key, _| !self.map.contains_key(key));
+    }
+
+    /// Record a deliberate local board removal with a timestamp so synced
+    /// HD vaults honor the deletion instead of resurrecting the board.
+    pub fn mark_board_removed(&mut self, board_key: KeySetId, at_ms: i64) {
+        self.map.remove(&board_key);
+        if !self.removed.contains(&board_key) {
+            self.removed.push(board_key);
+        }
+        let entry = self.removed_at.entry(board_key).or_insert(at_ms);
+        if at_ms > *entry {
+            *entry = at_ms;
+        }
+        self.joined_at.remove(&board_key);
+    }
+
+    /// Record a local board creation/join/import timestamp and clear any older
+    /// removal tombstone for the same board.
+    pub fn mark_board_joined(&mut self, board_key: KeySetId, at_ms: i64) {
+        self.removed.retain(|key| *key != board_key);
+        self.removed_at.remove(&board_key);
+        let entry = self.joined_at.entry(board_key).or_insert(at_ms);
+        if at_ms > *entry {
+            *entry = at_ms;
+        }
     }
 
     /// Display order for the switcher. Keys missing from the saved order keep
@@ -603,6 +637,8 @@ impl Boards {
                         .map(convert_legacy_profile)
                         .collect(),
                     removed: Vec::new(),
+                    removed_at: HashMap::new(),
+                    joined_at: HashMap::new(),
                     board_order: Vec::new(),
                     archived: Vec::new(),
                     client_features: legacy.client_features,
@@ -620,6 +656,8 @@ impl Boards {
             current_board_key: None,
             profiles: Vec::new(),
             removed: Vec::new(),
+            removed_at: HashMap::new(),
+            joined_at: HashMap::new(),
             board_order: Vec::new(),
             archived: Vec::new(),
             client_features: ClientFeatures::default(),
@@ -658,6 +696,12 @@ impl Boards {
                 }
                 Some("removed") => {
                     boards.removed = value.deserialized().unwrap_or_default();
+                }
+                Some("removed_at") => {
+                    boards.removed_at = value.deserialized().unwrap_or_default();
+                }
+                Some("joined_at") => {
+                    boards.joined_at = value.deserialized().unwrap_or_default();
                 }
                 Some("profiles") => {
                     boards.profiles = decode_profiles_lenient(value);
@@ -1177,7 +1221,10 @@ impl Boards {
         board_data.refresh_authority_root();
 
         info!("🟢 Inserting board into map...");
-        self.removed.retain(|vk| *vk != owner_vk);
+        let joined_ms = fora_core::board_state::rate_limit::system_time_ms(
+            crate::util::get_current_system_time(),
+        );
+        self.mark_board_joined(owner_vk, joined_ms);
         self.map.insert(owner_vk, board_data);
         info!("🟢 create_new_board_with_name completed successfully, returning owner_vk");
         owner_vk
@@ -1198,6 +1245,18 @@ impl Boards {
         for key in other.removed {
             if !self.removed.contains(&key) {
                 self.removed.push(key);
+            }
+        }
+        for (key, ts) in other.removed_at {
+            let entry = self.removed_at.entry(key).or_insert(ts);
+            if ts > *entry {
+                *entry = ts;
+            }
+        }
+        for (key, ts) in other.joined_at {
+            let entry = self.joined_at.entry(key).or_insert(ts);
+            if ts > *entry {
+                *entry = ts;
             }
         }
         // The device denylist follows the union rule: a hash blocked on
@@ -1726,6 +1785,8 @@ mod compaction_tests {
             current_board_key: None,
             profiles: Vec::new(),
             removed: Vec::new(),
+            removed_at: HashMap::new(),
+            joined_at: HashMap::new(),
             board_order: Vec::new(),
             archived: Vec::new(),
             client_features: ClientFeatures::default(),
@@ -1879,6 +1940,8 @@ mod key_vault_tests {
             current_board_key: None,
             profiles: Vec::new(),
             removed: Vec::new(),
+            removed_at: HashMap::new(),
+            joined_at: HashMap::new(),
             board_order: Vec::new(),
             archived: Vec::new(),
             client_features: ClientFeatures::default(),

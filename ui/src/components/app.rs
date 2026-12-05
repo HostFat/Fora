@@ -1061,6 +1061,24 @@ pub static BOARD_SWITCHER_LAYOUT: GlobalSignal<BoardSwitcherLayout> =
 pub static IMPORT_IDENTITY_MODAL: GlobalSignal<bool> = Global::new(|| false);
 pub static READING_WIDTH: GlobalSignal<ReadingWidth> = Global::new(load_reading_width);
 pub static WIP_BANNER_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
+/// Set when the connected Freenet node refuses local delegate secret writes due
+/// to `freenet-core` v0.2.172 degraded KEK mode (`SecretStoreError::KekMismatch`).
+pub static KEK_DEGRADED_NOTICE: GlobalSignal<Option<String>> = Global::new(|| None);
+pub static KEK_DEGRADED_DISMISSED: GlobalSignal<bool> = Global::new(|| false);
+
+/// Inspect a node/delegate error string and surface the persistent KEK-degraded
+/// warning banner if it indicates `SecretStoreError::KekMismatch`.
+pub fn report_if_kek_degraded(err: &str) -> bool {
+    if !crate::util::is_kek_degraded_error(err) {
+        return false;
+    }
+    let msg = err.to_string();
+    crate::util::defer(move || {
+        *KEK_DEGRADED_NOTICE.write() = Some(msg);
+        *KEK_DEGRADED_DISMISSED.write() = false;
+    });
+    true
+}
 /// Shared confirmation modal for removing a board from this device (type board name).
 pub static REMOVE_BOARD_MODAL: GlobalSignal<Option<(KeySetId, String)>> = Global::new(|| None);
 /// Shared modal for exporting the current board's single-board portable identity token.
@@ -1594,6 +1612,25 @@ pub fn App() -> Element {
                             class: "underline hover:text-white",
                             onclick: move |_| *TEST_VIEW_MEMBER.write() = false,
                             {t("Exit preview")}
+                        }
+                    }
+                }
+                // Freenet node degraded KEK warning (freenet-core >= 0.2.172):
+                // local delegate secrets are read-only until KEK is restored/reset.
+                if KEK_DEGRADED_NOTICE.read().is_some() && !*KEK_DEGRADED_DISMISSED.read() {
+                    div {
+                        class: "flex-shrink-0 flex items-center justify-center gap-2 bg-red-500/15 border-y border-red-500/40 px-3 py-1.5 text-center text-xs text-red-200",
+                        role: "alert",
+                        span {
+                            {t("Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).")}
+                        }
+                        button {
+                            r#type: "button",
+                            class: "px-1.5 text-red-200/80 hover:text-red-100 rounded flex-shrink-0",
+                            title: t("Dismiss notice"),
+                            aria_label: t("Dismiss notice"),
+                            onclick: move |_| *KEK_DEGRADED_DISMISSED.write() = true,
+                            "×"
                         }
                     }
                 }
@@ -2666,6 +2703,8 @@ fn initial_boards() -> Boards {
         current_board_key: None,
         profiles: Vec::new(),
         removed: Vec::new(),
+        removed_at: std::collections::HashMap::new(),
+        joined_at: std::collections::HashMap::new(),
         board_order: Vec::new(),
         archived: Vec::new(),
         client_features: crate::board_data::ClientFeatures::default(),

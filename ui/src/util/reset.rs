@@ -62,6 +62,8 @@ pub fn confirm_and_reset(skip_legacy: bool) {
                     boards.archived.clear();
                     boards.owned_images.clear();
                     boards.removed.clear();
+                    boards.removed_at.clear();
+                    boards.joined_at.clear();
                     boards.blocked_image_hashes.clear();
                     boards.current_board_key = None;
                 });

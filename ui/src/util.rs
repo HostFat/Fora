@@ -408,6 +408,84 @@ pub fn freenet_open_url(route: &str) -> String {
     format!("https://freenet.org/open/#{contract_id}/?route={normalized}")
 }
 
+/// Primary public Freenet hosted web proxy origin (renamed from `try.freenet.org`
+/// in `freenet-core` v0.2.172).
+pub const PUBLIC_FREENET_PROXY_ORIGIN: &str = "https://web.freenet.org";
+
+/// Return `true` when `host` (with optional `:port`) represents a custom domain
+/// rather than a local Freenet node or the public Freenet web proxy.
+///
+/// Per `freenet-core` v0.2.172 custom-domain isolation, a custom domain serves
+/// only the single app named in its `_freenet` TXT record, so cross-app URLs
+/// (Freenet Mail, Viso, GhostKeys) cannot be served from that origin.
+pub fn is_custom_domain_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let hostname = if let Some(bracketed) = trimmed.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or("")
+    } else {
+        trimmed.split(':').next().unwrap_or("")
+    }
+    .trim_end_matches('.')
+    .to_ascii_lowercase();
+
+    if hostname.is_empty()
+        || hostname == "localhost"
+        || hostname.ends_with(".localhost")
+        || hostname == "::1"
+        || hostname == "0.0.0.0"
+        || hostname.starts_with("127.")
+        || hostname == "web.freenet.org"
+        || hostname == "try.freenet.org"
+    {
+        return false;
+    }
+    true
+}
+
+/// Return `true` when the browser is currently serving Fora from a custom domain.
+pub fn is_running_on_custom_domain() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.location().host().ok())
+            .is_some_and(|host| is_custom_domain_host(&host))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
+/// Origin to use when linking or redirecting to another Freenet web-container
+/// app (such as Freenet Mail or Viso). On a local node or `web.freenet.org`
+/// / `try.freenet.org`, stays on the current origin; on a custom domain,
+/// targets `https://web.freenet.org` directly because custom domains isolate a
+/// single app.
+pub fn external_app_origin_for_host(protocol: &str, host: &str) -> String {
+    if is_custom_domain_host(host) {
+        PUBLIC_FREENET_PROXY_ORIGIN.to_string()
+    } else {
+        format!("{protocol}//{host}")
+    }
+}
+
+/// Detect `freenet-core` v0.2.172 degraded KEK mode errors (`SecretStoreError::KekMismatch`)
+/// where the local node keeps running in read-only secret mode and refuses
+/// writes to local delegate secrets.
+pub fn is_kek_degraded_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("kekmismatch")
+        || lower.contains("kek mismatch")
+        || lower.contains("kek_mismatch")
+        || (lower.contains("kek")
+            && (lower.contains("degraded")
+                || lower.contains("read-only")
+                || lower.contains("refused")))
+}
+
 /// Minimal percent-decoder for query parameter values (e.g. `%2F` -> `/`).
 fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
@@ -1269,6 +1347,38 @@ mod share_url_tests {
         assert!(url.starts_with("https://freenet.org/open/#"));
         assert!(url.ends_with("/?route=/invite/abc123"));
         assert_eq!(url.matches('#').count(), 1);
+    }
+
+    #[test]
+    fn custom_domain_host_detection_and_external_origin() {
+        assert!(!is_custom_domain_host("127.0.0.1:7509"));
+        assert!(!is_custom_domain_host("localhost:7509"));
+        assert!(!is_custom_domain_host("[::1]:7509"));
+        assert!(!is_custom_domain_host("web.freenet.org"));
+        assert!(!is_custom_domain_host("try.freenet.org"));
+        assert!(is_custom_domain_host("fora.example.org"));
+        assert!(is_custom_domain_host("www.fora.example.org:443"));
+
+        assert_eq!(
+            external_app_origin_for_host("http:", "127.0.0.1:7509"),
+            "http://127.0.0.1:7509"
+        );
+        assert_eq!(
+            external_app_origin_for_host("https:", "web.freenet.org"),
+            "https://web.freenet.org"
+        );
+        assert_eq!(
+            external_app_origin_for_host("https:", "fora.example.org"),
+            "https://web.freenet.org"
+        );
+    }
+
+    #[test]
+    fn detects_kek_degraded_errors() {
+        assert!(is_kek_degraded_error("SecretStoreError::KekMismatch"));
+        assert!(is_kek_degraded_error("delegate write refused: KEK mismatch"));
+        assert!(is_kek_degraded_error("node secrets KEK degraded mode"));
+        assert!(!is_kek_degraded_error("delegate request timed out"));
     }
 
     #[test]

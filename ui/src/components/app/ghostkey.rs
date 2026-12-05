@@ -185,6 +185,11 @@ pub async fn resolve_ghostkey_delegate_key() -> Result<DelegateKey, String> {
             .dyn_into()
             .map_err(|_| "Unexpected fetch response from GhostKeys vault.".to_string())?;
         if !resp.ok() {
+            if resp.status() == 404 && crate::util::is_running_on_custom_domain() {
+                return Err(crate::i18n::t(
+                    "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.",
+                ));
+            }
             return Err(format!(
                 "GhostKeys vault unavailable (HTTP {}). Make sure GhostKeys is installed on your Freenet node.",
                 resp.status()

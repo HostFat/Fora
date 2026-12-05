@@ -260,6 +260,14 @@ fn response_tracking_key(response: &ChatDelegateResponseMsg) -> Vec<u8> {
 /// Complete a pending delegate request matching `response` (operation + key).
 /// Called by the response handler when a delegate response is received.
 pub fn complete_pending_response(response: ChatDelegateResponseMsg) -> bool {
+    match &response {
+        ChatDelegateResponseMsg::StoreResponse { result: Err(e), .. }
+        | ChatDelegateResponseMsg::DeleteResponse { result: Err(e), .. }
+        | ChatDelegateResponseMsg::StoreSigningKeyResponse { result: Err(e), .. } => {
+            crate::components::app::report_if_kek_degraded(e);
+        }
+        _ => {}
+    }
     let key_bytes = response_tracking_key(&response);
     complete_pending_request_bytes(&key_bytes, response)
 }
