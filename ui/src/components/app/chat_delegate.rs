@@ -52,13 +52,19 @@ pub const UI_PREFS_STORAGE_KEY: &[u8] = b"ui_prefs_v1";
 pub const SKIP_LEGACY_STORAGE_KEY: &[u8] = b"skip_legacy_migration";
 
 static SKIP_LEGACY: AtomicBool = AtomicBool::new(false);
+static SKIP_LEGACY_LOADED: AtomicBool = AtomicBool::new(false);
 
 pub fn skip_legacy_cached() -> bool {
     SKIP_LEGACY.load(Ordering::SeqCst)
 }
 
+pub fn is_skip_legacy_loaded() -> bool {
+    SKIP_LEGACY_LOADED.load(Ordering::SeqCst)
+}
+
 pub(crate) fn set_skip_legacy_cached(value: bool) {
     SKIP_LEGACY.store(value, Ordering::SeqCst);
+    SKIP_LEGACY_LOADED.store(true, Ordering::SeqCst);
 }
 
 // Cipher material for `DelegateRequest::RegisterDelegate`. freenet-stdlib 0.12
@@ -614,18 +620,17 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
     }
 }
 
-/// Fire a delegate request without waiting for the response. The response is
-/// handled by the response_handler through the message loop, so this is safe
-/// to call from inside it. Returns whether the request reached the node.
-async fn fire_delegate_request(request: ChatDelegateRequestMsg) -> bool {
-    // Serialize and send the request without waiting for response
+/// Fire a delegate request to a specific delegate key without waiting for the
+/// response. Returns whether the request reached the node.
+async fn fire_delegate_request_to(
+    delegate_key: DelegateKey,
+    request: ChatDelegateRequestMsg,
+) -> bool {
     let mut payload = Vec::new();
     if let Err(e) = ciborium::ser::into_writer(&request, &mut payload) {
         error!("Failed to serialize delegate request: {}", e);
         return false;
     }
-
-    let delegate_key = chat_delegate_key();
 
     let app_msg = freenet_stdlib::prelude::ApplicationMessage::new(payload);
 
@@ -635,16 +640,25 @@ async fn fire_delegate_request(request: ChatDelegateRequestMsg) -> bool {
         inbound: vec![freenet_stdlib::prelude::InboundDelegateMsg::ApplicationMessage(app_msg)],
     });
 
-    // Send without waiting for response
     let api_result = crate::components::app::send_client_request(delegate_request).await;
 
     if let Err(e) = api_result {
         error!("Failed to send delegate request: {}", e);
         false
     } else {
-        info!("Delegate request sent, response will be handled by message loop");
         true
     }
+}
+
+/// Fire a delegate request without waiting for the response. The response is
+/// handled by the response_handler through the message loop, so this is safe
+/// to call from inside it. Returns whether the request reached the node.
+async fn fire_delegate_request(request: ChatDelegateRequestMsg) -> bool {
+    let ok = fire_delegate_request_to(chat_delegate_key(), request).await;
+    if ok {
+        info!("Delegate request sent, response will be handled by message loop");
+    }
+    ok
 }
 
 /// Fire a request to load the dedicated signing key vault from delegate storage
@@ -946,9 +960,12 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
     if let Ok(mut guard) = MIRRORED_SIGNING_KEYS.lock() {
         guard.clear();
     }
+    if let Ok(mut present) = PRESENT_LEGACY_DELEGATES.lock() {
+        present.clear();
+    }
     crate::board_data::Boards::clear_cached_key_vault();
     clear_pending_scrubbed_boards();
-    for key in [
+    let keys_to_clear: [&[u8]; 10] = [
         BOARDS_STORAGE_KEY,
         SIGNING_KEYS_VAULT_STORAGE_KEY,
         crate::util::hd_wallet::MASTER_SEED_STORAGE_KEY,
@@ -959,7 +976,8 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
         DM_UI_STATE_STORAGE_KEY,
         MEMBER_FAVORITES_STORAGE_KEY,
         UI_PREFS_STORAGE_KEY,
-    ] {
+    ];
+    for key in keys_to_clear {
         let sent = fire_delegate_request(ChatDelegateRequestMsg::DeleteRequest {
             key: ChatDelegateKey::new(key.to_vec()),
         })
@@ -970,6 +988,24 @@ pub async fn reset_local_data(skip_legacy: bool) -> Result<(), String> {
                 "could not clear {}",
                 String::from_utf8_lossy(key)
             ));
+        }
+    }
+    // Also wipe all older legacy delegate generations (best-effort, fire-and-forget)
+    // so previous board/identity/seed material on the local node is erased too.
+    let current_key = chat_delegate_key();
+    for (legacy_key_bytes, legacy_code_hash) in LEGACY_DELEGATES.iter() {
+        if legacy_key_bytes.as_slice() == current_key.bytes() {
+            continue;
+        }
+        let legacy_key = DelegateKey::new(*legacy_key_bytes, CodeHash::new(*legacy_code_hash));
+        for key in keys_to_clear {
+            let _ = fire_delegate_request_to(
+                legacy_key.clone(),
+                ChatDelegateRequestMsg::DeleteRequest {
+                    key: ChatDelegateKey::new(key.to_vec()),
+                },
+            )
+            .await;
         }
     }
     // The test reset keeps the legacy delegates out of the next load: the

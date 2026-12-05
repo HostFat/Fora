@@ -39,7 +39,7 @@ pub fn confirm_and_reset(skip_legacy: bool) {
     };
     let confirmed = window
         .confirm_with_message(
-            "Clear all forums and uploaded image data from this device? The forums stay online. To come back you need the identity token of each forum or an invitation.",
+            "Clear all forums, identities, HD master seed, DMs, and uploaded image data from this device? Forums stay online on Freenet. Without your 24-word recovery phrase or backup file you will not be able to recover these identities.",
         )
         .ok()
         .unwrap_or(false);

@@ -2780,7 +2780,7 @@ fn BoardGate(board_id: ReadSignal<String>, children: Element) -> Element {
             button {
                 r#type: "button",
                 class: "mt-2 px-4 py-2 border border-red-500/50 text-red-400 hover:bg-red-500/10 rounded-lg transition-colors text-sm",
-                onclick: move |_| crate::util::reset::confirm_and_reset(false),
+                onclick: move |_| crate::util::reset::confirm_and_reset(true),
                 {t("Reset local data")}
             }
             p { class: "text-xs text-text-muted mt-3 max-w-md",

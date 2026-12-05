@@ -400,6 +400,18 @@ async fn fire_legacy_dm_migration() {
     if LEGACY_DM_MIGRATION_ATTEMPTED.swap(true, Ordering::SeqCst) {
         return;
     }
+    // Wait briefly for `fora-delegate` to report `SKIP_LEGACY_STORAGE_KEY` so a
+    // deliberate device reset is never undone by legacy DM re-migration.
+    for _ in 0..20 {
+        if crate::components::app::chat_delegate::is_skip_legacy_loaded() {
+            break;
+        }
+        crate::util::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    if crate::components::app::chat_delegate::skip_legacy_cached() {
+        info!("Legacy DM migration disabled by stored reset choice");
+        return;
+    }
     for (key_bytes, code_hash_bytes) in LEGACY_DM_DELEGATES.iter().rev() {
         if is_dm_delegate_key(key_bytes) {
             continue;
@@ -449,9 +461,31 @@ pub async fn wait_for_active_identity() -> Option<DmIdentityId> {
     None
 }
 
-/// Clear all DM delegate material. Used by the local reset flow.
+/// Fire a best-effort `Reset { identity: None }` to a legacy DM delegate without
+/// blocking for a 30s timeout if that older generation is not registered on this node.
+async fn fire_legacy_dm_reset(key: DelegateKey) {
+    let request_id = REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let envelope = DmDelegateEnvelope {
+        request_id,
+        request: DmDelegateRequestMsg::Reset { identity: None },
+    };
+    let mut payload = Vec::new();
+    if ciborium::ser::into_writer(&envelope, &mut payload).is_err() {
+        return;
+    }
+    let app_msg = ApplicationMessage::new(payload);
+    let request = DelegateOp(DelegateRequest::ApplicationMessages {
+        key,
+        params: Parameters::from(Vec::<u8>::new()),
+        inbound: vec![InboundDelegateMsg::ApplicationMessage(app_msg)],
+    });
+    let _ = crate::components::app::send_client_request(request).await;
+}
+
+/// Clear all DM delegate material (current and legacy generations). Used by the
+/// local reset flow.
 pub async fn reset() -> Result<(), String> {
-    match send_request(DmDelegateRequestMsg::Reset { identity: None }).await? {
+    let result = match send_request(DmDelegateRequestMsg::Reset { identity: None }).await? {
         DmDelegateResponseMsg::Ok => {
             if let Ok(mut ensured) = LAST_ENSURED_PROFILE.lock() {
                 *ensured = None;
@@ -460,7 +494,17 @@ pub async fn reset() -> Result<(), String> {
         }
         DmDelegateResponseMsg::Error { message } => Err(message),
         other => Err(format!("unexpected Reset response: {other:?}")),
+    };
+    // Also send best-effort resets to every previous DM delegate generation so
+    // older DM identities and conversation keys on this node are wiped too.
+    for (key_bytes, code_hash_bytes) in LEGACY_DM_DELEGATES.iter() {
+        if is_dm_delegate_key(key_bytes) {
+            continue;
+        }
+        let legacy_key = DelegateKey::new(*key_bytes, CodeHash::new(*code_hash_bytes));
+        fire_legacy_dm_reset(legacy_key).await;
     }
+    result
 }
 
 pub async fn list_devices(identity: DmIdentityId) -> Result<Vec<DmDevice>, String> {

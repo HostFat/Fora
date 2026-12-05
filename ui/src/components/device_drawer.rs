@@ -2095,7 +2095,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                     button {
                                         r#type: "button",
                                         class: "px-3.5 py-1.5 border border-red-500/50 text-red-400 hover:bg-red-500/10 rounded-lg transition-colors text-xs font-medium",
-                                        onclick: move |_| crate::util::reset::confirm_and_reset(false),
+                                        onclick: move |_| crate::util::reset::confirm_and_reset(true),
                                         {t("Reset all local data")}
                                     }
                                 }
