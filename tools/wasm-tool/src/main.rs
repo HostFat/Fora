@@ -528,6 +528,17 @@ fn check_one(root: &Path, wasm: &str, registry_rel: &str, args: &[String]) -> Re
 }
 
 fn hash_at_ref(root: &Path, git_ref: &str, wasm: &str) -> Result<Option<String>, String> {
+    let commit_exists = Command::new("git")
+        .args(["cat-file", "-e", &format!("{git_ref}^{{commit}}")])
+        .current_dir(root)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if !commit_exists.success() {
+        return Err(format!(
+            "git commit '{git_ref}' is not available locally (ensure checkout has fetch-depth: 0)"
+        ));
+    }
     let exists = Command::new("git")
         .args(["cat-file", "-e", &format!("{git_ref}:{wasm}")])
         .current_dir(root)
@@ -554,6 +565,9 @@ fn file_at_ref(root: &Path, git_ref: &str, path: &str) -> Result<String, String>
         .current_dir(root)
         .output()
         .map_err(|e| format!("cannot run git show: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git show failed for {git_ref}:{path}"));
+    }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
@@ -635,6 +649,9 @@ fn path_probes(root: &Path) -> Vec<String> {
     let cargo = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{home}/.cargo"));
     let rustup = std::env::var("RUSTUP_HOME").unwrap_or_else(|_| format!("{home}/.rustup"));
     let mut probes = vec![cargo, rustup, root.display().to_string(), home];
+    if let Some(sysroot) = rustc_sysroot() {
+        probes.push(sysroot);
+    }
     let forward: Vec<String> = probes.iter().map(|probe| probe.replace('\\', "/")).collect();
     let back: Vec<String> = probes.iter().map(|probe| probe.replace('/', "\\")).collect();
     probes.extend(forward);

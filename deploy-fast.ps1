@@ -163,7 +163,8 @@ if ($SkipIfUnchanged) {
             'topic-core\src', 'topic-contract\src',
             'section-contract\src', 'activity-contract\src',
             'moderation-contract\src', 'profile-contract\src',
-            'member-contract\src', 'secret-contract\src', 'directory-core\src', 'directory-contract\src'
+            'member-contract\src', 'secret-contract\src', 'directory-core\src', 'directory-contract\src',
+            'vault-core\src', 'vault-contract\src'
         ) |
             ForEach-Object { Join-Path $repoRoot $_ } |
             Where-Object { Test-Path $_ }
@@ -233,6 +234,7 @@ if (-not $SkipContractBuild) {
         'fora_secret_contract.wasm' = @('secret-contract\src', 'common\src')
         'fora_blob.wasm' = @('fora-blob-core\src', 'fora-blob\src')
         'fora_directory_contract.wasm' = @('directory-contract\src', 'directory-core\src')
+        'fora_vault_contract.wasm' = @('vault-contract\src', 'vault-core\src')
     }
     $wasmArtifacts = @(
         @{ File = 'fora_contract.wasm'; Dest = 'fora_contract.wasm'; Package = 'fora-contract'; Profile = 'release'; IsDelegate = $false },
@@ -248,7 +250,8 @@ if (-not $SkipContractBuild) {
         @{ File = 'fora_member_contract.wasm'; Dest = 'fora_member_contract.wasm'; Package = 'fora-member-contract'; Profile = 'release'; IsDelegate = $false },
         @{ File = 'fora_secret_contract.wasm'; Dest = 'fora_secret_contract.wasm'; Package = 'fora-secret-contract'; Profile = 'release'; IsDelegate = $false },
         @{ File = 'fora_blob.wasm'; Dest = 'fora_blob.wasm'; Package = 'fora-blob'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'fora_directory_contract.wasm'; Dest = 'fora_directory_contract.wasm'; Package = 'fora-directory-contract'; Profile = 'release'; IsDelegate = $false }
+        @{ File = 'fora_directory_contract.wasm'; Dest = 'fora_directory_contract.wasm'; Package = 'fora-directory-contract'; Profile = 'release'; IsDelegate = $false },
+        @{ File = 'fora_vault_contract.wasm'; Dest = 'fora_vault_contract.wasm'; Package = 'fora-vault-contract'; Profile = 'release'; IsDelegate = $false }
     )
     $stalePackages = @()
     foreach ($artifact in $wasmArtifacts) {

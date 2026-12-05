@@ -16,6 +16,7 @@
 param(
     [string]$Project = "",
     [string]$Grep = "",
+    [string]$Spec = "",
     [switch]$Headed,
     [switch]$SkipBuild,
     [switch]$RealNode,
@@ -60,7 +61,8 @@ if ($RealNode) {
     Push-Location $tests
     try {
         Write-Host "Running real-node Playwright against $RealNodeUrl..." -ForegroundColor Cyan
-        $arguments = @('playwright', 'test', '-c', 'playwright.real-node.config.ts', 'topics.spec.ts')
+        $arguments = @('playwright', 'test', '-c', 'playwright.real-node.config.ts')
+        if ($Spec) { $arguments += $Spec }
         if ($Grep) { $arguments += @('-g', $Grep) }
         if ($Headed) { $arguments += '--headed' }
         & npx @arguments

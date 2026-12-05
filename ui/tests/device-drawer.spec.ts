@@ -44,7 +44,8 @@ test("identities and backup live in the device drawer", async ({
       .click();
   } else {
     await page
-      .getByRole("button", { name: "About Fora" })
+      .getByRole("button", { name: "About", exact: true })
+      .first()
       .click();
   }
   await expect(page.locator(".about-modal")).toBeVisible();

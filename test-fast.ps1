@@ -1,14 +1,10 @@
 # Inner-loop tests for the forum crates.
 #
-# `cargo test` at the workspace root also builds `plazactl`, which embeds the
-# contract wasm: after every deploy that re-links the CLI and costs up to a
-# minute and a half, with no benefit while iterating on core or UI code.
-#
 #   pwsh ./test-fast.ps1                    core + topic + UI (default loop)
 #   pwsh ./test-fast.ps1 -Core              only fora-core's unit tests
 #   pwsh ./test-fast.ps1 -Topic             only fora-topic-core's unit tests
 #   pwsh ./test-fast.ps1 -Ui                only fora-ui
-#   pwsh ./test-fast.ps1 -Contracts         contract interface tests (6 crates)
+#   pwsh ./test-fast.ps1 -Contracts         isolated contract & delegate tests (15 crates)
 #   pwsh ./test-fast.ps1 -Core -Filter foo  filtered unit tests
 #   pwsh ./test-fast.ps1 -All               the whole workspace, for before a commit
 param(
@@ -60,14 +56,17 @@ if ($All) {
     if ($Core) { Invoke-TestStep "fora-core --lib" @("-p", "fora-core", "--lib") }
     if ($Topic) { Invoke-TestStep "fora-topic-core --lib" @("-p", "fora-topic-core", "--lib") }
     if ($Contracts) {
-        Invoke-TestStep "contracts" @(
-            "-p", "fora-member-contract",
-            "-p", "fora-profile-contract",
-            "-p", "fora-activity-contract",
-            "-p", "fora-moderation-contract",
-            "-p", "fora-section-contract",
-            "-p", "fora-topic-contract"
+        Invoke-TestStep "fora-contract" @("--locked", "--manifest-path", "fora-contract/Cargo.toml", "--lib")
+        $isolatedContracts = @(
+            "fora-delegate", "fora-blob",
+            "dm-contract", "dm-inbox-contract", "dm-delegate",
+            "topic-contract", "section-contract", "activity-contract",
+            "moderation-contract", "profile-contract", "member-contract",
+            "secret-contract", "directory-contract", "vault-contract"
         )
+        foreach ($dir in $isolatedContracts) {
+            Invoke-TestStep $dir @("--locked", "--manifest-path", "$dir/Cargo.toml")
+        }
     }
     if ($Ui) { Invoke-TestStep "fora-ui" @("-p", "fora-ui", "--bin", "fora-ui") }
 } else {

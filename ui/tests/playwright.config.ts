@@ -15,6 +15,10 @@ const webServerCommand =
   process.env.PLAYWRIGHT_WEB_SERVER_COMMAND ??
   "node ./tests/serve-example.mjs";
 
+const port = process.env.PORT ?? "8082";
+const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${port}`;
+const webServerUrl = baseURL.endsWith("/") ? baseURL : `${baseURL}/`;
+
 export default defineConfig({
   testDir: ".",
   testMatch: "*.spec.ts",
@@ -26,7 +30,7 @@ export default defineConfig({
     ? [["github"], ["list"], ["html", { open: "never" }]]
     : "list",
   use: {
-    baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:8082",
+    baseURL,
     navigationTimeout: 30_000,
     actionTimeout: 10_000,
     trace: "on-first-retry",
@@ -36,7 +40,7 @@ export default defineConfig({
     cwd: "..",
     // serve-example.mjs builds first and starts the static server afterwards,
     // so this URL is only reachable when the bundle is ready.
-    url: "http://localhost:8082/",
+    url: webServerUrl,
     reuseExistingServer: !process.env.CI,
     timeout: 600_000,
     stdout: "pipe",

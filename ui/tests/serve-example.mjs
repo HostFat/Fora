@@ -44,11 +44,21 @@ if (process.env.SKIP_DX_BUILD === "1" && existingBundle) {
   // CI downloads the contract bundle there from the `wasms` job; locally, build
   // them on demand if any are missing.
   const requiredWasms = [
-    "fora_delegate.wasm",
-    "fora_dm_delegate.wasm",
+    "fora_contract.wasm",
+    "fora_blob.wasm",
     "fora_dm_contract.wasm",
+    "fora_dm_inbox_contract.wasm",
     "fora_topic_contract.wasm",
     "fora_section_contract.wasm",
+    "fora_activity_contract.wasm",
+    "fora_moderation_contract.wasm",
+    "fora_profile_contract.wasm",
+    "fora_member_contract.wasm",
+    "fora_secret_contract.wasm",
+    "fora_directory_contract.wasm",
+    "fora_vault_contract.wasm",
+    "fora_delegate.wasm",
+    "fora_dm_delegate.wasm",
   ].map((name) => path.resolve("public", "contracts", name));
   if (requiredWasms.some((file) => !existsSync(file))) {
     console.log("Building contract and delegate WASMs...");
@@ -56,6 +66,7 @@ if (process.env.SKIP_DX_BUILD === "1" && existingBundle) {
       "cargo",
       [
         "run",
+        "--locked",
         "--quiet",
         "--manifest-path",
         "tools/wasm-tool/Cargo.toml",

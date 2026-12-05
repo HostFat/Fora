@@ -76,7 +76,14 @@ if (Test-Path $metadata) {
 # Warn when sources changed after the last build: publish-only would send the
 # previous UI. This is a warning, not a failure, because CSS-only rebuilds and
 # deliberate re-publishes are valid.
-$sourceRoots = @('ui', 'common', 'fora-contract', 'fora-delegate') |
+$sourceRoots = @(
+    'ui', 'common', 'fora-blob-core', 'dm-core', 'topic-core', 'directory-core', 'vault-core',
+    'fora-contract', 'fora-delegate', 'fora-blob',
+    'dm-contract', 'dm-inbox-contract', 'dm-delegate',
+    'topic-contract', 'section-contract', 'activity-contract',
+    'moderation-contract', 'profile-contract', 'member-contract',
+    'secret-contract', 'directory-contract', 'vault-contract'
+) |
     ForEach-Object { Join-Path $repoRoot $_ } |
     Where-Object { Test-Path $_ }
 

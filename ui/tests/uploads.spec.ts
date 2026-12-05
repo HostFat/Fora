@@ -12,7 +12,7 @@ test.fixme("choosing an image adds an attachment to the composer", async ({
   page,
 }) => {
   await openSectionComposer(page, "Team Chat Forum", "General");
-  await page.locator("#image-file-input").setInputFiles({
+  await page.locator("#compose-topic-image-input").setInputFiles({
     name: "pixel.png",
     mimeType: "image/png",
     buffer: PIXEL_PNG,

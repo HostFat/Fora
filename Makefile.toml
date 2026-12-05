@@ -4,7 +4,7 @@ default_to_workspace = false
 
 [env]
 CARGO_MAKE_EXTEND_WORKSPACE_MAKEFILE = true
-CARGO_MAKE_WORKSPACE_INCLUDE_MEMBERS = ["common", "ui"]
+CARGO_MAKE_WORKSPACE_INCLUDE_MEMBERS = ["common", "fora-blob-core", "dm-core", "topic-core", "directory-core", "vault-core", "ui"]
 BUILD_PROFILE = "release"
 # Comma-separated list of features to enable
 UI_FEATURES = ""
@@ -132,8 +132,23 @@ description = "Run tests for fora-member-contract"
 command = "cargo"
 args = ["test", "--locked", "--manifest-path", "member-contract/Cargo.toml"]
 
+[tasks.test-secret-contract]
+description = "Run tests for fora-secret-contract"
+command = "cargo"
+args = ["test", "--locked", "--manifest-path", "secret-contract/Cargo.toml"]
+
+[tasks.test-directory-contract]
+description = "Run tests for fora-directory-contract"
+command = "cargo"
+args = ["test", "--locked", "--manifest-path", "directory-contract/Cargo.toml"]
+
+[tasks.test-vault-contract]
+description = "Run tests for fora-vault-contract"
+command = "cargo"
+args = ["test", "--locked", "--manifest-path", "vault-contract/Cargo.toml"]
+
 [tasks.test-contracts]
-description = "Run unit tests across all 12 isolated contract and delegate crates"
+description = "Run unit tests across all 15 isolated contract and delegate crates"
 dependencies = [
     "test-fora-contract",
     "test-chat-delegate",
@@ -147,16 +162,24 @@ dependencies = [
     "test-moderation-contract",
     "test-profile-contract",
     "test-member-contract",
+    "test-secret-contract",
+    "test-directory-contract",
+    "test-vault-contract",
 ]
+
+[tasks.test-workspace]
+description = "Run unit tests across all workspace crates"
+command = "cargo"
+args = ["test", "--locked", "--workspace"]
 
 [tasks.test-ui]
 description = "Run unit tests for fora-ui"
 command = "cargo"
-args = ["test", "--package", "fora-ui", "--bin", "fora-ui"]
+args = ["test", "--locked", "--package", "fora-ui", "--bin", "fora-ui"]
 
 [tasks.test]
-description = "Run core workspace tests"
-dependencies = ["test-common", "test-fora-contract", "test-chat-delegate", "test-ui"]
+description = "Run workspace and core contract tests"
+dependencies = ["test-workspace", "test-fora-contract", "test-chat-delegate"]
 
 # ─── Developer Setup ───────────────────────────────────────────────────────────
 #

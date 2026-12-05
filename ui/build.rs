@@ -73,7 +73,7 @@ fn main() {
 /// Turn `legacy_delegates.toml` into the `LEGACY_DELEGATES` const the UI uses.
 ///
 /// Keeping the registry in one text file means a new delegate generation is a
-/// one-line change that both CI (`scripts/check-migration.sh`) and the Wasm
+/// one-line change that both CI (`wasm-tool check --ci`) and the Wasm
 /// build see, instead of hand-copied byte arrays that drift apart.
 fn generate_legacy_delegates() {
     generate_one(
@@ -213,7 +213,7 @@ fn format_bytes(bytes: &[u8; 32]) -> String {
     s
 }
 
-/// Precompute BLAKE3 code hashes of all 12 contract and delegate WASM files in
+/// Precompute BLAKE3 code hashes of all 15 contract and delegate WASM files in
 /// `ui/public/contracts/` at build time so the UI can derive `ContractKey`,
 /// `CodeHash`, and `DelegateKey` synchronously without embedding ~7.7 MiB of
 /// WASM bytecode inside `fora-ui_bg.wasm`.

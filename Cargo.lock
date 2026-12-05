@@ -1704,7 +1704,6 @@ dependencies = [
  "getrandom 0.2.17",
  "identicon-rs",
  "js-sys",
- "lipsum",
  "log",
  "markdown",
  "ml-kem",
@@ -2674,16 +2673,6 @@ name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
-
-[[package]]
-name = "lipsum"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "636860251af8963cc40f6b4baadee105f02e21b28131d76eba8e40ce84ab8064"
-dependencies = [
- "rand 0.8.8",
- "rand_chacha 0.3.1",
-]
 
 [[package]]
 name = "litemap"
