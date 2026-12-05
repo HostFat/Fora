@@ -1647,5 +1647,6 @@
   "Could not update admin permission: {error}": "Не вдалося оновити права адміна: {error}",
   "Can edit news: On": "Редагування новин: Увімк",
   "Can edit news: Off": "Редагування новин: Вимк",
-  "Allow editing the forum news banner": "Дозволити редагування рядка новин форуму"
+  "Allow editing the forum news banner": "Дозволити редагування рядка новин форуму",
+  "Show \"News:\" label": "Показувати мітку «Новини:»"
 }

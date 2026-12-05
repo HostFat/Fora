@@ -21,6 +21,14 @@ use std::time::SystemTime;
 /// Maximum plaintext / declared byte length for the board news banner.
 pub const MAX_BOARD_NOTICE_BYTES: usize = 512;
 
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// Signed payload for the board-wide news banner.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct BoardNoticeV1 {
@@ -34,6 +42,12 @@ pub struct BoardNoticeV1 {
     pub version: u64,
     /// Signed timestamp used for ownership-epoch and authority checks.
     pub updated_at: SystemTime,
+    /// When true (the default), show the localized "News:" label beside the
+    /// megaphone icon; when false, show only the megaphone icon + notice text.
+    /// Omitted at true so notices signed before this field existed keep
+    /// verifying byte for byte.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub show_label: bool,
 }
 
 impl BoardNoticeV1 {
@@ -372,6 +386,7 @@ mod tests {
             text: SealedBytes::public(b"Release 1.0 is live!".to_vec()),
             version: 1,
             updated_at: t1,
+            show_label: true,
         };
         let delta = OptionalBoardNoticeV1(Some(AuthorizedBoardNoticeV1::new(notice, &owner_sk)));
         let parent = state.clone();
@@ -381,6 +396,26 @@ mod tests {
             .expect("owner notice should apply");
         assert!(state.notice.verify(&state, &params).is_ok());
         assert_eq!(state.notice.next_version(), 2);
+
+        // Update with show_label = false
+        let notice_icon_only = BoardNoticeV1 {
+            enabled: true,
+            text: SealedBytes::public(b"Icon-only news".to_vec()),
+            version: 2,
+            updated_at: t1 + Duration::from_secs(5),
+            show_label: false,
+        };
+        let delta2 = OptionalBoardNoticeV1(Some(AuthorizedBoardNoticeV1::new(
+            notice_icon_only,
+            &owner_sk,
+        )));
+        let parent2 = state.clone();
+        state
+            .notice
+            .apply_delta(&parent2, &params, &Some(delta2))
+            .expect("show_label = false notice should apply");
+        assert!(state.notice.verify(&state, &params).is_ok());
+        assert!(!state.notice.0.as_ref().unwrap().notice.show_label);
     }
 
     #[test]
@@ -410,6 +445,7 @@ mod tests {
             text: SealedBytes::public(b"Unauthorized".to_vec()),
             version: 1,
             updated_at: t0 + Duration::from_secs(10),
+            show_label: true,
         };
         let proof = AuthorityProof {
             admin: Some(regular_admin),
@@ -439,6 +475,7 @@ mod tests {
             text: SealedBytes::public(b"Authorized update!".to_vec()),
             version: 1,
             updated_at: t0 + Duration::from_secs(30),
+            show_label: true,
         };
         let proof2 = AuthorityProof {
             admin: Some(enabled_admin.clone()),
@@ -471,6 +508,7 @@ mod tests {
             text: SealedBytes::public(b"Stale permission abuse".to_vec()),
             version: 2,
             updated_at: t0 + Duration::from_secs(50),
+            show_label: true,
         };
         let entry3 = AuthorizedBoardNoticeV1::new_by(notice3, &admin_sk, Some(proof2.clone()));
         let parent = state.clone();
@@ -495,6 +533,7 @@ mod tests {
             text: SealedBytes::public(b"Post-revocation".to_vec()),
             version: 2,
             updated_at: t0 + Duration::from_secs(70),
+            show_label: true,
         };
         let entry4 = AuthorizedBoardNoticeV1::new_by(notice4, &admin_sk, Some(proof2));
         let parent = state.clone();
@@ -514,6 +553,7 @@ mod tests {
                 text: SealedBytes::public(b"Leaked".to_vec()),
                 version: 1,
                 updated_at: t1,
+                show_label: true,
             },
             &owner_sk,
         );
@@ -532,6 +572,7 @@ mod tests {
                 ),
                 version: 1,
                 updated_at: t1,
+                show_label: true,
             },
             &owner_sk,
         );
@@ -545,6 +586,7 @@ mod tests {
                 text: SealedBytes::private(vec![0u8; 40], [1u8; 12], 1, 24),
                 version: 1,
                 updated_at: t1,
+                show_label: true,
             },
             &owner_sk,
         );
@@ -563,6 +605,7 @@ mod tests {
                 text: SealedBytes::public(b"Version A".to_vec()),
                 version: 1,
                 updated_at: t1,
+                show_label: true,
             },
             &owner_sk,
         );
@@ -572,6 +615,7 @@ mod tests {
                 text: SealedBytes::public(b"Version B".to_vec()),
                 version: 1,
                 updated_at: t1 + Duration::from_secs(1),
+                show_label: true,
             },
             &owner_sk,
         );

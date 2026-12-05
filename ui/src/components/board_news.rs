@@ -21,15 +21,15 @@ pub fn BoardNewsBar() -> Element {
         let board_vk = CURRENT_BOARD.read().owner_key?;
         let boards = BOARDS.read();
         let board = boards.map.get(&board_vk)?;
-        let (enabled, text, version) = board.decoded_notice()?;
+        let (enabled, show_label, text, version) = board.decoded_notice()?;
         if !enabled || text.trim().is_empty() {
             return None;
         }
         let can_edit = board.can_edit_news() && !crate::components::app::view_as_member();
-        Some((board_vk, text, version, can_edit))
+        Some((board_vk, show_label, text, version, can_edit))
     });
 
-    let Some((board_vk, text, version, can_edit)) = active_notice.read().clone() else {
+    let Some((board_vk, show_label, text, version, can_edit)) = active_notice.read().clone() else {
         return rsx! {};
     };
 
@@ -52,7 +52,9 @@ pub fn BoardNewsBar() -> Element {
             div { class: "flex items-start sm:items-center gap-2 min-w-0",
                 span { class: "inline-flex items-center gap-1 font-semibold text-accent flex-shrink-0 pt-0.5 sm:pt-0 select-none",
                     Ld { icon: LdMegaphone, size: 13 }
-                    span { {t("News:")} }
+                    if show_label {
+                        span { {t("News:")} }
+                    }
                 }
                 div {
                     class: "flex-1 min-w-0 break-words leading-snug text-text",
@@ -149,14 +151,21 @@ pub fn BoardNewsField(
         stored_notice
             .peek()
             .as_ref()
-            .map(|(en, _, _)| *en)
+            .map(|(en, _, _, _)| *en)
             .unwrap_or(false)
+    });
+    let mut show_label = use_signal(|| {
+        stored_notice
+            .peek()
+            .as_ref()
+            .map(|(_, sl, _, _)| *sl)
+            .unwrap_or(true)
     });
     let mut text = use_signal(|| {
         stored_notice
             .peek()
             .as_ref()
-            .map(|(_, txt, _)| txt.clone())
+            .map(|(_, _, txt, _)| txt.clone())
             .unwrap_or_default()
     });
     let mut dirty = use_signal(|| false);
@@ -166,11 +175,13 @@ pub fn BoardNewsField(
     use_effect(move || {
         let current = stored_notice.read().clone();
         if !*dirty.peek() {
-            if let Some((en, txt, _)) = current {
+            if let Some((en, sl, txt, _)) = current {
                 enabled.set(en);
+                show_label.set(sl);
                 text.set(txt);
             } else {
                 enabled.set(false);
+                show_label.set(true);
                 text.set(String::new());
             }
         }
@@ -189,17 +200,25 @@ pub fn BoardNewsField(
     let topics = available_topics.read().clone();
     let stored_snapshot = stored_notice.read().clone();
     let has_changes = match stored_snapshot {
-        Some((saved_en, saved_txt, _)) => {
-            *enabled.read() != saved_en || current_text.trim() != saved_txt.trim()
+        Some((saved_en, saved_sl, saved_txt, _)) => {
+            *enabled.read() != saved_en
+                || *show_label.read() != saved_sl
+                || current_text.trim() != saved_txt.trim()
         }
-        None => *enabled.read() || !current_text.trim().is_empty(),
+        None => *enabled.read() || !*show_label.read() || !current_text.trim().is_empty(),
     };
 
     let save_notice = move |_| {
         error.set(None);
         let next_enabled = *enabled.read();
+        let next_show_label = *show_label.read();
         let next_text = text.read().clone();
-        match crate::util::messaging::save_board_notice(board_vk, next_enabled, next_text) {
+        match crate::util::messaging::save_board_notice(
+            board_vk,
+            next_enabled,
+            next_show_label,
+            next_text,
+        ) {
             Ok(()) => {
                 dirty.set(false);
                 crate::components::app::toasts::show(t("News banner saved. Syncing with the network…"));
@@ -220,22 +239,43 @@ pub fn BoardNewsField(
                 {t("Display a compact news line at the top of every page in this forum. Supports inline Markdown links (external URLs or internal forum discussions).")}
             }
 
-            label {
-                r#for: "{id_prefix}-news-enabled",
-                class: "flex items-center gap-2.5 cursor-pointer",
-                input {
-                    id: "{id_prefix}-news-enabled",
-                    name: "board-news-enabled",
-                    r#type: "checkbox",
-                    class: "w-4 h-4 rounded border-border accent-accent",
-                    checked: *enabled.read(),
-                    onchange: move |evt| {
-                        dirty.set(true);
-                        enabled.set(evt.checked());
-                    },
+            div { class: "flex flex-wrap items-center gap-x-5 gap-y-2",
+                label {
+                    r#for: "{id_prefix}-news-enabled",
+                    class: "flex items-center gap-2.5 cursor-pointer",
+                    input {
+                        id: "{id_prefix}-news-enabled",
+                        name: "board-news-enabled",
+                        r#type: "checkbox",
+                        class: "w-4 h-4 rounded border-border accent-accent",
+                        checked: *enabled.read(),
+                        onchange: move |evt| {
+                            dirty.set(true);
+                            enabled.set(evt.checked());
+                        },
+                    }
+                    span { class: "text-xs sm:text-sm font-medium text-text",
+                        {t("Show news banner")}
+                    }
                 }
-                span { class: "text-xs sm:text-sm font-medium text-text",
-                    {t("Show news banner")}
+
+                label {
+                    r#for: "{id_prefix}-news-show-label",
+                    class: "flex items-center gap-2.5 cursor-pointer",
+                    input {
+                        id: "{id_prefix}-news-show-label",
+                        name: "board-news-show-label",
+                        r#type: "checkbox",
+                        class: "w-4 h-4 rounded border-border accent-accent",
+                        checked: *show_label.read(),
+                        onchange: move |evt| {
+                            dirty.set(true);
+                            show_label.set(evt.checked());
+                        },
+                    }
+                    span { class: "text-xs sm:text-sm text-text",
+                        {t("Show \"News:\" label")}
+                    }
                 }
             }
 
@@ -332,7 +372,9 @@ pub fn BoardNewsField(
                     div { class: "flex items-start sm:items-center gap-2 min-w-0",
                         span { class: "inline-flex items-center gap-1 font-semibold text-accent flex-shrink-0 pt-0.5 sm:pt-0",
                             Ld { icon: LdMegaphone, size: 12 }
-                            span { {t("News:")} }
+                            if *show_label.read() {
+                                span { {t("News:")} }
+                            }
                         }
                         div {
                             class: "flex-1 min-w-0 break-words leading-snug text-text",

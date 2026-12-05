@@ -1647,5 +1647,6 @@
   "Could not update admin permission: {error}": "Não foi possível atualizar a permissão do admin: {error}",
   "Can edit news: On": "Editar notícias: Sim",
   "Can edit news: Off": "Editar notícias: Não",
-  "Allow editing the forum news banner": "Permitir editar a faixa de notícias do fórum"
+  "Allow editing the forum news banner": "Permitir editar a faixa de notícias do fórum",
+  "Show \"News:\" label": "Mostrar rótulo \"Notícias:\""
 }

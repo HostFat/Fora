@@ -1647,5 +1647,6 @@
   "Could not update admin permission: {error}": "Yönetici izni güncellenemedi: {error}",
   "Can edit news: On": "Haber düzenleme: Açık",
   "Can edit news: Off": "Haber düzenleme: Kapalı",
-  "Allow editing the forum news banner": "Forum haber çubuğunu düzenlemeye izin ver"
+  "Allow editing the forum news banner": "Forum haber çubuğunu düzenlemeye izin ver",
+  "Show \"News:\" label": "\"Haberler:\" etiketini göster"
 }

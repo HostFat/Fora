@@ -578,15 +578,20 @@ impl BoardData {
         })
     }
 
-    /// Decoded board news banner `(enabled, text, version)` if present and
-    /// decryptable with this device's board secrets.
-    pub fn decoded_notice(&self) -> Option<(bool, String, u64)> {
+    /// Decoded board news banner `(enabled, show_label, text, version)` if
+    /// present and decryptable with this device's board secrets.
+    pub fn decoded_notice(&self) -> Option<(bool, bool, String, u64)> {
         let entry = self.board_state.notice.0.as_ref()?;
         let bytes =
             crate::util::ecies::unseal_bytes_with_secrets(&entry.notice.text, &self.secrets)
                 .ok()?;
         let text = String::from_utf8(bytes).ok()?;
-        Some((entry.notice.enabled, text, entry.notice.version))
+        Some((
+            entry.notice.enabled,
+            entry.notice.show_label,
+            text,
+            entry.notice.version,
+        ))
     }
 
     /// Legacy boards stored no owner profile. The creator profile is the first

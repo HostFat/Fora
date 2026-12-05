@@ -1647,5 +1647,6 @@
   "Could not update admin permission: {error}": "به‌روزرسانی مجوز مدیر ناموفق بود: {error}",
   "Can edit news: On": "ویرایش اخبار: فعال",
   "Can edit news: Off": "ویرایش اخبار: غیرفعال",
-  "Allow editing the forum news banner": "اجازه ویرایش نوار اخبار انجمن"
+  "Allow editing the forum news banner": "اجازه ویرایش نوار اخبار انجمن",
+  "Show \"News:\" label": "نمایش برچسب «اخبار:»"
 }

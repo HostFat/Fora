@@ -1647,5 +1647,6 @@
   "Could not update admin permission: {error}": "Could not update admin permission: {error}",
   "Can edit news: On": "Can edit news: On",
   "Can edit news: Off": "Can edit news: Off",
-  "Allow editing the forum news banner": "Allow editing the forum news banner"
+  "Allow editing the forum news banner": "Allow editing the forum news banner",
+  "Show \"News:\" label": "Show \"News:\" label"
 }

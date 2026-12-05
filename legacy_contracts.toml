@@ -73,3 +73,10 @@ version = "v836"
 description = "Pre-news-banner forum contracts (before BoardNoticeV1 and Admin::can_edit_news)"
 date = "2026-12-05"
 code_hash = "43a1c84d192e4bfecdc1b9ed98f65af54867ea18e54ffe972070358c6b11618c"
+
+[[entry]]
+kind = "board"
+version = "v838"
+description = "Pre-show-label forum contracts (BoardNoticeV1 without show_label)"
+date = "2026-12-05"
+code_hash = "7b3408686ce8122c985ecde8db2e152c5f7ab40b4437c0bdd7b6f421d72785ce"

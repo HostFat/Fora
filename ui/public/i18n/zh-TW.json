@@ -1647,5 +1647,6 @@
   "Could not update admin permission: {error}": "無法更新管理員權限：{error}",
   "Can edit news: On": "編輯公告：開",
   "Can edit news: Off": "編輯公告：關",
-  "Allow editing the forum news banner": "允許編輯論壇頂部公告列"
+  "Allow editing the forum news banner": "允許編輯論壇頂部公告列",
+  "Show \"News:\" label": "顯示「公告：」標籤"
 }

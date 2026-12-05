@@ -1647,5 +1647,6 @@
   "Could not update admin permission: {error}": "Impossible de mettre à jour la permission de l'admin : {error}",
   "Can edit news: On": "Modifier les actus : Oui",
   "Can edit news: Off": "Modifier les actus : Non",
-  "Allow editing the forum news banner": "Autoriser la modification de la barre d'actualités"
+  "Allow editing the forum news banner": "Autoriser la modification de la barre d'actualités",
+  "Show \"News:\" label": "Afficher le libellé « Actus : »"
 }

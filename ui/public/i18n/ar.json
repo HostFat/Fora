@@ -1647,5 +1647,6 @@
   "Could not update admin permission: {error}": "تعذر تحديث صلاحية المشرف: {error}",
   "Can edit news: On": "تعديل الأخبار: مفعّل",
   "Can edit news: Off": "تعديل الأخبار: متوقف",
-  "Allow editing the forum news banner": "السماح بتعديل شريط أخبار المنتدى"
+  "Allow editing the forum news banner": "السماح بتعديل شريط أخبار المنتدى",
+  "Show \"News:\" label": "إظهار تسمية \"أخبار:\""
 }

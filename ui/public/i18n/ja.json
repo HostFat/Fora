@@ -1647,5 +1647,6 @@
   "Could not update admin permission: {error}": "管理者権限を更新できませんでした: {error}",
   "Can edit news: On": "お知らせ編集: オン",
   "Can edit news: Off": "お知らせ編集: オフ",
-  "Allow editing the forum news banner": "フォーラムのお知らせバー編集を許可する"
+  "Allow editing the forum news banner": "フォーラムのお知らせバー編集を許可する",
+  "Show \"News:\" label": "「お知らせ:」ラベルを表示"
 }

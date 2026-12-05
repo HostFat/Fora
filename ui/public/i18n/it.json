@@ -1625,7 +1625,7 @@
   "Public gateway mode: keys created here live on the gateway server, not your computer. Never enter your local Master Seed here.": "Modalità gateway pubblico: le chiavi create qui risiedono sul server del gateway, non sul tuo computer. Non inserire mai qui il tuo Master Seed locale.",
   "Export identity": "Esporta identità",
   "Forum news": "Notizie del forum",
-  "News:": "News:",
+  "News:": "Notizie:",
   "Edit news banner": "Modifica barra notizie",
   "Dismiss news": "Nascondi notizia",
   "News banner": "Barra notizie",
@@ -1647,5 +1647,6 @@
   "Could not update admin permission: {error}": "Impossibile aggiornare il permesso admin: {error}",
   "Can edit news: On": "Modifica news: Sì",
   "Can edit news: Off": "Modifica news: No",
-  "Allow editing the forum news banner": "Consenti modifica della barra notizie del forum"
+  "Allow editing the forum news banner": "Consenti modifica della barra notizie del forum",
+  "Show \"News:\" label": "Mostra etichetta \"Notizie:\""
 }

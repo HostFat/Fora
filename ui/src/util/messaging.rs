@@ -227,7 +227,12 @@ pub fn set_admin_can_edit_news(member_id: MemberId, can_edit_news: bool) -> Resu
 ///
 /// Allowed for the active board owner or any active admin whom the owner has
 /// explicitly granted `can_edit_news`.
-pub fn save_board_notice(board_vk: KeySetId, enabled: bool, text: String) -> Result<(), String> {
+pub fn save_board_notice(
+    board_vk: KeySetId,
+    enabled: bool,
+    show_label: bool,
+    text: String,
+) -> Result<(), String> {
     use fora_core::board_state::notice::{
         AuthorizedBoardNoticeV1, BoardNoticeV1, OptionalBoardNoticeV1, MAX_BOARD_NOTICE_BYTES,
     };
@@ -274,6 +279,7 @@ pub fn save_board_notice(board_vk: KeySetId, enabled: bool, text: String) -> Res
             text: sealed_text,
             version: board_data.board_state.notice.next_version(),
             updated_at: crate::util::get_current_system_time(),
+            show_label,
         };
 
         let entry = if board_data.is_active_owner() {
