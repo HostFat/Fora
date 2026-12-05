@@ -38,7 +38,12 @@ pub fn BoardSettingsContent(
         })
     });
 
+    let dir_params = crate::components::app::directory_contract::directory_params();
     let existing_listing = crate::components::app::directory_contract::listing_for_board(&board_vk);
+    let existing_pow_bits = existing_listing.as_ref().map(|l| l.pow_bits(&dir_params));
+    let existing_gk = existing_listing
+        .as_ref()
+        .and_then(|l| l.verified_ghostkey(&dir_params));
     let mut dir_desc = use_signal(|| {
         existing_listing
             .as_ref()
@@ -51,7 +56,28 @@ pub fn BoardSettingsContent(
             .map(|l| l.tag.clone())
             .unwrap_or_default()
     });
+    let mut dir_pow_bits = use_signal(|| {
+        existing_pow_bits
+            .map(|bits| {
+                if bits >= 26 {
+                    26
+                } else if bits >= 24 {
+                    24
+                } else if bits >= 22 {
+                    22
+                } else if bits >= 20 {
+                    20
+                } else {
+                    18
+                }
+            })
+            .unwrap_or(18u32)
+    });
+    let mut dir_attach_gk = use_signal(|| existing_gk.is_some());
+    let mut dir_replace_gk = use_signal(|| false);
     let mut dir_busy = use_signal(|| false);
+    let mut dir_mining_hashes = use_signal(|| 0u64);
+    let mut dir_status_msg = use_signal(|| None::<String>);
     let mut dir_loaded_prefill = use_signal(|| existing_listing.is_some());
 
     use_effect(move || {
@@ -70,8 +96,24 @@ pub fn BoardSettingsContent(
         let listing = crate::components::app::directory_contract::listing_for_board(&board_vk);
         if !*dir_loaded_prefill.peek() {
             if let Some(listing) = listing {
+                let params = crate::components::app::directory_contract::directory_params();
+                let bits = listing.pow_bits(&params);
+                let has_gk = listing.verified_ghostkey(&params).is_some();
+                let snapped = if bits >= 26 {
+                    26
+                } else if bits >= 24 {
+                    24
+                } else if bits >= 22 {
+                    22
+                } else if bits >= 20 {
+                    20
+                } else {
+                    18
+                };
                 dir_desc.set(listing.description);
                 dir_tag.set(listing.tag);
+                dir_pow_bits.set(snapped);
+                dir_attach_gk.set(has_gk);
                 dir_loaded_prefill.set(true);
             }
         }
@@ -181,23 +223,39 @@ pub fn BoardSettingsContent(
                 // 4. Public Directory (public forums only)
                 if is_public_board {
                     section { class: "rounded-xl border border-border/70 bg-bg/40 p-4",
-                        div { class: "flex items-center justify-between gap-2",
+                        div { class: "flex items-center justify-between gap-2 flex-wrap",
                             h3 { class: "text-sm font-semibold text-text",
                                 {t("Public Directory")}
                             }
-                            if existing_listing.is_some() {
-                                span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-medium flex-shrink-0",
-                                    {t("Listed")}
+                            div { class: "flex items-center gap-1.5 flex-wrap",
+                                if let Some(bits) = existing_pow_bits {
+                                    span {
+                                        class: "px-2 py-0.5 rounded-full bg-surface border border-border text-text-muted text-[11px] font-medium flex-shrink-0",
+                                        title: t("Verified listing Proof-of-Work"),
+                                        "⚡ {bits}b"
+                                    }
                                 }
-                            } else {
-                                span { class: "px-2 py-0.5 rounded-full bg-surface border border-border text-text-muted text-[11px] font-medium flex-shrink-0",
-                                    {t("Not listed")}
+                                if let Some(gk) = existing_gk.as_ref() {
+                                    span {
+                                        class: "px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-medium flex-shrink-0",
+                                        title: t("Verified GhostKey attestation"),
+                                        "🛡 ${gk.amount_usd}"
+                                    }
+                                }
+                                if existing_listing.is_some() {
+                                    span { class: "px-2 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-medium flex-shrink-0",
+                                        {t("Listed")}
+                                    }
+                                } else {
+                                    span { class: "px-2 py-0.5 rounded-full bg-surface border border-border text-text-muted text-[11px] font-medium flex-shrink-0",
+                                        {t("Not listed")}
+                                    }
                                 }
                             }
                         }
                         div { class: "mt-3 space-y-3",
                             p { class: "text-xs text-text-muted",
-                                {t("Opt-in to display this public forum's metadata in Explore. Only the forum name, description, and tag are published.")}
+                                {t("Opt-in to display this public forum's metadata in Explore. Publishing requires Proof-of-Work and optionally a GhostKey attestation so readers can filter out spam.")}
                             }
                             div { class: "space-y-2.5",
                                 div {
@@ -239,6 +297,93 @@ pub fn BoardSettingsContent(
                                         oninput: move |evt| dir_tag.set(evt.value()),
                                     }
                                 }
+
+                                // Anti-spam Proof-of-Work difficulty + optional GhostKey
+                                div { class: "rounded-lg border border-border/60 bg-surface/40 p-3 space-y-2.5",
+                                    div { class: "flex items-center justify-between gap-2 flex-wrap",
+                                        label { class: "text-xs font-medium text-text",
+                                            {t("Proof-of-Work difficulty")}
+                                        }
+                                        select {
+                                            class: "px-2.5 py-1 bg-surface border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                                            disabled: *dir_busy.read(),
+                                            value: "{dir_pow_bits}",
+                                            onchange: move |evt| {
+                                                if let Ok(v) = evt.value().parse::<u32>() {
+                                                    dir_pow_bits.set(v);
+                                                }
+                                            },
+                                            option { value: "18", {t("18 bits — standard (~0.1s)")} }
+                                            option { value: "20", {t("20 bits — medium (~0.3s)")} }
+                                            option { value: "22", {t("22 bits — high (~1.5s)")} }
+                                            option { value: "24", {t("24 bits — very high (~6s)")} }
+                                            option { value: "26", {t("26 bits — extreme (~25s)")} }
+                                        }
+                                    }
+                                    p { class: "text-[11px] text-text-muted",
+                                        {t("Higher Proof-of-Work helps your forum pass strict anti-spam filters in Explore even without a GhostKey.")}
+                                    }
+
+                                    div { class: "pt-2 border-t border-border/40 space-y-1.5",
+                                        label { class: "flex items-start gap-2.5 cursor-pointer",
+                                            input {
+                                                r#type: "checkbox",
+                                                class: "mt-0.5 w-4 h-4 rounded border-border accent-accent",
+                                                disabled: *dir_busy.read(),
+                                                checked: *dir_attach_gk.read(),
+                                                onchange: move |evt| {
+                                                    let checked = evt.checked();
+                                                    dir_attach_gk.set(checked);
+                                                    if !checked {
+                                                        dir_replace_gk.set(false);
+                                                    }
+                                                },
+                                            }
+                                            div { class: "flex flex-col min-w-0",
+                                                span { class: "text-xs font-medium text-text",
+                                                    {t("Attach GhostKey attestation (optional)")}
+                                                }
+                                                span { class: "text-[11px] text-text-muted",
+                                                    {t("Adds a verifiable GhostKey badge and value to this listing. Anyone can still list with Proof-of-Work alone.")}
+                                                }
+                                            }
+                                        }
+                                        if *dir_attach_gk.read() && existing_gk.is_some() {
+                                            label { class: "flex items-center gap-2 pl-6 cursor-pointer",
+                                                input {
+                                                    r#type: "checkbox",
+                                                    class: "w-3.5 h-3.5 rounded border-border accent-accent",
+                                                    disabled: *dir_busy.read(),
+                                                    checked: *dir_replace_gk.read(),
+                                                    onchange: move |evt| dir_replace_gk.set(evt.checked()),
+                                                }
+                                                span { class: "text-[11px] text-text-muted",
+                                                    {t("Choose a different GhostKey on publish")}
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if *dir_busy.read() {
+                                    div { class: "flex items-center gap-2 px-3 py-2 rounded-lg bg-accent/10 border border-accent/25 text-xs text-accent",
+                                        span { class: "inline-block w-3.5 h-3.5 border-2 border-accent border-t-transparent rounded-full animate-spin flex-shrink-0" }
+                                        span { class: "min-w-0 break-words",
+                                            if let Some(msg) = dir_status_msg.read().as_ref() {
+                                                "{msg}"
+                                            } else {
+                                                {tf(
+                                                    "Mining {bits}-bit Proof-of-Work… ({hashes} hashes)",
+                                                    &[
+                                                        ("bits", &dir_pow_bits.read().to_string()),
+                                                        ("hashes", &dir_mining_hashes.read().to_string()),
+                                                    ],
+                                                )}
+                                            }
+                                        }
+                                    }
+                                }
+
                                 div { class: "flex items-center gap-2 flex-wrap pt-1",
                                     button {
                                         r#type: "button",
@@ -276,20 +421,71 @@ pub fn BoardSettingsContent(
                                             let Some((owner_sk, board_name)) = board_info else {
                                                 return;
                                             };
+                                            let chosen_pow = *dir_pow_bits.read();
+                                            let want_gk = *dir_attach_gk.read();
+                                            let force_new_gk = *dir_replace_gk.read();
+                                            let reusable_gk = crate::components::app::directory_contract::listing_for_board(&board_vk)
+                                                .and_then(|l| {
+                                                    let params = crate::components::app::directory_contract::directory_params();
+                                                    if l.verified_ghostkey(&params).is_some() {
+                                                        l.ghostkey_proof
+                                                    } else {
+                                                        None
+                                                    }
+                                                });
                                             dir_busy.set(true);
+                                            dir_mining_hashes.set(0);
+                                            dir_status_msg.set(None);
                                             spawn(async move {
+                                                let gk_proof = if want_gk {
+                                                    if !force_new_gk && reusable_gk.is_some() {
+                                                        reusable_gk
+                                                    } else {
+                                                        dir_status_msg.set(Some(t("Waiting for GhostKey selection…")));
+                                                        let params = crate::components::app::directory_contract::directory_params();
+                                                        let owner_bytes = owner_sk.key_set_id().to_bytes();
+                                                        match crate::components::app::ghostkey::sign_directory_listing_ghostkey_with_picker(
+                                                            &params.namespace,
+                                                            &owner_bytes,
+                                                        )
+                                                        .await
+                                                        {
+                                                            Ok((proof, _verified)) => Some(proof),
+                                                            Err(err) => {
+                                                                crate::components::app::toasts::show_error(tf(
+                                                                    "GhostKey signing failed: {error}",
+                                                                    &[("error", &err)],
+                                                                ));
+                                                                dir_status_msg.set(None);
+                                                                dir_busy.set(false);
+                                                                return;
+                                                            }
+                                                        }
+                                                    }
+                                                } else {
+                                                    None
+                                                };
+
+                                                dir_status_msg.set(None);
                                                 crate::util::sleep(std::time::Duration::from_millis(20)).await;
-                                                match crate::components::app::directory_contract::publish_board_listing(
+                                                match crate::components::app::directory_contract::publish_board_listing_with_options(
                                                     owner_sk,
                                                     board_name,
                                                     desc,
                                                     tag,
+                                                    chosen_pow,
+                                                    gk_proof,
+                                                    move |hashes| {
+                                                        dir_mining_hashes.set(hashes);
+                                                    },
                                                 )
                                                 .await
                                                 {
-                                                    Ok(()) => {
-                                                        crate::components::app::toasts::show(t(
-                                                            "Public Directory listing published.",
+                                                    Ok(achieved_bits) => {
+                                                        dir_replace_gk.set(false);
+                                                        crate::components::app::toasts::show(tf(
+                                                            "Public Directory listing published ({bits}-bit PoW).",
+                                                            &[("bits", &achieved_bits.to_string())],
                                                         ));
                                                     }
                                                     Err(err) => {
@@ -299,6 +495,7 @@ pub fn BoardSettingsContent(
                                                         ));
                                                     }
                                                 }
+                                                dir_status_msg.set(None);
                                                 dir_busy.set(false);
                                             });
                                         },

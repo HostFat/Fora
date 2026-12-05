@@ -10,8 +10,9 @@ use crate::components::app::{
     directory_contract::{
         self, DIRECTORY_LOADING, DIRECTORY_STATE, DIRECTORY_SYNCED,
     },
-    hide_directory_board, parse_board_id_for_blacklist, set_share_directory_activity,
-    unhide_directory_board, BOARDS, CURRENT_BOARD, DIRECTORY_HIDDEN_BOARDS,
+    hide_directory_board, parse_board_id_for_blacklist, set_directory_filter_prefs,
+    set_share_directory_activity, unhide_directory_board, BOARDS, CURRENT_BOARD,
+    DIRECTORY_FILTER_PREFS, DIRECTORY_HIDDEN_BOARDS, DirectoryFilterPrefsV1,
     SHARE_DIRECTORY_ACTIVITY,
 };
 use crate::components::board_list::{
@@ -26,14 +27,236 @@ use dioxus_free_icons::icons::ld_icons::{
     LdUsers, LdX,
 };
 use fora_core::crypto::KeySetId;
-use fora_directory_core::{DirectoryBoardEntryV1, MS_PER_DAY};
-use std::collections::BTreeSet;
+use fora_directory_core::{
+    combined_weight, DirectoryBoardEntryV1, DirectoryParametersV1, LISTING_POW_BITS,
+    MAX_ACTIVE_BUCKET, MAX_TOP_BUCKET, MS_PER_DAY, PING_POW_BITS,
+};
+use std::collections::{BTreeSet, HashMap};
 use web_sys::window;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MobileBucketTab {
     ActiveNow,
     Top30d,
+}
+
+#[derive(Clone, PartialEq)]
+struct EvaluatedEntry {
+    entry: DirectoryBoardEntryV1,
+    listing_pow_bits: u32,
+    listing_gk_usd: Option<u32>,
+    listing_gk_fp: Option<[u8; 8]>,
+    score_7d: usize,
+    score_30d: usize,
+    active_days_30d: usize,
+    last_activity_at: i64,
+    weighted_score_7d: u64,
+    weighted_score_30d: u64,
+    listing_weight: u64,
+}
+
+fn passes_quality_threshold(
+    pow_bits: u32,
+    gk_usd: Option<u32>,
+    min_pow: u32,
+    baseline_pow: u32,
+    min_usd: u32,
+    require_gk: bool,
+) -> bool {
+    if require_gk {
+        let min_gk = min_usd.max(1);
+        pow_bits >= min_pow && gk_usd.is_some_and(|u| u >= min_gk)
+    } else if min_usd > 0 {
+        if min_pow > baseline_pow {
+            pow_bits >= min_pow || gk_usd.is_some_and(|u| u >= min_usd)
+        } else {
+            gk_usd.is_some_and(|u| u >= min_usd)
+        }
+    } else {
+        pow_bits >= min_pow
+    }
+}
+
+fn evaluate_entry(
+    entry: &DirectoryBoardEntryV1,
+    params: &DirectoryParametersV1,
+    prefs: &DirectoryFilterPrefsV1,
+    ref_day: u32,
+    now: i64,
+) -> Option<EvaluatedEntry> {
+    let listing_pow_bits = entry.listing.pow_bits(params);
+    let listing_gk = entry.listing.verified_ghostkey(params);
+    let listing_gk_usd = listing_gk.as_ref().map(|g| g.amount_usd);
+    let listing_gk_fp = listing_gk.map(|g| g.fingerprint);
+
+    if !passes_quality_threshold(
+        listing_pow_bits,
+        listing_gk_usd,
+        prefs.min_listing_pow_bits as u32,
+        LISTING_POW_BITS,
+        prefs.min_listing_ghostkey_usd,
+        prefs.listing_require_ghostkey,
+    ) {
+        return None;
+    }
+
+    let min_day_30d = ref_day.saturating_sub(29);
+    let min_day_7d = ref_day.saturating_sub(6);
+    let mut score_7d = 0usize;
+    let mut score_30d = 0usize;
+    let mut weighted_score_7d = 0u64;
+    let mut weighted_score_30d = 0u64;
+    let mut days_30d = BTreeSet::new();
+    let mut last_activity_at = entry
+        .listing
+        .updated_at
+        .max(entry.listing.first_listed_at);
+
+    for ping in &entry.recent_pings {
+        let p_pow = ping.pow_bits(params);
+        let p_gk_usd = ping.verified_ghostkey(params).map(|g| g.amount_usd);
+        if !passes_quality_threshold(
+            p_pow,
+            p_gk_usd,
+            prefs.min_ping_pow_bits as u32,
+            PING_POW_BITS,
+            prefs.min_ping_ghostkey_usd,
+            prefs.ping_require_ghostkey,
+        ) {
+            continue;
+        }
+        last_activity_at = last_activity_at.max(ping.timestamp_ms);
+        if ping.day >= min_day_30d && ping.day <= ref_day {
+            score_30d += 1;
+            days_30d.insert(ping.day);
+            let w = combined_weight(p_pow, p_gk_usd);
+            weighted_score_30d = weighted_score_30d.saturating_add(w);
+            if ping.day >= min_day_7d {
+                score_7d += 1;
+                weighted_score_7d = weighted_score_7d.saturating_add(w);
+            }
+        }
+    }
+
+    if prefs.min_matching_pings_30d > 0 && score_30d < prefs.min_matching_pings_30d as usize {
+        return None;
+    }
+
+    if prefs.hide_inactive_30d && now.saturating_sub(last_activity_at) > 30 * MS_PER_DAY {
+        return None;
+    }
+
+    let listing_weight = combined_weight(listing_pow_bits, listing_gk_usd);
+    Some(EvaluatedEntry {
+        entry: entry.clone(),
+        listing_pow_bits,
+        listing_gk_usd,
+        listing_gk_fp,
+        score_7d,
+        score_30d,
+        active_days_30d: days_30d.len(),
+        last_activity_at,
+        weighted_score_7d,
+        weighted_score_30d,
+        listing_weight,
+    })
+}
+
+fn apply_ghostkey_cap(
+    items: Vec<EvaluatedEntry>,
+    max_per_gk: u32,
+    limit: usize,
+) -> Vec<EvaluatedEntry> {
+    if max_per_gk == 0 {
+        return items.into_iter().take(limit).collect();
+    }
+    let mut counts: HashMap<[u8; 8], u32> = HashMap::new();
+    let mut out = Vec::with_capacity(items.len().min(limit));
+    for item in items {
+        if out.len() >= limit {
+            break;
+        }
+        if let Some(fp) = item.listing_gk_fp {
+            let c = counts.entry(fp).or_insert(0);
+            if *c >= max_per_gk {
+                continue;
+            }
+            *c += 1;
+        }
+        out.push(item);
+    }
+    out
+}
+
+fn rank_active_now(
+    entries: &[EvaluatedEntry],
+    prefs: &DirectoryFilterPrefsV1,
+) -> Vec<EvaluatedEntry> {
+    let mut ranked = entries.to_vec();
+    if prefs.weighted_ranking {
+        ranked.sort_by(|a, b| {
+            let a_multi = a.active_days_30d >= 2;
+            let b_multi = b.active_days_30d >= 2;
+            let a_w = a.weighted_score_7d.saturating_add(a.listing_weight);
+            let b_w = b.weighted_score_7d.saturating_add(b.listing_weight);
+            b_multi
+                .cmp(&a_multi)
+                .then_with(|| b_w.cmp(&a_w))
+                .then_with(|| b.last_activity_at.cmp(&a.last_activity_at))
+                .then_with(|| a.entry.listing.board_owner.cmp(&b.entry.listing.board_owner))
+        });
+    } else {
+        ranked.sort_by(|a, b| {
+            b.last_activity_at
+                .cmp(&a.last_activity_at)
+                .then_with(|| b.score_7d.cmp(&a.score_7d))
+                .then_with(|| a.entry.listing.board_owner.cmp(&b.entry.listing.board_owner))
+        });
+    }
+    apply_ghostkey_cap(ranked, prefs.max_per_ghostkey, MAX_ACTIVE_BUCKET)
+}
+
+fn rank_top_30d(
+    entries: &[EvaluatedEntry],
+    prefs: &DirectoryFilterPrefsV1,
+) -> Vec<EvaluatedEntry> {
+    let mut ranked = entries.to_vec();
+    if prefs.weighted_ranking {
+        ranked.sort_by(|a, b| {
+            let a_w = a.weighted_score_30d.saturating_add(a.listing_weight);
+            let b_w = b.weighted_score_30d.saturating_add(b.listing_weight);
+            b_w.cmp(&a_w)
+                .then_with(|| b.score_30d.cmp(&a.score_30d))
+                .then_with(|| b.last_activity_at.cmp(&a.last_activity_at))
+                .then_with(|| a.entry.listing.board_owner.cmp(&b.entry.listing.board_owner))
+        });
+    } else {
+        ranked.sort_by(|a, b| {
+            b.score_30d
+                .cmp(&a.score_30d)
+                .then_with(|| b.active_days_30d.cmp(&a.active_days_30d))
+                .then_with(|| b.score_7d.cmp(&a.score_7d))
+                .then_with(|| b.last_activity_at.cmp(&a.last_activity_at))
+                .then_with(|| a.entry.listing.board_owner.cmp(&b.entry.listing.board_owner))
+        });
+    }
+    apply_ghostkey_cap(ranked, prefs.max_per_ghostkey, MAX_TOP_BUCKET)
+}
+
+fn rank_newest(
+    entries: &[EvaluatedEntry],
+    prefs: &DirectoryFilterPrefsV1,
+) -> Vec<EvaluatedEntry> {
+    let mut ranked = entries.to_vec();
+    ranked.sort_by(|a, b| {
+        b.entry
+            .listing
+            .first_listed_at
+            .cmp(&a.entry.listing.first_listed_at)
+            .then_with(|| b.last_activity_at.cmp(&a.last_activity_at))
+            .then_with(|| a.entry.listing.board_owner.cmp(&b.entry.listing.board_owner))
+    });
+    apply_ghostkey_cap(ranked, prefs.max_per_ghostkey, 200)
 }
 
 fn now_ms() -> i64 {
@@ -83,10 +306,11 @@ fn matches_filters(entry: &DirectoryBoardEntryV1, query: &str, selected_tag: &st
 
 #[component]
 fn DirectoryBoardCard(
-    entry: DirectoryBoardEntryV1,
-    ref_day: u32,
+    item: EvaluatedEntry,
     now: i64,
+    weighted_ranking: bool,
 ) -> Element {
+    let entry = &item.entry;
     let owner_bytes = entry.listing.board_owner;
     let owner_key = KeySetId::from_bytes(owner_bytes);
     let board_id_b58 = bs58::encode(owner_bytes).into_string();
@@ -94,12 +318,13 @@ fn DirectoryBoardCard(
     let initials = board_initials(&entry.listing.name);
     let badge_style = board_badge_style(&owner_key);
     let already_joined = BOARDS.read().map.contains_key(&owner_key);
-    let score_7d = entry.score_7d(ref_day);
-    let score_30d = entry.score_30d(ref_day);
-    let last_act = entry.last_activity_at();
+    let score_7d = item.score_7d;
+    let score_30d = item.score_30d;
+    let last_act = item.last_activity_at;
     let is_new = now.saturating_sub(entry.listing.first_listed_at) <= 7 * MS_PER_DAY;
     let last_act_label = format_dm_message_time(last_act);
     let listed_label = format_short_date(entry.listing.first_listed_at);
+    let weighted_total = item.weighted_score_30d.saturating_add(item.listing_weight);
 
     rsx! {
         div { class: "rounded-xl border border-border bg-panel hover:border-accent/50 transition-colors p-4 flex flex-col gap-2.5",
@@ -128,6 +353,18 @@ fn DirectoryBoardCard(
                             if !entry.listing.tag.is_empty() {
                                 span { class: "px-2 py-0.5 rounded-full bg-surface border border-border text-[11px] text-text-muted font-medium",
                                     "#{entry.listing.tag}"
+                                }
+                            }
+                            span {
+                                class: "px-1.5 py-0.5 rounded-full bg-surface border border-border text-[10px] text-text-muted font-medium",
+                                title: t("Verified listing Proof-of-Work"),
+                                "⚡ {item.listing_pow_bits}b"
+                            }
+                            if let Some(usd) = item.listing_gk_usd {
+                                span {
+                                    class: "px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold",
+                                    title: t("Verified GhostKey attestation"),
+                                    "🛡 ${usd}"
                                 }
                             }
                             if is_new {
@@ -209,6 +446,13 @@ fn DirectoryBoardCard(
                             )
                         }}
                     }
+                    if weighted_ranking {
+                        span {
+                            class: "inline-flex items-center gap-1 text-accent font-medium",
+                            title: t("Weighted score (PoW + GhostKey)"),
+                            "⚖ {weighted_total}"
+                        }
+                    }
                     span {
                         class: "inline-flex items-center gap-1",
                         title: t("Latest activity"),
@@ -243,11 +487,15 @@ pub fn ExploreView() -> Element {
     let state = DIRECTORY_STATE.read().clone();
     let hidden_boards = DIRECTORY_HIDDEN_BOARDS.read().clone();
     let hidden_count = hidden_boards.len();
+    let filter_prefs = DIRECTORY_FILTER_PREFS.read().clone();
+    let has_active_filters = filter_prefs.has_non_default_view_filters();
+    let weighted_ranking = filter_prefs.weighted_ranking;
     let synced = *DIRECTORY_SYNCED.read();
     let loading = *DIRECTORY_LOADING.read();
     let share_activity = *SHARE_DIRECTORY_ACTIVITY.read();
     let now = now_ms();
     let ref_day = state.max_day();
+    let params = directory_contract::directory_params();
 
     let is_hidden = |entry: &DirectoryBoardEntryV1| -> bool {
         let b58 = bs58::encode(entry.listing.board_owner).into_string();
@@ -260,16 +508,21 @@ pub fn ExploreView() -> Element {
         .map(|vk| format!("/forum/{}", bs58::encode(vk.as_bytes()).into_string()))
         .unwrap_or_else(|| "/".to_string());
 
-    let visible_entries: Vec<&DirectoryBoardEntryV1> = state
+    let non_blacklisted: Vec<&DirectoryBoardEntryV1> = state
         .entries
         .iter()
         .filter(|e| !is_hidden(e))
         .collect();
 
-    let all_tags: Vec<String> = visible_entries
+    let evaluated_entries: Vec<EvaluatedEntry> = non_blacklisted
+        .iter()
+        .filter_map(|e| evaluate_entry(e, &params, &filter_prefs, ref_day, now))
+        .collect();
+
+    let all_tags: Vec<String> = evaluated_entries
         .iter()
         .filter_map(|e| {
-            let t = e.listing.tag.trim();
+            let t = e.entry.listing.tag.trim();
             if t.is_empty() {
                 None
             } else {
@@ -283,39 +536,90 @@ pub fn ExploreView() -> Element {
     let query = search_query.read().trim().to_string();
     let cur_tag = selected_tag.read().clone();
 
-    let active_now: Vec<DirectoryBoardEntryV1> = state
-        .active_now_ranked()
-        .into_iter()
-        .filter(|e| !is_hidden(e) && matches_filters(e, &query, &cur_tag))
-        .cloned()
-        .collect();
-
-    let top_30d: Vec<DirectoryBoardEntryV1> = state
-        .top_30d_ranked()
-        .into_iter()
-        .filter(|e| !is_hidden(e) && matches_filters(e, &query, &cur_tag))
-        .cloned()
-        .collect();
-
-    let mut newest_boards: Vec<DirectoryBoardEntryV1> = visible_entries
+    let matching_query: Vec<EvaluatedEntry> = evaluated_entries
         .iter()
-        .copied()
-        .filter(|e| matches_filters(e, &query, &cur_tag))
+        .filter(|e| matches_filters(&e.entry, &query, &cur_tag))
         .cloned()
         .collect();
-    newest_boards.sort_by(|a, b| {
-        b.listing
-            .first_listed_at
-            .cmp(&a.listing.first_listed_at)
-            .then_with(|| b.last_activity_at().cmp(&a.last_activity_at()))
-    });
+
+    let active_now = rank_active_now(&matching_query, &filter_prefs);
+    let top_30d = rank_top_30d(&matching_query, &filter_prefs);
+    let newest_boards = rank_newest(&matching_query, &filter_prefs);
 
     let total_raw = state.entries.len();
-    let total_listed = visible_entries.len();
-    let recent_new_count = visible_entries
+    let total_non_blacklisted = non_blacklisted.len();
+    let total_listed = evaluated_entries.len();
+    let recent_new_count = evaluated_entries
         .iter()
-        .filter(|e| now.saturating_sub(e.listing.first_listed_at) <= 14 * MS_PER_DAY)
+        .filter(|e| now.saturating_sub(e.entry.listing.first_listed_at) <= 14 * MS_PER_DAY)
         .count();
+
+    // Build compact human-readable active filter pills when non-default view filters are set.
+    let mut active_filter_pills: Vec<String> = Vec::new();
+    if filter_prefs.hide_inactive_30d {
+        active_filter_pills.push(t("Hide inactive (>30d)"));
+    }
+    if filter_prefs.weighted_ranking {
+        active_filter_pills.push(t("Weighted ranking"));
+    }
+    if filter_prefs.max_per_ghostkey != DirectoryFilterPrefsV1::default().max_per_ghostkey {
+        if filter_prefs.max_per_ghostkey == 0 {
+            active_filter_pills.push(t("Max/GhostKey: Unlimited"));
+        } else {
+            active_filter_pills.push(tf(
+                "Max/GhostKey: {n}",
+                &[("n", &filter_prefs.max_per_ghostkey.to_string())],
+            ));
+        }
+    }
+    if filter_prefs.min_matching_pings_30d > 0 {
+        active_filter_pills.push(tf(
+            "Activity ≥ {n} (30d)",
+            &[("n", &filter_prefs.min_matching_pings_30d.to_string())],
+        ));
+    }
+    if filter_prefs.min_listing_pow_bits as u32 > LISTING_POW_BITS {
+        active_filter_pills.push(tf(
+            "Forum PoW ≥ {bits}b",
+            &[("bits", &filter_prefs.min_listing_pow_bits.to_string())],
+        ));
+    }
+    if filter_prefs.listing_require_ghostkey {
+        if filter_prefs.min_listing_ghostkey_usd > 0 {
+            active_filter_pills.push(tf(
+                "Forum GhostKey ≥ ${usd}",
+                &[("usd", &filter_prefs.min_listing_ghostkey_usd.to_string())],
+            ));
+        } else {
+            active_filter_pills.push(t("Forum requires GhostKey"));
+        }
+    } else if filter_prefs.min_listing_ghostkey_usd > 0 {
+        active_filter_pills.push(tf(
+            "Forum GhostKey ≥ ${usd}",
+            &[("usd", &filter_prefs.min_listing_ghostkey_usd.to_string())],
+        ));
+    }
+    if filter_prefs.min_ping_pow_bits as u32 > PING_POW_BITS {
+        active_filter_pills.push(tf(
+            "Ping PoW ≥ {bits}b",
+            &[("bits", &filter_prefs.min_ping_pow_bits.to_string())],
+        ));
+    }
+    if filter_prefs.ping_require_ghostkey {
+        if filter_prefs.min_ping_ghostkey_usd > 0 {
+            active_filter_pills.push(tf(
+                "Ping GhostKey ≥ ${usd}",
+                &[("usd", &filter_prefs.min_ping_ghostkey_usd.to_string())],
+            ));
+        } else {
+            active_filter_pills.push(t("Pings require GhostKey"));
+        }
+    } else if filter_prefs.min_ping_ghostkey_usd > 0 {
+        active_filter_pills.push(tf(
+            "Ping GhostKey ≥ ${usd}",
+            &[("usd", &filter_prefs.min_ping_ghostkey_usd.to_string())],
+        ));
+    }
 
     let mut add_blacklist_entry = {
         let entries_snapshot = state.entries.clone();
@@ -372,16 +676,30 @@ pub fn ExploreView() -> Element {
                 div { class: "flex items-center gap-2 flex-shrink-0",
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors flex-shrink-0",
-                        title: t("Directory settings & hidden forums"),
+                        class: if has_active_filters {
+                            "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-accent/15 hover:bg-accent/20 border border-accent/50 text-xs text-accent transition-colors flex-shrink-0"
+                        } else {
+                            "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs text-text transition-colors flex-shrink-0"
+                        },
+                        title: t("Directory filters, settings & hidden forums"),
                         aria_label: t("Directory settings"),
                         onclick: move |_| {
                             blacklist_error.set(None);
                             blacklist_modal_open.set(true);
                         },
-                        Ld { icon: LdSettings, size: 14, class: "text-text-muted" }
-                        span { class: "hidden sm:inline", {t("Settings")} }
-                        if hidden_count > 0 {
+                        Ld {
+                            icon: LdSettings,
+                            size: 14,
+                            class: if has_active_filters { "text-accent" } else { "text-text-muted" },
+                        }
+                        span { class: "hidden sm:inline", {t("Filters & Settings")} }
+                        if !active_filter_pills.is_empty() {
+                            span {
+                                class: "px-1.5 py-0.5 rounded-full bg-accent text-white text-[11px] font-medium",
+                                title: tf("{count} active filter(s)", &[("count", &active_filter_pills.len().to_string())]),
+                                "{active_filter_pills.len()}"
+                            }
+                        } else if hidden_count > 0 {
                             span {
                                 class: "px-1.5 py-0.5 rounded-full bg-panel border border-border text-[11px] text-text-muted",
                                 title: tf("{count} hidden forum(s)", &[("count", &hidden_count.to_string())]),
@@ -500,6 +818,28 @@ pub fn ExploreView() -> Element {
                                 }
                             }
                         }
+
+                        if !active_filter_pills.is_empty() {
+                            div { class: "flex items-center gap-1.5 flex-wrap pt-0.5",
+                                for pill in active_filter_pills.iter() {
+                                    span {
+                                        key: "pill-{pill}",
+                                        class: "px-2 py-0.5 rounded-full bg-accent/15 border border-accent/40 text-accent text-[11px] font-medium",
+                                        "{pill}"
+                                    }
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "px-2 py-0.5 rounded-full bg-surface hover:bg-surface-hover border border-border text-[11px] text-text-muted hover:text-text transition-colors",
+                                    onclick: move |_| {
+                                        let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                        next.reset_view_filters();
+                                        set_directory_filter_prefs(next);
+                                    },
+                                    {t("Reset filters")}
+                                }
+                            }
+                        }
                     }
 
                     // Empty / loading states
@@ -511,10 +851,10 @@ pub fn ExploreView() -> Element {
                         div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-2",
                             p { class: "text-base font-medium text-text", {t("No public forums listed yet")} }
                             p { class: "text-xs sm:text-sm text-text-muted max-w-md mx-auto",
-                                {t("Forum owners can opt-in when creating a public forum or anytime under Forum Settings → Public Directory.")}
+                                {t("Forum owners can publish a public forum anytime under Forum Settings → Public Directory.")}
                             }
                         }
-                    } else if total_listed == 0 {
+                    } else if total_non_blacklisted == 0 {
                         div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-3",
                             p { class: "text-base font-medium text-text", {t("All listed forums are currently hidden")} }
                             p { class: "text-xs sm:text-sm text-text-muted max-w-md mx-auto",
@@ -525,6 +865,31 @@ pub fn ExploreView() -> Element {
                                 class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-accent transition-colors",
                                 onclick: move |_| blacklist_modal_open.set(true),
                                 {t("Manage hidden forums")}
+                            }
+                        }
+                    } else if total_listed == 0 {
+                        div { class: "rounded-xl border border-border bg-panel p-8 text-center space-y-3",
+                            p { class: "text-base font-medium text-text", {t("No forums match your current filters")} }
+                            p { class: "text-xs sm:text-sm text-text-muted max-w-md mx-auto",
+                                {t("Adjust or reset your Proof-of-Work, GhostKey, or activity filters in Directory Settings.")}
+                            }
+                            div { class: "flex items-center justify-center gap-2 flex-wrap",
+                                button {
+                                    r#type: "button",
+                                    class: "px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium transition-colors",
+                                    onclick: move |_| {
+                                        let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                        next.reset_view_filters();
+                                        set_directory_filter_prefs(next);
+                                    },
+                                    {t("Reset filters")}
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-text transition-colors",
+                                    onclick: move |_| blacklist_modal_open.set(true),
+                                    {t("Open Directory Settings")}
+                                }
                             }
                         }
                     } else if show_new_only {
@@ -545,15 +910,15 @@ pub fn ExploreView() -> Element {
                                 }
                             } else {
                                 div { class: "grid grid-cols-1 lg:grid-cols-2 gap-3",
-                                    for entry in newest_boards.into_iter() {
+                                    for item in newest_boards.into_iter() {
                                         {
-                                            let key = bs58::encode(entry.listing.board_owner).into_string();
+                                            let key = bs58::encode(item.entry.listing.board_owner).into_string();
                                             rsx! {
                                                 DirectoryBoardCard {
                                                     key: "new-{key}",
-                                                    entry,
-                                                    ref_day,
+                                                    item,
                                                     now,
+                                                    weighted_ranking,
                                                 }
                                             }
                                         }
@@ -604,7 +969,11 @@ pub fn ExploreView() -> Element {
                                             span { {t("Active Now")} }
                                         }
                                         p { class: "text-[11px] text-text-muted",
-                                            {t("Latest activity across listed public forums (up to 50)")}
+                                            {if weighted_ranking {
+                                                t("Weighted by Proof-of-Work & GhostKey across recent activity (up to 50)")
+                                            } else {
+                                                t("Latest activity across listed public forums (up to 50)")
+                                            }}
                                         }
                                     }
                                     span { class: "text-xs text-text-muted", "{active_now.len()}" }
@@ -615,15 +984,15 @@ pub fn ExploreView() -> Element {
                                     }
                                 } else {
                                     div { class: "space-y-2.5",
-                                        for entry in active_now.into_iter() {
+                                        for item in active_now.into_iter() {
                                             {
-                                                let key = bs58::encode(entry.listing.board_owner).into_string();
+                                                let key = bs58::encode(item.entry.listing.board_owner).into_string();
                                                 rsx! {
                                                     DirectoryBoardCard {
                                                         key: "active-{key}",
-                                                        entry,
-                                                        ref_day,
+                                                        item,
                                                         now,
+                                                        weighted_ranking,
                                                     }
                                                 }
                                             }
@@ -646,7 +1015,11 @@ pub fn ExploreView() -> Element {
                                             span { {t("Top (30d)")} }
                                         }
                                         p { class: "text-[11px] text-text-muted",
-                                            {t("Most active by unique daily contributors in the last 30 days (up to 50)")}
+                                            {if weighted_ranking {
+                                                t("Weighted by Proof-of-Work & GhostKey over the last 30 days (up to 50)")
+                                            } else {
+                                                t("Most active by unique daily contributors in the last 30 days (up to 50)")
+                                            }}
                                         }
                                     }
                                     span { class: "text-xs text-text-muted", "{top_30d.len()}" }
@@ -657,15 +1030,15 @@ pub fn ExploreView() -> Element {
                                     }
                                 } else {
                                     div { class: "space-y-2.5",
-                                        for entry in top_30d.into_iter() {
+                                        for item in top_30d.into_iter() {
                                             {
-                                                let key = bs58::encode(entry.listing.board_owner).into_string();
+                                                let key = bs58::encode(item.entry.listing.board_owner).into_string();
                                                 rsx! {
                                                     DirectoryBoardCard {
                                                         key: "top-{key}",
-                                                        entry,
-                                                        ref_day,
+                                                        item,
                                                         now,
+                                                        weighted_ranking,
                                                     }
                                                 }
                                             }
@@ -681,7 +1054,7 @@ pub fn ExploreView() -> Element {
             }
         }
 
-        // Directory Settings modal (global activity default + hidden boards blacklist)
+        // Directory Settings modal (filters, ranking, outgoing pings & hidden boards blacklist)
         if *blacklist_modal_open.read() {
             div {
                 class: "fixed inset-0 z-50 flex items-center justify-center p-4",
@@ -699,7 +1072,7 @@ pub fn ExploreView() -> Element {
                     onclick: move |_| blacklist_modal_open.set(false),
                 }
                 div {
-                    class: "relative z-10 w-full max-w-md bg-panel rounded-xl shadow-xl border border-border overflow-hidden flex flex-col max-h-[85vh]",
+                    class: "relative z-10 w-full max-w-lg bg-panel rounded-xl shadow-xl border border-border overflow-hidden flex flex-col max-h-[88vh]",
                     onclick: move |evt| evt.stop_propagation(),
                     div { class: "px-5 py-4 border-b border-border flex items-center justify-between flex-shrink-0",
                         h3 { class: "text-base font-semibold text-text inline-flex items-center gap-2",
@@ -715,23 +1088,342 @@ pub fn ExploreView() -> Element {
                         }
                     }
                     div { class: "px-5 py-4 space-y-5 overflow-y-auto",
-                        // Default activity sharing toggle
-                        div { class: "rounded-lg bg-surface border border-border p-3 space-y-1.5",
-                            label { class: "flex items-start gap-2.5 cursor-pointer",
-                                input {
-                                    r#type: "checkbox",
-                                    class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
-                                    checked: share_activity,
-                                    onchange: move |evt| {
-                                        set_share_directory_activity(evt.checked());
-                                    },
+                        // 1. Explore Filters & Ranking
+                        div { class: "space-y-3",
+                            div { class: "flex items-center justify-between gap-2",
+                                h4 { class: "text-sm font-semibold text-text",
+                                    {t("Explore Filters & Ranking")}
                                 }
-                                div { class: "min-w-0",
-                                    p { class: "text-xs sm:text-sm font-medium text-text",
-                                        {t("Share activity on public forums by default")}
+                                if has_active_filters {
+                                    button {
+                                        r#type: "button",
+                                        class: "text-xs text-accent hover:underline",
+                                        onclick: move |_| {
+                                            let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                            next.reset_view_filters();
+                                            set_directory_filter_prefs(next);
+                                        },
+                                        {t("Reset filters")}
                                     }
-                                    p { class: "text-xs text-text-muted mt-0.5",
-                                        {t("Applies unless overridden per forum in Forum Settings or the post composer. Sends at most one anonymous daily PoW ping; message text and your identity are never shared.")}
+                                }
+                            }
+
+                            div { class: "rounded-lg bg-surface border border-border p-3 space-y-2.5",
+                                label { class: "flex items-start gap-2.5 cursor-pointer",
+                                    input {
+                                        r#type: "checkbox",
+                                        class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
+                                        checked: filter_prefs.hide_inactive_30d,
+                                        onchange: move |evt| {
+                                            let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                            next.hide_inactive_30d = evt.checked();
+                                            set_directory_filter_prefs(next);
+                                        },
+                                    }
+                                    div { class: "min-w-0",
+                                        p { class: "text-xs sm:text-sm font-medium text-text",
+                                            {t("Hide inactive forums (>30 days)")}
+                                        }
+                                        p { class: "text-[11px] text-text-muted",
+                                            {t("Hides forums with no matching activity in the last 30 days.")}
+                                        }
+                                    }
+                                }
+
+                                label { class: "flex items-start gap-2.5 cursor-pointer pt-2 border-t border-border/50",
+                                    input {
+                                        r#type: "checkbox",
+                                        class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
+                                        checked: filter_prefs.weighted_ranking,
+                                        onchange: move |evt| {
+                                            let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                            next.weighted_ranking = evt.checked();
+                                            set_directory_filter_prefs(next);
+                                        },
+                                    }
+                                    div { class: "min-w-0",
+                                        p { class: "text-xs sm:text-sm font-medium text-text",
+                                            {t("Weight ranking by Proof-of-Work & GhostKey")}
+                                        }
+                                        p { class: "text-[11px] text-text-muted",
+                                            {t("Off by default. When enabled, ranks forums by combined PoW difficulty and verified GhostKey value.")}
+                                        }
+                                    }
+                                }
+
+                                div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-border/50",
+                                    div {
+                                        label { class: "block text-[11px] font-medium text-text-muted mb-1",
+                                            {t("Max forums per GhostKey")}
+                                        }
+                                        select {
+                                            class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                                            value: "{filter_prefs.max_per_ghostkey}",
+                                            onchange: move |evt| {
+                                                if let Ok(v) = evt.value().parse::<u32>() {
+                                                    let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                                    next.max_per_ghostkey = v;
+                                                    set_directory_filter_prefs(next);
+                                                }
+                                            },
+                                            option { value: "1", {t("1 per GhostKey")} }
+                                            option { value: "3", {t("3 per GhostKey (default)")} }
+                                            option { value: "5", {t("5 per GhostKey")} }
+                                            option { value: "10", {t("10 per GhostKey")} }
+                                            option { value: "0", {t("Unlimited")} }
+                                        }
+                                    }
+                                    div {
+                                        label { class: "block text-[11px] font-medium text-text-muted mb-1",
+                                            {t("Minimum activity (30d)")}
+                                        }
+                                        select {
+                                            class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                                            value: "{filter_prefs.min_matching_pings_30d}",
+                                            onchange: move |evt| {
+                                                if let Ok(v) = evt.value().parse::<u32>() {
+                                                    let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                                    next.min_matching_pings_30d = v;
+                                                    set_directory_filter_prefs(next);
+                                                }
+                                            },
+                                            option { value: "0", {t("Any (include new forums)")} }
+                                            option { value: "1", {t("≥ 1 matching ping")} }
+                                            option { value: "3", {t("≥ 3 matching pings")} }
+                                            option { value: "5", {t("≥ 5 matching pings")} }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Forum listing quality filter
+                            div { class: "rounded-lg bg-surface border border-border p-3 space-y-2.5",
+                                p { class: "text-xs font-semibold text-text",
+                                    {t("Forum listing quality filter")}
+                                }
+                                div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2.5",
+                                    div {
+                                        label { class: "block text-[11px] font-medium text-text-muted mb-1",
+                                            {t("Minimum listing PoW")}
+                                        }
+                                        select {
+                                            class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                                            value: "{filter_prefs.min_listing_pow_bits}",
+                                            onchange: move |evt| {
+                                                if let Ok(v) = evt.value().parse::<u8>() {
+                                                    let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                                    next.min_listing_pow_bits = v;
+                                                    set_directory_filter_prefs(next);
+                                                }
+                                            },
+                                            option { value: "18", {t("Any (≥ 18 bits)")} }
+                                            option { value: "20", {t("≥ 20 bits")} }
+                                            option { value: "22", {t("≥ 22 bits")} }
+                                            option { value: "24", {t("≥ 24 bits")} }
+                                            option { value: "26", {t("≥ 26 bits")} }
+                                        }
+                                    }
+                                    div {
+                                        label { class: "block text-[11px] font-medium text-text-muted mb-1",
+                                            {t("Minimum listing GhostKey")}
+                                        }
+                                        select {
+                                            class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                                            value: "{filter_prefs.min_listing_ghostkey_usd}",
+                                            onchange: move |evt| {
+                                                if let Ok(v) = evt.value().parse::<u32>() {
+                                                    let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                                    next.min_listing_ghostkey_usd = v;
+                                                    set_directory_filter_prefs(next);
+                                                }
+                                            },
+                                            option { value: "0", {t("Any")} }
+                                            option { value: "1", {t("≥ $1")} }
+                                            option { value: "5", {t("≥ $5")} }
+                                            option { value: "10", {t("≥ $10")} }
+                                            option { value: "25", {t("≥ $25")} }
+                                            option { value: "50", {t("≥ $50")} }
+                                        }
+                                    }
+                                }
+                                label { class: "flex items-center gap-2 cursor-pointer",
+                                    input {
+                                        r#type: "checkbox",
+                                        class: "w-3.5 h-3.5 rounded border-border accent-accent",
+                                        checked: filter_prefs.listing_require_ghostkey,
+                                        onchange: move |evt| {
+                                            let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                            next.listing_require_ghostkey = evt.checked();
+                                            set_directory_filter_prefs(next);
+                                        },
+                                    }
+                                    span { class: "text-xs text-text-muted",
+                                        {t("Require a verified GhostKey on forum listings (hide PoW-only forums)")}
+                                    }
+                                }
+                                if !filter_prefs.listing_require_ghostkey
+                                    && filter_prefs.min_listing_pow_bits as u32 > LISTING_POW_BITS
+                                    && filter_prefs.min_listing_ghostkey_usd > 0
+                                {
+                                    p { class: "text-[11px] text-accent",
+                                        {tf(
+                                            "Matching rule: PoW ≥ {bits}b OR GhostKey ≥ ${usd}",
+                                            &[
+                                                ("bits", &filter_prefs.min_listing_pow_bits.to_string()),
+                                                ("usd", &filter_prefs.min_listing_ghostkey_usd.to_string()),
+                                            ],
+                                        )}
+                                    }
+                                }
+                            }
+
+                            // Activity ping quality filter
+                            div { class: "rounded-lg bg-surface border border-border p-3 space-y-2.5",
+                                p { class: "text-xs font-semibold text-text",
+                                    {t("Activity ping quality filter")}
+                                }
+                                p { class: "text-[11px] text-text-muted",
+                                    {t("Controls which user activity pings count toward 7d/30d scores and Minimum activity.")}
+                                }
+                                div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2.5",
+                                    div {
+                                        label { class: "block text-[11px] font-medium text-text-muted mb-1",
+                                            {t("Minimum ping PoW")}
+                                        }
+                                        select {
+                                            class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                                            value: "{filter_prefs.min_ping_pow_bits}",
+                                            onchange: move |evt| {
+                                                if let Ok(v) = evt.value().parse::<u8>() {
+                                                    let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                                    next.min_ping_pow_bits = v;
+                                                    set_directory_filter_prefs(next);
+                                                }
+                                            },
+                                            option { value: "16", {t("Any (≥ 16 bits)")} }
+                                            option { value: "18", {t("≥ 18 bits")} }
+                                            option { value: "20", {t("≥ 20 bits")} }
+                                            option { value: "22", {t("≥ 22 bits")} }
+                                        }
+                                    }
+                                    div {
+                                        label { class: "block text-[11px] font-medium text-text-muted mb-1",
+                                            {t("Minimum ping GhostKey")}
+                                        }
+                                        select {
+                                            class: "w-full px-2.5 py-1.5 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                                            value: "{filter_prefs.min_ping_ghostkey_usd}",
+                                            onchange: move |evt| {
+                                                if let Ok(v) = evt.value().parse::<u32>() {
+                                                    let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                                    next.min_ping_ghostkey_usd = v;
+                                                    set_directory_filter_prefs(next);
+                                                }
+                                            },
+                                            option { value: "0", {t("Any")} }
+                                            option { value: "1", {t("≥ $1")} }
+                                            option { value: "5", {t("≥ $5")} }
+                                            option { value: "10", {t("≥ $10")} }
+                                            option { value: "25", {t("≥ $25")} }
+                                        }
+                                    }
+                                }
+                                label { class: "flex items-center gap-2 cursor-pointer",
+                                    input {
+                                        r#type: "checkbox",
+                                        class: "w-3.5 h-3.5 rounded border-border accent-accent",
+                                        checked: filter_prefs.ping_require_ghostkey,
+                                        onchange: move |evt| {
+                                            let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                            next.ping_require_ghostkey = evt.checked();
+                                            set_directory_filter_prefs(next);
+                                        },
+                                    }
+                                    span { class: "text-xs text-text-muted",
+                                        {t("Count only GhostKey-verified activity pings")}
+                                    }
+                                }
+                                if !filter_prefs.ping_require_ghostkey
+                                    && filter_prefs.min_ping_pow_bits as u32 > PING_POW_BITS
+                                    && filter_prefs.min_ping_ghostkey_usd > 0
+                                {
+                                    p { class: "text-[11px] text-accent",
+                                        {tf(
+                                            "Matching rule: PoW ≥ {bits}b OR GhostKey ≥ ${usd}",
+                                            &[
+                                                ("bits", &filter_prefs.min_ping_pow_bits.to_string()),
+                                                ("usd", &filter_prefs.min_ping_ghostkey_usd.to_string()),
+                                            ],
+                                        )}
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2. Your Activity Sharing (Outgoing Pings)
+                        div { class: "border-t border-border/60 pt-4 space-y-3",
+                            h4 { class: "text-sm font-semibold text-text",
+                                {t("Your Activity Sharing")}
+                            }
+                            div { class: "rounded-lg bg-surface border border-border p-3 space-y-3",
+                                label { class: "flex items-start gap-2.5 cursor-pointer",
+                                    input {
+                                        r#type: "checkbox",
+                                        class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
+                                        checked: share_activity,
+                                        onchange: move |evt| {
+                                            set_share_directory_activity(evt.checked());
+                                        },
+                                    }
+                                    div { class: "min-w-0",
+                                        p { class: "text-xs sm:text-sm font-medium text-text",
+                                            {t("Share activity on public forums by default")}
+                                        }
+                                        p { class: "text-xs text-text-muted mt-0.5",
+                                            {t("Applies unless overridden per forum in Forum Settings or the post composer. Sends at most one anonymous daily PoW ping; message text and your identity are never shared.")}
+                                        }
+                                    }
+                                }
+
+                                div { class: "pt-2 border-t border-border/50 flex items-center justify-between gap-2 flex-wrap",
+                                    label { class: "text-xs font-medium text-text",
+                                        {t("Outgoing ping Proof-of-Work")}
+                                    }
+                                    select {
+                                        class: "px-2.5 py-1 bg-panel border border-border rounded-lg text-xs text-text focus:outline-none focus:border-accent",
+                                        value: "{filter_prefs.send_ping_pow_bits}",
+                                        onchange: move |evt| {
+                                            if let Ok(v) = evt.value().parse::<u8>() {
+                                                let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                                next.send_ping_pow_bits = v;
+                                                set_directory_filter_prefs(next);
+                                            }
+                                        },
+                                        option { value: "16", {t("16 bits (default)")} }
+                                        option { value: "18", {t("18 bits (~0.1s)")} }
+                                        option { value: "20", {t("20 bits (~0.3s)")} }
+                                        option { value: "22", {t("22 bits (~1.5s)")} }
+                                    }
+                                }
+
+                                label { class: "flex items-start gap-2.5 cursor-pointer pt-2 border-t border-border/50",
+                                    input {
+                                        r#type: "checkbox",
+                                        class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
+                                        checked: filter_prefs.send_ping_attach_ghostkey,
+                                        onchange: move |evt| {
+                                            let mut next = DIRECTORY_FILTER_PREFS.peek().clone();
+                                            next.send_ping_attach_ghostkey = evt.checked();
+                                            set_directory_filter_prefs(next);
+                                        },
+                                    }
+                                    div { class: "min-w-0",
+                                        p { class: "text-xs font-medium text-text",
+                                            {t("Attach my default GhostKey to activity pings (optional)")}
+                                        }
+                                        p { class: "text-[11px] text-amber-300/90 mt-0.5",
+                                            {t("Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.")}
+                                        }
                                     }
                                 }
                             }
@@ -845,5 +1537,175 @@ pub fn ExploreView() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fora_directory_core::{
+        DirectoryActivityPingV1, DirectoryListingV1, DirectoryParametersV1, SigningKeySet,
+        HYBRID_DEFAULT,
+    };
+
+    fn make_entry(
+        seed: u8,
+        name: &str,
+        updated_at: i64,
+        listing_pow_bits: u32,
+        ping_specs: &[(i64, u32)],
+    ) -> (DirectoryBoardEntryV1, DirectoryParametersV1) {
+        let params = DirectoryParametersV1::new("test-explore-filters");
+        let sk = SigningKeySet::from_seed(&[seed; 32], HYBRID_DEFAULT).expect("sk");
+        let vk = sk.verifying_keys();
+        let listing = DirectoryListingV1::new_signed_with_options(
+            &params,
+            vk,
+            &sk,
+            name.to_string(),
+            String::new(),
+            String::new(),
+            updated_at,
+            updated_at,
+            1,
+            false,
+            listing_pow_bits,
+            None,
+            None,
+        )
+        .expect("signed listing");
+        let owner = listing.board_owner;
+        let pings = ping_specs
+            .iter()
+            .enumerate()
+            .map(|(idx, &(ts, bits))| {
+                let author = [idx as u8 + 1; 32];
+                DirectoryActivityPingV1::new_with_options(
+                    &params,
+                    owner,
+                    &author,
+                    ts,
+                    bits,
+                    None,
+                    None,
+                )
+                .expect("ping")
+            })
+            .collect();
+        (
+            DirectoryBoardEntryV1 {
+                listing,
+                recent_pings: pings,
+            },
+            params,
+        )
+    }
+
+    #[test]
+    fn quality_threshold_supports_pow_ghostkey_or_and_require_modes() {
+        // Default: 18b PoW passes with no GK
+        assert!(passes_quality_threshold(18, None, 18, 18, 0, false));
+        // Higher PoW only
+        assert!(!passes_quality_threshold(18, None, 22, 18, 0, false));
+        assert!(passes_quality_threshold(22, None, 22, 18, 0, false));
+        // GhostKey minimum only (baseline PoW): requires GK >= $5
+        assert!(!passes_quality_threshold(24, None, 18, 18, 5, false));
+        assert!(!passes_quality_threshold(18, Some(1), 18, 18, 5, false));
+        assert!(passes_quality_threshold(18, Some(5), 18, 18, 5, false));
+        // Both elevated without require_gk => OR logic (PoW >= 22 OR GK >= $5)
+        assert!(passes_quality_threshold(22, None, 22, 18, 5, false));
+        assert!(passes_quality_threshold(18, Some(5), 22, 18, 5, false));
+        assert!(!passes_quality_threshold(20, Some(1), 22, 18, 5, false));
+        // Require GhostKey => AND logic (PoW >= 22 AND GK >= $5)
+        assert!(!passes_quality_threshold(24, None, 22, 18, 5, true));
+        assert!(!passes_quality_threshold(18, Some(10), 22, 18, 5, true));
+        assert!(passes_quality_threshold(22, Some(5), 22, 18, 5, true));
+    }
+
+    #[test]
+    fn evaluate_filters_min_matching_pings_and_inactive_30d() {
+        let now = 100 * MS_PER_DAY;
+        let ref_day = 100u32;
+        let (new_no_pings, params) = make_entry(1, "Brand New", now - MS_PER_DAY, 18, &[]);
+        let (old_inactive, _) = make_entry(2, "Abandoned", now - 45 * MS_PER_DAY, 18, &[]);
+        let (active_low_pow, _) = make_entry(
+            3,
+            "Active",
+            now - 5 * MS_PER_DAY,
+            18,
+            &[(now - MS_PER_DAY, 16), (now - 1000, 18)],
+        );
+
+        let def = DirectoryFilterPrefsV1::default();
+        assert!(evaluate_entry(&new_no_pings, &params, &def, ref_day, now).is_some());
+        assert!(evaluate_entry(&old_inactive, &params, &def, ref_day, now).is_some());
+
+        // Hide inactive (>30d) hides abandoned forum while keeping brand-new & active
+        let mut hide_old = def.clone();
+        hide_old.hide_inactive_30d = true;
+        assert!(evaluate_entry(&new_no_pings, &params, &hide_old, ref_day, now).is_some());
+        assert!(evaluate_entry(&old_inactive, &params, &hide_old, ref_day, now).is_none());
+
+        // Min matching pings (30d) >= 1 hides newly listed 0-ping forum
+        let mut min_pings = def.clone();
+        min_pings.min_matching_pings_30d = 1;
+        assert!(evaluate_entry(&new_no_pings, &params, &min_pings, ref_day, now).is_none());
+        let eval_active = evaluate_entry(&active_low_pow, &params, &min_pings, ref_day, now)
+            .expect("active passes");
+        assert_eq!(eval_active.score_30d, 2);
+
+        // Raising min ping PoW to 18b filters out the 16b ping, leaving only 1 matching ping
+        min_pings.min_ping_pow_bits = 18;
+        min_pings.min_matching_pings_30d = 2;
+        assert!(evaluate_entry(&active_low_pow, &params, &min_pings, ref_day, now).is_none());
+        min_pings.min_matching_pings_30d = 1;
+        let eval_strict = evaluate_entry(&active_low_pow, &params, &min_pings, ref_day, now)
+            .expect("active still has 1 matching 18b ping");
+        assert_eq!(eval_strict.score_30d, 1);
+    }
+
+    #[test]
+    fn ghostkey_cap_and_weighted_ranking_work() {
+        let now = 100 * MS_PER_DAY;
+        let (e1, _) = make_entry(10, "Board A", now - 1000, 18, &[]);
+        let (e2, _) = make_entry(11, "Board B", now - 2000, 18, &[]);
+        let (e3, _) = make_entry(12, "Board C", now - 3000, 18, &[]);
+        let (e4, _) = make_entry(13, "Board D", now - 4000, 18, &[]);
+
+        let mk = |entry: DirectoryBoardEntryV1, fp: Option<[u8; 8]>, usd: Option<u32>, score_30d: usize, w30: u64, lw: u64| EvaluatedEntry {
+            last_activity_at: entry.listing.updated_at,
+            entry,
+            listing_pow_bits: 18,
+            listing_gk_usd: usd,
+            listing_gk_fp: fp,
+            score_7d: score_30d,
+            score_30d,
+            active_days_30d: score_30d.min(2),
+            weighted_score_7d: w30,
+            weighted_score_30d: w30,
+            listing_weight: lw,
+        };
+
+        let items = vec![
+            mk(e1, Some([1u8; 8]), Some(1), 5, 5, 3),
+            mk(e2, Some([1u8; 8]), Some(1), 4, 4, 3),
+            mk(e3, Some([1u8; 8]), Some(1), 3, 3, 3),
+            mk(e4, Some([2u8; 8]), Some(50), 2, 100, 52),
+        ];
+
+        // Default unweighted ranking: Board A (5) > Board B (4) > Board C (3) > Board D (2)
+        // With max_per_ghostkey = 2, Board C (3rd from fp-same) is dropped!
+        let mut prefs = DirectoryFilterPrefsV1::default();
+        prefs.max_per_ghostkey = 2;
+        let unweighted = rank_top_30d(&items, &prefs);
+        let names: Vec<&str> = unweighted.iter().map(|i| i.entry.listing.name.as_str()).collect();
+        assert_eq!(names, vec!["Board A", "Board B", "Board D"]);
+
+        // Weighted ranking ON: Board D (weight 152) jumps to #1 ahead of Board A (weight 8)!
+        prefs.weighted_ranking = true;
+        prefs.max_per_ghostkey = 3;
+        let weighted = rank_top_30d(&items, &prefs);
+        assert_eq!(weighted[0].entry.listing.name, "Board D");
+        assert_eq!(weighted.len(), 4);
     }
 }

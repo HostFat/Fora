@@ -419,3 +419,104 @@ pub async fn bind_ghostkey_for_member(
     let resp = send_ghostkey_request(GhostkeyRequest::SignWithDefault { message }, 120_000).await?;
     verify_sign_response(resp, member_id)
 }
+
+fn verify_directory_sign_response(
+    resp: GhostkeyResponse,
+    expected_payload: &[u8],
+) -> Result<(fora_directory_core::DirectoryGhostKeyProofV1, fora_directory_core::VerifiedDirectoryGhostKey), String> {
+    match resp {
+        GhostkeyResponse::SignResult {
+            scoped_payload,
+            signature,
+            certificate_pem,
+        } => {
+            let sig_arr: [u8; 64] = signature
+                .try_into()
+                .map_err(|_| "GhostKey returned invalid Ed25519 signature length".to_string())?;
+            let proof = fora_directory_core::DirectoryGhostKeyProofV1 {
+                scoped_payload,
+                signature: Signature::from_bytes(&sig_arr),
+                certificate_pem,
+            };
+            let verified = proof.verify_for_payload(expected_payload)?;
+            Ok((proof, verified))
+        }
+        GhostkeyResponse::NoIdentityAvailable => Err(
+            "No usable GhostKey found in your vault. Obtain or import a GhostKey first."
+                .to_string(),
+        ),
+        GhostkeyResponse::AccessDenied {} => Err("GhostKey selection was cancelled.".to_string()),
+        GhostkeyResponse::PermissionDenied { fingerprint } => Err(format!(
+            "Permission denied for GhostKey {fingerprint}."
+        )),
+        GhostkeyResponse::KeyNotFound { fingerprint } => Err(format!(
+            "GhostKey {fingerprint} was not found in your vault."
+        )),
+        GhostkeyResponse::Error { message } => Err(message),
+        other => Err(format!("Unexpected GhostKey sign response: {other:?}")),
+    }
+}
+
+/// Interactive GhostKey picker + signature for a Public Directory listing
+/// (`fora-dir-gk-listing-v1`).
+pub async fn sign_directory_listing_ghostkey_with_picker(
+    namespace: &str,
+    board_owner: &[u8; 32],
+) -> Result<(fora_directory_core::DirectoryGhostKeyProofV1, fora_directory_core::VerifiedDirectoryGhostKey), String> {
+    let chosen = match send_ghostkey_request(GhostkeyRequest::RequestAnyAccess, 120_000).await? {
+        GhostkeyResponse::GhostKeyList { keys } => keys
+            .into_iter()
+            .next()
+            .ok_or_else(|| "No GhostKey was selected.".to_string())?,
+        GhostkeyResponse::NoIdentityAvailable => {
+            return Err(
+                "No usable GhostKey found in your vault. Obtain or import a GhostKey first."
+                    .to_string(),
+            );
+        }
+        GhostkeyResponse::AccessDenied {} => {
+            return Err("GhostKey selection was cancelled.".to_string());
+        }
+        GhostkeyResponse::PermissionDenied { fingerprint } => {
+            return Err(format!("Permission denied for GhostKey {fingerprint}."));
+        }
+        GhostkeyResponse::Error { message } => return Err(message),
+        other => {
+            return Err(format!(
+                "Unexpected GhostKey RequestAnyAccess response: {other:?}"
+            ));
+        }
+    };
+
+    let expected_payload =
+        fora_directory_core::ghostkey_listing_bind_message(namespace, board_owner);
+    let sign_resp = send_ghostkey_request(
+        GhostkeyRequest::SignMessage {
+            fingerprint: chosen.fingerprint,
+            message: expected_payload.clone(),
+        },
+        120_000,
+    )
+    .await?;
+    verify_directory_sign_response(sign_resp, &expected_payload)
+}
+
+/// Non-blocking / short-timeout default GhostKey signature for an opt-in
+/// background directory activity ping (`fora-dir-gk-ping-v1`).
+pub async fn sign_directory_ping_ghostkey_default(
+    namespace: &str,
+    board_owner: &[u8; 32],
+    day: u32,
+    author_tag: &[u8; 16],
+) -> Result<(fora_directory_core::DirectoryGhostKeyProofV1, fora_directory_core::VerifiedDirectoryGhostKey), String> {
+    let expected_payload =
+        fora_directory_core::ghostkey_ping_bind_message(namespace, board_owner, day, author_tag);
+    let resp = send_ghostkey_request(
+        GhostkeyRequest::SignWithDefault {
+            message: expected_payload.clone(),
+        },
+        6_000,
+    )
+    .await?;
+    verify_directory_sign_response(resp, &expected_payload)
+}

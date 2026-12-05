@@ -11,7 +11,7 @@ license = "LGPL-3.0"
 ciborium = "0.2.2"
 freenet-stdlib = { version = "0.12.1", features = ["contract"] }
 freenet-crypto = { version = "0.1.1", default-features = false, features = ["serde", "slh-dsa"] }
-fora-directory-core = { path = "../directory-core" }
+fora-directory-core = { path = "../directory-core", features = ["contract-wasm"] }
 
 [lib]
 crate-type = ["cdylib", "rlib"]

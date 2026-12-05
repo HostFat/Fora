@@ -15,7 +15,8 @@ use freenet_stdlib::prelude::{
 };
 use fora_directory_core::{
     derive_daily_author_tag, utc_day_from_ms, DirectoryActivityPingV1, DirectoryDeltaV1,
-    DirectoryListingV1, DirectoryParametersV1, DirectoryStateV1, SigningKeySet, HYBRID_DEFAULT,
+    DirectoryGhostKeyProofV1, DirectoryListingV1, DirectoryParametersV1, DirectoryStateV1,
+    SigningKeySet, HYBRID_DEFAULT, LISTING_POW_BITS, MAX_LISTING_POW_BITS, PING_POW_BITS,
 };
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
@@ -180,13 +181,80 @@ async fn publish_directory_delta(delta: DirectoryDeltaV1) -> Result<(), String> 
     }
 }
 
-/// Sign (with 18-bit BLAKE3 PoW) and publish or update a public board listing.
-pub async fn publish_board_listing(
+/// Asynchronously grind a listing PoW nonce in browser-friendly chunks so the
+/// UI stays responsive even at 22–26 bit difficulty.
+async fn grind_listing_pow_async(
+    namespace: &str,
+    board_owner: &[u8; 32],
+    generation: u64,
+    updated_at: i64,
+    min_pow_bits: u32,
+    mut on_progress: impl FnMut(u64),
+) -> (u64, u32) {
+    const CHUNK: u64 = 65_536;
+    let target = min_pow_bits.clamp(LISTING_POW_BITS, MAX_LISTING_POW_BITS);
+    let mut nonce = 0u64;
+    loop {
+        if let Some((found, bits)) = DirectoryListingV1::grind_pow_chunk(
+            namespace,
+            board_owner,
+            generation,
+            updated_at,
+            false,
+            target,
+            nonce,
+            CHUNK,
+        ) {
+            on_progress(found.saturating_add(1));
+            return (found, bits);
+        }
+        nonce = nonce.wrapping_add(CHUNK);
+        on_progress(nonce);
+        crate::util::sleep(std::time::Duration::from_millis(8)).await;
+    }
+}
+
+/// Asynchronously grind an activity ping PoW nonce in small chunks.
+async fn grind_ping_pow_async(
+    namespace: &str,
+    board_owner: &[u8; 32],
+    day: u32,
+    author_tag: &[u8; 16],
+    timestamp_ms: i64,
+    min_pow_bits: u32,
+) -> u64 {
+    const CHUNK: u64 = 65_536;
+    let target = min_pow_bits.clamp(PING_POW_BITS, 22);
+    let mut nonce = 0u64;
+    loop {
+        if let Some((found, _)) = DirectoryActivityPingV1::grind_pow_chunk(
+            namespace,
+            board_owner,
+            day,
+            author_tag,
+            timestamp_ms,
+            target,
+            nonce,
+            CHUNK,
+        ) {
+            return found;
+        }
+        nonce = nonce.wrapping_add(CHUNK);
+        crate::util::sleep(std::time::Duration::from_millis(8)).await;
+    }
+}
+
+/// Sign (with configurable async BLAKE3 PoW and optional GhostKey proof) and
+/// publish or update a public board listing.
+pub async fn publish_board_listing_with_options(
     owner_sk: ForaSigningKey,
     name: String,
     description: String,
     tag: String,
-) -> Result<(), String> {
+    min_pow_bits: u32,
+    ghostkey_proof: Option<DirectoryGhostKeyProofV1>,
+    on_progress: impl FnMut(u64),
+) -> Result<u32, String> {
     let params = directory_params();
     let owner_bytes = owner_sk.key_set_id().to_bytes();
     let (prev_gen, prev_first) = highest_known_listing_meta(&owner_bytes);
@@ -196,7 +264,17 @@ pub async fn publish_board_listing(
     let signing_key_set = SigningKeySet::from_seed(owner_sk.as_bytes(), HYBRID_DEFAULT)
         .map_err(|e| format!("failed to derive directory signing key set: {e}"))?;
 
-    let listing = DirectoryListingV1::new_signed(
+    let (pow_nonce, achieved_bits) = grind_listing_pow_async(
+        &params.namespace,
+        &owner_bytes,
+        generation,
+        now,
+        min_pow_bits,
+        on_progress,
+    )
+    .await;
+
+    let listing = DirectoryListingV1::new_signed_with_options(
         &params,
         owner_sk.verifying_key(),
         &signing_key_set,
@@ -207,13 +285,38 @@ pub async fn publish_board_listing(
         now,
         generation,
         false,
+        min_pow_bits,
+        Some(pow_nonce),
+        ghostkey_proof,
     )?;
 
     publish_directory_delta(DirectoryDeltaV1 {
         listings: vec![listing],
         pings: Vec::new(),
     })
+    .await?;
+    Ok(achieved_bits)
+}
+
+/// Sign (with default 18-bit BLAKE3 PoW) and publish or update a public board listing.
+#[allow(dead_code)]
+pub async fn publish_board_listing(
+    owner_sk: ForaSigningKey,
+    name: String,
+    description: String,
+    tag: String,
+) -> Result<(), String> {
+    publish_board_listing_with_options(
+        owner_sk,
+        name,
+        description,
+        tag,
+        LISTING_POW_BITS,
+        None,
+        |_| {},
+    )
     .await
+    .map(|_| ())
 }
 
 /// Sign and publish an instant delist tombstone removing a board from the directory.
@@ -325,7 +428,54 @@ pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
             }
 
             let params = directory_params();
-            match DirectoryActivityPingV1::mine(&params, owner_bytes, author_id.as_bytes(), now_ms()) {
+            let filter_prefs = crate::components::app::DIRECTORY_FILTER_PREFS.peek().clone();
+            let ping_pow_bits = u32::from(filter_prefs.send_ping_pow_bits);
+            let ping_ts = now_ms();
+            let Ok(ping_day) = utc_day_from_ms(ping_ts) else {
+                return;
+            };
+            let ping_tag = derive_daily_author_tag(&owner_bytes, author_id.as_bytes(), ping_day);
+
+            // Optional opt-in GhostKey attestation on activity pings (default: OFF for privacy).
+            // Falls back silently to PoW-only if GhostKeys is unavailable or unapproved.
+            let gk_proof = if filter_prefs.send_ping_attach_ghostkey {
+                match crate::components::app::ghostkey::sign_directory_ping_ghostkey_default(
+                    &params.namespace,
+                    &owner_bytes,
+                    ping_day,
+                    &ping_tag,
+                )
+                .await
+                {
+                    Ok((proof, _)) => Some(proof),
+                    Err(err) => {
+                        debug!("Optional GhostKey ping attestation skipped: {err}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
+            let pow_nonce = grind_ping_pow_async(
+                &params.namespace,
+                &owner_bytes,
+                ping_day,
+                &ping_tag,
+                ping_ts,
+                ping_pow_bits,
+            )
+            .await;
+
+            match DirectoryActivityPingV1::new_with_options(
+                &params,
+                owner_bytes,
+                author_id.as_bytes(),
+                ping_ts,
+                ping_pow_bits,
+                Some(pow_nonce),
+                gk_proof,
+            ) {
                 Ok(ping) => {
                     if let Err(err) = publish_directory_delta(DirectoryDeltaV1 {
                         listings: Vec::new(),

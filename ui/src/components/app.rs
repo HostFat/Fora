@@ -409,6 +409,159 @@ const UI_PREF_DIRTY_VISO_SITE_ID: u16 = 1 << 7;
 const UI_PREF_DIRTY_BOARD_ALIASES: u16 = 1 << 8;
 const UI_PREF_DIRTY_BOARD_SWITCHER: u16 = 1 << 9;
 const UI_PREF_DIRTY_LANGUAGE: u16 = 1 << 10;
+const UI_PREF_DIRTY_DIRECTORY_FILTERS: u16 = 1 << 11;
+
+fn default_max_per_ghostkey() -> u32 {
+    3
+}
+fn default_min_listing_pow() -> u8 {
+    fora_directory_core::LISTING_POW_BITS as u8
+}
+fn default_min_ping_pow() -> u8 {
+    fora_directory_core::PING_POW_BITS as u8
+}
+
+/// Device-local Explore directory filter, ranking, and outgoing ping preferences.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DirectoryFilterPrefsV1 {
+    /// Hide forums whose latest activity is older than 30 days (default: false).
+    #[serde(default)]
+    pub hide_inactive_30d: bool,
+    /// Weight Explore ranking by PoW difficulty and GhostKey USD value (default: false).
+    #[serde(default)]
+    pub weighted_ranking: bool,
+    /// Max forums shown per GhostKey fingerprint (default: 3; 0 = unlimited).
+    #[serde(default = "default_max_per_ghostkey")]
+    pub max_per_ghostkey: u32,
+    /// Minimum PoW bits for forum listings (default: 18).
+    #[serde(default = "default_min_listing_pow")]
+    pub min_listing_pow_bits: u8,
+    /// Minimum GhostKey USD value for forum listings (0 = any).
+    #[serde(default)]
+    pub min_listing_ghostkey_usd: u32,
+    /// Require a verified GhostKey on forum listings (hides PoW-only listings).
+    #[serde(default)]
+    pub listing_require_ghostkey: bool,
+    /// Minimum PoW bits for activity pings counted in 7d/30d scores (default: 16).
+    #[serde(default = "default_min_ping_pow")]
+    pub min_ping_pow_bits: u8,
+    /// Minimum GhostKey USD value for activity pings (0 = any).
+    #[serde(default)]
+    pub min_ping_ghostkey_usd: u32,
+    /// Count only activity pings carrying a verified GhostKey.
+    #[serde(default)]
+    pub ping_require_ghostkey: bool,
+    /// Minimum matching activity pings in the last 30 days required to display
+    /// a forum (0 = show all including newly listed forums with 0 pings).
+    #[serde(default)]
+    pub min_matching_pings_30d: u32,
+    /// PoW difficulty used when sending this user's own daily activity pings (default: 16).
+    #[serde(default = "default_min_ping_pow")]
+    pub send_ping_pow_bits: u8,
+    /// Opt-in (default: false) to attach GhostKey attestation to this user's own daily pings.
+    #[serde(default)]
+    pub send_ping_attach_ghostkey: bool,
+}
+
+impl Default for DirectoryFilterPrefsV1 {
+    fn default() -> Self {
+        Self {
+            hide_inactive_30d: false,
+            weighted_ranking: false,
+            max_per_ghostkey: default_max_per_ghostkey(),
+            min_listing_pow_bits: default_min_listing_pow(),
+            min_listing_ghostkey_usd: 0,
+            listing_require_ghostkey: false,
+            min_ping_pow_bits: default_min_ping_pow(),
+            min_ping_ghostkey_usd: 0,
+            ping_require_ghostkey: false,
+            min_matching_pings_30d: 0,
+            send_ping_pow_bits: default_min_ping_pow(),
+            send_ping_attach_ghostkey: false,
+        }
+    }
+}
+
+impl DirectoryFilterPrefsV1 {
+    /// True if any Explore viewing/ranking filter differs from its default.
+    pub fn has_non_default_view_filters(&self) -> bool {
+        let def = Self::default();
+        self.hide_inactive_30d != def.hide_inactive_30d
+            || self.weighted_ranking != def.weighted_ranking
+            || self.max_per_ghostkey != def.max_per_ghostkey
+            || self.min_listing_pow_bits != def.min_listing_pow_bits
+            || self.min_listing_ghostkey_usd != def.min_listing_ghostkey_usd
+            || self.listing_require_ghostkey != def.listing_require_ghostkey
+            || self.min_ping_pow_bits != def.min_ping_pow_bits
+            || self.min_ping_ghostkey_usd != def.min_ping_ghostkey_usd
+            || self.ping_require_ghostkey != def.ping_require_ghostkey
+            || self.min_matching_pings_30d != def.min_matching_pings_30d
+    }
+
+    /// Reset only Explore viewing/ranking filters while preserving outgoing ping preferences.
+    pub fn reset_view_filters(&mut self) {
+        let send_pow = self.send_ping_pow_bits;
+        let send_gk = self.send_ping_attach_ghostkey;
+        *self = Self::default();
+        self.send_ping_pow_bits = send_pow;
+        self.send_ping_attach_ghostkey = send_gk;
+    }
+
+    pub fn normalized(mut self) -> Self {
+        self.min_listing_pow_bits = self.min_listing_pow_bits.clamp(
+            fora_directory_core::LISTING_POW_BITS as u8,
+            fora_directory_core::MAX_LISTING_POW_BITS as u8,
+        );
+        self.min_ping_pow_bits = self.min_ping_pow_bits.clamp(
+            fora_directory_core::PING_POW_BITS as u8,
+            fora_directory_core::MAX_PING_POW_BITS as u8,
+        );
+        self.send_ping_pow_bits = self
+            .send_ping_pow_bits
+            .clamp(fora_directory_core::PING_POW_BITS as u8, 22);
+        self
+    }
+}
+
+fn load_directory_filter_prefs() -> DirectoryFilterPrefsV1 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(raw) = web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item("fora-directory-filters").ok().flatten())
+        {
+            if let Ok(parsed) =
+                freenet_stdlib::prelude::serde_json::from_str::<DirectoryFilterPrefsV1>(&raw)
+            {
+                return parsed.normalized();
+            }
+        }
+    }
+    DirectoryFilterPrefsV1::default()
+}
+
+fn save_directory_filter_prefs_to_local_storage(prefs: &DirectoryFilterPrefsV1) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Ok(json) = freenet_stdlib::prelude::serde_json::to_string(prefs) {
+            if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+            {
+                let _ = storage.set_item("fora-directory-filters", &json);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = prefs;
+    }
+}
+
+pub fn set_directory_filter_prefs(prefs: DirectoryFilterPrefsV1) {
+    let normalized = prefs.normalized();
+    *DIRECTORY_FILTER_PREFS.write() = normalized.clone();
+    save_directory_filter_prefs_to_local_storage(&normalized);
+    mark_ui_pref_dirty_and_persist(UI_PREF_DIRTY_DIRECTORY_FILTERS);
+}
 
 /// Desktop board-switcher presentation mode (mobile always uses the compact top dropdown).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -762,6 +915,8 @@ struct PersistedUiPrefs {
     board_switcher_layout: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory_filters: Option<DirectoryFilterPrefsV1>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -777,6 +932,7 @@ struct UiPrefsSnapshot {
     board_aliases: std::collections::BTreeMap<String, String>,
     board_switcher_layout: BoardSwitcherLayout,
     language: crate::i18n::LanguagePref,
+    directory_filters: DirectoryFilterPrefsV1,
 }
 
 impl UiPrefsSnapshot {
@@ -792,6 +948,7 @@ impl UiPrefsSnapshot {
             && self.board_aliases.is_empty()
             && self.board_switcher_layout == BoardSwitcherLayout::Dropdown
             && self.language == crate::i18n::LanguagePref::Auto
+            && self.directory_filters == DirectoryFilterPrefsV1::default()
     }
 
     fn to_persisted(&self) -> PersistedUiPrefs {
@@ -809,6 +966,7 @@ impl UiPrefsSnapshot {
             board_aliases: Some(self.board_aliases.clone()),
             board_switcher_layout: Some(self.board_switcher_layout.storage_value().to_string()),
             language: Some(self.language.storage_value().to_string()),
+            directory_filters: Some(self.directory_filters.clone()),
         }
     }
 }
@@ -877,6 +1035,11 @@ fn merge_ui_prefs(
         if dirty_mask & UI_PREF_DIRTY_LANGUAGE == 0 {
             if let Some(lang) = prefs.language.as_deref() {
                 merged.language = crate::i18n::LanguagePref::from_storage_value(lang);
+            }
+        }
+        if dirty_mask & UI_PREF_DIRTY_DIRECTORY_FILTERS == 0 {
+            if let Some(filters) = prefs.directory_filters {
+                merged.directory_filters = filters.normalized();
             }
         }
     }
@@ -949,6 +1112,7 @@ fn current_ui_prefs_snapshot() -> UiPrefsSnapshot {
         board_aliases: BOARD_ALIASES.peek().clone(),
         board_switcher_layout: *BOARD_SWITCHER_LAYOUT.peek(),
         language: *crate::i18n::LANGUAGE_PREF.peek(),
+        directory_filters: DIRECTORY_FILTER_PREFS.peek().clone(),
     }
 }
 
@@ -1035,6 +1199,10 @@ pub fn apply_persisted_ui_prefs(raw: Option<Vec<u8>>) {
         crate::i18n::save_language_pref_to_local_storage(merged.language);
         crate::i18n::activate_locale(merged.language.resolve());
     }
+    if merged.directory_filters != current.directory_filters {
+        *DIRECTORY_FILTER_PREFS.write() = merged.directory_filters.clone();
+        save_directory_filter_prefs_to_local_storage(&merged.directory_filters);
+    }
 
     if should_persist {
         persist_ui_prefs_snapshot(merged);
@@ -1053,6 +1221,8 @@ pub static DIRECTORY_ACTIVITY_BOARD_OVERRIDES: GlobalSignal<
 > = Global::new(load_directory_activity_board_overrides);
 pub static DIRECTORY_HIDDEN_BOARDS: GlobalSignal<std::collections::BTreeMap<String, String>> =
     Global::new(load_directory_hidden_boards);
+pub static DIRECTORY_FILTER_PREFS: GlobalSignal<DirectoryFilterPrefsV1> =
+    Global::new(load_directory_filter_prefs);
 pub static VISO_SITE_CONTRACT_ID: GlobalSignal<String> = Global::new(load_viso_site_contract_id);
 pub static BOARD_ALIASES: GlobalSignal<std::collections::BTreeMap<String, String>> =
     Global::new(load_board_aliases);
@@ -2773,6 +2943,7 @@ mod ui_prefs_tests {
             board_aliases: std::collections::BTreeMap::new(),
             board_switcher_layout: BoardSwitcherLayout::Dropdown,
             language: crate::i18n::LanguagePref::Auto,
+            directory_filters: DirectoryFilterPrefsV1::default(),
         }
     }
 
@@ -2785,6 +2956,20 @@ mod ui_prefs_tests {
         hidden.insert("spamBoardId".to_string(), "Spam Forum".to_string());
         let mut aliases = std::collections::BTreeMap::new();
         aliases.insert("boardA".to_string(), "Bitcoin — Friends".to_string());
+        let dir_filters = DirectoryFilterPrefsV1 {
+            hide_inactive_30d: true,
+            weighted_ranking: true,
+            max_per_ghostkey: 5,
+            min_listing_pow_bits: 22,
+            min_listing_ghostkey_usd: 5,
+            listing_require_ghostkey: false,
+            min_ping_pow_bits: 18,
+            min_ping_ghostkey_usd: 1,
+            ping_require_ghostkey: false,
+            min_matching_pings_30d: 3,
+            send_ping_pow_bits: 20,
+            send_ping_attach_ghostkey: true,
+        };
         let snap = UiPrefsSnapshot {
             theme: AppTheme::L2,
             reading_width: ReadingWidth::Compact,
@@ -2797,6 +2982,7 @@ mod ui_prefs_tests {
             board_aliases: aliases,
             board_switcher_layout: BoardSwitcherLayout::Sidebar,
             language: crate::i18n::LanguagePref::Explicit(crate::i18n::Locale::It),
+            directory_filters: dir_filters,
         };
         let bytes = freenet_stdlib::prelude::serde_json::to_vec(&snap.to_persisted()).unwrap();
         let decoded: PersistedUiPrefs =
@@ -2820,6 +3006,7 @@ mod ui_prefs_tests {
             board_aliases: std::collections::BTreeMap::new(),
             board_switcher_layout: BoardSwitcherLayout::Dropdown,
             language: crate::i18n::LanguagePref::Auto,
+            directory_filters: DirectoryFilterPrefsV1::default(),
         };
         let loaded = PersistedUiPrefs {
             theme: Some("d2".to_string()),
@@ -2833,6 +3020,7 @@ mod ui_prefs_tests {
             board_aliases: None,
             board_switcher_layout: None,
             language: None,
+            directory_filters: None,
         };
         let (merged, should_persist) =
             merge_ui_prefs(current, Some(loaded), UI_PREF_DIRTY_THEME);
@@ -2858,6 +3046,7 @@ mod ui_prefs_tests {
             board_aliases: None,
             board_switcher_layout: None,
             language: None,
+            directory_filters: None,
         };
         let (merged, should_persist) = merge_ui_prefs(defaults(), Some(loaded), 0);
         assert_eq!(merged.theme, AppTheme::D3);
@@ -2883,6 +3072,7 @@ mod ui_prefs_tests {
             board_aliases: std::collections::BTreeMap::new(),
             board_switcher_layout: BoardSwitcherLayout::Dropdown,
             language: crate::i18n::LanguagePref::Auto,
+            directory_filters: DirectoryFilterPrefsV1::default(),
         };
         let (migrated, should_persist) = merge_ui_prefs(local.clone(), None, 0);
         assert_eq!(migrated, local);

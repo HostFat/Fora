@@ -19,8 +19,19 @@ pub use freenet_crypto::{
     key_set_id, AlgId, Error as CryptoError, SignatureSet, SigningKeySet, VerifyingKeySet,
     HYBRID_DEFAULT,
 };
+use ed25519_dalek::{Signature as Ed25519Signature, Verifier as Ed25519Verifier, VerifyingKey as Ed25519VerifyingKey};
+use ghostkey_lib::armorable::Armorable;
+use ghostkey_lib::ghost_key_certificate::GhostkeyCertificateV1;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+#[cfg(all(target_arch = "wasm32", feature = "contract-wasm"))]
+fn contract_getrandom_unsupported(_buf: &mut [u8]) -> Result<(), getrandom::Error> {
+    Err(getrandom::Error::UNSUPPORTED)
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "contract-wasm"))]
+getrandom::register_custom_getrandom!(contract_getrandom_unsupported);
 
 /// Default Freenet directory namespace for FreeTalk Plaza public boards.
 pub const DEFAULT_DIRECTORY_NAMESPACE: &str = "fora:public-directory:v1";
@@ -41,21 +52,34 @@ pub const MAX_TOP_BUCKET: usize = 50;
 pub const MAX_DIRECTORY_BOARDS: usize = MAX_ACTIVE_BUCKET + MAX_TOP_BUCKET;
 /// Maximum retained activity pings per board (rolling 30-day window).
 pub const MAX_PINGS_PER_BOARD: usize = 64;
+/// Maximum retained GhostKey-attested activity pings per board (caps serialized
+/// certificate overhead while retaining full 64-ping PoW history).
+pub const MAX_GHOSTKEY_PINGS_PER_BOARD: usize = 12;
+/// On-chain anti-DoS cap on active listings sharing the same GhostKey fingerprint.
+/// Users can choose a stricter display cap (default 3) in Explore settings.
+pub const MAX_LISTINGS_PER_GHOSTKEY_ONCHAIN: usize = 10;
 /// Maximum signed delist tombstones retained to prevent stale listing resurrection.
 pub const MAX_DELISTED_TOMBSTONES: usize = 64;
 
-/// Hard serialized CBOR byte cap on directory contract state, summaries, and deltas (1 MiB).
-pub const MAX_DIRECTORY_STATE_BYTES: usize = 1024 * 1024;
+/// Hard serialized CBOR byte cap on directory contract state, summaries, and deltas (2 MiB).
+pub const MAX_DIRECTORY_STATE_BYTES: usize = 2 * 1024 * 1024;
+/// Size caps for embedded GhostKey credentials.
+pub const MAX_GHOSTKEY_CERT_BYTES: usize = 8 * 1024;
+pub const MAX_GHOSTKEY_SCOPED_PAYLOAD_BYTES: usize = 4 * 1024;
 
 /// Rolling activity retention window in UTC days.
 pub const ACTIVITY_WINDOW_DAYS: u32 = 30;
 /// Short-term rolling window in UTC days (for 7d display & tie-breaking).
 pub const ACTIVITY_SHORT_WINDOW_DAYS: u32 = 7;
 
-/// Leading zero bits required for owner listing creation/update PoW (~262k hashes).
+/// Minimum leading zero bits required for owner listing creation/update PoW (~262k hashes).
 pub const LISTING_POW_BITS: u32 = 18;
-/// Leading zero bits required for background user activity ping PoW (~65k hashes).
+/// Maximum selectable listing PoW difficulty in UI helpers.
+pub const MAX_LISTING_POW_BITS: u32 = 28;
+/// Minimum leading zero bits required for background user activity ping PoW (~65k hashes).
 pub const PING_POW_BITS: u32 = 16;
+/// Maximum selectable activity ping PoW difficulty in UI helpers.
+pub const MAX_PING_POW_BITS: u32 = 24;
 
 /// Milliseconds in one UTC day.
 pub const MS_PER_DAY: i64 = 86_400_000;
@@ -67,6 +91,8 @@ pub const LISTING_SIG_DOMAIN: &[u8] = b"fora-dir-listing-v2";
 const LISTING_POW_DOMAIN: &[u8] = b"fora-dir-listing-pow-v1";
 const PING_POW_DOMAIN: &[u8] = b"fora-dir-ping-pow-v1";
 const AUTHOR_TAG_DOMAIN: &[u8] = b"fora-dir-author-v1";
+const GHOSTKEY_LISTING_BIND_DOMAIN: &[u8] = b"fora-dir-gk-listing-v1\0";
+const GHOSTKEY_PING_BIND_DOMAIN: &[u8] = b"fora-dir-gk-ping-v1\0";
 
 /// Derive the 32-byte KeySetId for a board owner's [`VerifyingKeySet`] under [`BOARD_OWNER_KEY_DOMAIN`].
 pub fn board_owner_key_set_id(keys: &VerifyingKeySet) -> [u8; 32] {
@@ -152,6 +178,195 @@ pub fn derive_daily_author_tag(
     tag
 }
 
+/// Domain-separated payload signed inside GhostKeys `ScopedPayload` to attest
+/// a directory listing for `(namespace, board_owner)`.
+pub fn ghostkey_listing_bind_message(namespace: &str, board_owner: &[u8; 32]) -> Vec<u8> {
+    let mut out =
+        Vec::with_capacity(GHOSTKEY_LISTING_BIND_DOMAIN.len() + 4 + namespace.len() + 32);
+    out.extend_from_slice(GHOSTKEY_LISTING_BIND_DOMAIN);
+    out.extend_from_slice(&(namespace.len() as u32).to_le_bytes());
+    out.extend_from_slice(namespace.as_bytes());
+    out.extend_from_slice(board_owner);
+    out
+}
+
+/// Domain-separated payload signed inside GhostKeys `ScopedPayload` to attest
+/// a daily activity ping for `(namespace, board_owner, day, author_tag)`.
+pub fn ghostkey_ping_bind_message(
+    namespace: &str,
+    board_owner: &[u8; 32],
+    day: u32,
+    author_tag: &[u8; 16],
+) -> Vec<u8> {
+    let mut out =
+        Vec::with_capacity(GHOSTKEY_PING_BIND_DOMAIN.len() + 4 + namespace.len() + 32 + 4 + 16);
+    out.extend_from_slice(GHOSTKEY_PING_BIND_DOMAIN);
+    out.extend_from_slice(&(namespace.len() as u32).to_le_bytes());
+    out.extend_from_slice(namespace.as_bytes());
+    out.extend_from_slice(board_owner);
+    out.extend_from_slice(&day.to_le_bytes());
+    out.extend_from_slice(author_tag);
+    out
+}
+
+/// Exponential weight for PoW difficulty used by optional client-side weighted ranking:
+/// `16b = 1`, `18b = 2`, `20b = 4`, `22b = 8`, `24b+ = 16`.
+pub fn pow_weight(pow_bits: u32) -> u64 {
+    let steps = (pow_bits.saturating_sub(PING_POW_BITS) / 2).min(4);
+    1u64 << steps
+}
+
+/// Linear USD weight for a verified GhostKey (capped at $100 so a single donor
+/// cannot monopolize rankings).
+pub fn ghostkey_weight(amount_usd: u32) -> u64 {
+    u64::from(amount_usd.min(100))
+}
+
+/// Combined weight for a listing or activity ping when weighted ranking is enabled.
+pub fn combined_weight(pow_bits: u32, ghostkey_usd: Option<u32>) -> u64 {
+    pow_weight(pow_bits).saturating_add(ghostkey_usd.map(ghostkey_weight).unwrap_or(0))
+}
+
+/// Wire-compatible subset of `ghostkey_common::ScopedPayload` (frozen 0.3.0 CBOR layout).
+#[derive(Deserialize)]
+struct GhostkeyScopedPayloadWire {
+    requestor: GhostkeyRequestorWire,
+    #[serde(with = "serde_bytes")]
+    payload: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+enum GhostkeyRequestorWire {
+    WebApp(#[allow(dead_code)] ciborium::Value),
+    Delegate(#[allow(dead_code)] ciborium::Value),
+}
+
+/// Cryptographic proof binding a Freenet GhostKey certificate to a directory
+/// listing or activity ping.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct DirectoryGhostKeyProofV1 {
+    #[serde(with = "serde_bytes")]
+    pub scoped_payload: Vec<u8>,
+    pub signature: Ed25519Signature,
+    pub certificate_pem: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedDirectoryGhostKey {
+    pub fingerprint: [u8; 8],
+    pub fingerprint_b58: String,
+    pub amount_usd: u32,
+    pub notary_info: String,
+}
+
+fn extract_ghostkey_donation_usd(info: &str) -> Option<u32> {
+    let trimmed = info.trim();
+    if trimmed.starts_with('{') {
+        let key_pos = trimmed.find("\"amount\"")?;
+        let after_key = &trimmed[key_pos + "\"amount\"".len()..];
+        let colon = after_key.find(':')?;
+        let after_colon = after_key[colon + 1..].trim_start();
+        let digits: String = after_colon
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if digits.is_empty() {
+            None
+        } else {
+            digits.parse().ok()
+        }
+    } else {
+        trimmed
+            .strip_prefix("donation_amount:")
+            .and_then(|s| s.trim().parse().ok())
+    }
+}
+
+fn ghostkey_fingerprint_bytes(vk: &Ed25519VerifyingKey) -> [u8; 8] {
+    let hash = blake3::hash(vk.as_bytes());
+    let mut fp = [0u8; 8];
+    fp.copy_from_slice(&hash.as_bytes()[..8]);
+    fp
+}
+
+impl DirectoryGhostKeyProofV1 {
+    /// Deterministic 32-byte digest committed to by the listing owner's signature.
+    pub fn proof_digest(&self) -> [u8; 32] {
+        let mut h = blake3::Hasher::new();
+        h.update(b"fora-dir-gk-digest-v1\0");
+        h.update(&(self.scoped_payload.len() as u32).to_le_bytes());
+        h.update(&self.scoped_payload);
+        h.update(&self.signature.to_bytes());
+        h.update(&(self.certificate_pem.len() as u32).to_le_bytes());
+        h.update(self.certificate_pem.as_bytes());
+        *h.finalize().as_bytes()
+    }
+
+    /// Lightweight parse of `(fingerprint, amount_usd)` for deterministic
+    /// compaction on states whose certificates were already verified.
+    pub fn unverified_fingerprint_and_usd(&self) -> Option<([u8; 8], u32)> {
+        let cert = GhostkeyCertificateV1::from_armored_string(&self.certificate_pem).ok()?;
+        let fp = ghostkey_fingerprint_bytes(&cert.verifying_key);
+        let usd = extract_ghostkey_donation_usd(&cert.notary.payload.info).unwrap_or(0);
+        Some((fp, usd))
+    }
+
+    /// Verify against Freenet's built-in production GhostKey master key.
+    pub fn verify_for_payload(
+        &self,
+        expected_payload: &[u8],
+    ) -> Result<VerifiedDirectoryGhostKey, String> {
+        self.verify_for_payload_with_master_key(expected_payload, &None)
+    }
+
+    /// Verify with an optional synthetic master key (for deterministic unit tests).
+    pub fn verify_for_payload_with_master_key(
+        &self,
+        expected_payload: &[u8],
+        master_key: &Option<Ed25519VerifyingKey>,
+    ) -> Result<VerifiedDirectoryGhostKey, String> {
+        if self.certificate_pem.is_empty() || self.certificate_pem.len() > MAX_GHOSTKEY_CERT_BYTES {
+            return Err("GhostKey certificate exceeds maximum size".to_string());
+        }
+        if self.scoped_payload.is_empty()
+            || self.scoped_payload.len() > MAX_GHOSTKEY_SCOPED_PAYLOAD_BYTES
+        {
+            return Err("GhostKey scoped payload exceeds maximum size".to_string());
+        }
+
+        let cert = GhostkeyCertificateV1::from_armored_string(&self.certificate_pem)
+            .map_err(|e| format!("invalid GhostKey certificate PEM: {e}"))?;
+        let notary_info = cert
+            .verify(master_key)
+            .map_err(|e| format!("GhostKey certificate chain failed verification: {e}"))?;
+
+        cert.verifying_key
+            .verify(&self.scoped_payload, &self.signature)
+            .map_err(|_| "invalid GhostKey signature over scoped payload".to_string())?;
+
+        let scoped: GhostkeyScopedPayloadWire =
+            ciborium::de::from_reader(self.scoped_payload.as_slice())
+                .map_err(|e| format!("invalid GhostKey scoped payload CBOR: {e}"))?;
+        if !matches!(scoped.requestor, GhostkeyRequestorWire::WebApp(_)) {
+            return Err("GhostKey signature must be scoped to a Freenet WebApp".to_string());
+        }
+        if scoped.payload != expected_payload {
+            return Err("GhostKey signed payload does not match directory binding".to_string());
+        }
+
+        let fingerprint = ghostkey_fingerprint_bytes(&cert.verifying_key);
+        let fingerprint_b58 = bs58::encode(&fingerprint).into_string();
+        let amount_usd = extract_ghostkey_donation_usd(&notary_info).unwrap_or(0);
+
+        Ok(VerifiedDirectoryGhostKey {
+            fingerprint,
+            fingerprint_b58,
+            amount_usd,
+            notary_info,
+        })
+    }
+}
+
 /// Owner-signed public board listing (or delist tombstone).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DirectoryListingV1 {
@@ -170,6 +385,9 @@ pub struct DirectoryListingV1 {
     #[serde(default)]
     pub delisted: bool,
     pub pow_nonce: u64,
+    /// Optional GhostKey attestation bound to `(namespace, board_owner)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghostkey_proof: Option<DirectoryGhostKeyProofV1>,
     /// Hybrid signature (`HYBRID_DEFAULT`) verified with `verify_exact`.
     pub signature: SignatureSet,
 }
@@ -185,8 +403,9 @@ fn listing_sig_bytes(
     updated_at: i64,
     generation: u64,
     delisted: bool,
+    ghostkey_proof: Option<&DirectoryGhostKeyProofV1>,
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(256);
+    let mut out = Vec::with_capacity(288);
     out.extend_from_slice(LISTING_SIG_DOMAIN);
     out.extend_from_slice(&(namespace.len() as u32).to_le_bytes());
     out.extend_from_slice(namespace.as_bytes());
@@ -201,6 +420,12 @@ fn listing_sig_bytes(
     out.extend_from_slice(&updated_at.to_le_bytes());
     out.extend_from_slice(&generation.to_le_bytes());
     out.push(u8::from(delisted));
+    if let Some(gk) = ghostkey_proof {
+        out.push(1);
+        out.extend_from_slice(&gk.proof_digest());
+    } else {
+        out.push(0);
+    }
     out
 }
 
@@ -236,6 +461,7 @@ impl DirectoryListingV1 {
             self.updated_at,
             self.generation,
             self.delisted,
+            self.ghostkey_proof.as_ref(),
         )
     }
 
@@ -250,14 +476,57 @@ impl DirectoryListingV1 {
         )
     }
 
-    /// Create, mine PoW (for active listings), and sign a `DirectoryListingV1`.
-    /// Delist tombstones (`delisted = true`) require 0-bit PoW so owners can
-    /// remove their board instantaneously.
-    ///
-    /// `owner_keys` is the board owner's full [`VerifyingKeySet`] (typically
-    /// `[ED25519, ML_DSA_65, SLH_DSA_SHA2_128S]`), while `owner_sk` must be the
-    /// matching [`HYBRID_DEFAULT`] [`SigningKeySet`] so the produced signature
-    /// passes `verify_exact(HYBRID_DEFAULT, ...)`.
+    /// Leading zero bits achieved by `self.pow_nonce` for this listing.
+    pub fn pow_bits(&self, params: &DirectoryParametersV1) -> u32 {
+        if self.delisted {
+            return 0;
+        }
+        leading_zero_bits(&self.pow_hash(&params.namespace, self.pow_nonce))
+    }
+
+    /// Verify and return the attached GhostKey details (if present and valid).
+    pub fn verified_ghostkey(
+        &self,
+        params: &DirectoryParametersV1,
+    ) -> Option<VerifiedDirectoryGhostKey> {
+        let proof = self.ghostkey_proof.as_ref()?;
+        let expected = ghostkey_listing_bind_message(&params.namespace, &self.board_owner);
+        proof.verify_for_payload(&expected).ok()
+    }
+
+    /// Search `chunk_size` sequential nonces for non-blocking async UI mining.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grind_pow_chunk(
+        namespace: &str,
+        board_owner: &[u8; 32],
+        generation: u64,
+        updated_at: i64,
+        delisted: bool,
+        min_bits: u32,
+        start_nonce: u64,
+        chunk_size: u64,
+    ) -> Option<(u64, u32)> {
+        let target = min_bits.clamp(LISTING_POW_BITS, MAX_LISTING_POW_BITS);
+        let mut nonce = start_nonce;
+        for _ in 0..chunk_size {
+            let digest = listing_pow_hash(
+                namespace,
+                board_owner,
+                generation,
+                updated_at,
+                delisted,
+                nonce,
+            );
+            let bits = leading_zero_bits(&digest);
+            if bits >= target {
+                return Some((nonce, bits));
+            }
+            nonce = nonce.wrapping_add(1);
+        }
+        None
+    }
+
+    /// Create, mine PoW (at `LISTING_POW_BITS`), and sign a `DirectoryListingV1`.
     #[allow(clippy::too_many_arguments)]
     pub fn new_signed(
         params: &DirectoryParametersV1,
@@ -271,27 +540,69 @@ impl DirectoryListingV1 {
         generation: u64,
         delisted: bool,
     ) -> Result<Self, String> {
+        Self::new_signed_with_options(
+            params,
+            owner_keys,
+            owner_sk,
+            name,
+            description,
+            tag,
+            first_listed_at,
+            updated_at,
+            generation,
+            delisted,
+            LISTING_POW_BITS,
+            None,
+            None,
+        )
+    }
+
+    /// Create and sign a `DirectoryListingV1` with configurable PoW difficulty
+    /// (or pre-mined `pow_nonce_override` from async chunked UI grinding) and
+    /// optional verified `ghostkey_proof`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_signed_with_options(
+        params: &DirectoryParametersV1,
+        owner_keys: VerifyingKeySet,
+        owner_sk: &SigningKeySet,
+        name: String,
+        description: String,
+        tag: String,
+        first_listed_at: i64,
+        updated_at: i64,
+        generation: u64,
+        delisted: bool,
+        min_pow_bits: u32,
+        pow_nonce_override: Option<u64>,
+        ghostkey_proof: Option<DirectoryGhostKeyProofV1>,
+    ) -> Result<Self, String> {
         let board_owner = board_owner_key_set_id(&owner_keys);
         let name = name.trim().to_string();
         let description = description.trim().to_string();
         let tag = tag.trim().to_string();
+        let ghostkey_proof = if delisted { None } else { ghostkey_proof };
+        let target_bits = min_pow_bits.clamp(LISTING_POW_BITS, MAX_LISTING_POW_BITS);
         let mut pow_nonce = 0u64;
         if !delisted {
-            let mut nonce = 0u64;
-            loop {
-                let digest = listing_pow_hash(
-                    &params.namespace,
-                    &board_owner,
-                    generation,
-                    updated_at,
-                    delisted,
-                    nonce,
-                );
-                if leading_zero_bits(&digest) >= LISTING_POW_BITS {
-                    pow_nonce = nonce;
-                    break;
+            if let Some(premined) = pow_nonce_override {
+                pow_nonce = premined;
+            } else {
+                let mut nonce = 0u64;
+                loop {
+                    let digest = listing_pow_hash(
+                        &params.namespace,
+                        &board_owner,
+                        generation,
+                        updated_at,
+                        delisted,
+                        nonce,
+                    );
+                    if leading_zero_bits(&digest) >= target_bits {
+                        pow_nonce = nonce;
+                        break;
+                    }
+                    nonce = nonce.wrapping_add(1);
                 }
-                nonce = nonce.wrapping_add(1);
             }
         }
         let payload = listing_sig_bytes(
@@ -304,6 +615,7 @@ impl DirectoryListingV1 {
             updated_at,
             generation,
             delisted,
+            ghostkey_proof.as_ref(),
         );
         let signature = owner_sk
             .sign(LISTING_SIG_DOMAIN, &payload)
@@ -319,6 +631,7 @@ impl DirectoryListingV1 {
             generation,
             delisted,
             pow_nonce,
+            ghostkey_proof,
             signature,
         };
         listing.verify(params)?;
@@ -326,6 +639,14 @@ impl DirectoryListingV1 {
     }
 
     pub fn verify(&self, params: &DirectoryParametersV1) -> Result<(), String> {
+        self.verify_with_master_key(params, &None)
+    }
+
+    pub fn verify_with_master_key(
+        &self,
+        params: &DirectoryParametersV1,
+        master_key: &Option<Ed25519VerifyingKey>,
+    ) -> Result<(), String> {
         if self.generation == 0 {
             return Err("listing generation must be >= 1".into());
         }
@@ -353,10 +674,17 @@ impl DirectoryListingV1 {
         if self.tag.len() > MAX_TAG_BYTES {
             return Err(format!("listing tag exceeds {MAX_TAG_BYTES} bytes"));
         }
+        if self.delisted && self.ghostkey_proof.is_some() {
+            return Err("delist tombstone must not carry ghostkey_proof".into());
+        }
         if !self.delisted {
             let digest = self.pow_hash(&params.namespace, self.pow_nonce);
             if leading_zero_bits(&digest) < LISTING_POW_BITS {
                 return Err("listing PoW does not meet difficulty".into());
+            }
+            if let Some(ref gk) = self.ghostkey_proof {
+                let expected = ghostkey_listing_bind_message(&params.namespace, &self.board_owner);
+                gk.verify_for_payload_with_master_key(&expected, master_key)?;
             }
         }
         if board_owner_key_set_id(&self.board_owner_keys) != self.board_owner {
@@ -402,20 +730,93 @@ pub struct DirectoryActivityPingV1 {
     pub author_tag: [u8; 16],
     pub timestamp_ms: i64,
     pub pow_nonce: u64,
+    /// Optional opt-in GhostKey attestation bound to `(namespace, board_owner, day, author_tag)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghostkey_proof: Option<DirectoryGhostKeyProofV1>,
+}
+
+fn ping_pow_hash_raw(
+    namespace: &str,
+    board_owner: &[u8; 32],
+    day: u32,
+    author_tag: &[u8; 16],
+    timestamp_ms: i64,
+    nonce: u64,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(PING_POW_DOMAIN);
+    hasher.update(&(namespace.len() as u32).to_le_bytes());
+    hasher.update(namespace.as_bytes());
+    hasher.update(board_owner);
+    hasher.update(&day.to_le_bytes());
+    hasher.update(author_tag);
+    hasher.update(&timestamp_ms.to_le_bytes());
+    hasher.update(&nonce.to_le_bytes());
+    *hasher.finalize().as_bytes()
 }
 
 impl DirectoryActivityPingV1 {
     fn pow_hash(&self, namespace: &str, nonce: u64) -> [u8; 32] {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(PING_POW_DOMAIN);
-        hasher.update(&(namespace.len() as u32).to_le_bytes());
-        hasher.update(namespace.as_bytes());
-        hasher.update(&self.board_owner);
-        hasher.update(&self.day.to_le_bytes());
-        hasher.update(&self.author_tag);
-        hasher.update(&self.timestamp_ms.to_le_bytes());
-        hasher.update(&nonce.to_le_bytes());
-        *hasher.finalize().as_bytes()
+        ping_pow_hash_raw(
+            namespace,
+            &self.board_owner,
+            self.day,
+            &self.author_tag,
+            self.timestamp_ms,
+            nonce,
+        )
+    }
+
+    /// Leading zero bits achieved by `self.pow_nonce` for this ping.
+    pub fn pow_bits(&self, params: &DirectoryParametersV1) -> u32 {
+        leading_zero_bits(&self.pow_hash(&params.namespace, self.pow_nonce))
+    }
+
+    /// Verify and return the attached GhostKey details (if present and valid).
+    pub fn verified_ghostkey(
+        &self,
+        params: &DirectoryParametersV1,
+    ) -> Option<VerifiedDirectoryGhostKey> {
+        let proof = self.ghostkey_proof.as_ref()?;
+        let expected = ghostkey_ping_bind_message(
+            &params.namespace,
+            &self.board_owner,
+            self.day,
+            &self.author_tag,
+        );
+        proof.verify_for_payload(&expected).ok()
+    }
+
+    /// Search `chunk_size` sequential nonces for non-blocking async UI mining.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grind_pow_chunk(
+        namespace: &str,
+        board_owner: &[u8; 32],
+        day: u32,
+        author_tag: &[u8; 16],
+        timestamp_ms: i64,
+        min_bits: u32,
+        start_nonce: u64,
+        chunk_size: u64,
+    ) -> Option<(u64, u32)> {
+        let target = min_bits.clamp(PING_POW_BITS, MAX_PING_POW_BITS);
+        let mut nonce = start_nonce;
+        for _ in 0..chunk_size {
+            let digest = ping_pow_hash_raw(
+                namespace,
+                board_owner,
+                day,
+                author_tag,
+                timestamp_ms,
+                nonce,
+            );
+            let bits = leading_zero_bits(&digest);
+            if bits >= target {
+                return Some((nonce, bits));
+            }
+            nonce = nonce.wrapping_add(1);
+        }
+        None
     }
 
     /// Mine a 16-bit BLAKE3 PoW activity ping for `(board_owner, author_id, timestamp_ms)`.
@@ -425,29 +826,66 @@ impl DirectoryActivityPingV1 {
         author_id: &[u8; 32],
         timestamp_ms: i64,
     ) -> Result<Self, String> {
+        Self::new_with_options(
+            params,
+            board_owner,
+            author_id,
+            timestamp_ms,
+            PING_POW_BITS,
+            None,
+            None,
+        )
+    }
+
+    /// Create an activity ping with configurable PoW difficulty (or pre-mined
+    /// `pow_nonce_override` from async chunked UI grinding) and optional GhostKey proof.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_options(
+        params: &DirectoryParametersV1,
+        board_owner: [u8; 32],
+        author_id: &[u8; 32],
+        timestamp_ms: i64,
+        min_pow_bits: u32,
+        pow_nonce_override: Option<u64>,
+        ghostkey_proof: Option<DirectoryGhostKeyProofV1>,
+    ) -> Result<Self, String> {
         let day = utc_day_from_ms(timestamp_ms)?;
         let author_tag = derive_daily_author_tag(&board_owner, author_id, day);
+        let target_bits = min_pow_bits.clamp(PING_POW_BITS, MAX_PING_POW_BITS);
         let mut ping = Self {
             board_owner,
             day,
             author_tag,
             timestamp_ms,
             pow_nonce: 0,
+            ghostkey_proof,
         };
-        let mut nonce = 0u64;
-        loop {
-            let digest = ping.pow_hash(&params.namespace, nonce);
-            if leading_zero_bits(&digest) >= PING_POW_BITS {
-                ping.pow_nonce = nonce;
-                break;
+        if let Some(premined) = pow_nonce_override {
+            ping.pow_nonce = premined;
+        } else {
+            let mut nonce = 0u64;
+            loop {
+                let digest = ping.pow_hash(&params.namespace, nonce);
+                if leading_zero_bits(&digest) >= target_bits {
+                    ping.pow_nonce = nonce;
+                    break;
+                }
+                nonce = nonce.wrapping_add(1);
             }
-            nonce = nonce.wrapping_add(1);
         }
         ping.verify(params)?;
         Ok(ping)
     }
 
     pub fn verify(&self, params: &DirectoryParametersV1) -> Result<(), String> {
+        self.verify_with_master_key(params, &None)
+    }
+
+    pub fn verify_with_master_key(
+        &self,
+        params: &DirectoryParametersV1,
+        master_key: &Option<Ed25519VerifyingKey>,
+    ) -> Result<(), String> {
         let expected_day = utc_day_from_ms(self.timestamp_ms)?;
         if self.day != expected_day {
             return Err("ping day does not match timestamp_ms".into());
@@ -458,6 +896,15 @@ impl DirectoryActivityPingV1 {
         let digest = self.pow_hash(&params.namespace, self.pow_nonce);
         if leading_zero_bits(&digest) < PING_POW_BITS {
             return Err("ping PoW does not meet difficulty".into());
+        }
+        if let Some(ref gk) = self.ghostkey_proof {
+            let expected = ghostkey_ping_bind_message(
+                &params.namespace,
+                &self.board_owner,
+                self.day,
+                &self.author_tag,
+            );
+            gk.verify_for_payload_with_master_key(&expected, master_key)?;
         }
         Ok(())
     }
@@ -600,6 +1047,8 @@ fn ping_digest(ping: &DirectoryActivityPingV1) -> [u8; 16] {
     hasher.update(&ping.day.to_le_bytes());
     hasher.update(&ping.author_tag);
     hasher.update(&ping.timestamp_ms.to_le_bytes());
+    hasher.update(&ping.pow_nonce.to_le_bytes());
+    hasher.update(&[u8::from(ping.ghostkey_proof.is_some())]);
     let d = hasher.finalize();
     let mut out = [0u8; 16];
     out.copy_from_slice(&d.as_bytes()[..16]);
@@ -702,10 +1151,18 @@ impl DirectoryStateV1 {
                     continue;
                 }
                 let key = ping.dedupe_key();
+                let incoming_rank = (
+                    ping.ghostkey_proof.is_some(),
+                    ping.timestamp_ms,
+                    ping.pow_nonce,
+                );
                 match deduped.get(&key) {
                     Some(existing)
-                        if (existing.timestamp_ms, existing.pow_nonce)
-                            >= (ping.timestamp_ms, ping.pow_nonce) => {}
+                        if (
+                            existing.ghostkey_proof.is_some(),
+                            existing.timestamp_ms,
+                            existing.pow_nonce,
+                        ) >= incoming_rank => {}
                     _ => {
                         deduped.insert(key, ping);
                     }
@@ -719,7 +1176,64 @@ impl DirectoryStateV1 {
                     .then_with(|| b.author_tag.cmp(&a.author_tag))
             });
             pings.truncate(MAX_PINGS_PER_BOARD);
+            // Bound embedded GhostKey certificates per board to MAX_GHOSTKEY_PINGS_PER_BOARD,
+            // retaining the newest/highest-value proofs and keeping older entries as lightweight PoW pings.
+            let gk_indices: Vec<usize> = pings
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, p)| p.ghostkey_proof.as_ref().map(|_| idx))
+                .collect();
+            if gk_indices.len() > MAX_GHOSTKEY_PINGS_PER_BOARD {
+                let mut ranked_gk: Vec<(usize, (u32, i64, u32, [u8; 16]))> = gk_indices
+                    .into_iter()
+                    .map(|idx| {
+                        let p = &pings[idx];
+                        let usd = p
+                            .ghostkey_proof
+                            .as_ref()
+                            .and_then(|g| g.unverified_fingerprint_and_usd())
+                            .map(|(_, u)| u)
+                            .unwrap_or(0);
+                        (idx, (p.day, p.timestamp_ms, usd, p.author_tag))
+                    })
+                    .collect();
+                ranked_gk.sort_by(|a, b| b.1.cmp(&a.1));
+                for &(idx, _) in ranked_gk.iter().skip(MAX_GHOSTKEY_PINGS_PER_BOARD) {
+                    pings[idx].ghostkey_proof = None;
+                }
+            }
             entry.recent_pings = pings;
+        }
+
+        // 3.5. Enforce on-chain anti-DoS cap per GhostKey fingerprint (MAX_LISTINGS_PER_GHOSTKEY_ONCHAIN).
+        //      Retain the top entries per fingerprint deterministically by (top_30d, active_now) rank keys.
+        let mut by_gk_fp: BTreeMap<[u8; 8], Vec<[u8; 32]>> = BTreeMap::new();
+        for (owner, entry) in &active_map {
+            if let Some((fp, _)) = entry
+                .listing
+                .ghostkey_proof
+                .as_ref()
+                .and_then(|g| g.unverified_fingerprint_and_usd())
+            {
+                by_gk_fp.entry(fp).or_default().push(*owner);
+            }
+        }
+        let mut evicted_by_gk: Vec<[u8; 32]> = Vec::new();
+        for owners in by_gk_fp.values() {
+            if owners.len() <= MAX_LISTINGS_PER_GHOSTKEY_ONCHAIN {
+                continue;
+            }
+            let mut ranked: Vec<[u8; 32]> = owners.clone();
+            ranked.sort_by(|a, b| {
+                let ea = &active_map[a];
+                let eb = &active_map[b];
+                (eb.top_30d_rank_key(), eb.active_now_rank_key())
+                    .cmp(&(ea.top_30d_rank_key(), ea.active_now_rank_key()))
+            });
+            evicted_by_gk.extend(ranked.into_iter().skip(MAX_LISTINGS_PER_GHOSTKEY_ONCHAIN));
+        }
+        for owner in evicted_by_gk {
+            active_map.remove(&owner);
         }
 
         // 4. Retain Top-50 `Top (30d)` plus Top-50 remaining `Active Now` (up to 100 boards).
@@ -1140,6 +1654,7 @@ mod tests {
             author_tag: [1u8; 16],
             timestamp_ms: ts,
             pow_nonce: 0,
+            ghostkey_proof: None,
         };
         assert!(zero_ping.verify(&params).is_err());
     }
@@ -1230,6 +1745,7 @@ mod tests {
                 generation: 2,
                 delisted: true,
                 pow_nonce: 0,
+                ghostkey_proof: None,
                 signature: dummy_sig.clone(),
             });
         }
@@ -1264,6 +1780,7 @@ mod tests {
                     author_tag: tag,
                     timestamp_ms: 495 * MS_PER_DAY + i as i64,
                     pow_nonce: 0,
+                    ghostkey_proof: None,
                 });
             }
             state.entries.push(DirectoryBoardEntryV1 {
@@ -1278,6 +1795,7 @@ mod tests {
                     generation: 1,
                     delisted: false,
                     pow_nonce: 0,
+                    ghostkey_proof: None,
                     signature: dummy_sig.clone(),
                 },
                 recent_pings: pings,
@@ -1301,6 +1819,7 @@ mod tests {
                     generation: 1,
                     delisted: false,
                     pow_nonce: 0,
+                    ghostkey_proof: None,
                     signature: dummy_sig.clone(),
                 },
                 recent_pings: vec![],
@@ -1324,6 +1843,7 @@ mod tests {
                     generation: 1,
                     delisted: false,
                     pow_nonce: 0,
+                    ghostkey_proof: None,
                     signature: dummy_sig.clone(),
                 },
                 recent_pings: vec![],
@@ -1548,6 +2068,7 @@ mod tests {
                     author_tag: tag,
                     timestamp_ms: (base_day - 5 + d as i64) * MS_PER_DAY + i as i64,
                     pow_nonce: 0,
+                    ghostkey_proof: None,
                 });
             }
             baseline.entries.push(DirectoryBoardEntryV1 {
@@ -1562,6 +2083,7 @@ mod tests {
                     generation: 1,
                     delisted: false,
                     pow_nonce: 0,
+                    ghostkey_proof: None,
                     signature: dummy_sig.clone(),
                 },
                 recent_pings: pings,
@@ -1581,6 +2103,7 @@ mod tests {
                     generation: 1,
                     delisted: false,
                     pow_nonce: 0,
+                    ghostkey_proof: None,
                     signature: dummy_sig.clone(),
                 },
                 recent_pings: Vec::new(),
@@ -1791,5 +2314,198 @@ mod tests {
             .expect("newer generation must emit delta");
         s1.apply_delta(&params, &upgrade).unwrap();
         assert_eq!(s1, s2);
+    }
+
+    #[test]
+    fn weights_and_variable_pow_work() {
+        assert_eq!(pow_weight(16), 1);
+        assert_eq!(pow_weight(18), 2);
+        assert_eq!(pow_weight(20), 4);
+        assert_eq!(pow_weight(22), 8);
+        assert_eq!(pow_weight(24), 16);
+        assert_eq!(pow_weight(28), 16);
+        assert_eq!(ghostkey_weight(5), 5);
+        assert_eq!(ghostkey_weight(250), 100);
+        assert_eq!(combined_weight(20, Some(5)), 9);
+        assert_eq!(combined_weight(18, None), 2);
+
+        let params = DirectoryParametersV1::default();
+        let owner = owner_from_seed(90);
+        let ts = 1_750_000_000_000i64;
+        let listing = DirectoryListingV1::new_signed_with_options(
+            &params,
+            owner.vks.clone(),
+            &owner.hybrid_sk,
+            "High PoW Board".into(),
+            "Strong listing".into(),
+            "tech".into(),
+            ts,
+            ts,
+            1,
+            false,
+            20,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(listing.pow_bits(&params) >= 20);
+
+        let author = [42u8; 32];
+        let owner_id = board_owner_key_set_id(&owner.vks);
+        let ping = DirectoryActivityPingV1::new_with_options(
+            &params,
+            owner_id,
+            &author,
+            ts,
+            18,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(ping.pow_bits(&params) >= 18);
+    }
+
+    #[test]
+    fn ghostkey_proof_verifies_and_caps_listings_and_pings_deterministically() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use ghostkey_lib::notary_certificate::NotaryCertificateV1;
+
+        #[derive(Serialize)]
+        struct TestScopedPayload {
+            requestor: TestRequestor,
+            #[serde(with = "serde_bytes")]
+            payload: Vec<u8>,
+        }
+        #[derive(Serialize)]
+        enum TestRequestor {
+            WebApp(Vec<u8>),
+        }
+
+        let master_sk = SigningKey::from_bytes(&[1u8; 32]);
+        let master_vk = master_sk.verifying_key();
+        let info = r#"{"action":"freenet-donation","amount":5}"#.to_string();
+        let (notary_cert, notary_rsa_sk) =
+            NotaryCertificateV1::new(&master_sk, &info).expect("notary cert");
+        let (gk_cert, gk_sk) = GhostkeyCertificateV1::new(&notary_cert, &notary_rsa_sk);
+        let cert_pem = gk_cert.to_armored_string().expect("armor cert");
+
+        let make_proof = |expected_payload: Vec<u8>| -> DirectoryGhostKeyProofV1 {
+            let mut scoped_payload = Vec::new();
+            ciborium::ser::into_writer(
+                &TestScopedPayload {
+                    requestor: TestRequestor::WebApp(vec![9u8; 32]),
+                    payload: expected_payload,
+                },
+                &mut scoped_payload,
+            )
+            .unwrap();
+            let signature = gk_sk.sign(&scoped_payload);
+            DirectoryGhostKeyProofV1 {
+                scoped_payload,
+                signature,
+                certificate_pem: cert_pem.clone(),
+            }
+        };
+
+        let params = DirectoryParametersV1::default();
+        let owner = owner_from_seed(91);
+        let owner_id = board_owner_key_set_id(&owner.vks);
+        let ts = 1_750_000_000_000i64;
+        let bind_msg = ghostkey_listing_bind_message(&params.namespace, &owner_id);
+        let proof = make_proof(bind_msg.clone());
+        let verified = proof
+            .verify_for_payload_with_master_key(&bind_msg, &Some(master_vk))
+            .expect("valid synthetic ghostkey");
+        assert_eq!(verified.amount_usd, 5);
+        assert_eq!(
+            proof.unverified_fingerprint_and_usd(),
+            Some((verified.fingerprint, 5))
+        );
+
+        // Replay against a different board must fail verification.
+        let other_owner = owner_from_seed(92);
+        let other_id = board_owner_key_set_id(&other_owner.vks);
+        let wrong_bind = ghostkey_listing_bind_message(&params.namespace, &other_id);
+        assert!(proof
+            .verify_for_payload_with_master_key(&wrong_bind, &Some(master_vk))
+            .is_err());
+
+        // Test on-chain MAX_LISTINGS_PER_GHOSTKEY_ONCHAIN (10) cap + CRDT idempotence.
+        let mut state = DirectoryStateV1::default();
+        for i in 0..(MAX_LISTINGS_PER_GHOSTKEY_ONCHAIN + 3) {
+            let o = owner_from_seed(100 + i as u8);
+            let oid = board_owner_key_set_id(&o.vks);
+            let o_proof = make_proof(ghostkey_listing_bind_message(&params.namespace, &oid));
+            let mut l = DirectoryListingV1::new_signed(
+                &params,
+                o.vks.clone(),
+                &o.hybrid_sk,
+                format!("GK Forum {i}"),
+                String::new(),
+                String::new(),
+                ts + (i as i64) * 1_000,
+                ts + (i as i64) * 1_000,
+                1,
+                false,
+            )
+            .unwrap();
+            l.ghostkey_proof = Some(o_proof);
+            state.entries.push(DirectoryBoardEntryV1 {
+                listing: l,
+                recent_pings: Vec::new(),
+            });
+        }
+        state.compact();
+        assert_eq!(state.entries.len(), MAX_LISTINGS_PER_GHOSTKEY_ONCHAIN);
+        let once = state.clone();
+        state.compact();
+        assert_eq!(state, once, "compact must be idempotent");
+
+        // Test MAX_GHOSTKEY_PINGS_PER_BOARD (12) cap preserves all pings while stripping excess certs.
+        let mut ping_state = DirectoryStateV1::default();
+        let base_listing = DirectoryListingV1::new_signed(
+            &params,
+            owner.vks.clone(),
+            &owner.hybrid_sk,
+            "Ping Cap Forum".into(),
+            String::new(),
+            String::new(),
+            ts,
+            ts,
+            1,
+            false,
+        )
+        .unwrap();
+        let mut pings = Vec::new();
+        for i in 0..(MAX_GHOSTKEY_PINGS_PER_BOARD + 5) {
+            let author = [i as u8 + 1; 32];
+            let p_ts = ts + (i as i64) * 10_000;
+            let day = utc_day_from_ms(p_ts).unwrap();
+            let tag = derive_daily_author_tag(&owner_id, &author, day);
+            let p_proof = make_proof(ghostkey_ping_bind_message(
+                &params.namespace,
+                &owner_id,
+                day,
+                &tag,
+            ));
+            let mut ping = DirectoryActivityPingV1::mine(&params, owner_id, &author, p_ts).unwrap();
+            ping.ghostkey_proof = Some(p_proof);
+            pings.push(ping);
+        }
+        ping_state.entries.push(DirectoryBoardEntryV1 {
+            listing: base_listing,
+            recent_pings: pings,
+        });
+        ping_state.compact();
+        assert_eq!(
+            ping_state.entries[0].recent_pings.len(),
+            MAX_GHOSTKEY_PINGS_PER_BOARD + 5
+        );
+        let kept_gk = ping_state.entries[0]
+            .recent_pings
+            .iter()
+            .filter(|p| p.ghostkey_proof.is_some())
+            .count();
+        assert_eq!(kept_gk, MAX_GHOSTKEY_PINGS_PER_BOARD);
     }
 }

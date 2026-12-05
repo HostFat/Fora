@@ -9,9 +9,6 @@ pub fn CreateBoardModal() -> Element {
     let mut nickname = use_signal(String::new);
     let mut error_msg = use_signal(|| None::<String>);
     let mut is_private = use_signal(|| false);
-    let mut list_in_directory = use_signal(|| true);
-    let mut directory_description = use_signal(String::new);
-    let mut directory_tag = use_signal(String::new);
     let mut selected_profile = use_signal(|| 0usize);
     // Only matters for a private board with an existing profile. The default
     // derives a board key; opting in reuses the root key and links the boards.
@@ -82,25 +79,6 @@ pub fn CreateBoardModal() -> Element {
             }
         };
         let private = *is_private.read();
-        let should_list = !private && *list_in_directory.read();
-        let dir_desc = directory_description.read().trim().to_string();
-        let dir_tag = directory_tag.read().trim().to_string();
-        if should_list && dir_desc.len() > fora_directory_core::MAX_DESCRIPTION_BYTES {
-            error_msg.set(Some(tf(
-                "Directory description must be at most {max} bytes.",
-                &[("max", &fora_directory_core::MAX_DESCRIPTION_BYTES.to_string())],
-            )));
-            return;
-        }
-        if should_list && dir_tag.len() > fora_directory_core::MAX_TAG_BYTES {
-            error_msg.set(Some(tf(
-                "Directory tag must be at most {max} bytes.",
-                &[("max", &fora_directory_core::MAX_TAG_BYTES.to_string())],
-            )));
-            return;
-        }
-        let owner_sk_for_dir = owner_sk.clone();
-        let board_name_for_dir = name.clone();
         // A fresh identity is already unlinkable; a public board cannot hide
         // the posting key either. Only a private board with an existing
         // profile can derive, and that is the default.
@@ -147,44 +125,13 @@ pub fn CreateBoardModal() -> Element {
         info!("🔵 Marking board for synchronization...");
         mark_needs_sync(new_board_key);
         info!("🔵 Board marked for sync");
-        if should_list {
-            crate::components::app::toasts::show(t(
-                "Forum created. Publishing forum & public directory listing…",
-            ));
-            crate::util::safe_spawn_local(async move {
-                match crate::components::app::directory_contract::publish_board_listing(
-                    owner_sk_for_dir,
-                    board_name_for_dir,
-                    dir_desc,
-                    dir_tag,
-                )
-                .await
-                {
-                    Ok(()) => {
-                        crate::components::app::toasts::show(t(
-                            "Forum listed in Public Directory (Explore).",
-                        ));
-                    }
-                    Err(err) => {
-                        crate::components::app::toasts::show_error(tf(
-                            "Could not list forum in Public Directory: {error}",
-                            &[("error", &err.to_string())],
-                        ));
-                    }
-                }
-            });
-        } else {
-            crate::components::app::toasts::show(t("Forum created. Publishing it now…"));
-        }
+        crate::components::app::toasts::show(t("Forum created. Publishing it now…"));
 
         // Reset and close modal
         info!("🔵 Resetting form fields...");
         board_name.set(String::new());
         nickname.set(String::new());
         is_private.set(false);
-        list_in_directory.set(true);
-        directory_description.set(String::new());
-        directory_tag.set(String::new());
         selected_profile.set(0);
         same_identity.set(false);
         standalone_board.set(false);
@@ -353,13 +300,7 @@ pub fn CreateBoardModal() -> Element {
                             class: "mt-0.5 w-4 h-4 rounded border-border text-accent focus:ring-accent/50",
                             checked: *is_private.read(),
                             onchange: move |evt| {
-                                let priv_val = evt.checked();
-                                is_private.set(priv_val);
-                                if priv_val {
-                                    list_in_directory.set(false);
-                                } else {
-                                    list_in_directory.set(true);
-                                }
+                                is_private.set(evt.checked());
                             },
                         }
                         div { class: "flex flex-col",
@@ -371,64 +312,8 @@ pub fn CreateBoardModal() -> Element {
                     }
 
                     if !*is_private.read() {
-                        div { class: "space-y-3 pt-1 border-t border-border/60",
-                            label { class: "flex items-start gap-3 cursor-pointer",
-                                input {
-                                    r#type: "checkbox",
-                                    class: "mt-0.5 w-4 h-4 rounded border-border text-accent focus:ring-accent/50",
-                                    checked: *list_in_directory.read(),
-                                    onchange: move |evt| list_in_directory.set(evt.checked()),
-                                }
-                                div { class: "flex flex-col",
-                                    span { class: "text-sm text-text", {t("List in Public Directory (Explore)")} }
-                                    span { class: "text-xs text-text-muted",
-                                        {t("Optional. Publishes only the forum name, description, and tag so others can discover it. You can remove it anytime in Forum Settings.")}
-                                    }
-                                }
-                            }
-                            if *list_in_directory.read() {
-                                div { class: "space-y-2.5 pl-7",
-                                    div {
-                                        div { class: "flex items-center justify-between mb-1",
-                                            label { class: "block text-xs font-medium text-text-muted", {t("Short description (optional)")} }
-                                            span {
-                                                class: if directory_description.read().len() > fora_directory_core::MAX_DESCRIPTION_BYTES {
-                                                    "text-[11px] text-red-400"
-                                                } else {
-                                                    "text-[11px] text-text-muted"
-                                                },
-                                                "{directory_description.read().len()}/{fora_directory_core::MAX_DESCRIPTION_BYTES}"
-                                            }
-                                        }
-                                        input {
-                                            class: "w-full px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder-text-muted focus:outline-none focus:border-accent",
-                                            dir: "auto",
-                                            value: "{directory_description}",
-                                            placeholder: t("What is this forum about?"),
-                                            oninput: move |evt| directory_description.set(evt.value()),
-                                        }
-                                    }
-                                    div {
-                                        div { class: "flex items-center justify-between mb-1",
-                                            label { class: "block text-xs font-medium text-text-muted", {t("Language or topic tag (optional)")} }
-                                            span {
-                                                class: if directory_tag.read().len() > fora_directory_core::MAX_TAG_BYTES {
-                                                    "text-[11px] text-red-400"
-                                                } else {
-                                                    "text-[11px] text-text-muted"
-                                                },
-                                                "{directory_tag.read().len()}/{fora_directory_core::MAX_TAG_BYTES}"
-                                            }
-                                        }
-                                        input {
-                                            class: "w-full px-3 py-1.5 bg-surface border border-border rounded-lg text-xs text-text placeholder-text-muted focus:outline-none focus:border-accent",
-                                            value: "{directory_tag}",
-                                            placeholder: t("e.g. en, it, tech, privacy"),
-                                            oninput: move |evt| directory_tag.set(evt.value()),
-                                        }
-                                    }
-                                }
-                            }
+                        p { class: "text-xs text-text-muted pt-1 border-t border-border/60",
+                            {t("New public forums are not listed automatically. Once ready, you can publish this forum to Explore in Forum Settings with Proof-of-Work and an optional GhostKey.")}
                         }
                     }
 
