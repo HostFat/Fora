@@ -169,19 +169,21 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                             oninput: move |event| description.set(event.value()),
                         }
                     }
-                    div {
-                        label {
-                            r#for: "structure-modal-icon",
-                            class: "block text-sm font-medium text-text mb-1",
-                            {t("Icon (emoji)")}
-                        }
-                        input {
-                            id: "structure-modal-icon",
-                            name: "section_icon",
-                            class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
-                            placeholder: t("Type an emoji (optional)"),
-                            value: "{icon}",
-                            oninput: move |event| icon.set(event.value()),
+                    if !request.is_group {
+                        div {
+                            label {
+                                r#for: "structure-modal-icon",
+                                class: "block text-sm font-medium text-text mb-1",
+                                {t("Icon (emoji)")}
+                            }
+                            input {
+                                id: "structure-modal-icon",
+                                name: "section_icon",
+                                class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
+                                placeholder: t("Type an emoji (optional)"),
+                                value: "{icon}",
+                                oninput: move |event| icon.set(event.value()),
+                            }
                         }
                     }
                     if !request.is_group && !request.lock_parent {
@@ -265,21 +267,23 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                             {t("Images allowed in this section")}
                         }
                     }
-                    div {
-                        p { class: "block text-sm font-medium text-text mb-2", {t("Color *")} }
-                        div { class: "flex flex-wrap gap-2",
-                            for (hex, _color_name) in COLOR_PRESETS.iter() {
-                                button {
-                                    key: "{hex}",
-                                    r#type: "button",
-                                    title: color_preset_label(hex),
-                                    class: if color.read().eq_ignore_ascii_case(hex) {
-                                        "w-8 h-8 rounded-full ring-2 ring-offset-2 ring-accent ring-offset-panel"
-                                    } else {
-                                        "w-8 h-8 rounded-full hover:scale-110 transition-transform"
-                                    },
-                                    style: "background-color: {hex};",
-                                    onclick: move |_| color.set((*hex).to_string()),
+                    if !request.is_group {
+                        div {
+                            p { class: "block text-sm font-medium text-text mb-2", {t("Color *")} }
+                            div { class: "flex flex-wrap gap-2",
+                                for (hex, _color_name) in COLOR_PRESETS.iter() {
+                                    button {
+                                        key: "{hex}",
+                                        r#type: "button",
+                                        title: color_preset_label(hex),
+                                        class: if color.read().eq_ignore_ascii_case(hex) {
+                                            "w-8 h-8 rounded-full ring-2 ring-offset-2 ring-accent ring-offset-panel"
+                                        } else {
+                                            "w-8 h-8 rounded-full hover:scale-110 transition-transform"
+                                        },
+                                        style: "background-color: {hex};",
+                                        onclick: move |_| color.set((*hex).to_string()),
+                                    }
                                 }
                             }
                         }
@@ -377,8 +381,12 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                             let draft = NewSection {
                                 name: name.read().clone(),
                                 description: Some(description.read().clone()),
-                                icon: Some(icon.read().clone()),
-                                color: color.read().clone(),
+                                icon: if request.is_group { None } else { Some(icon.read().clone()) },
+                                color: if request.is_group {
+                                    "#6366f1".to_string()
+                                } else {
+                                    color.read().clone()
+                                },
                                 parent,
                                 is_group: request.is_group,
                                 allowed_roles: selected_roles.read().clone(),
