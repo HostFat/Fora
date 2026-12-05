@@ -26,6 +26,19 @@ pub(crate) fn now_ms() -> f64 {
     }
 }
 
+/// Project `state` to the slim root form accepted by `fora-contract`.
+///
+/// `ChatBoardStateV1::slim_root_projection()` strips sharded fields (`members`,
+/// `member_info`, `suspensions`, etc.), while `board.board_state.authority_root`
+/// is signed over the full local member set. Leaving a full-member
+/// `authority_root` on a slim root with empty `members` causes `fora-contract`
+/// to reject the state with "the authority root does not match the board members".
+pub(crate) fn slim_root_state(state: &ChatBoardStateV1) -> ChatBoardStateV1 {
+    let mut slim = state.slim_root_projection();
+    slim.authority_root = Default::default();
+    slim
+}
+
 pub static SYNC_INFO: GlobalSignal<SyncInfo> = Global::new(SyncInfo::new);
 
 /// How long an unconfirmed change keeps the "Syncing" chip visible. A change
@@ -172,7 +185,7 @@ impl SyncInfo {
 
     pub fn update_last_synced_state(&mut self, owner_key: &KeySetId, state: &ChatBoardStateV1) {
         if let Some(sync_info) = self.map.get_mut(owner_key) {
-            sync_info.last_synced_state = Some(state.slim_root_projection());
+            sync_info.last_synced_state = Some(slim_root_state(state));
         }
     }
 
@@ -223,7 +236,7 @@ impl SyncInfo {
             // Add board to awaiting list if it's disconnected
             if sync_info.sync_status == BoardSyncStatus::Disconnected {
                 boards_awaiting_subscription
-                    .insert(*key, board_data.board_state.slim_root_projection());
+                    .insert(*key, slim_root_state(&board_data.board_state));
             }
 
             // Check for subscription timeout - if subscribing for longer than REPUT_DELAY_MS,
@@ -240,7 +253,7 @@ impl SyncInfo {
                         // Reset to disconnected to trigger re-PUT
                         // We can't modify the map while iterating, so collect for later
                         boards_awaiting_subscription
-                            .insert(*key, board_data.board_state.slim_root_projection());
+                            .insert(*key, slim_root_state(&board_data.board_state));
                     }
                 }
             }
@@ -316,7 +329,7 @@ impl SyncInfo {
             // using the state comparison only.
             let revision_pending = sync_info.last_synced_state.is_some()
                 && sync_info.local_revision > sync_info.acked_revision;
-            let slim_state = board_data.board_state.slim_root_projection();
+            let slim_state = slim_root_state(&board_data.board_state);
             let states_match = sync_info.last_synced_state.as_ref() == Some(&slim_state)
                 && !revision_pending;
 
@@ -380,7 +393,7 @@ impl SyncInfo {
     /// Register that the state's current value has been sent to the network
     pub fn state_updated(&mut self, owner_key: &KeySetId, new_state: ChatBoardStateV1) {
         if let Some(sync_info) = self.map.get_mut(owner_key) {
-            sync_info.last_synced_state = Some(new_state.slim_root_projection());
+            sync_info.last_synced_state = Some(slim_root_state(&new_state));
         }
     }
 }

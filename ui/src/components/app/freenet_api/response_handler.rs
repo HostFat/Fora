@@ -997,7 +997,7 @@ pub(crate) async fn republish_board(
         code,
         Parameters::from(crate::util::to_cbor_vec(&parameters)),
     )));
-    let slim_state = state.slim_root_projection();
+    let slim_state = crate::components::app::sync_info::slim_root_state(state);
     let request = ContractRequest::Put {
         contract,
         state: WrappedState::new(crate::util::to_cbor_vec(&slim_state)),

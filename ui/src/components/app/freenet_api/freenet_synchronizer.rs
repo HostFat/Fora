@@ -816,6 +816,36 @@ impl FreenetSynchronizer {
                                             );
                                         }
                                     }
+                                } else {
+                                    // Surface non-"not found" board contract errors (e.g.
+                                    // validation failures or operation errors) immediately on
+                                    // the sync chip instead of leaving "Syncing…" spinning for 60s.
+                                    let matching_boards: Vec<KeySetId> = {
+                                        let boards = BOARDS.read();
+                                        boards
+                                            .map
+                                            .keys()
+                                            .filter(|board_key| {
+                                                let id = owner_vk_to_contract_key(board_key)
+                                                    .id()
+                                                    .to_string();
+                                                err_str.contains(&id)
+                                            })
+                                            .copied()
+                                            .collect()
+                                    };
+                                    if !matching_boards.is_empty() {
+                                        let msg = err_str.clone();
+                                        crate::util::defer(move || {
+                                            let mut sync_info = SYNC_INFO.write();
+                                            for board_key in matching_boards {
+                                                sync_info.update_sync_status(
+                                                    &board_key,
+                                                    BoardSyncStatus::Error(msg.clone()),
+                                                );
+                                            }
+                                        });
+                                    }
                                 }
                             }
                         }

@@ -886,6 +886,40 @@ fn test_new_board_state_is_normalized() {
     }
 }
 
+#[test]
+fn fresh_hd_board_slim_root_verifies_and_is_normalized() {
+    for private in [false, true] {
+        let owner_sk = gen_key();
+        let profile_sk = gen_key();
+        let mut boards = empty_boards();
+        let key = boards.create_new_board_with_identity(
+            owner_sk,
+            IdentityProfile::new("Alice".to_string(), profile_sk),
+            BoardIdentityMode::Same,
+            "HD Forum".to_string(),
+            "Alice".to_string(),
+            private,
+        );
+        let params = ChatBoardParametersV1 { owner: key };
+        let board = boards.map.get(&key).unwrap();
+        let slim = crate::components::app::sync_info::slim_root_state(&board.board_state);
+        slim.verify_slim_root()
+            .expect("slim root invariant must hold on fresh HD board");
+        slim.verify_with_section(&params, None)
+            .expect("slim root must pass fora-contract verification");
+        let mut normalized = slim.clone();
+        normalized
+            .normalize(&params)
+            .expect("slim root cleanup must succeed");
+        assert_eq!(
+            normalized,
+            slim,
+            "fresh {} HD board slim root must be a fixpoint",
+            if private { "private" } else { "public" }
+        );
+    }
+}
+
 /// Two participants: the owner creates a private board, the invitee joins,
 /// and both read the encrypted board name and a private post while an
 /// outsider cannot. This is the data path the "Private board" checkbox
