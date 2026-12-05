@@ -18,6 +18,26 @@ use std::collections::HashMap;
 static SPECTATOR_FETCHES: GlobalSignal<HashMap<KeySetId, (f64, u32)>> =
     Global::new(HashMap::new);
 
+/// After this many unsuccessful fetch attempts without receiving contract state,
+/// stop showing an infinite loading spinner and mark the preview as unavailable.
+pub const SPECTATOR_UNAVAILABLE_AFTER_ATTEMPTS: u32 = 3;
+
+/// Return `true` when a read-only preview board has repeatedly failed to load
+/// from Freenet and should stop spinning.
+pub fn is_spectator_unavailable(owner_vk: &KeySetId) -> bool {
+    SPECTATOR_FETCHES
+        .read()
+        .get(owner_vk)
+        .is_some_and(|(_, count)| *count >= SPECTATOR_UNAVAILABLE_AFTER_ATTEMPTS)
+}
+
+/// Clear tracked fetch attempts for a read-only board (on state load or removal).
+pub fn reset_spectator_fetch(owner_vk: &KeySetId) {
+    SPECTATOR_FETCHES.with_mut(|fetches| {
+        fetches.remove(owner_vk);
+    });
+}
+
 /// Register the board locally (if needed), select it and let the tick fetch it.
 pub fn open_spectator_board(owner_vk: KeySetId) -> Result<(), String> {
     if BOARDS.read().map.contains_key(&owner_vk) {
@@ -71,13 +91,16 @@ pub fn open_spectator_board(owner_vk: KeySetId) -> Result<(), String> {
     });
 
     SYNC_INFO.with_mut(|sync_info| sync_info.register_new_board(owner_vk));
+    reset_spectator_fetch(&owner_vk);
     info!(
         "Opening board {:?} as a spectator, contract {}",
         fora_core::board_state::member::MemberId::from(&owner_vk),
         contract_key.id()
     );
-    // The synchronizer fetches the state on its next pass: at this point the
-    // WebSocket may still be connecting.
+    // Trigger an immediate fetch instead of waiting for the next periodic tick.
+    crate::util::safe_spawn_local(async {
+        fetch_pending_spectator_boards().await;
+    });
     Ok(())
 }
 
@@ -97,18 +120,13 @@ pub async fn fetch_pending_spectator_boards() {
         boards
             .map
             .iter()
-            .filter(|(_, board)| board.spectator)
-            .filter(|(_, board)| {
-                board.board_state.members.members.is_empty()
-                    && board.board_state.topics.entries.is_empty()
-                    && board.board_state.sections.sections.is_empty()
-            })
+            .filter(|(_, board)| board.spectator && board.is_awaiting_initial_sync())
             .filter(|(key, _)| {
                 let (last, count) = attempts.get(*key).copied().unwrap_or((0.0, 0));
                 // A contract that no neighbour has seen yet can take minutes to
                 // route. Back off instead of giving up after a few tries.
                 let delay = crate::util::retry::spectator_delay_ms(count);
-                count < 20 && now - last > delay
+                count < 20 && (count == 0 || now - last > delay)
             })
             .map(|(key, _)| *key)
             .collect()

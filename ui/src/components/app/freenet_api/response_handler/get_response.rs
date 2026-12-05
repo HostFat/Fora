@@ -648,6 +648,7 @@ pub async fn handle_get_response(
                         // fetched state as it is, the visitor never writes.
                         if board_data.spectator {
                             board_data.board_state = retrieved_state.clone();
+                            crate::util::spectator::reset_spectator_fetch(&owner_vk);
                             info!(
                                 "Loaded the state of read-only board {:?}",
                                 MemberId::from(owner_vk)

@@ -556,7 +556,8 @@ pub fn build_vault_payload(
         .filter(|name| {
             !name.is_empty()
                 && !(name == "Default Board Name"
-                    && bd.board_state.configuration.configuration.configuration_version == 0
+                    && bd.board_state.configuration.configuration.owner_member_id
+                        != fora_core::board_state::member::MemberId::from(&owner_vk)
                     && bd.board_state.sections.sections.is_empty()
                     && bd.board_state.topics.entries.is_empty())
         });

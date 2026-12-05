@@ -368,6 +368,14 @@ impl BoardData {
         if is_owner {
             return false;
         }
+        // Once the real configuration has arrived from Freenet (`owner_member_id`
+        // matches this board's owner key rather than the zero placeholder from
+        // `ChatBoardStateV1::default()`), the board is synced even if it
+        // currently has zero members, sections, and topics.
+        let expected_owner = MemberId::from(&self.owner_vk);
+        if self.board_state.configuration.configuration.owner_member_id == expected_owner {
+            return false;
+        }
         self.board_state.members.members.is_empty()
             && self.board_state.topics.entries.is_empty()
             && self.board_state.sections.sections.is_empty()

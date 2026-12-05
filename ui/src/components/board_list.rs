@@ -124,14 +124,20 @@ pub(super) fn collect_board_entries() -> Vec<BoardListEntry> {
             let board_data = boards.map.get(&board_key)?;
             let board_id = bs58::encode(board_key.as_bytes()).into_string();
             let short_id = short_board_id(&board_id);
-            let awaiting_sync = board_data.is_awaiting_initial_sync();
+            let raw_awaiting_sync = board_data.is_awaiting_initial_sync();
+            let spectator_unavailable = board_data.spectator
+                && raw_awaiting_sync
+                && crate::util::spectator::is_spectator_unavailable(&board_key);
+            let awaiting_sync = raw_awaiting_sync && !spectator_unavailable;
             let sealed_name = &board_data
                 .board_state
                 .configuration
                 .configuration
                 .display
                 .name;
-            let original_name = if board_data.spectator && board_data.is_awaiting_initial_sync() {
+            let original_name = if spectator_unavailable {
+                t("Read-only forum — unavailable")
+            } else if board_data.spectator && awaiting_sync {
                 t("Read-only forum — loading…")
             } else {
                 match unseal_bytes_with_secrets(sealed_name, &board_data.secrets) {
@@ -142,8 +148,8 @@ pub(super) fn collect_board_entries() -> Vec<BoardListEntry> {
                                 .board_state
                                 .configuration
                                 .configuration
-                                .configuration_version
-                                == 0
+                                .owner_member_id
+                                != MemberId::from(&board_key)
                             && board_data.board_state.sections.sections.is_empty()
                             && board_data.board_state.topics.entries.is_empty()
                         {
@@ -459,6 +465,7 @@ fn remove_board_from_device(board_key: KeySetId) {
     BOARDS.with_mut(|boards| {
         boards.mark_board_removed(board_key, removed_now);
     });
+    crate::util::spectator::reset_spectator_fetch(&board_key);
     crate::components::app::vault_contract::schedule_vault_publish();
     let was_current = CURRENT_BOARD.read().owner_key == Some(board_key);
     if was_current {

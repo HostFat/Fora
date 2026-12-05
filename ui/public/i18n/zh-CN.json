@@ -1464,5 +1464,6 @@
   "− Additional Options...": "− 更多选项...",
   "Syncing forum…": "正在同步论坛…",
   "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "自定义域名仅隔离运行单个 Freenet 应用，因此无法直接从自定义域名访问 GhostKeys。请在本地 Freenet 节点或 web.freenet.org 打开 Fora 以绑定 GhostKey。",
-  "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "您的 Freenet 节点正处于 KEK 降级模式：对身份和论坛的本地更改无法保存。请在节点上运行 `freenet secrets kek-status`（如执行 `kek-reset`，可通过 24 词助记词备份恢复）。"
+  "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "您的 Freenet 节点正处于 KEK 降级模式：对身份和论坛的本地更改无法保存。请在节点上运行 `freenet secrets kek-status`（如执行 `kek-reset`，可通过 24 词助记词备份恢复）。",
+  "Read-only forum — unavailable": "只读论坛 — 暂不可用"
 }

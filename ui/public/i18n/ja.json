@@ -1464,5 +1464,6 @@
   "− Additional Options...": "− その他のオプション...",
   "Syncing forum…": "フォーラムを同期中…",
   "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "カスタムドメインは単一の Freenet アプリに分離されているため、カスタムドメインから GhostKeys に直接アクセスできません。GhostKey を紐づけるには、ローカルの Freenet ノードまたは web.freenet.org で Fora を開いてください。",
-  "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "Freenet ノードが縮退 KEK モードで動作しています：ID やフォーラムのローカル変更を保存できません。ノードで `freenet secrets kek-status` を実行してください（`kek-reset` を行う場合は 24 語のバックアップから復元できます）。"
+  "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "Freenet ノードが縮退 KEK モードで動作しています：ID やフォーラムのローカル変更を保存できません。ノードで `freenet secrets kek-status` を実行してください（`kek-reset` を行う場合は 24 語のバックアップから復元できます）。",
+  "Read-only forum — unavailable": "閲覧専用フォーラム — 利用できません"
 }

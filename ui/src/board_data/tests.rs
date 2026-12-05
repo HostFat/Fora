@@ -1821,6 +1821,17 @@ fn test_is_awaiting_initial_sync() {
         .sections
         .push(dummy_section);
     assert!(!pruned_board.is_awaiting_initial_sync());
+
+    // Brand-new empty board opened in read-only preview whose real configuration
+    // has already arrived from Freenet: NOT awaiting sync even with 0 members/sections/topics.
+    let mut empty_synced_preview = make_board(gen_key(), vec![]);
+    empty_synced_preview.spectator = true;
+    empty_synced_preview
+        .board_state
+        .configuration
+        .configuration
+        .owner_member_id = owner_vk.into();
+    assert!(!empty_synced_preview.is_awaiting_initial_sync());
 }
 
 /// The board-scoped key is stable for one board, differs between boards,
