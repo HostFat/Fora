@@ -22,8 +22,8 @@ use crate::i18n::{t, tf};
 use crate::util::format_dm_message_time;
 use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{
-    LdClock, LdEyeOff, LdFlame, LdGlobe, LdLink, LdRefreshCw, LdSearch, LdSettings, LdSparkles,
-    LdUsers, LdX,
+    LdClock, LdEyeOff, LdFlame, LdGlobe, LdInfo, LdLink, LdRefreshCw, LdSearch, LdSettings,
+    LdSparkles, LdUsers, LdX,
 };
 use fora_core::crypto::KeySetId;
 use fora_directory_core::{
@@ -479,6 +479,7 @@ pub fn ExploreView() -> Element {
     let mut selected_tag = use_signal(String::new);
     let mut only_new = use_signal(|| false);
     let mut mobile_tab = use_signal(|| MobileBucketTab::ActiveNow);
+    let mut info_modal_open = use_signal(|| false);
     let mut blacklist_modal_open = use_signal(|| false);
     let mut blacklist_input = use_signal(String::new);
     let mut blacklist_error = use_signal(|| None::<String>);
@@ -670,6 +671,14 @@ pub fn ExploreView() -> Element {
                     h2 { class: "text-base sm:text-lg font-semibold text-text flex items-center gap-2 truncate",
                         Ld { icon: LdGlobe, size: 18, class: "text-accent flex-shrink-0" }
                         span { class: "truncate", {t("Explore Public Forums")} }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "p-1 rounded-md text-accent hover:bg-surface transition-colors inline-flex items-center justify-center flex-shrink-0",
+                        title: t("How Explore works"),
+                        aria_label: t("How Explore works"),
+                        onclick: move |_| info_modal_open.set(true),
+                        Ld { icon: LdInfo, size: 16, class: "text-accent" }
                     }
                     if total_listed > 0 {
                         span { class: "hidden sm:inline-flex px-2 py-0.5 rounded-full bg-surface border border-border text-xs text-text-muted",
@@ -1515,6 +1524,89 @@ pub fn ExploreView() -> Element {
                             r#type: "button",
                             class: "px-4 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-sm text-text transition-colors",
                             onclick: move |_| blacklist_modal_open.set(false),
+                            {t("Close")}
+                        }
+                    }
+                }
+            }
+        }
+        if *info_modal_open.read() {
+            div {
+                class: "fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4",
+                role: "dialog",
+                aria_modal: "true",
+                tabindex: "0",
+                onmounted: move |evt| {
+                    spawn(async move {
+                        let _ = evt.set_focus(true).await;
+                    });
+                },
+                onkeydown: move |evt: KeyboardEvent| {
+                    if evt.key() == Key::Escape {
+                        evt.prevent_default();
+                        info_modal_open.set(false);
+                    }
+                },
+                onclick: move |_| info_modal_open.set(false),
+                div {
+                    class: "w-full max-w-lg max-h-[85vh] flex flex-col rounded-xl bg-panel border border-border shadow-xl overflow-hidden",
+                    onclick: move |evt| evt.stop_propagation(),
+                    div { class: "px-5 py-3.5 border-b border-border flex items-center justify-between gap-2 flex-shrink-0",
+                        h3 { class: "text-base font-semibold text-text flex items-center gap-2",
+                            Ld { icon: LdInfo, size: 16, class: "text-accent flex-shrink-0" }
+                            span { {t("How Explore works")} }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "p-1 rounded text-text-muted hover:text-text hover:bg-surface transition-colors",
+                            title: t("Close"),
+                            aria_label: t("Close"),
+                            onclick: move |_| info_modal_open.set(false),
+                            Ld { icon: LdX, size: 16 }
+                        }
+                    }
+                    div { class: "px-5 py-4 overflow-y-auto space-y-3.5 text-xs sm:text-sm text-text-muted leading-relaxed",
+                        p { class: "text-text",
+                            {t("Explore is a decentralized, permissionless directory stored on Freenet. There is no central server, curator, or operator deciding which forums appear.")}
+                        }
+                        div { class: "rounded-lg bg-surface border border-border p-3 space-y-1",
+                            p { class: "text-xs sm:text-sm font-semibold text-text",
+                                {t("Which forums appear here?")}
+                            }
+                            p {
+                                {t("Only public forums whose owner explicitly chose to publish them to Explore (in Forum Settings). Creating a public forum does not list it automatically, and private encrypted forums never appear here.")}
+                            }
+                        }
+                        div { class: "rounded-lg bg-surface border border-border p-3 space-y-1",
+                            p { class: "text-xs sm:text-sm font-semibold text-text",
+                                {t("Browsing vs. joining")}
+                            }
+                            p {
+                                {t("Clicking any forum opens a read-only preview first. Depending on the forum's entry policy, you can either join openly (with Proof-of-Work or GhostKey) or enter using an invite link from a member.")}
+                            }
+                        }
+                        div { class: "rounded-lg bg-surface border border-border p-3 space-y-1",
+                            p { class: "text-xs sm:text-sm font-semibold text-text",
+                                {t("Activity, ranking & anti-spam")}
+                            }
+                            p {
+                                {t("Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.")}
+                            }
+                        }
+                        div { class: "rounded-lg bg-surface border border-border p-3 space-y-1",
+                            p { class: "text-xs sm:text-sm font-semibold text-text",
+                                {t("Local filters & hidden forums")}
+                            }
+                            p {
+                                {t("Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.")}
+                            }
+                        }
+                    }
+                    div { class: "px-5 py-3 border-t border-border flex justify-end flex-shrink-0",
+                        button {
+                            r#type: "button",
+                            class: "px-4 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-sm text-text transition-colors",
+                            onclick: move |_| info_modal_open.set(false),
                             {t("Close")}
                         }
                     }

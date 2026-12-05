@@ -137,8 +137,14 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                         }
                     }
                     div {
-                        label { class: "block text-sm font-medium text-text mb-1", {t("Name *")} }
+                        label {
+                            r#for: "structure-modal-name",
+                            class: "block text-sm font-medium text-text mb-1",
+                            {t("Name *")}
+                        }
                         input {
+                            id: "structure-modal-name",
+                            name: "section_name",
                             class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
                             dir: "auto",
                             placeholder: t("Category name"),
@@ -148,8 +154,14 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                         }
                     }
                     div {
-                        label { class: "block text-sm font-medium text-text mb-1", {t("Description")} }
+                        label {
+                            r#for: "structure-modal-description",
+                            class: "block text-sm font-medium text-text mb-1",
+                            {t("Description")}
+                        }
                         textarea {
+                            id: "structure-modal-description",
+                            name: "section_description",
                             class: "w-full min-h-16 px-3 py-2 bg-surface border border-border rounded-lg text-text",
                             dir: "auto",
                             placeholder: t("Optional description"),
@@ -158,8 +170,14 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                         }
                     }
                     div {
-                        label { class: "block text-sm font-medium text-text mb-1", {t("Icon (emoji)")} }
+                        label {
+                            r#for: "structure-modal-icon",
+                            class: "block text-sm font-medium text-text mb-1",
+                            {t("Icon (emoji)")}
+                        }
                         input {
+                            id: "structure-modal-icon",
+                            name: "section_icon",
                             class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
                             placeholder: t("Type an emoji (optional)"),
                             value: "{icon}",
@@ -180,8 +198,14 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                             };
                             rsx! {
                                 div {
-                                    label { class: "block text-sm font-medium text-text mb-1", {t("Group")} }
+                                    label {
+                                        r#for: "structure-modal-group",
+                                        class: "block text-sm font-medium text-text mb-1",
+                                        {t("Group")}
+                                    }
                                     select {
+                                        id: "structure-modal-group",
+                                        name: "section_group",
                                         class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
                                         value: "{selected_group}",
                                         onchange: move |event| group_choice.set(event.value()),
@@ -211,8 +235,14 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                     }
                     if !request.is_group {
                         div {
-                            label { class: "block text-sm font-medium text-text mb-1", {t("Auto-moderated topics")} }
+                            label {
+                                r#for: "structure-modal-auto-mode",
+                                class: "block text-sm font-medium text-text mb-1",
+                                {t("Auto-moderated topics")}
+                            }
                             select {
+                                id: "structure-modal-auto-mode",
+                                name: "section_auto_mode",
                                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text",
                                 value: "{auto_mode}",
                                 onchange: move |event| auto_mode.set(event.value()),
@@ -226,6 +256,8 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                         }
                         label { class: "flex items-center gap-2 text-sm text-text cursor-pointer",
                             input {
+                                id: "structure-modal-images-allowed",
+                                name: "section_images_allowed",
                                 r#type: "checkbox",
                                 checked: *images_allowed.read(),
                                 onchange: move |event| images_allowed.set(event.checked()),
@@ -234,7 +266,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                         }
                     }
                     div {
-                        label { class: "block text-sm font-medium text-text mb-2", {t("Color *")} }
+                        p { class: "block text-sm font-medium text-text mb-2", {t("Color *")} }
                         div { class: "flex flex-wrap gap-2",
                             for (hex, _color_name) in COLOR_PRESETS.iter() {
                                 button {
@@ -254,7 +286,7 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                     }
                     if !request.is_group && !roles.is_empty() {
                         div {
-                            label { class: "block text-sm font-medium text-text mb-2", {t("Visible to")} }
+                            p { class: "block text-sm font-medium text-text mb-2", {t("Visible to")} }
                             p { class: "text-xs text-text-muted mb-2",
                                 {t("Leave this empty so everyone on the forum can read and post.")}
                             }
@@ -283,6 +315,8 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                             }
                             label { class: "flex items-center gap-2 mt-3 text-sm text-text cursor-pointer",
                                 input {
+                                    id: "structure-modal-hidden",
+                                    name: "section_hidden",
                                     r#type: "checkbox",
                                     checked: *hidden.read(),
                                     onchange: move |event| hidden.set(event.checked()),

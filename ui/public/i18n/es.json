@@ -1611,5 +1611,15 @@
   "Yes, Ban User": "Sí, expulsar usuario",
   "approved": "aprobada",
   "pending": "pendiente",
-  "rejected": "rechazada"
+  "rejected": "rechazada",
+  "How Explore works": "Cómo funciona Explorar",
+  "Explore is a decentralized, permissionless directory stored on Freenet. There is no central server, curator, or operator deciding which forums appear.": "Explorar es un directorio descentralizado y sin permisos almacenado en Freenet. No hay ningún servidor central, curador ni operador que decida qué foros aparecen.",
+  "Which forums appear here?": "¿Qué foros aparecen aquí?",
+  "Only public forums whose owner explicitly chose to publish them to Explore (in Forum Settings). Creating a public forum does not list it automatically, and private encrypted forums never appear here.": "Solo los foros públicos cuyo propietario decidió publicarlos explícitamente en Explorar (desde Configuración del foro). Crear un foro público no lo lista automáticamente, y los foros privados cifrados nunca aparecen aquí.",
+  "Browsing vs. joining": "Vista previa y acceso",
+  "Clicking any forum opens a read-only preview first. Depending on the forum's entry policy, you can either join openly (with Proof-of-Work or GhostKey) or enter using an invite link from a member.": "Al hacer clic en cualquier foro se abre primero una vista previa de solo lectura. Según la política de entrada del foro, puedes unirte libremente (con Proof-of-Work o GhostKey) o entrar con un enlace de invitación de un miembro.",
+  "Activity, ranking & anti-spam": "Actividad, ranking y antispam",
+  "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "Activos ahora y Top (30d) reflejan pings de actividad voluntarios y respetuosos con la privacidad de los usuarios que mantienen activada la compartición de actividad (configurable en Identidades y en la configuración de cada foro). Publicar requiere Proof-of-Work y puede incluir opcionalmente una atestación GhostKey.",
+  "Local filters & hidden forums": "Filtros locales y foros ocultos",
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "Todo lo que configures en Filtros y configuración — umbrales mínimos de PoW/GhostKey, ranking ponderado y tu lista de foros ocultos — se guarda solo en este dispositivo y solo afecta a lo que tú ves."
 }

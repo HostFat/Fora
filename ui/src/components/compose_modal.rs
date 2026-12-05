@@ -600,8 +600,14 @@ pub fn ComposeTopicModal(
                         }
                     } else {
                         div { class: "grid grid-cols-1 sm:grid-cols-[88px_1fr] items-center gap-1.5 sm:gap-3",
-                            label { class: "text-xs font-semibold text-text-muted", {t("Section:")} }
+                            label {
+                                r#for: "compose-topic-section",
+                                class: "text-xs font-semibold text-text-muted",
+                                {t("Section:")}
+                            }
                             select {
+                                id: "compose-topic-section",
+                                name: "topic_section",
                                 class: "w-full sm:max-w-md px-3 py-1.5 bg-surface border border-border rounded-lg text-sm text-text",
                                 value: "{section_value}",
                                 onchange: move |event| {
@@ -622,7 +628,11 @@ pub fn ComposeTopicModal(
 
                     div { class: "grid grid-cols-1 sm:grid-cols-[88px_1fr] items-center gap-1.5 sm:gap-3",
                         div { class: "flex items-center justify-between sm:block",
-                            label { class: "text-xs font-semibold text-text-muted", {t("Subject:")} }
+                            label {
+                                r#for: "compose-topic-title",
+                                class: "text-xs font-semibold text-text-muted",
+                                {t("Subject:")}
+                            }
                             span {
                                 class: if title.read().len() > max_title {
                                     "sm:hidden text-[11px] text-red-400"
@@ -634,6 +644,8 @@ pub fn ComposeTopicModal(
                         }
                         div { class: "flex items-center gap-2",
                             input {
+                                id: "compose-topic-title",
+                                name: "topic_title",
                                 class: "flex-1 min-w-0 px-3 py-1.5 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent",
                                 dir: "auto",
                                 placeholder: t("Add a title..."),
@@ -736,6 +748,8 @@ pub fn ComposeTopicModal(
                         }
                         textarea {
                             id: "{COMPOSE_BODY_ID}",
+                            name: "topic_body",
+                            aria_label: t("Type your message..."),
                             class: "w-full px-3 sm:px-4 py-2.5 bg-surface border border-border rounded-lg text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent resize-y min-h-[240px] sm:min-h-[340px] text-sm leading-relaxed",
                             dir: "auto",
                             placeholder: t("Type your message..."),

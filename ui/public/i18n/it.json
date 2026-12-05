@@ -1611,5 +1611,15 @@
   "Yes, Ban User": "Sì, banna utente",
   "approved": "approvata",
   "pending": "in sospeso",
-  "rejected": "rifiutata"
+  "rejected": "rifiutata",
+  "How Explore works": "Come funziona Esplora",
+  "Explore is a decentralized, permissionless directory stored on Freenet. There is no central server, curator, or operator deciding which forums appear.": "Esplora è una directory decentralizzata e permissionless salvata su Freenet. Non esiste alcun server centrale, curatore o operatore che decida quali forum mostrare.",
+  "Which forums appear here?": "Quali forum compaiono qui?",
+  "Only public forums whose owner explicitly chose to publish them to Explore (in Forum Settings). Creating a public forum does not list it automatically, and private encrypted forums never appear here.": "Solo i forum pubblici il cui proprietario ha scelto esplicitamente di pubblicarli in Esplora (dalle Impostazioni del forum). Creare un forum pubblico non lo inserisce automaticamente nella lista, e i forum privati cifrati non compaiono mai qui.",
+  "Browsing vs. joining": "Anteprima e accesso",
+  "Clicking any forum opens a read-only preview first. Depending on the forum's entry policy, you can either join openly (with Proof-of-Work or GhostKey) or enter using an invite link from a member.": "Cliccando su un forum si apre prima un'anteprima in sola lettura. In base alla policy di accesso del forum, puoi entrare liberamente (con Proof-of-Work o GhostKey) oppure tramite un link di invito di un membro.",
+  "Activity, ranking & anti-spam": "Attività, classifica e anti-spam",
+  "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "Attivi ora e Top (30g) riflettono ping di attività volontari e rispettosi della privacy degli utenti che mantengono attiva la condivisione attività (configurabile in Identità e nelle Impostazioni del singolo forum). L'inserimento richiede Proof-of-Work e può includere facoltativamente un'attestazione GhostKey.",
+  "Local filters & hidden forums": "Filtri locali e forum nascosti",
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "Tutto ciò che imposti in Filtri e impostazioni — soglie minime PoW/GhostKey, classifica pesata e lista dei forum nascosti — è salvato solo su questo dispositivo e influisce esclusivamente su ciò che vedi tu."
 }

@@ -1611,5 +1611,15 @@
   "Yes, Ban User": "نعم، احظر المستخدم",
   "approved": "مقبول",
   "pending": "قيد الانتظار",
-  "rejected": "مرفوض"
+  "rejected": "مرفوض",
+  "How Explore works": "كيف تعمل صفحة الاستكشاف",
+  "Explore is a decentralized, permissionless directory stored on Freenet. There is no central server, curator, or operator deciding which forums appear.": "الاستكشاف هو دليل لامركزي ومفتوح مخزن على Freenet. لا يوجد خادم مركزي أو مشرف أو مشغّل يقرر المنتديات التي تظهر هنا.",
+  "Which forums appear here?": "ما المنتديات التي تظهر هنا؟",
+  "Only public forums whose owner explicitly chose to publish them to Explore (in Forum Settings). Creating a public forum does not list it automatically, and private encrypted forums never appear here.": "فقط المنتديات العامة التي اختار مالكها صراحةً نشرها في الاستكشاف (من إعدادات المنتدى). إنشاء منتدى عام لا يدرجه تلقائياً، والمنتديات الخاصة المشفّرة لا تظهر هنا أبداً.",
+  "Browsing vs. joining": "التصفح مقابل الانضمام",
+  "Clicking any forum opens a read-only preview first. Depending on the forum's entry policy, you can either join openly (with Proof-of-Work or GhostKey) or enter using an invite link from a member.": "النقر على أي منتدى يفتح معاينة للقراءة فقط أولاً. وبحسب سياسة الدخول للمنتدى، يمكنك الانضمام مباشرة (بإثبات العمل أو GhostKey) أو الدخول عبر رابط دعوة من أحد الأعضاء.",
+  "Activity, ranking & anti-spam": "النشاط والترتيب ومكافحة البريد المزعج",
+  "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "يعكس «النشط الآن» و«الأبرز (30 يوماً)» إشارات نشاط طوعية تحترم الخصوصية من المستخدمين الذين يفعّلون مشاركة النشاط (يمكن ضبطها في الهويات وإعدادات كل منتدى). يتطلب الإدراج إثبات عمل ويمكن أن يتضمن شهادة GhostKey اختيارياً.",
+  "Local filters & hidden forums": "المرشحات المحلية والمنتديات المخفية",
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "كل ما في المرشحات والإعدادات — حدود PoW/GhostKey الدنيا والترتيب الموزون وقائمة المنتديات المخفية — يُحفظ على هذا الجهاز فقط ويؤثر فقط على ما تراه أنت."
 }

@@ -1611,5 +1611,15 @@
   "Yes, Ban User": "بله، مسدود کن",
   "approved": "تأییدشده",
   "pending": "در انتظار",
-  "rejected": "ردشده"
+  "rejected": "ردشده",
+  "How Explore works": "بخش کاوش چگونه کار می‌کند",
+  "Explore is a decentralized, permissionless directory stored on Freenet. There is no central server, curator, or operator deciding which forums appear.": "کاوش یک فهرست غیرمتمرکز و بدون نیاز به مجوز در Freenet است. هیچ سرور مرکزی، ناظر یا گرداننده‌ای تعیین نمی‌کند کدام انجمن‌ها نمایش داده شوند.",
+  "Which forums appear here?": "کدام انجمن‌ها اینجا نمایش داده می‌شوند؟",
+  "Only public forums whose owner explicitly chose to publish them to Explore (in Forum Settings). Creating a public forum does not list it automatically, and private encrypted forums never appear here.": "فقط انجمن‌های عمومی که مالک آن‌ها به‌طور صریح انتشارشان در کاوش را انتخاب کرده است (در تنظیمات انجمن). ساخت یک انجمن عمومی آن را به‌طور خودکار فهرست نمی‌کند و انجمن‌های خصوصی رمزنگاری‌شده هرگز اینجا ظاهر نمی‌شوند.",
+  "Browsing vs. joining": "پیش‌نمایش در برابر عضویت",
+  "Clicking any forum opens a read-only preview first. Depending on the forum's entry policy, you can either join openly (with Proof-of-Work or GhostKey) or enter using an invite link from a member.": "کلیک روی هر انجمن ابتدا یک پیش‌نمایش فقط‌خواندنی باز می‌کند. بسته به سیاست ورود انجمن، می‌توانید به‌صورت آزاد (با اثبات کار یا GhostKey) عضو شوید یا با لینک دعوت یکی از اعضا وارد شوید.",
+  "Activity, ranking & anti-spam": "فعالیت، رتبه‌بندی و ضداسپم",
+  "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "بخش‌های «فعال اکنون» و «برتر (۳۰ روزه)» بازتاب سیگنال‌های فعالیت داوطلبانه و حافظ حریم خصوصی کاربرانی است که اشتراک‌گذاری فعالیت را روشن نگه داشته‌اند (قابل تنظیم در هویت‌ها و تنظیمات هر انجمن). ثبت در فهرست نیازمند اثبات کار است و می‌تواند به‌صورت اختیاری گواهی GhostKey نیز داشته باشد.",
+  "Local filters & hidden forums": "فیلترهای محلی و انجمن‌های پنهان",
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "همه تنظیمات در «فیلترها و تنظیمات» — حداقل آستانه‌های PoW/GhostKey، رتبه‌بندی وزن‌دار و فهرست انجمن‌های پنهان شما — فقط روی همین دستگاه ذخیره می‌شود و فقط بر آنچه شما می‌بینید اثر می‌گذارد."
 }

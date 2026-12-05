@@ -1611,5 +1611,15 @@
   "Yes, Ban User": "Evet, yasakla",
   "approved": "onaylandı",
   "pending": "beklemede",
-  "rejected": "reddedildi"
+  "rejected": "reddedildi",
+  "How Explore works": "Keşfet nasıl çalışır",
+  "Explore is a decentralized, permissionless directory stored on Freenet. There is no central server, curator, or operator deciding which forums appear.": "Keşfet, Freenet üzerinde saklanan merkeziyetsiz ve izinsiz bir dizindir. Hangi forumların görüneceğine karar veren merkezi bir sunucu, küratör veya operatör yoktur.",
+  "Which forums appear here?": "Burada hangi forumlar görünür?",
+  "Only public forums whose owner explicitly chose to publish them to Explore (in Forum Settings). Creating a public forum does not list it automatically, and private encrypted forums never appear here.": "Yalnızca sahibinin Forum Ayarları üzerinden Keşfet'te yayınlamayı açıkça seçtiği herkese açık forumlar görünür. Herkese açık bir forum oluşturmak onu otomatik olarak listelemez ve özel şifreli forumlar burada asla görünmez.",
+  "Browsing vs. joining": "Önizleme ve katılma",
+  "Clicking any forum opens a read-only preview first. Depending on the forum's entry policy, you can either join openly (with Proof-of-Work or GhostKey) or enter using an invite link from a member.": "Herhangi bir foruma tıklamak önce salt okunur bir önizleme açar. Forumun giriş politikasına göre açık şekilde (Proof-of-Work veya GhostKey ile) ya da bir üyenin davet bağlantısıyla katılabilirsiniz.",
+  "Activity, ranking & anti-spam": "Etkinlik, sıralama ve anti-spam",
+  "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "Şimdi Aktif ve En İyiler (30g), etkinlik paylaşımını açık tutan kullanıcıların gönüllü ve gizliliğe saygılı etkinlik sinyallerini yansıtır (Kimlikler ve forum ayarlarından düzenlenebilir). Listeleme Proof-of-Work gerektirir ve isteğe bağlı olarak GhostKey doğrulaması içerebilir.",
+  "Local filters & hidden forums": "Yerel filtreler ve gizli forumlar",
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "Filtreler ve Ayarlar içindeki her şey — minimum PoW/GhostKey eşikleri, ağırlıklı sıralama ve gizli forum listeniz — yalnızca bu cihazda saklanır ve yalnızca sizin gördüklerinizi etkiler."
 }

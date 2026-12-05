@@ -1611,5 +1611,15 @@
   "Yes, Ban User": "Да, заблокировать",
   "approved": "одобрен",
   "pending": "ожидает",
-  "rejected": "отклонён"
+  "rejected": "отклонён",
+  "How Explore works": "Как работает Обзор",
+  "Explore is a decentralized, permissionless directory stored on Freenet. There is no central server, curator, or operator deciding which forums appear.": "Обзор — это децентрализованный каталог без разрешений в сети Freenet. Нет центрального сервера, куратора или оператора, который решает, какие форумы показывать.",
+  "Which forums appear here?": "Какие форумы здесь отображаются?",
+  "Only public forums whose owner explicitly chose to publish them to Explore (in Forum Settings). Creating a public forum does not list it automatically, and private encrypted forums never appear here.": "Только публичные форумы, владельцы которых явно решили опубликовать их в Обзоре (в настройках форума). Создание публичного форума не добавляет его автоматически, а приватные зашифрованные форумы никогда здесь не появляются.",
+  "Browsing vs. joining": "Просмотр и вступление",
+  "Clicking any forum opens a read-only preview first. Depending on the forum's entry policy, you can either join openly (with Proof-of-Work or GhostKey) or enter using an invite link from a member.": "При нажатии на форум сначала открывается предпросмотр только для чтения. В зависимости от правил форума вы можете вступить свободно (через Proof-of-Work или GhostKey) либо по пригласительной ссылке участника.",
+  "Activity, ranking & anti-spam": "Активность, рейтинг и антиспам",
+  "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "«Активные сейчас» и «Топ (30д)» отражают добровольные, приватные сигналы активности пользователей, у которых включён обмен активностью (настраивается в «Идентичностях» и настройках форума). Публикация требует Proof-of-Work и может дополнительно включать аттестацию GhostKey.",
+  "Local filters & hidden forums": "Локальные фильтры и скрытые форумы",
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "Всё в разделе «Фильтры и настройки» — минимальные пороги PoW/GhostKey, взвешенный рейтинг и список скрытых форумов — хранится только на этом устройстве и влияет только на то, что видите вы."
 }

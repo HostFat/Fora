@@ -1611,5 +1611,15 @@
   "Yes, Ban User": "はい、BANする",
   "approved": "承認済み",
   "pending": "保留中",
-  "rejected": "却下済み"
+  "rejected": "却下済み",
+  "How Explore works": "探索の仕組み",
+  "Explore is a decentralized, permissionless directory stored on Freenet. There is no central server, curator, or operator deciding which forums appear.": "探索は Freenet 上に保存された分散型・パーミッションレスなディレクトリです。どのフォーラムを表示するかを決める中央サーバーや運営者は存在しません。",
+  "Which forums appear here?": "ここに表示されるフォーラムは？",
+  "Only public forums whose owner explicitly chose to publish them to Explore (in Forum Settings). Creating a public forum does not list it automatically, and private encrypted forums never appear here.": "所有者がフォーラム設定から明示的に探索へ公開した公開フォーラムのみが表示されます。公開フォーラムを作成しただけでは自動掲載されず、暗号化された非公開フォーラムがここに載ることはありません。",
+  "Browsing vs. joining": "閲覧と参加",
+  "Clicking any forum opens a read-only preview first. Depending on the forum's entry policy, you can either join openly (with Proof-of-Work or GhostKey) or enter using an invite link from a member.": "フォーラムをクリックすると、まず読み取り専用のプレビューが開きます。フォーラムの参加ポリシーに応じて、Proof-of-Work や GhostKey で自由に参加するか、メンバーからの招待リンクで参加できます。",
+  "Activity, ranking & anti-spam": "アクティビティ・ランキング・スパム対策",
+  "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "「アクティブ」と「トップ (30日)」は、アクティビティ共有を有効にしているユーザーからの任意かつプライバシーに配慮した信号に基づいています（ID設定やフォーラムごとの設定で変更可能）。掲載には Proof-of-Work が必要で、任意で GhostKey 証明も添付できます。",
+  "Local filters & hidden forums": "ローカルフィルターと非表示フォーラム",
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "フィルターと設定のすべての項目（最小 PoW/GhostKey 基準、重み付けランキング、非表示フォーラム一覧）はこのデバイスのみに保存され、あなたの表示だけに影響します。"
 }

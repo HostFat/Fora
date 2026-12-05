@@ -1611,5 +1611,15 @@
   "Yes, Ban User": "是，封禁用户",
   "approved": "已批准",
   "pending": "待处理",
-  "rejected": "已拒绝"
+  "rejected": "已拒绝",
+  "How Explore works": "探索页面如何运作",
+  "Explore is a decentralized, permissionless directory stored on Freenet. There is no central server, curator, or operator deciding which forums appear.": "探索是一个存储在 Freenet 上的去中心化、无需许可的目录。没有中央服务器、审核员或运营方决定显示哪些论坛。",
+  "Which forums appear here?": "哪些论坛会出现在这里？",
+  "Only public forums whose owner explicitly chose to publish them to Explore (in Forum Settings). Creating a public forum does not list it automatically, and private encrypted forums never appear here.": "只有版主在论坛设置中明确选择发布到探索页面的公开论坛才会显示。创建公开论坛不会自动收录，加密私密论坛绝不会出现在这里。",
+  "Browsing vs. joining": "预览与加入",
+  "Clicking any forum opens a read-only preview first. Depending on the forum's entry policy, you can either join openly (with Proof-of-Work or GhostKey) or enter using an invite link from a member.": "点击任意论坛会先打开只读预览。根据论坛的准入策略，您可以通过工作量证明或 GhostKey 自由加入，或使用成员提供的邀请链接加入。",
+  "Activity, ranking & anti-spam": "活跃度、排序与反垃圾",
+  "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "「当前活跃」和「热门（30天）」基于开启活跃度共享的用户自愿发送的隐私友好信号（可在身份设置及各论坛设置中调整）。发布到目录需要工作量证明，并可选择附加 GhostKey 认证。",
+  "Local filters & hidden forums": "本地筛选与隐藏论坛",
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "「筛选与设置」中的所有选项——最低 PoW/GhostKey 阈值、加权排序以及隐藏论坛列表——仅保存在本设备上，只影响您自己的视图。"
 }

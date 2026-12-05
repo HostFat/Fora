@@ -2742,6 +2742,9 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                         }
                     }
                     textarea {
+                        id: "topic-quick-reply",
+                        name: "quick_reply",
+                        aria_label: t("Write a quick reply…"),
                         class: "w-full min-h-[115px] px-3 py-2 bg-surface border border-border rounded-xl text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent resize-y",
                         dir: "auto",
                         placeholder: t("Write a quick reply…"),

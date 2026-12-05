@@ -1611,5 +1611,15 @@
   "Yes, Ban User": "是，封鎖使用者",
   "approved": "已核准",
   "pending": "待處理",
-  "rejected": "已拒絕"
+  "rejected": "已拒絕",
+  "How Explore works": "探索頁面如何運作",
+  "Explore is a decentralized, permissionless directory stored on Freenet. There is no central server, curator, or operator deciding which forums appear.": "探索是一個儲存在 Freenet 上的去中心化、無須許可的目錄。沒有中央伺服器、審核員或營運方決定顯示哪些論壇。",
+  "Which forums appear here?": "哪些論壇會出現在這裡？",
+  "Only public forums whose owner explicitly chose to publish them to Explore (in Forum Settings). Creating a public forum does not list it automatically, and private encrypted forums never appear here.": "只有版主在論壇設定中明確選擇發佈到探索頁面的公開論壇才會顯示。建立公開論壇不會自動收錄，加密私密論壇絕不會出現在這裡。",
+  "Browsing vs. joining": "預覽與加入",
+  "Clicking any forum opens a read-only preview first. Depending on the forum's entry policy, you can either join openly (with Proof-of-Work or GhostKey) or enter using an invite link from a member.": "點擊任意論壇會先開啟唯讀預覽。根據論壇的加入原則，您可以透過工作量證明或 GhostKey 自由加入，或使用成員提供的邀請連結加入。",
+  "Activity, ranking & anti-spam": "活躍度、排序與反垃圾",
+  "Active Now and Top (30d) reflect voluntary, privacy-respecting activity pings from users who keep activity sharing enabled (configurable in Identities and per-forum Settings). Listings require Proof-of-Work and can optionally include a GhostKey attestation.": "「目前活躍」與「熱門（30天）」依據開啟活躍度共享的使用者自願發送的隱私友善訊號（可在身分設定與各論壇設定中調整）。發佈到目錄需要工作量證明，並可選擇附加 GhostKey 認證。",
+  "Local filters & hidden forums": "本機篩選與隱藏論壇",
+  "Everything in Filters & Settings — minimum PoW/GhostKey thresholds, weighted ranking, and your hidden forums list — is stored only on this device and affects only what you see.": "「篩選與設定」中的所有選項——最低 PoW/GhostKey 門檻、加權排序以及隱藏論壇清單——僅儲存在此裝置上，只影響您自己的畫面。"
 }
