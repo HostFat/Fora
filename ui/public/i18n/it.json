@@ -1565,5 +1565,10 @@
   "20 bits (~0.3s)": "20 bit (~0,3s)",
   "22 bits (~1.5s)": "22 bit (~1,5s)",
   "Attach my default GhostKey to activity pings (optional)": "Allega la mia GhostKey predefinita ai ping di attività (opzionale)",
-  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Nota sulla privacy: allegare una GhostKey rende pubblica l'impronta della tua GhostKey nei ping giornalieri così chi filtra per GhostKey può contare la tua attività. Se non disponibile, usa solo PoW."
+  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Nota sulla privacy: allegare una GhostKey rende pubblica l'impronta della tua GhostKey nei ping giornalieri così chi filtra per GhostKey può contare la tua attività. Se non disponibile, usa solo PoW.",
+  "Forget identity \"{name}\"?": "Dimenticare l'identità \"{name}\"?",
+  "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "I forum che hanno usato questa identità continueranno a funzionare, ma non potrai più riutilizzarla o derivarne nuove identità. Questa azione non è reversibile senza un backup o la tua frase di recupero di 24 parole.",
+  "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Rimuove l'identità dall'elenco delle identità salvate su questo dispositivo. Questa azione non è reversibile senza un backup o la tua frase di recupero di 24 parole.",
+  "Identity forgotten.": "Identità rimossa.",
+  "Waiting for the node to confirm the last change": "In attesa che il nodo confermi l'ultima modifica"
 }

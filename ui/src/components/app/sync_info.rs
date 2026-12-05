@@ -153,6 +153,13 @@ impl SyncInfo {
             .is_some_and(|info| info.local_revision > info.acked_revision)
     }
 
+    /// True when any board is currently waiting in `BoardSyncStatus::Subscribing`.
+    pub fn has_subscribing_boards(&self) -> bool {
+        self.map
+            .values()
+            .any(|info| info.sync_status == BoardSyncStatus::Subscribing)
+    }
+
     /// True while a local change has not been confirmed by the node.
     pub fn is_syncing(&self, owner_key: &KeySetId) -> bool {
         self.map.get(owner_key).is_some_and(|info| {

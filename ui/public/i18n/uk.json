@@ -1565,5 +1565,10 @@
   "20 bits (~0.3s)": "20 біт (~0,3 с)",
   "22 bits (~1.5s)": "22 біти (~1,5 с)",
   "Attach my default GhostKey to activity pings (optional)": "Прикріплювати мій GhostKey за замовчуванням до пінгів активності (опціонально)",
-  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Примітка щодо приватності: прикріплення GhostKey робить його відбиток публічно видимим у щоденних пінгах активності, щоб читачі з фільтром GhostKey враховували вашу активність. Якщо ключ недоступний, використовується лише PoW."
+  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Примітка щодо приватності: прикріплення GhostKey робить його відбиток публічно видимим у щоденних пінгах активності, щоб читачі з фільтром GhostKey враховували вашу активність. Якщо ключ недоступний, використовується лише PoW.",
+  "Forget identity \"{name}\"?": "Забути особистість «{name}»?",
+  "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Форуми, які використовували цю особистість, продовжать працювати, але ви більше не зможете повторно використовувати її чи створювати з неї нові особистості. Цю дію не можна скасувати без резервної копії або вашої фрази відновлення з 24 слів.",
+  "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Видаляє особистість зі списку збережених особистостей на цьому пристрої. Цю дію не можна скасувати без резервної копії або вашої фрази відновлення з 24 слів.",
+  "Identity forgotten.": "Особистість видалено.",
+  "Waiting for the node to confirm the last change": "Очікування підтвердження останньої зміни від вузла"
 }

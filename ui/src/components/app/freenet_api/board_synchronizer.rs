@@ -410,6 +410,7 @@ impl BoardSynchronizer {
                             // Update the sync status to subscribing using with_mut
                             SYNC_INFO.with_mut(|sync_info| {
                                 sync_info.mark_sent(owner_vk);
+                                sync_info.update_last_synced_state(owner_vk, state);
                                 sync_info
                                     .update_sync_status(owner_vk, BoardSyncStatus::Subscribing);
                             });
@@ -571,6 +572,9 @@ impl BoardSynchronizer {
                     Some(delta) => UpdateData::Delta(to_cbor_vec(&delta).into()),
                     None => {
                         info!("Board {:?} has no delta to send", MemberId::from(*board_vk));
+                        // Nothing changed in the slim root contract state (e.g. a sharded-only
+                        // update); confirm the pending revision so the Syncing chip clears.
+                        SYNC_INFO.with_mut(|sync_info| sync_info.mark_acked(board_vk));
                         continue;
                     }
                 }

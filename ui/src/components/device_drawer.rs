@@ -254,7 +254,6 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
     let id_prefix: &'static str = "device";
     let mut renaming = use_signal(|| None::<String>);
     let mut rename_text = use_signal(String::new);
-    let mut forget_confirm = use_signal(|| None::<String>);
     let mut identities_info_open = use_signal(|| false);
     let mut new_id_name = use_signal(String::new);
     let mut new_id_pow_bits = use_signal(|| 0u8);
@@ -485,13 +484,6 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                             {t("This profile links public and private forums.")}
                                         }
                                     }
-                                    if forget_confirm.read().as_deref()
-                                        == Some(profile.id.as_str())
-                                    {
-                                        p { class: "text-[11px] text-amber-300",
-                                            {t("Forums that used this profile keep working, but no new derivation from it is possible. Press Forget again to confirm.")}
-                                        }
-                                    }
 
                                     if renaming.read().as_deref() == Some(profile.id.as_str()) {
                                         div { class: "flex items-center gap-2",
@@ -605,12 +597,10 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                             let next_pow_opt = next_raise_pow_target(cur_bits);
                                             let is_raising = raising_pow_profile.read().as_deref()
                                                 == Some(profile.id.as_str());
-                                            let is_forgetting = forget_confirm.read().as_deref()
-                                                == Some(profile.id.as_str());
                                             rsx! {
                                                 details {
                                                     class: "pt-1 border-t border-border/50",
-                                                    open: is_raising || is_forgetting,
+                                                    open: is_raising,
                                                     summary { class: "text-xs text-text-muted hover:text-text cursor-pointer select-none",
                                                         {t("Manage")}
                                                     }
@@ -753,20 +743,32 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                         }
                                                         button {
                                                             r#type: "button",
-                                                            class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text-muted text-xs rounded-lg",
+                                                            class: "px-3 py-1.5 bg-surface hover:bg-red-500/10 text-icon-danger text-xs rounded-lg border border-border/60 transition-colors",
                                                             onclick: {
                                                                 let id = profile.id.clone();
+                                                                let name = profile.name.clone();
                                                                 move |_| {
-                                                                    if profile_is_a_board_root(&id)
-                                                                        && forget_confirm.read().as_deref()
-                                                                            != Some(id.as_str())
-                                                                    {
-                                                                        forget_confirm.set(Some(id.clone()));
-                                                                        return;
-                                                                    }
-                                                                    BOARDS.with_mut(|boards| boards.forget_profile(&id));
-                                                                    forget_confirm.set(None);
-                                                                    persist_profiles();
+                                                                    let is_root = profile_is_a_board_root(&id);
+                                                                    let title = tf(
+                                                                        "Forget identity \"{name}\"?",
+                                                                        &[("name", &name)],
+                                                                    );
+                                                                    let message = if is_root {
+                                                                        t("Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.")
+                                                                    } else {
+                                                                        t("This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.")
+                                                                    };
+                                                                    let id_confirm = id.clone();
+                                                                    crate::components::confirm_modal::ask_confirm(
+                                                                        title,
+                                                                        message,
+                                                                        t("Forget"),
+                                                                        move || {
+                                                                            BOARDS.with_mut(|boards| boards.forget_profile(&id_confirm));
+                                                                            persist_profiles();
+                                                                            crate::components::app::toasts::show(t("Identity forgotten."));
+                                                                        },
+                                                                    );
                                                                 }
                                                             },
                                                             {t("Forget")}

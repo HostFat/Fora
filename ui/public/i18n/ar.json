@@ -1565,5 +1565,10 @@
   "20 bits (~0.3s)": "20 بت (~0.3 ث)",
   "22 bits (~1.5s)": "22 بت (~1.5 ث)",
   "Attach my default GhostKey to activity pings (optional)": "إرفاق GhostKey الافتراضي الخاص بي بإشارات النشاط (اختياري)",
-  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "ملاحظة خصوصية: إرفاق GhostKey يجعل بصمته مرئية للعامة في إشارات النشاط اليومية حتى يتمكن من يصفّون حسب GhostKey من احتساب نشاطك. ويعود تلقائياً إلى PoW فقط إذا لم يتوفر."
+  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "ملاحظة خصوصية: إرفاق GhostKey يجعل بصمته مرئية للعامة في إشارات النشاط اليومية حتى يتمكن من يصفّون حسب GhostKey من احتساب نشاطك. ويعود تلقائياً إلى PoW فقط إذا لم يتوفر.",
+  "Forget identity \"{name}\"?": "هل تريد نسيان الهوية \"{name}\"؟",
+  "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "ستستمر المنتديات التي استخدمت هذه الهوية في العمل، لكنك لن تتمكن بعد الآن من إعادة استخدامها أو اشتقاق هويات جديدة منها. لا يمكن التراجع عن ذلك ما لم يكن لديك نسخة احتياطية أو عبارة الاسترداد المكوّنة من 24 كلمة.",
+  "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "يزيل هذا الهوية من قائمة الهويات المحفوظة على هذا الجهاز. لا يمكن التراجع عن ذلك ما لم يكن لديك نسخة احتياطية أو عبارة الاسترداد المكوّنة من 24 كلمة.",
+  "Identity forgotten.": "تم نسيان الهوية.",
+  "Waiting for the node to confirm the last change": "بانتظار تأكيد العقدة لآخر تغيير"
 }

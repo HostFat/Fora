@@ -1565,5 +1565,10 @@
   "20 bits (~0.3s)": "20 Bit (~0,3s)",
   "22 bits (~1.5s)": "22 Bit (~1,5s)",
   "Attach my default GhostKey to activity pings (optional)": "Meinen Standard-GhostKey an Aktivitäts-Pings anhängen (optional)",
-  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Datenschutzhinweis: Das Anhängen eines GhostKey macht dessen Fingerabdruck in täglichen Aktivitäts-Pings öffentlich sichtbar, damit Leser mit GhostKey-Filter deine Aktivität zählen können. Fällt bei Nichtverfügbarkeit auf reinen PoW zurück."
+  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Datenschutzhinweis: Das Anhängen eines GhostKey macht dessen Fingerabdruck in täglichen Aktivitäts-Pings öffentlich sichtbar, damit Leser mit GhostKey-Filter deine Aktivität zählen können. Fällt bei Nichtverfügbarkeit auf reinen PoW zurück.",
+  "Forget identity \"{name}\"?": "Identität „{name}“ vergessen?",
+  "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Foren, die diese Identität verwendet haben, funktionieren weiter, aber du kannst sie nicht mehr wiederverwenden oder neue Foren-Identitäten daraus ableiten. Dies lässt sich ohne Backup oder deine 24-Wörter-Wiederherstellungsphrase nicht rückgängig machen.",
+  "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Entfernt die Identität aus deiner Liste gespeicherter Identitäten auf diesem Gerät. Dies lässt sich ohne Backup oder deine 24-Wörter-Wiederherstellungsphrase nicht rückgängig machen.",
+  "Identity forgotten.": "Identität vergessen.",
+  "Waiting for the node to confirm the last change": "Warte auf Bestätigung der letzten Änderung durch den Knoten"
 }

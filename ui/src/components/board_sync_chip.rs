@@ -5,6 +5,7 @@
 //! request leaves a red chip with a retry that republishes the board.
 
 use crate::components::app::sync_info::{retry_board_sync, BoardSyncStatus, SYNC_INFO};
+use crate::i18n::t;
 use dioxus::prelude::*;
 use fora_core::crypto::KeySetId;
 
@@ -22,21 +23,21 @@ pub fn BoardSyncChip(board: KeySetId) -> Element {
         Some(BoardSyncStatus::Error(message)) => rsx! {
             div {
                 class: "flex items-center gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-xs text-icon-danger",
-                span { title: "{message}", "Sync failed" }
+                span { title: "{message}", {t("Sync failed")} }
                 button {
                     r#type: "button",
                     class: "rounded bg-red-500/20 px-2 py-0.5 font-medium text-icon-danger hover:bg-red-500/30 transition-colors",
                     onclick: move |_| retry_board_sync(board),
-                    "Retry"
+                    {t("Retry")}
                 }
             }
         },
         _ if syncing => rsx! {
             div {
                 class: "flex items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1 text-xs text-text-muted",
-                title: "Waiting for the node to confirm the last change",
+                title: t("Waiting for the node to confirm the last change"),
                 span { class: "h-3 w-3 flex-shrink-0 animate-spin rounded-full border-2 border-text-muted border-t-transparent" }
-                span { "Syncing…" }
+                span { {t("Syncing…")} }
             }
         },
         _ => rsx! {},

@@ -1565,5 +1565,10 @@
   "20 bits (~0.3s)": "20 bits (~0,3s)",
   "22 bits (~1.5s)": "22 bits (~1,5s)",
   "Attach my default GhostKey to activity pings (optional)": "Joindre ma GhostKey par défaut aux pings d'activité (optionnel)",
-  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Note de confidentialité : joindre une GhostKey rend son empreinte publiquement visible dans les pings quotidiens afin que les lecteurs filtrant par GhostKey comptent votre activité. Revient au PoW seul si indisponible."
+  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Note de confidentialité : joindre une GhostKey rend son empreinte publiquement visible dans les pings quotidiens afin que les lecteurs filtrant par GhostKey comptent votre activité. Revient au PoW seul si indisponible.",
+  "Forget identity \"{name}\"?": "Oublier l'identité « {name} » ?",
+  "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Les forums qui ont utilisé cette identité continueront de fonctionner, mais vous ne pourrez plus la réutiliser ni en dériver de nouvelles identités. Cette action est irréversible sans sauvegarde ou phrase de récupération de 24 mots.",
+  "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Supprime l'identité de votre liste d'identités enregistrées sur cet appareil. Cette action est irréversible sans sauvegarde ou phrase de récupération de 24 mots.",
+  "Identity forgotten.": "Identité oubliée.",
+  "Waiting for the node to confirm the last change": "En attente de confirmation du dernier changement par le nœud"
 }

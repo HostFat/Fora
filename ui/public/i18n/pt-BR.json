@@ -1565,5 +1565,10 @@
   "20 bits (~0.3s)": "20 bits (~0,3s)",
   "22 bits (~1.5s)": "22 bits (~1,5s)",
   "Attach my default GhostKey to activity pings (optional)": "Anexar minha GhostKey padrão aos pings de atividade (opcional)",
-  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Nota de privacidade: anexar uma GhostKey torna sua impressão digital GhostKey publicamente visível nos pings diários para que leitores que filtram por GhostKey contem sua atividade. Usa apenas PoW se indisponível."
+  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Nota de privacidade: anexar uma GhostKey torna sua impressão digital GhostKey publicamente visível nos pings diários para que leitores que filtram por GhostKey contem sua atividade. Usa apenas PoW se indisponível.",
+  "Forget identity \"{name}\"?": "Esquecer a identidade \"{name}\"?",
+  "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Os fóruns que usaram esta identidade continuarão funcionando, mas você não poderá mais reutilizá-la nem derivar novas identidades dela. Isso não pode ser desfeito sem um backup ou sua frase de recuperação de 24 palavras.",
+  "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Remove a identidade da sua lista de identidades salvas neste dispositivo. Isso não pode ser desfeito sem um backup ou sua frase de recuperação de 24 palavras.",
+  "Identity forgotten.": "Identidade esquecida.",
+  "Waiting for the node to confirm the last change": "Aguardando o nó confirmar a última alteração"
 }

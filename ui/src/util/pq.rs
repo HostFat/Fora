@@ -135,7 +135,37 @@ pub fn housekeeping() {
         changed |= board.generate_missing_pq_category_secrets();
     });
     if changed {
-        crate::components::app::mark_needs_sync(board_key);
+        // PQ KEM keys and sealed PQ secrets live in `secret-contract` shards
+        // (stripped from the slim root `fora-contract` projection). Publish them
+        // directly to `secret-contract` and persist locally without bumping the
+        // root contract's unacked revision counter.
+        if let Some(full_state) = crate::components::app::BOARDS
+            .peek()
+            .map
+            .get(&board_key)
+            .map(|b| b.board_state.clone())
+        {
+            crate::util::safe_spawn_local(async move {
+                if let Err(e) =
+                    crate::components::app::secret_contract::publish_board_secrets_from_state(
+                        board_key,
+                        &full_state,
+                    )
+                    .await
+                {
+                    dioxus::logger::tracing::warn!(
+                        "Failed to publish PQ secrets from housekeeping: {e}"
+                    );
+                }
+                if let Err(e) =
+                    crate::components::app::chat_delegate::save_boards_to_delegate().await
+                {
+                    dioxus::logger::tracing::warn!(
+                        "Failed to persist boards after PQ housekeeping: {e}"
+                    );
+                }
+            });
+        }
     }
 }
 

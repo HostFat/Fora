@@ -25,14 +25,18 @@ pub fn TopBar() -> Element {
         // Dioxus `spawn` has been unreliable for long-running loops in this
         // wasm app; use the browser task scheduler instead.
         wasm_bindgen_futures::spawn_local(async move {
+            let mut sub_tick: u64 = 0;
             loop {
-                crate::components::members::member_info_modal::ban_button::auto_lift_expired_bans();
-                crate::util::membership::restore_self_membership();
-                crate::util::pq::housekeeping();
-                crate::components::app::flush_pending_sync();
+                if sub_tick % 6 == 0 {
+                    crate::components::members::member_info_modal::ban_button::auto_lift_expired_bans();
+                    crate::util::membership::restore_self_membership();
+                    crate::util::pq::housekeeping();
+                    crate::components::app::flush_pending_sync();
+                    crate::util::spectator::fetch_pending_spectator_boards().await;
+                }
                 crate::components::app::SYNC_TICK.with_mut(|tick| *tick += 1);
-                crate::util::spectator::fetch_pending_spectator_boards().await;
-                futures_timer::Delay::new(std::time::Duration::from_secs(60)).await;
+                sub_tick = sub_tick.wrapping_add(1);
+                futures_timer::Delay::new(std::time::Duration::from_secs(10)).await;
             }
         });
     });

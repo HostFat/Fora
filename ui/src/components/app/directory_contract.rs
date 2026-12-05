@@ -19,6 +19,7 @@ use fora_directory_core::{
     SigningKeySet, HYBRID_DEFAULT, LISTING_POW_BITS, MAX_LISTING_POW_BITS, PING_POW_BITS,
 };
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 pub static DIRECTORY_STATE: GlobalSignal<DirectoryStateV1> =
@@ -26,6 +27,9 @@ pub static DIRECTORY_STATE: GlobalSignal<DirectoryStateV1> =
 pub static DIRECTORY_SYNCED: GlobalSignal<bool> = Global::new(|| cfg!(feature = "no-sync"));
 pub static DIRECTORY_LOADING: GlobalSignal<bool> = Global::new(|| false);
 pub static DIRECTORY_LAST_FETCH_MS: GlobalSignal<i64> = Global::new(|| 0);
+
+static DIRECTORY_LOAD_GEN: AtomicU64 = AtomicU64::new(0);
+const DIRECTORY_LOAD_TIMEOUT_SECS: u64 = 10;
 
 static SENT_PINGS_SESSION: LazyLock<Mutex<HashSet<([u8; 32], u32, [u8; 16])>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -113,6 +117,9 @@ pub async fn load_directory(force: bool) -> Result<(), String> {
         }
         *DIRECTORY_LAST_FETCH_MS.write() = now;
         *DIRECTORY_LOADING.write() = true;
+        let load_gen = DIRECTORY_LOAD_GEN
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1);
         let contract_id = directory_contract_id();
         let res = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
             key: contract_id,
@@ -124,6 +131,20 @@ pub async fn load_directory(force: bool) -> Result<(), String> {
         .map_err(|e| format!("get public directory: {e}"));
         if res.is_err() {
             *DIRECTORY_LOADING.write() = false;
+        } else {
+            // Stop the refresh spinner after a short window if the directory
+            // contract has not been published yet on Freenet (or peers do not
+            // answer). Leave DIRECTORY_SYNCED false so the first publisher still
+            // sends a full Put rather than an Update.
+            crate::util::safe_spawn_local(async move {
+                crate::util::sleep(std::time::Duration::from_secs(DIRECTORY_LOAD_TIMEOUT_SECS))
+                    .await;
+                if DIRECTORY_LOAD_GEN.load(Ordering::SeqCst) == load_gen
+                    && *DIRECTORY_LOADING.peek()
+                {
+                    *DIRECTORY_LOADING.write() = false;
+                }
+            });
         }
         res
     }
@@ -497,11 +518,12 @@ pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
     }
 }
 
-/// Mark the directory as synced (empty) when the Freenet node reports the
-/// global directory contract has not been published yet (`not found`).
+/// Stop the loading spinner when the Freenet node reports the global directory
+/// contract has not been published yet (`not found` or GET failure).
+/// Keeps `DIRECTORY_SYNCED` false so the first listing performs a full `Put`.
 pub fn handle_directory_not_found() {
+    DIRECTORY_LOAD_GEN.fetch_add(1, Ordering::SeqCst);
     *DIRECTORY_LOADING.write() = false;
-    *DIRECTORY_SYNCED.write() = true;
 }
 
 pub async fn handle_contract_response(response: ContractResponse) -> Result<(), String> {

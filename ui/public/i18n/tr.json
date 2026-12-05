@@ -1565,5 +1565,10 @@
   "20 bits (~0.3s)": "20 bit (~0,3sn)",
   "22 bits (~1.5s)": "22 bit (~1,5sn)",
   "Attach my default GhostKey to activity pings (optional)": "Varsayılan GhostKey'imi etkinlik pinglerine ekle (isteğe bağlı)",
-  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Gizlilik notu: GhostKey eklemek, GhostKey ile filtreleyen okuyucuların etkinliğinizi sayabilmesi için GhostKey parmak izinizi günlük etkinlik pinglerinde herkese görünür kılar. Kullanılamıyorsa yalnızca PoW'a döner."
+  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Gizlilik notu: GhostKey eklemek, GhostKey ile filtreleyen okuyucuların etkinliğinizi sayabilmesi için GhostKey parmak izinizi günlük etkinlik pinglerinde herkese görünür kılar. Kullanılamıyorsa yalnızca PoW'a döner.",
+  "Forget identity \"{name}\"?": "\"{name}\" kimliği unutulsun mu?",
+  "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Bu kimliği kullanan forumlar çalışmaya devam eder, ancak artık bu kimliği yeniden kullanamaz veya ondan yeni forum kimlikleri türetemezsiniz. Bir yedeğiniz veya 24 kelimelik kurtarma ifadeniz yoksa bu işlem geri alınamaz.",
+  "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Bu kimliği bu cihazdaki kayıtlı kimlikler listenizden kaldırır. Bir yedeğiniz veya 24 kelimelik kurtarma ifadeniz yoksa bu işlem geri alınamaz.",
+  "Identity forgotten.": "Kimlik unutuldu.",
+  "Waiting for the node to confirm the last change": "Düğümün son değişikliği onaylaması bekleniyor"
 }

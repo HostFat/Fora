@@ -1565,5 +1565,10 @@
   "20 bits (~0.3s)": "20 bits (~0,3s)",
   "22 bits (~1.5s)": "22 bits (~1,5s)",
   "Attach my default GhostKey to activity pings (optional)": "Adjuntar mi GhostKey predeterminada a los pings de actividad (opcional)",
-  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Nota de privacidad: adjuntar una GhostKey hace pública la huella de tu GhostKey en los pings diarios para que quienes filtran por GhostKey cuenten tu actividad. Si no está disponible, usa solo PoW."
+  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Nota de privacidad: adjuntar una GhostKey hace pública la huella de tu GhostKey en los pings diarios para que quienes filtran por GhostKey cuenten tu actividad. Si no está disponible, usa solo PoW.",
+  "Forget identity \"{name}\"?": "¿Olvidar la identidad \"{name}\"?",
+  "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Los foros que usaron esta identidad seguirán funcionando, pero ya no podrás reutilizarla ni derivar nuevas identidades de ella. Esta acción no se puede deshacer sin una copia de seguridad o tu frase de recuperación de 24 palabras.",
+  "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Elimina la identidad de tu lista de identidades guardadas en este dispositivo. Esta acción no se puede deshacer sin una copia de seguridad o tu frase de recuperación de 24 palabras.",
+  "Identity forgotten.": "Identidad olvidada.",
+  "Waiting for the node to confirm the last change": "Esperando a que el nodo confirme el último cambio"
 }

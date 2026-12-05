@@ -229,6 +229,35 @@ impl FreenetSynchronizer {
                             }
                         } else {
                             info!("Successfully processed boards");
+                            if crate::components::app::sync_info::SYNC_INFO
+                                .read()
+                                .has_subscribing_boards()
+                            {
+                                static REPUT_CHECK_SCHEDULED: std::sync::atomic::AtomicBool =
+                                    std::sync::atomic::AtomicBool::new(false);
+                                if !REPUT_CHECK_SCHEDULED
+                                    .swap(true, std::sync::atomic::Ordering::SeqCst)
+                                {
+                                    let tx = message_tx.clone();
+                                    spawn_local(async move {
+                                        sleep(Duration::from_millis(
+                                            super::constants::REPUT_DELAY_MS + 1000,
+                                        ))
+                                        .await;
+                                        REPUT_CHECK_SCHEDULED
+                                            .store(false, std::sync::atomic::Ordering::SeqCst);
+                                        if crate::components::app::sync_info::SYNC_INFO
+                                            .read()
+                                            .has_subscribing_boards()
+                                        {
+                                            info!("Board still in Subscribing after timeout window, scheduling ProcessBoards retry");
+                                            let _ = tx.unbounded_send(
+                                                SynchronizerMessage::ProcessBoards,
+                                            );
+                                        }
+                                    });
+                                }
+                            }
                         }
                     }
                     SynchronizerMessage::ConnectionLost => {
@@ -499,19 +528,23 @@ impl FreenetSynchronizer {
                                     continue;
                                 }
 
+                                // If the error references our public directory contract (e.g. not
+                                // found / GET failed before any forum is published), clear the
+                                // Explore loading spinner right away.
+                                let dir_id = crate::components::app::directory_contract::directory_contract_id()
+                                    .to_string();
+                                if err_str.contains(&dir_id) {
+                                    info!(
+                                        "Public directory contract {dir_id} error/not found on Freenet ({err_str}); clearing Explore loading state"
+                                    );
+                                    crate::util::defer(|| {
+                                        crate::components::app::directory_contract::handle_directory_not_found();
+                                    });
+                                    continue;
+                                }
+
                                 // Log more details about the error
                                 if err_str.contains("contract") && err_str.contains("not found") {
-                                    let dir_id = crate::components::app::directory_contract::directory_contract_id()
-                                        .to_string();
-                                    if err_str.contains(&dir_id) {
-                                        info!(
-                                            "Public directory contract {dir_id} not found yet on Freenet; marking directory synced (empty)"
-                                        );
-                                        crate::util::defer(|| {
-                                            crate::components::app::directory_contract::handle_directory_not_found();
-                                        });
-                                        continue;
-                                    }
                                     let error_msg = err_str;
                                     if let Some(contract_id) = error_msg
                                         .split_whitespace()

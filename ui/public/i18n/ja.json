@@ -1565,5 +1565,10 @@
   "20 bits (~0.3s)": "20ビット（約0.3秒）",
   "22 bits (~1.5s)": "22ビット（約1.5秒）",
   "Attach my default GhostKey to activity pings (optional)": "活動 Ping にデフォルトの GhostKey を添付（任意）",
-  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "プライバシー注記：GhostKey を添付すると、GhostKey フィルタを使う閲覧者があなたの活動をカウントできるよう、日次活動 Ping に GhostKey のフィンガープリントが公開されます。利用できない場合は PoW のみにフォールバックします。"
+  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "プライバシー注記：GhostKey を添付すると、GhostKey フィルタを使う閲覧者があなたの活動をカウントできるよう、日次活動 Ping に GhostKey のフィンガープリントが公開されます。利用できない場合は PoW のみにフォールバックします。",
+  "Forget identity \"{name}\"?": "ID「{name}」を削除しますか？",
+  "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "このIDを使用しているフォーラムは引き続き機能しますが、このIDを再利用したり新しいフォーラムIDを派生させたりできなくなります。バックアップまたは24語の復元フレーズがない限り元に戻せません。",
+  "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "このデバイスに保存されたID一覧からこのIDを削除します。バックアップまたは24語の復元フレーズがない限り元に戻せません。",
+  "Identity forgotten.": "IDを削除しました。",
+  "Waiting for the node to confirm the last change": "ノードによる最新の変更確認を待っています"
 }

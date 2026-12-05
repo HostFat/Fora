@@ -1565,5 +1565,10 @@
   "20 bits (~0.3s)": "20 бит (~0,3 с)",
   "22 bits (~1.5s)": "22 бита (~1,5 с)",
   "Attach my default GhostKey to activity pings (optional)": "Прикреплять мой GhostKey по умолчанию к пингам активности (опционально)",
-  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Примечание о приватности: прикрепление GhostKey делает его отпечаток публично видимым в ежедневных пингах активности, чтобы читатели с фильтром GhostKey учитывали вашу активность. Если ключ недоступен, используется только PoW."
+  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "Примечание о приватности: прикрепление GhostKey делает его отпечаток публично видимым в ежедневных пингах активности, чтобы читатели с фильтром GhostKey учитывали вашу активность. Если ключ недоступен, используется только PoW.",
+  "Forget identity \"{name}\"?": "Забыть личность «{name}»?",
+  "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Форумы, использовавшие эту личность, продолжат работать, но вы больше не сможете использовать её повторно или создавать из неё новые личности. Это действие нельзя отменить без резервной копии или вашей фразы восстановления из 24 слов.",
+  "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Удаляет личность из списка сохранённых личностей на этом устройстве. Это действие нельзя отменить без резервной копии или вашей фразы восстановления из 24 слов.",
+  "Identity forgotten.": "Личность удалена.",
+  "Waiting for the node to confirm the last change": "Ожидание подтверждения последнего изменения от узла"
 }

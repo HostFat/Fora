@@ -1565,5 +1565,10 @@
   "20 bits (~0.3s)": "20 位元（約 0.3 秒）",
   "22 bits (~1.5s)": "22 位元（約 1.5 秒）",
   "Attach my default GhostKey to activity pings (optional)": "為活動訊號附帶我的預設 GhostKey（選用）",
-  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "隱私提示：附帶 GhostKey 會使你的 GhostKey 指紋在每日活動訊號中公開可見，以便依 GhostKey 篩選的讀者計入你的活動。若不可用則自動退回純 PoW。"
+  "Privacy note: attaching a GhostKey makes your GhostKey fingerprint publicly visible in daily activity pings so readers filtering by GhostKey can count your activity. Falls back to PoW-only if unavailable.": "隱私提示：附帶 GhostKey 會使你的 GhostKey 指紋在每日活動訊號中公開可見，以便依 GhostKey 篩選的讀者計入你的活動。若不可用則自動退回純 PoW。",
+  "Forget identity \"{name}\"?": "忘記身分「{name}」？",
+  "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "使用過此身分的論壇仍可正常運作，但你將無法再重複使用此身分或從中衍生新的論壇身分。除非你有備份或 24 詞復原片語，否則此操作無法復原。",
+  "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "這將從本裝置已儲存的身分清單中移除此身分。除非你有備份或 24 詞復原片語，否則此操作無法復原。",
+  "Identity forgotten.": "已移除身分。",
+  "Waiting for the node to confirm the last change": "正在等待節點確認最新變更"
 }
