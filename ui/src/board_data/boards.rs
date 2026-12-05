@@ -335,10 +335,14 @@ pub struct Boards {
     /// so stale tabs or older delegate/vault snapshots never resurrect them.
     #[serde(default)]
     pub forgotten_profiles: BTreeMap<String, i64>,
-    /// HD profile indices explicitly forgotten on this device (hd_index -> epoch-ms),
+    /// HD profile indices explicitly forgotten/archived on this device (hd_index -> epoch-ms),
     /// mirrored into `VaultPayloadV1.removed_profiles` so synced devices agree.
     #[serde(default)]
     pub forgotten_hd_profiles: BTreeMap<u32, i64>,
+    /// Last-known display label for each archived HD profile index so the
+    /// Archived HD identities list can display and restore it cleanly.
+    #[serde(default)]
+    pub archived_hd_profile_names: BTreeMap<u32, String>,
     /// Boards the user left on this device. A stale tab must not resurrect
     /// them when its save merges the stored map.
     #[serde(default)]
@@ -646,6 +650,7 @@ impl Boards {
                         .collect(),
                     forgotten_profiles: BTreeMap::new(),
                     forgotten_hd_profiles: BTreeMap::new(),
+                    archived_hd_profile_names: BTreeMap::new(),
                     removed: Vec::new(),
                     removed_at: HashMap::new(),
                     joined_at: HashMap::new(),
@@ -667,6 +672,7 @@ impl Boards {
             profiles: Vec::new(),
             forgotten_profiles: BTreeMap::new(),
             forgotten_hd_profiles: BTreeMap::new(),
+            archived_hd_profile_names: BTreeMap::new(),
             removed: Vec::new(),
             removed_at: HashMap::new(),
             joined_at: HashMap::new(),
@@ -723,6 +729,9 @@ impl Boards {
                 }
                 Some("forgotten_hd_profiles") => {
                     boards.forgotten_hd_profiles = value.deserialized().unwrap_or_default();
+                }
+                Some("archived_hd_profile_names") => {
+                    boards.archived_hd_profile_names = value.deserialized().unwrap_or_default();
                 }
                 Some("board_order") => {
                     boards.board_order = value.deserialized().unwrap_or_default();
@@ -909,6 +918,7 @@ impl Boards {
         }
         if let Some(hd_idx) = profile.hd_index {
             self.forgotten_hd_profiles.remove(&hd_idx);
+            self.archived_hd_profile_names.remove(&hd_idx);
         }
         self.forgotten_profiles.remove(&profile.id);
         self.profiles.push(profile);
@@ -956,12 +966,13 @@ impl Boards {
         hd_index: Option<u32>,
         at_ms: i64,
     ) -> bool {
-        let matched_hd = hd_index.or_else(|| {
-            self.profiles
-                .iter()
-                .find(|p| p.id == id)
-                .and_then(|p| p.hd_index)
-        });
+        let existing_meta = self
+            .profiles
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| (p.hd_index, p.name.clone()));
+        let matched_hd = hd_index.or_else(|| existing_meta.as_ref().and_then(|(idx, _)| *idx));
+        let existing_name = existing_meta.map(|(_, name)| name);
         let before = self.profiles.len();
         self.profiles.retain(|p| p.id != id);
         let entry = self.forgotten_profiles.entry(id.to_string()).or_insert(at_ms);
@@ -972,6 +983,9 @@ impl Boards {
             let hd_entry = self.forgotten_hd_profiles.entry(idx).or_insert(at_ms);
             if at_ms > *hd_entry {
                 *hd_entry = at_ms;
+            }
+            if let Some(name) = existing_name.filter(|n| !n.trim().is_empty()) {
+                self.archived_hd_profile_names.insert(idx, name);
             }
         }
         before != self.profiles.len()
@@ -1357,6 +1371,11 @@ impl Boards {
             let entry = self.forgotten_hd_profiles.entry(idx).or_insert(ts);
             if ts > *entry {
                 *entry = ts;
+            }
+        }
+        for (idx, name) in other.archived_hd_profile_names {
+            if !name.trim().is_empty() {
+                self.archived_hd_profile_names.entry(idx).or_insert(name);
             }
         }
         self.profiles.retain(|p| {
@@ -1894,6 +1913,7 @@ mod compaction_tests {
             profiles: Vec::new(),
             forgotten_profiles: BTreeMap::new(),
             forgotten_hd_profiles: BTreeMap::new(),
+            archived_hd_profile_names: BTreeMap::new(),
             removed: Vec::new(),
             removed_at: HashMap::new(),
             joined_at: HashMap::new(),
@@ -2051,6 +2071,7 @@ mod key_vault_tests {
             profiles: Vec::new(),
             forgotten_profiles: BTreeMap::new(),
             forgotten_hd_profiles: BTreeMap::new(),
+            archived_hd_profile_names: BTreeMap::new(),
             removed: Vec::new(),
             removed_at: HashMap::new(),
             joined_at: HashMap::new(),

@@ -1570,5 +1570,18 @@
   "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Форумы, использовавшие эту личность, продолжат работать, но вы больше не сможете использовать её повторно или создавать из неё новые личности. Это действие нельзя отменить без резервной копии или вашей фразы восстановления из 24 слов.",
   "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Удаляет личность из списка сохранённых личностей на этом устройстве. Это действие нельзя отменить без резервной копии или вашей фразы восстановления из 24 слов.",
   "Identity forgotten.": "Личность удалена.",
-  "Waiting for the node to confirm the last change": "Ожидание подтверждения последнего изменения от узла"
+  "Waiting for the node to confirm the last change": "Ожидание подтверждения последнего изменения от узла",
+  "Archive HD identity \"{name}\"?": "Архивировать HD-личность «{name}»?",
+  "Forums that used this identity keep working. Archiving hides it from your active list and forum selectors across your synced devices, while its key stays derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "Форумы, использовавшие эту личность, продолжат работать. Архивация скрывает её из активного списка и выбора при входе в форумы на всех синхронизированных устройствах, но ключ остаётся выводимым из вашей 24-словной Master Seed и может быть восстановлен в любой момент в разделе «Архивные HD-личности».",
+  "Hides this HD identity from your active list and forum selectors across your synced devices. Its key remains derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "Скрывает эту HD-личность из активного списка и выбора форумов на всех синхронизированных устройствах. Ключ остаётся выводимым из вашей 24-словной Master Seed и может быть восстановлен в любой момент в разделе «Архивные HD-личности».",
+  "HD identity archived.": "HD-личность архивирована.",
+  "Forget standalone identity \"{name}\"?": "Удалить независимую личность «{name}»?",
+  "This standalone identity is NOT linked to your Master Seed. Forums that already use it keep working, but you will permanently lose the ability to reuse it or derive new keys from it unless you have a manual backup.": "Эта независимая личность НЕ связана с вашей Master Seed. Форумы, которые уже используют её, продолжат работать, но вы навсегда потеряете возможность повторно использовать её или выводить новые ключи без ручной резервной копии.",
+  "This standalone identity is NOT linked to your Master Seed. Forgetting it permanently deletes its key from this device unless you have a manual backup.": "Эта независимая личность НЕ связана с вашей Master Seed. Её удаление навсегда сотрёт ключ с этого устройства, если у вас нет ручной резервной копии.",
+  "Standalone identity forgotten.": "Независимая личность удалена.",
+  "Identity #{n}": "Личность #{n}",
+  "Archived HD identities ({count})": "Архивные HD-личности ({count})",
+  "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "Скрыты из активных списков и синхронизированы через ваш Личный сейф. Поскольку эти ключи выводятся из вашей Master Seed, вы можете восстановить любую из них в любой момент.",
+  "HD identity \"{name}\" restored.": "HD-личность «{name}» восстановлена.",
+  "Restore": "Восстановить"
 }

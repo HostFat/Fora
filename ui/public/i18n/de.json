@@ -1570,5 +1570,18 @@
   "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Foren, die diese Identität verwendet haben, funktionieren weiter, aber du kannst sie nicht mehr wiederverwenden oder neue Foren-Identitäten daraus ableiten. Dies lässt sich ohne Backup oder deine 24-Wörter-Wiederherstellungsphrase nicht rückgängig machen.",
   "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Entfernt die Identität aus deiner Liste gespeicherter Identitäten auf diesem Gerät. Dies lässt sich ohne Backup oder deine 24-Wörter-Wiederherstellungsphrase nicht rückgängig machen.",
   "Identity forgotten.": "Identität vergessen.",
-  "Waiting for the node to confirm the last change": "Warte auf Bestätigung der letzten Änderung durch den Knoten"
+  "Waiting for the node to confirm the last change": "Warte auf Bestätigung der letzten Änderung durch den Knoten",
+  "Archive HD identity \"{name}\"?": "HD-Identität „{name}“ archivieren?",
+  "Forums that used this identity keep working. Archiving hides it from your active list and forum selectors across your synced devices, while its key stays derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "Foren, die diese Identität genutzt haben, funktionieren weiter. Durch das Archivieren wird sie auf allen synchronisierten Geräten aus der aktiven Liste und den Foren-Auswahlen ausgeblendet; ihr Schlüssel bleibt aus deinem 24-Wörter-Master-Seed ableitbar und kann jederzeit unter Archivierte HD-Identitäten wiederhergestellt werden.",
+  "Hides this HD identity from your active list and forum selectors across your synced devices. Its key remains derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "Blendet diese HD-Identität auf all deinen synchronisierten Geräten aus der aktiven Liste und den Foren-Auswahlen aus. Ihr Schlüssel bleibt aus deinem 24-Wörter-Master-Seed ableitbar und kann jederzeit unter Archivierte HD-Identitäten wiederhergestellt werden.",
+  "HD identity archived.": "HD-Identität archiviert.",
+  "Forget standalone identity \"{name}\"?": "Eigenständige Identität „{name}“ vergessen?",
+  "This standalone identity is NOT linked to your Master Seed. Forums that already use it keep working, but you will permanently lose the ability to reuse it or derive new keys from it unless you have a manual backup.": "Diese eigenständige Identität ist NICHT mit deinem Master Seed verknüpft. Foren, die sie bereits nutzen, funktionieren weiter, aber du verlierst dauerhaft die Möglichkeit, sie wiederzuverwenden oder neue Schlüssel abzuleiten, sofern du kein manuelles Backup hast.",
+  "This standalone identity is NOT linked to your Master Seed. Forgetting it permanently deletes its key from this device unless you have a manual backup.": "Diese eigenständige Identität ist NICHT mit deinem Master Seed verknüpft. Das Vergessen löscht ihren Schlüssel dauerhaft von diesem Gerät, sofern du kein manuelles Backup hast.",
+  "Standalone identity forgotten.": "Eigenständige Identität vergessen.",
+  "Identity #{n}": "Identität #{n}",
+  "Archived HD identities ({count})": "Archivierte HD-Identitäten ({count})",
+  "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "Aus aktiven Listen ausgeblendet und über deinen Personal Vault synchronisiert. Da diese Schlüssel aus deinem Master Seed abgeleitet sind, kannst du sie jederzeit wiederherstellen.",
+  "HD identity \"{name}\" restored.": "HD-Identität „{name}“ wiederhergestellt.",
+  "Restore": "Wiederherstellen"
 }

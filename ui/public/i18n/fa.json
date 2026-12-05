@@ -1570,5 +1570,18 @@
   "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "انجمن‌هایی که از این هویت استفاده کرده‌اند همچنان کار می‌کنند، اما دیگر نمی‌توانید آن را مجدداً استفاده کنید یا هویت‌های جدیدی از آن بسازید. بدون نسخه پشتیبان یا عبارت بازیابی ۲۴ کلمه‌ای قابل بازگشت نیست.",
   "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "این هویت را از فهرست هویت‌های ذخیره‌شده در این دستگاه حذف می‌کند. بدون نسخه پشتیبان یا عبارت بازیابی ۲۴ کلمه‌ای قابل بازگشت نیست.",
   "Identity forgotten.": "هویت حذف شد.",
-  "Waiting for the node to confirm the last change": "در انتظار تأیید آخرین تغییر توسط گره"
+  "Waiting for the node to confirm the last change": "در انتظار تأیید آخرین تغییر توسط گره",
+  "Archive HD identity \"{name}\"?": "هویت HD «{name}» بایگانی شود؟",
+  "Forums that used this identity keep working. Archiving hides it from your active list and forum selectors across your synced devices, while its key stays derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "انجمن‌هایی که از این هویت استفاده کرده‌اند همچنان کار می‌کنند. بایگانی کردن آن را از فهرست فعال و انتخابگر انجمن‌ها در همه دستگاه‌های همگام‌سازی‌شده مخفی می‌کند، اما کلید آن همچنان از Master Seed ۲۴ کلمه‌ای شما قابل استخراج است و هر زمان از بخش هویت‌های HD بایگانی‌شده قابل بازیابی است.",
+  "Hides this HD identity from your active list and forum selectors across your synced devices. Its key remains derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "این هویت HD را از فهرست فعال و انتخابگر انجمن‌ها در همه دستگاه‌های همگام‌سازی‌شده مخفی می‌کند. کلید آن همچنان از Master Seed ۲۴ کلمه‌ای شما قابل استخراج است و هر زمان از بخش هویت‌های HD بایگانی‌شده قابل بازیابی است.",
+  "HD identity archived.": "هویت HD بایگانی شد.",
+  "Forget standalone identity \"{name}\"?": "هویت مستقل «{name}» فراموش شود؟",
+  "This standalone identity is NOT linked to your Master Seed. Forums that already use it keep working, but you will permanently lose the ability to reuse it or derive new keys from it unless you have a manual backup.": "این هویت مستقل به Master Seed شما متصل نیست. انجمن‌هایی که قبلاً از آن استفاده کرده‌اند همچنان کار می‌کنند، اما بدون نسخه پشتیبان دستی برای همیشه امکان استفاده مجدد یا استخراج کلیدهای جدید از آن را از دست می‌دهید.",
+  "This standalone identity is NOT linked to your Master Seed. Forgetting it permanently deletes its key from this device unless you have a manual backup.": "این هویت مستقل به Master Seed شما متصل نیست. فراموش کردن آن بدون نسخه پشتیبان دستی، کلید آن را برای همیشه از این دستگاه پاک می‌کند.",
+  "Standalone identity forgotten.": "هویت مستقل حذف شد.",
+  "Identity #{n}": "هویت #{n}",
+  "Archived HD identities ({count})": "هویت‌های HD بایگانی‌شده ({count})",
+  "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "از فهرست‌های فعال مخفی شده و در گاوصندوق شخصی شما همگام‌سازی شده‌اند. چون این کلیدها از Master Seed شما استخراج می‌شوند، هر زمان می‌توانید هر کدام را بازیابی کنید.",
+  "HD identity \"{name}\" restored.": "هویت HD «{name}» بازیابی شد.",
+  "Restore": "بازیابی"
 }

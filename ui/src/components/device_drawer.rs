@@ -742,37 +742,72 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                 }
                                                             }
                                                         }
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "px-3 py-1.5 bg-surface hover:bg-red-500/10 text-icon-danger text-xs rounded-lg border border-border/60 transition-colors",
-                                                            onclick: {
-                                                                let id = profile.id.clone();
-                                                                let name = profile.name.clone();
-                                                                move |_| {
-                                                                    let is_root = profile_is_a_board_root(&id);
-                                                                    let title = tf(
-                                                                        "Forget identity \"{name}\"?",
-                                                                        &[("name", &name)],
-                                                                    );
-                                                                    let message = if is_root {
-                                                                        t("Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.")
-                                                                    } else {
-                                                                        t("This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.")
-                                                                    };
-                                                                    let id_confirm = id.clone();
-                                                                    crate::components::confirm_modal::ask_confirm(
-                                                                        title,
-                                                                        message,
-                                                                        t("Forget"),
-                                                                        move || {
-                                                                            BOARDS.with_mut(|boards| boards.forget_profile(&id_confirm));
-                                                                            persist_profiles();
-                                                                            crate::components::app::toasts::show(t("Identity forgotten."));
-                                                                        },
-                                                                    );
-                                                                }
-                                                            },
-                                                            {t("Forget")}
+                                                        if profile.hd_index.is_some() {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "px-3 py-1.5 bg-surface hover:bg-surface-hover text-text-muted hover:text-text text-xs rounded-lg border border-border/60 transition-colors",
+                                                                onclick: {
+                                                                    let id = profile.id.clone();
+                                                                    let name = profile.name.clone();
+                                                                    move |_| {
+                                                                        let is_root = profile_is_a_board_root(&id);
+                                                                        let title = tf(
+                                                                            "Archive HD identity \"{name}\"?",
+                                                                            &[("name", &name)],
+                                                                        );
+                                                                        let message = if is_root {
+                                                                            t("Forums that used this identity keep working. Archiving hides it from your active list and forum selectors across your synced devices, while its key stays derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.")
+                                                                        } else {
+                                                                            t("Hides this HD identity from your active list and forum selectors across your synced devices. Its key remains derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.")
+                                                                        };
+                                                                        let id_confirm = id.clone();
+                                                                        crate::components::confirm_modal::ask_confirm(
+                                                                            title,
+                                                                            message,
+                                                                            t("Archive"),
+                                                                            move || {
+                                                                                BOARDS.with_mut(|boards| boards.forget_profile(&id_confirm));
+                                                                                persist_profiles();
+                                                                                crate::components::app::toasts::show(t("HD identity archived."));
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                },
+                                                                {t("Archive")}
+                                                            }
+                                                        } else {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "px-3 py-1.5 bg-surface hover:bg-red-500/10 text-icon-danger text-xs rounded-lg border border-border/60 transition-colors",
+                                                                onclick: {
+                                                                    let id = profile.id.clone();
+                                                                    let name = profile.name.clone();
+                                                                    move |_| {
+                                                                        let is_root = profile_is_a_board_root(&id);
+                                                                        let title = tf(
+                                                                            "Forget standalone identity \"{name}\"?",
+                                                                            &[("name", &name)],
+                                                                        );
+                                                                        let message = if is_root {
+                                                                            t("This standalone identity is NOT linked to your Master Seed. Forums that already use it keep working, but you will permanently lose the ability to reuse it or derive new keys from it unless you have a manual backup.")
+                                                                        } else {
+                                                                            t("This standalone identity is NOT linked to your Master Seed. Forgetting it permanently deletes its key from this device unless you have a manual backup.")
+                                                                        };
+                                                                        let id_confirm = id.clone();
+                                                                        crate::components::confirm_modal::ask_confirm(
+                                                                            title,
+                                                                            message,
+                                                                            t("Forget"),
+                                                                            move || {
+                                                                                BOARDS.with_mut(|boards| boards.forget_profile(&id_confirm));
+                                                                                persist_profiles();
+                                                                                crate::components::app::toasts::show(t("Standalone identity forgotten."));
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                },
+                                                                {t("Forget")}
+                                                            }
                                                         }
                                                     }
                                                     if is_raising {
@@ -1218,6 +1253,101 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                             if BOARDS.read().profiles.is_empty() {
                                 p { class: "text-xs text-text-muted",
                                     {t("No profiles yet. Create one with a forum or an invite.")}
+                                }
+                            }
+
+                            {
+                                let master_seed_opt = crate::util::hd_wallet::HD_STORE
+                                    .read()
+                                    .as_ref()
+                                    .map(|s| s.master_seed);
+                                let archived_hd_list: Vec<(u32, String, String)> = if let Some(seed) = master_seed_opt {
+                                    let boards = BOARDS.read();
+                                    let active_indices: std::collections::HashSet<u32> = boards
+                                        .profiles
+                                        .iter()
+                                        .filter_map(|p| p.hd_index)
+                                        .collect();
+                                    boards
+                                        .forgotten_hd_profiles
+                                        .keys()
+                                        .copied()
+                                        .filter(|idx| !active_indices.contains(idx))
+                                        .map(|idx| {
+                                            let label = boards
+                                                .archived_hd_profile_names
+                                                .get(&idx)
+                                                .filter(|n| !n.trim().is_empty())
+                                                .cloned()
+                                                .unwrap_or_else(|| {
+                                                    tf("Identity #{n}", &[("n", &(idx + 1).to_string())])
+                                                });
+                                            let full_id = crate::util::hd_wallet::derive_hd_profile_id(&seed, idx);
+                                            let short_id = if full_id.len() > 14 {
+                                                format!("{}…{}", &full_id[..6], &full_id[full_id.len() - 4..])
+                                            } else {
+                                                full_id
+                                            };
+                                            (idx, label, short_id)
+                                        })
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                };
+                                if archived_hd_list.is_empty() {
+                                    rsx! {}
+                                } else {
+                                    rsx! {
+                                        details { class: "rounded-xl border border-border/80 bg-panel/70 p-4 space-y-2.5",
+                                            summary { class: "text-xs sm:text-sm font-medium text-text-muted hover:text-text cursor-pointer select-none flex items-center justify-between gap-2",
+                                                span {
+                                                    {tf(
+                                                        "Archived HD identities ({count})",
+                                                        &[("count", &archived_hd_list.len().to_string())],
+                                                    )}
+                                                }
+                                            }
+                                            p { class: "text-[11px] text-text-muted pt-1",
+                                                {t("Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.")}
+                                            }
+                                            div { class: "space-y-2 pt-1",
+                                                for (hd_idx, label, short_id) in archived_hd_list.into_iter() {
+                                                    div {
+                                                        key: "archived-hd-{hd_idx}",
+                                                        class: "flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-surface border border-border/70",
+                                                        div { class: "min-w-0",
+                                                            div { class: "flex items-center gap-1.5 flex-wrap",
+                                                                span { class: "text-xs sm:text-sm font-medium text-text truncate", "{label}" }
+                                                                span { class: "px-1.5 py-0.5 rounded-full bg-panel border border-border text-[10px] font-mono text-text-muted",
+                                                                    "HD #{hd_idx}"
+                                                                }
+                                                            }
+                                                            p { class: "text-[11px] font-mono text-text-muted truncate", "{short_id}" }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "px-2.5 py-1 rounded-lg bg-panel hover:bg-surface-hover border border-border text-xs font-medium text-accent transition-colors flex-shrink-0",
+                                                            onclick: move |_| {
+                                                                match crate::util::hd_wallet::restore_archived_hd_profile(hd_idx) {
+                                                                    Ok(restored_name) => {
+                                                                        persist_profiles();
+                                                                        crate::components::app::toasts::show(tf(
+                                                                            "HD identity \"{name}\" restored.",
+                                                                            &[("name", &restored_name)],
+                                                                        ));
+                                                                    }
+                                                                    Err(err) => {
+                                                                        crate::components::app::toasts::show_error(err);
+                                                                    }
+                                                                }
+                                                            },
+                                                            {t("Restore")}
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 

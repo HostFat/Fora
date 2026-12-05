@@ -1570,5 +1570,18 @@
   "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Bu kimliği kullanan forumlar çalışmaya devam eder, ancak artık bu kimliği yeniden kullanamaz veya ondan yeni forum kimlikleri türetemezsiniz. Bir yedeğiniz veya 24 kelimelik kurtarma ifadeniz yoksa bu işlem geri alınamaz.",
   "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "Bu kimliği bu cihazdaki kayıtlı kimlikler listenizden kaldırır. Bir yedeğiniz veya 24 kelimelik kurtarma ifadeniz yoksa bu işlem geri alınamaz.",
   "Identity forgotten.": "Kimlik unutuldu.",
-  "Waiting for the node to confirm the last change": "Düğümün son değişikliği onaylaması bekleniyor"
+  "Waiting for the node to confirm the last change": "Düğümün son değişikliği onaylaması bekleniyor",
+  "Archive HD identity \"{name}\"?": "\"{name}\" HD kimliği arşivlensin mi?",
+  "Forums that used this identity keep working. Archiving hides it from your active list and forum selectors across your synced devices, while its key stays derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "Bu kimliği kullanan forumlar çalışmaya devam eder. Arşivlemek, kimliği senkronize cihazlarınızdaki etkin listeden ve forum seçicilerinden gizler; anahtarı 24 kelimelik Master Seed'inizden türetilebilir kalır ve Arşivlenen HD kimlikleri altından istediğiniz zaman geri yüklenebilir.",
+  "Hides this HD identity from your active list and forum selectors across your synced devices. Its key remains derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "Bu HD kimliğini senkronize cihazlarınızdaki etkin listenizden ve forum seçicilerinizden gizler. Anahtarı 24 kelimelik Master Seed'inizden türetilebilir kalır ve Arşivlenen HD kimlikleri altından istediğiniz zaman geri yüklenebilir.",
+  "HD identity archived.": "HD kimliği arşivlendi.",
+  "Forget standalone identity \"{name}\"?": "Bağımsız \"{name}\" kimliği unutulsun mu?",
+  "This standalone identity is NOT linked to your Master Seed. Forums that already use it keep working, but you will permanently lose the ability to reuse it or derive new keys from it unless you have a manual backup.": "Bu bağımsız kimlik Master Seed'inize BAĞLI DEĞİLDİR. Onu halihazırda kullanan forumlar çalışmaya devam eder, ancak manuel bir yedeğiniz yoksa onu yeniden kullanma veya yeni anahtar türetme olanağını kalıcı olarak kaybedersiniz.",
+  "This standalone identity is NOT linked to your Master Seed. Forgetting it permanently deletes its key from this device unless you have a manual backup.": "Bu bağımsız kimlik Master Seed'inize BAĞLI DEĞİLDİR. Onu unutmak, manuel bir yedeğiniz yoksa anahtarını bu cihazdan kalıcı olarak siler.",
+  "Standalone identity forgotten.": "Bağımsız kimlik unutuldu.",
+  "Identity #{n}": "Kimlik #{n}",
+  "Archived HD identities ({count})": "Arşivlenen HD kimlikleri ({count})",
+  "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "Etkin listelerden gizlenir ve Kişisel Kasanızda senkronize edilir. Bu anahtarlar Master Seed'inizden türetildiği için istediğinizi her zaman geri yükleyebilirsiniz.",
+  "HD identity \"{name}\" restored.": "\"{name}\" HD kimliği geri yüklendi.",
+  "Restore": "Geri yükle"
 }

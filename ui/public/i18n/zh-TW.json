@@ -1570,5 +1570,18 @@
   "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "使用過此身分的論壇仍可正常運作，但你將無法再重複使用此身分或從中衍生新的論壇身分。除非你有備份或 24 詞復原片語，否則此操作無法復原。",
   "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "這將從本裝置已儲存的身分清單中移除此身分。除非你有備份或 24 詞復原片語，否則此操作無法復原。",
   "Identity forgotten.": "已移除身分。",
-  "Waiting for the node to confirm the last change": "正在等待節點確認最新變更"
+  "Waiting for the node to confirm the last change": "正在等待節點確認最新變更",
+  "Archive HD identity \"{name}\"?": "封存 HD 身分「{name}」？",
+  "Forums that used this identity keep working. Archiving hides it from your active list and forum selectors across your synced devices, while its key stays derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "使用過此身分的論壇仍可正常運作。封存會將其從所有同步裝置的啟用清單與論壇選擇器中隱藏，但其金鑰仍可從你的 24 詞 Master Seed 衍生，隨時可在「已封存的 HD 身分」中還原。",
+  "Hides this HD identity from your active list and forum selectors across your synced devices. Its key remains derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "將此 HD 身分從所有同步裝置的啟用清單與論壇選擇器中隱藏。其金鑰仍可從 24 詞 Master Seed 衍生，隨時可在「已封存的 HD 身分」中還原。",
+  "HD identity archived.": "HD 身分已封存。",
+  "Forget standalone identity \"{name}\"?": "忘記獨立身分「{name}」？",
+  "This standalone identity is NOT linked to your Master Seed. Forums that already use it keep working, but you will permanently lose the ability to reuse it or derive new keys from it unless you have a manual backup.": "此獨立身分未與你的 Master Seed 關聯。已使用它的論壇仍可運作，但除非你有手動備份，否則你將永久失去重複使用此身分或衍生新金鑰的能力。",
+  "This standalone identity is NOT linked to your Master Seed. Forgetting it permanently deletes its key from this device unless you have a manual backup.": "此獨立身分未與你的 Master Seed 關聯。除非你有手動備份，否則忘記它會從此裝置永久刪除其金鑰。",
+  "Standalone identity forgotten.": "獨立身分已移除。",
+  "Identity #{n}": "身分 #{n}",
+  "Archived HD identities ({count})": "已封存的 HD 身分（{count}）",
+  "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "已從啟用清單中隱藏並同步至你的個人保險庫。由於這些金鑰由你的 Master Seed 衍生，你可以隨時還原其中任一個。",
+  "HD identity \"{name}\" restored.": "已還原 HD 身分「{name}」。",
+  "Restore": "還原"
 }

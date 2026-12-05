@@ -1570,5 +1570,18 @@
   "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "このIDを使用しているフォーラムは引き続き機能しますが、このIDを再利用したり新しいフォーラムIDを派生させたりできなくなります。バックアップまたは24語の復元フレーズがない限り元に戻せません。",
   "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "このデバイスに保存されたID一覧からこのIDを削除します。バックアップまたは24語の復元フレーズがない限り元に戻せません。",
   "Identity forgotten.": "IDを削除しました。",
-  "Waiting for the node to confirm the last change": "ノードによる最新の変更確認を待っています"
+  "Waiting for the node to confirm the last change": "ノードによる最新の変更確認を待っています",
+  "Archive HD identity \"{name}\"?": "HD ID「{name}」をアーカイブしますか？",
+  "Forums that used this identity keep working. Archiving hides it from your active list and forum selectors across your synced devices, while its key stays derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "このIDを使用しているフォーラムは引き続き機能します。アーカイブすると同期済みの全デバイスでアクティブ一覧やフォーラム選択から非表示になりますが、鍵は24語のマスターシードからいつでも再導出でき、「アーカイブ済みHD ID」から復元できます。",
+  "Hides this HD identity from your active list and forum selectors across your synced devices. Its key remains derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "同期済みの全デバイスでアクティブ一覧とフォーラム選択からこのHD IDを非表示にします。鍵は24語のマスターシードから再導出可能で、「アーカイブ済みHD ID」からいつでも復元できます。",
+  "HD identity archived.": "HD IDをアーカイブしました。",
+  "Forget standalone identity \"{name}\"?": "独立ID「{name}」を完全に削除しますか？",
+  "This standalone identity is NOT linked to your Master Seed. Forums that already use it keep working, but you will permanently lose the ability to reuse it or derive new keys from it unless you have a manual backup.": "この独立IDはマスターシードに紐付いていません。既に使用中のフォーラムは機能し続けますが、手動バックアップがない限り、再利用や新しい鍵の派生は永久にできなくなります。",
+  "This standalone identity is NOT linked to your Master Seed. Forgetting it permanently deletes its key from this device unless you have a manual backup.": "この独立IDはマスターシードに紐付いていません。手動バックアップがない限り、削除するとこのデバイスから鍵が永久に消去されます。",
+  "Standalone identity forgotten.": "独立IDを削除しました。",
+  "Identity #{n}": "ID #{n}",
+  "Archived HD identities ({count})": "アーカイブ済みHD ID（{count}）",
+  "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "アクティブ一覧から非表示になり、パーソナルボールト間で同期されます。これらの鍵はマスターシードから導出されるため、いつでも復元できます。",
+  "HD identity \"{name}\" restored.": "HD ID「{name}」を復元しました。",
+  "Restore": "復元"
 }

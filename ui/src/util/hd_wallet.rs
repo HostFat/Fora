@@ -255,15 +255,18 @@ pub fn apply_loaded_hd_store(loaded: Option<MasterSeedStoreV1>) {
 pub fn derive_next_hd_profile() -> (ForaSigningKey, u32) {
     crate::util::with_runtime(|| {
         let mut store = ensure_master_seed();
-        // Never collide with an already-used HD profile index in BOARDS.
-        let max_existing = BOARDS
-            .peek()
-            .profiles
-            .iter()
-            .filter_map(|p| p.hd_index)
-            .max()
-            .map(|m| m.saturating_add(1))
-            .unwrap_or(0);
+        // Never collide with an active or archived HD profile index in BOARDS.
+        let max_existing = {
+            let boards = BOARDS.peek();
+            boards
+                .profiles
+                .iter()
+                .filter_map(|p| p.hd_index)
+                .chain(boards.forgotten_hd_profiles.keys().copied())
+                .max()
+                .map(|m| m.saturating_add(1))
+                .unwrap_or(0)
+        };
         let idx = store.next_profile_index.max(max_existing);
         store.next_profile_index = idx.saturating_add(1);
         let mut seed = derive_profile_seed(&store.master_seed, idx);
@@ -273,6 +276,58 @@ pub fn derive_next_hd_profile() -> (ForaSigningKey, u32) {
         *HD_STORE.write() = Some(store);
         persist_hd_store_snapshot(snapshot);
         (sk, idx)
+    })
+}
+
+/// Derive the canonical base58 profile ID for an HD profile index without mutating state.
+pub fn derive_hd_profile_id(master_seed: &[u8; 32], hd_index: u32) -> String {
+    let mut seed = derive_profile_seed(master_seed, hd_index);
+    let sk = ForaSigningKey::from_bytes(&seed);
+    seed.zeroize();
+    sk.key_set_id().to_base58()
+}
+
+/// Restore a previously archived HD identity from the active Master Seed,
+/// clearing its tombstone with a fresh `updated_at` timestamp so synced
+/// devices un-archive it too. Returns the restored identity's display name.
+pub fn restore_archived_hd_profile(hd_index: u32) -> Result<String, String> {
+    crate::util::with_runtime(|| {
+        let master_seed = HD_STORE
+            .peek()
+            .as_ref()
+            .map(|s| s.master_seed)
+            .ok_or_else(|| "No HD Master Seed configured on this device.".to_string())?;
+        let mut seed = derive_profile_seed(&master_seed, hd_index);
+        let sk = ForaSigningKey::from_bytes(&seed);
+        seed.zeroize();
+        let mut restored_name = String::new();
+        BOARDS.with_mut(|boards| {
+            let saved_name = boards
+                .archived_hd_profile_names
+                .remove(&hd_index)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| format!("Identity #{}", hd_index + 1));
+            restored_name = saved_name.clone();
+            let mut prof = IdentityProfile::new_hd(saved_name, sk, hd_index);
+            // Guarantee updated_at is strictly greater than any prior archive tombstone
+            // even if archived and restored within the same millisecond.
+            let min_ts = boards
+                .forgotten_hd_profiles
+                .get(&hd_index)
+                .copied()
+                .unwrap_or(0)
+                .max(
+                    boards
+                        .forgotten_profiles
+                        .get(&prof.id)
+                        .copied()
+                        .unwrap_or(0),
+                );
+            let now = now_ms().max(min_ts.saturating_add(1)) as u64;
+            prof.updated_at = prof.updated_at.max(now);
+            boards.remember_profile(prof);
+        });
+        Ok(restored_name)
     })
 }
 
@@ -442,10 +497,13 @@ pub struct VaultPayloadV1 {
     pub next_board_owner_index: u32,
     #[serde(default)]
     pub profiles: Vec<VaultProfileEntry>,
-    /// Epoch-ms timestamp of each forgotten HD profile index so deletions win
+    /// Epoch-ms timestamp of each forgotten/archived HD profile index so deletions win
     /// over older snapshots across reloads and synced devices.
     #[serde(default)]
     pub removed_profiles: BTreeMap<u32, i64>,
+    /// Last-known display label for each archived HD profile index.
+    #[serde(default)]
+    pub archived_profile_names: BTreeMap<u32, String>,
     #[serde(default)]
     pub boards: Vec<VaultBoardEntry>,
     #[serde(default)]
@@ -472,6 +530,7 @@ impl Default for VaultPayloadV1 {
             next_board_owner_index: 0,
             profiles: Vec::new(),
             removed_profiles: BTreeMap::new(),
+            archived_profile_names: BTreeMap::new(),
             boards: Vec::new(),
             removed_boards: Vec::new(),
             removed_board_timestamps: BTreeMap::new(),
@@ -599,11 +658,17 @@ pub fn build_vault_payload(
     let active_hd_profile_indices: std::collections::HashSet<u32> =
         profiles.iter().map(|p| p.hd_index).collect();
     let mut removed_profiles = BTreeMap::new();
+    let mut archived_profile_names = BTreeMap::new();
     for (&hd_idx, &ts) in &boards.forgotten_hd_profiles {
         if active_hd_profile_indices.contains(&hd_idx) {
             continue;
         }
         removed_profiles.insert(hd_idx, ts);
+        if let Some(name) = boards.archived_hd_profile_names.get(&hd_idx) {
+            if !name.trim().is_empty() {
+                archived_profile_names.insert(hd_idx, name.clone());
+            }
+        }
     }
 
     let bounded_dm = dm_backup.filter(|b| b.len() <= MAX_VAULT_DM_BACKUP_BYTES);
@@ -614,6 +679,7 @@ pub fn build_vault_payload(
         next_board_owner_index: store.next_board_owner_index,
         profiles,
         removed_profiles,
+        archived_profile_names,
         boards: vault_boards,
         removed_boards: removed_board_timestamps.keys().copied().collect(),
         removed_board_timestamps,
@@ -892,14 +958,25 @@ pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> 
             .or_insert(ts);
     }
     let mut surviving_removed_profiles: BTreeMap<u32, i64> = BTreeMap::new();
+    let mut surviving_archived_names: BTreeMap<u32, String> = BTreeMap::new();
     for (idx, rem_ts) in removed_profiles_ts {
         let drop_profile = match profiles_by_idx.get(&idx) {
             Some(entry) => rem_ts >= entry.updated_at as i64,
             None => true,
         };
         if drop_profile {
-            profiles_by_idx.remove(&idx);
+            let fallback_name = profiles_by_idx.remove(&idx).map(|e| e.name);
             surviving_removed_profiles.insert(idx, rem_ts);
+            if let Some(name) = local
+                .archived_profile_names
+                .get(&idx)
+                .or_else(|| remote.archived_profile_names.get(&idx))
+                .cloned()
+                .or(fallback_name)
+                .filter(|n| !n.trim().is_empty())
+            {
+                surviving_archived_names.insert(idx, name);
+            }
         }
     }
 
@@ -929,6 +1006,7 @@ pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> 
             .max(max_board_idx),
         profiles: profiles_by_idx.into_values().collect(),
         removed_profiles: surviving_removed_profiles,
+        archived_profile_names: surviving_archived_names,
         boards: boards_by_vk.into_values().collect(),
         removed_boards: removed,
         removed_board_timestamps: surviving_removed_ts,
@@ -1004,6 +1082,14 @@ fn apply_vault_payload_to_local_inner(
                 let entry = boards.forgotten_hd_profiles.entry(hd_idx).or_insert(rem_ts);
                 if rem_ts > *entry {
                     *entry = rem_ts;
+                }
+            }
+            if let Some(name) = payload.archived_profile_names.get(&hd_idx) {
+                if !name.trim().is_empty() {
+                    boards
+                        .archived_hd_profile_names
+                        .entry(hd_idx)
+                        .or_insert_with(|| name.clone());
                 }
             }
         }
@@ -1245,6 +1331,7 @@ mod tests {
                 ghostkey_amount_usd: None,
             }],
             removed_profiles: BTreeMap::new(),
+            archived_profile_names: BTreeMap::new(),
             boards: vec![],
             removed_boards: vec![],
             removed_board_timestamps: BTreeMap::new(),
@@ -1286,6 +1373,7 @@ mod tests {
             profiles: Vec::new(),
             forgotten_profiles: BTreeMap::new(),
             forgotten_hd_profiles: BTreeMap::new(),
+            archived_hd_profile_names: BTreeMap::new(),
             removed: Vec::new(),
             removed_at: HashMap::new(),
             joined_at: HashMap::new(),
@@ -1351,6 +1439,7 @@ mod tests {
                 ghostkey_amount_usd: None,
             }],
             removed_profiles: BTreeMap::new(),
+            archived_profile_names: BTreeMap::new(),
             boards: vec![VaultBoardEntry {
                 owner_vk: b1,
                 owner_hd_index: Some(0),
@@ -1391,6 +1480,7 @@ mod tests {
                 ghostkey_amount_usd: None,
             }],
             removed_profiles: BTreeMap::new(),
+            archived_profile_names: BTreeMap::new(),
             boards: vec![VaultBoardEntry {
                 owner_vk: b2,
                 owner_hd_index: Some(1),
@@ -1494,6 +1584,7 @@ mod tests {
             profiles: Vec::new(),
             forgotten_profiles: BTreeMap::new(),
             forgotten_hd_profiles: BTreeMap::new(),
+            archived_hd_profile_names: BTreeMap::new(),
             removed: Vec::new(),
             removed_at: HashMap::new(),
             joined_at: HashMap::new(),
@@ -1561,6 +1652,20 @@ mod tests {
         assert_eq!(merged.profiles.len(), 1);
         assert_eq!(merged.profiles[0].hd_index, 0);
         assert_eq!(merged.removed_profiles.get(&1), Some(&200));
+        assert_eq!(
+            merged.archived_profile_names.get(&1).map(String::as_str),
+            Some("Forget Me")
+        );
         assert!(merged.next_profile_index >= 2);
+
+        // Restoring hd_index=1 at t=500 must override the t=200 archive tombstone across devices.
+        let mut restored_p1 = p1.clone();
+        restored_p1.updated_at = 500;
+        local_boards.remember_profile(restored_p1);
+        let restored_payload = build_vault_payload(&local_boards, &store, None, None);
+        let merged_restored = merge_vault_payloads(&restored_payload, &merged);
+        assert_eq!(merged_restored.profiles.len(), 2);
+        assert!(merged_restored.removed_profiles.is_empty());
+        assert!(merged_restored.archived_profile_names.is_empty());
     }
 }

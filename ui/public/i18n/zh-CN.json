@@ -1570,5 +1570,18 @@
   "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "使用过此身份的论坛仍可正常运行，但你将无法再复用此身份或从中派生新的论坛身份。除非你有备份或 24 词恢复短语，否则此操作无法撤销。",
   "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "这将从本设备已保存的身份列表中移除此身份。除非你有备份或 24 词恢复短语，否则此操作无法撤销。",
   "Identity forgotten.": "已移除身份。",
-  "Waiting for the node to confirm the last change": "正在等待节点确认最新更改"
+  "Waiting for the node to confirm the last change": "正在等待节点确认最新更改",
+  "Archive HD identity \"{name}\"?": "归档 HD 身份“{name}”？",
+  "Forums that used this identity keep working. Archiving hides it from your active list and forum selectors across your synced devices, while its key stays derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "使用过此身份的论坛仍可正常运行。归档会将其从所有同步设备的活跃列表和论坛选择器中隐藏，但其密钥仍可从你的 24 词 Master Seed 派生，随时可在「已归档的 HD 身份」中恢复。",
+  "Hides this HD identity from your active list and forum selectors across your synced devices. Its key remains derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "将此 HD 身份从所有同步设备的活跃列表和论坛选择器中隐藏。其密钥仍可从 24 词 Master Seed 派生，随时可在「已归档的 HD 身份」中恢复。",
+  "HD identity archived.": "HD 身份已归档。",
+  "Forget standalone identity \"{name}\"?": "忘记独立身份“{name}”？",
+  "This standalone identity is NOT linked to your Master Seed. Forums that already use it keep working, but you will permanently lose the ability to reuse it or derive new keys from it unless you have a manual backup.": "此独立身份未与你的 Master Seed 关联。已使用它的论坛仍可运行，但除非你有手动备份，否则你将永久失去复用此身份或派生新密钥的能力。",
+  "This standalone identity is NOT linked to your Master Seed. Forgetting it permanently deletes its key from this device unless you have a manual backup.": "此独立身份未与你的 Master Seed 关联。除非你有手动备份，否则忘记它会从此设备永久删除其密钥。",
+  "Standalone identity forgotten.": "独立身份已移除。",
+  "Identity #{n}": "身份 #{n}",
+  "Archived HD identities ({count})": "已归档的 HD 身份（{count}）",
+  "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "已从活跃列表中隐藏并同步到你的个人保险库。由于这些密钥由你的 Master Seed 派生，你可以随时恢复其中任意一个。",
+  "HD identity \"{name}\" restored.": "已恢复 HD 身份“{name}”。",
+  "Restore": "恢复"
 }

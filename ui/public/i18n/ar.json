@@ -1570,5 +1570,18 @@
   "Forums that used this identity keep working, but you will no longer be able to reuse it or derive new forum identities from it. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "ستستمر المنتديات التي استخدمت هذه الهوية في العمل، لكنك لن تتمكن بعد الآن من إعادة استخدامها أو اشتقاق هويات جديدة منها. لا يمكن التراجع عن ذلك ما لم يكن لديك نسخة احتياطية أو عبارة الاسترداد المكوّنة من 24 كلمة.",
   "This removes the identity from your saved identities list on this device. This cannot be undone unless you have a backup or your 24-word recovery phrase.": "يزيل هذا الهوية من قائمة الهويات المحفوظة على هذا الجهاز. لا يمكن التراجع عن ذلك ما لم يكن لديك نسخة احتياطية أو عبارة الاسترداد المكوّنة من 24 كلمة.",
   "Identity forgotten.": "تم نسيان الهوية.",
-  "Waiting for the node to confirm the last change": "بانتظار تأكيد العقدة لآخر تغيير"
+  "Waiting for the node to confirm the last change": "بانتظار تأكيد العقدة لآخر تغيير",
+  "Archive HD identity \"{name}\"?": "هل تريد أرشفة هوية HD \"{name}\"؟",
+  "Forums that used this identity keep working. Archiving hides it from your active list and forum selectors across your synced devices, while its key stays derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "ستستمر المنتديات التي استخدمت هذه الهوية في العمل. تؤدي الأرشفة إلى إخفائها من القائمة النشطة ومحددات المنتديات عبر أجهزتك المتزامنة، بينما يبقى مفتاحها قابلاً للاشتقاق من عبارة Master Seed المكوّنة من 24 كلمة ويمكن استعادتها في أي وقت ضمن هويات HD المؤرشفة.",
+  "Hides this HD identity from your active list and forum selectors across your synced devices. Its key remains derivable from your 24-word Master Seed and can be restored anytime under Archived HD identities.": "يخفي هوية HD هذه من قائمتك النشطة ومحددات المنتديات عبر أجهزتك المتزامنة. يبقى مفتاحها قابلاً للاشتقاق من Master Seed المكوّنة من 24 كلمة ويمكن استعادتها في أي وقت ضمن هويات HD المؤرشفة.",
+  "HD identity archived.": "تمت أرشفة هوية HD.",
+  "Forget standalone identity \"{name}\"?": "هل تريد نسيان الهوية المستقلة \"{name}\"؟",
+  "This standalone identity is NOT linked to your Master Seed. Forums that already use it keep working, but you will permanently lose the ability to reuse it or derive new keys from it unless you have a manual backup.": "هذه الهوية المستقلة غير مرتبطة بـ Master Seed الخاص بك. ستستمر المنتديات التي تستخدمها بالفعل في العمل، لكنك ستفقد نهائياً القدرة على إعادة استخدامها أو اشتقاق مفاتيح جديدة منها ما لم يكن لديك نسخة احتياطية يدوية.",
+  "This standalone identity is NOT linked to your Master Seed. Forgetting it permanently deletes its key from this device unless you have a manual backup.": "هذه الهوية المستقلة غير مرتبطة بـ Master Seed الخاص بك. نسيانها يحذف مفتاحها نهائياً من هذا الجهاز ما لم يكن لديك نسخة احتياطية يدوية.",
+  "Standalone identity forgotten.": "تم نسيان الهوية المستقلة.",
+  "Identity #{n}": "الهوية #{n}",
+  "Archived HD identities ({count})": "هويات HD المؤرشفة ({count})",
+  "Hidden from active lists and synced across your Personal Vault. Because these keys derive from your Master Seed, you can restore any of them anytime.": "مخفية من القوائم النشطة ومتزامنة عبر خزنتك الشخصية. ونظراً لأن هذه المفاتيح مشتقة من Master Seed الخاص بك، يمكنك استعادة أي منها في أي وقت.",
+  "HD identity \"{name}\" restored.": "تمت استعادة هوية HD \"{name}\".",
+  "Restore": "استعادة"
 }
