@@ -63,15 +63,40 @@ pub fn BackupNudgeModal() -> Element {
         .as_ref()
         .map(|s| encode_seed_24_word_list(&s.master_seed));
 
+    let is_hd_mode = matches!(mode, BackupNudgeMode::HdMasterSeed { .. });
+
     rsx! {
         div {
             class: "fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4",
             role: "dialog",
             aria_modal: "true",
+            tabindex: "0",
+            onkeydown: move |evt: KeyboardEvent| {
+                if evt.key() == Key::Escape {
+                    evt.prevent_default();
+                    revealed.set(false);
+                    copied.set(false);
+                    if is_hd_mode {
+                        crate::util::defer(|| {
+                            dismiss_backup_nudge();
+                            close();
+                        });
+                    } else {
+                        close();
+                    }
+                }
+            },
             onclick: move |_| {
                 revealed.set(false);
                 copied.set(false);
-                close();
+                if is_hd_mode {
+                    crate::util::defer(|| {
+                        dismiss_backup_nudge();
+                        close();
+                    });
+                } else {
+                    close();
+                }
             },
             div {
                 class: "bg-panel border border-border rounded-xl shadow-2xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden",

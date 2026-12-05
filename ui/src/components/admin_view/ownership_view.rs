@@ -61,10 +61,8 @@ fn start_transfer(
 
     busy.set(true);
     error.set(None);
-    // A plain future, like the other state-changing actions: applying a delta
-    // inside a Dioxus task lets the runtime re-render while the board map is
-    // borrowed.
-    wasm_bindgen_futures::spawn_local(async move {
+    // Scoped to the component so unmounting cancels pending UI signal writes.
+    spawn(async move {
         // Read the board again: the view may hold a state from before the
         // target's membership arrived, and the contract verifies the transfer
         // against the state it is given.
@@ -355,7 +353,7 @@ fn save_succession_timelock(
     }
     busy.set(true);
     error.set(None);
-    wasm_bindgen_futures::spawn_local(async move {
+    spawn(async move {
         let Some(ctx) = ActionContext::from_current_board() else {
             error.set(Some(t("The forum context is not available")));
             busy.set(false);
@@ -435,7 +433,7 @@ fn cast_succession_vote(
     }
     busy.set(true);
     error.set(None);
-    wasm_bindgen_futures::spawn_local(async move {
+    spawn(async move {
         let Some(ctx) = ActionContext::from_current_board() else {
             error.set(Some(t("The forum context is not available")));
             busy.set(false);
@@ -687,7 +685,25 @@ pub fn OwnershipView() -> Element {
                         .member_info
                         .iter()
                         .find(|info| info.member_info.member_id == id)
-                        .map(|info| info.member_info.preferred_nickname.to_string_lossy())
+                        .and_then(|info| {
+                            board_for_names
+                                .as_ref()
+                                .and_then(|b| {
+                                    crate::util::ecies::unseal_bytes_with_secrets(
+                                        &info.member_info.preferred_nickname,
+                                        &b.secrets,
+                                    )
+                                    .ok()
+                                    .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
+                                    .filter(|s| !s.is_empty())
+                                })
+                                .or_else(|| {
+                                    info.member_info
+                                        .preferred_nickname
+                                        .is_public()
+                                        .then(|| info.member_info.preferred_nickname.to_string_lossy())
+                                })
+                        })
                 })
                 .unwrap_or_else(|| crate::util::format_short_member_id(&id.to_string()));
             let is_admin = ctx
@@ -707,11 +723,28 @@ pub fn OwnershipView() -> Element {
         .member_info
         .member_info
         .iter()
-        .map(|info| {
-            (
-                info.member_info.member_id,
-                info.member_info.preferred_nickname.to_string_lossy(),
-            )
+        .filter_map(|info| {
+            let member_id = info.member_info.member_id;
+            let resolved = board_for_names
+                .as_ref()
+                .and_then(|b| {
+                    b.display_nickname(member_id).or_else(|| {
+                        crate::util::ecies::unseal_bytes_with_secrets(
+                            &info.member_info.preferred_nickname,
+                            &b.secrets,
+                        )
+                        .ok()
+                        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
+                        .filter(|s| !s.is_empty())
+                    })
+                })
+                .or_else(|| {
+                    info.member_info
+                        .preferred_nickname
+                        .is_public()
+                        .then(|| info.member_info.preferred_nickname.to_string_lossy())
+                });
+            resolved.map(|name| (member_id, name))
         })
         .collect();
     let founding_owner = parameters.owner_id();
@@ -719,9 +752,10 @@ pub fn OwnershipView() -> Element {
         if id == founding_owner {
             return t("Owner (founding key)");
         }
-        names
-            .get(&id)
-            .cloned()
+        board_for_names
+            .as_ref()
+            .and_then(|b| b.display_nickname(id))
+            .or_else(|| names.get(&id).cloned())
             .unwrap_or_else(|| format!("{}", id))
     };
 

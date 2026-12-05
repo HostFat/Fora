@@ -251,7 +251,7 @@ pub(super) fn ReactionBar(
                                 }
                                 let value = value.clone();
                                 spawn(async move {
-                                    let _ = topic_contract::toggle_reaction(
+                                    if let Err(err) = topic_contract::toggle_reaction(
                                         owner,
                                         topic_id,
                                         part,
@@ -259,7 +259,10 @@ pub(super) fn ReactionBar(
                                         value,
                                         !mine,
                                     )
-                                    .await;
+                                    .await
+                                    {
+                                        crate::components::app::toasts::show_error(err);
+                                    }
                                 });
                             },
                             "{emoji}"
@@ -324,7 +327,7 @@ pub(super) fn ReactionBar(
                                                     .get(&emoji)
                                                     .is_some_and(|members| members.contains(&self_id));
                                                 spawn(async move {
-                                                    let _ = topic_contract::toggle_reaction(
+                                                    if let Err(err) = topic_contract::toggle_reaction(
                                                         owner,
                                                         topic_id,
                                                         part,
@@ -332,7 +335,10 @@ pub(super) fn ReactionBar(
                                                         emoji,
                                                         !mine,
                                                     )
-                                                    .await;
+                                                    .await
+                                                    {
+                                                        crate::components::app::toasts::show_error(err);
+                                                    }
                                                 });
                                             }
                                         },
@@ -388,6 +394,7 @@ pub(super) fn PollBlock(
     poll_id: MessageId,
     self_id: MemberId,
     can_edit: bool,
+    can_participate: bool,
     edited: bool,
 ) -> Element {
     let mut editing = use_signal(|| false);
@@ -576,18 +583,24 @@ pub(super) fn PollBlock(
                                     key: "poll-choice-{index}",
                                     r#type: "button",
                                     class: "{btn_class}",
-                                    disabled: closed,
+                                    disabled: closed || !can_participate,
                                     onclick: move |_| {
+                                        if closed || !can_participate {
+                                            return;
+                                        }
                                         let choices = next_choices.clone();
                                         spawn(async move {
-                                            let _ = topic_contract::vote(
+                                            if let Err(err) = topic_contract::vote(
                                                 owner,
                                                 topic_id,
                                                 part,
                                                 poll_id,
                                                 choices,
                                             )
-                                            .await;
+                                            .await
+                                            {
+                                                crate::components::app::toasts::show_error(err);
+                                            }
                                         });
                                     },
                                     if show_results && total > 0 {

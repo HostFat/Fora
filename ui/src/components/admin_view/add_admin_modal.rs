@@ -147,6 +147,15 @@ pub fn AddAdminModal(on_close: EventHandler<()>) -> Element {
     rsx! {
         div {
             class: "fixed inset-0 z-50 flex items-center justify-center",
+            role: "dialog",
+            aria_modal: "true",
+            tabindex: "0",
+            onkeydown: move |evt: KeyboardEvent| {
+                if evt.key() == Key::Escape {
+                    evt.prevent_default();
+                    on_close.call(());
+                }
+            },
             // Overlay
             div {
                 class: "absolute inset-0 bg-black/50",

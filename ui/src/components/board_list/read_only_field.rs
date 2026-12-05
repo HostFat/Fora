@@ -6,7 +6,6 @@ use freenet_scaffold::ComposableState;
 use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 use fora_core::crypto::KeySetId;
-use wasm_bindgen_futures::spawn_local;
 
 /// Owner switch for a demo board: everyone reads, only owner and admins write.
 #[component]
@@ -35,7 +34,7 @@ pub fn ReadOnlyField(board_vk: KeySetId, config: Configuration, is_owner: bool) 
         new_config.configuration_version += 1;
         busy.set(true);
 
-        spawn_local(async move {
+        spawn(async move {
             // Sign locally with the owner key; the delegate may hold a profile.
             let authorized = AuthorizedConfigurationV1::new(new_config, &self_sk);
             let delta = ChatBoardStateV1Delta {

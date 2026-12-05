@@ -130,6 +130,39 @@ fn switch_state(profile: &crate::board_data::IdentityProfile) -> (bool, bool) {
     ((is_owner || is_member) && !is_current, is_current)
 }
 
+struct ImportProgressGuard(bool);
+
+impl ImportProgressGuard {
+    fn enter() -> Self {
+        crate::components::app::chat_delegate::IMPORT_IN_PROGRESS
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Self(true)
+    }
+
+    fn disarm(&mut self) {
+        self.0 = false;
+    }
+}
+
+impl Drop for ImportProgressGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            crate::components::app::chat_delegate::IMPORT_IN_PROGRESS
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+async fn finish_restore_and_reload(count: usize, mut guard: ImportProgressGuard) {
+    crate::components::app::toasts::show(tf(
+        "Restored {count} forum(s). Reloading…",
+        &[("count", &count.to_string())],
+    ));
+    crate::util::sleep(std::time::Duration::from_millis(800)).await;
+    guard.disarm();
+    crate::util::reload_app(None);
+}
+
 /// Read one selected file and merge it into the local store, then reload.
 async fn restore_file(
     file: web_sys::File,
@@ -140,24 +173,26 @@ async fn restore_file(
         return Err(t("Could not read the backup file."));
     };
     let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
-    use std::sync::atomic::Ordering;
-    crate::components::app::chat_delegate::IMPORT_IN_PROGRESS.store(true, Ordering::SeqCst);
+    let guard = ImportProgressGuard::enter();
     match crate::util::backup::import_bytes(&bytes, &passphrase).await {
         Ok(count) => {
             crate::util::backup::clear_selected_file(input_id);
-            crate::components::app::toasts::show(tf(
-                "Restored {count} forum(s). Reloading…",
-                &[("count", &count.to_string())],
-            ));
-            crate::util::sleep(std::time::Duration::from_millis(800)).await;
-            crate::util::reload_app(None);
+            finish_restore_and_reload(count, guard).await;
             Ok(())
         }
-        Err(error) => {
-            crate::components::app::chat_delegate::IMPORT_IN_PROGRESS
-                .store(false, Ordering::SeqCst);
-            Err(error)
+        Err(error) => Err(error),
+    }
+}
+
+/// Decode pasted `FORABK01:...` backup text, merge it into the local store, and reload.
+async fn restore_encrypted_text(pasted: &str, passphrase: &str) -> Result<(), String> {
+    let guard = ImportProgressGuard::enter();
+    match crate::util::backup::import_encrypted_text(pasted, passphrase).await {
+        Ok(count) => {
+            finish_restore_and_reload(count, guard).await;
+            Ok(())
         }
+        Err(error) => Err(error),
     }
 }
 
@@ -285,11 +320,15 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
     let mut import_single_words = use_signal(String::new);
     let mut import_single_error = use_signal(|| None::<String>);
 
+    use_drop(move || {
+        pow_cancel.peek().set(true);
+    });
+
     use_effect(move || {
         if ghostkey_usable.peek().is_some() {
             return;
         }
-        wasm_bindgen_futures::spawn_local(async move {
+        spawn(async move {
             let count = match crate::components::app::ghostkey::has_ghostkey_identity().await {
                 Ok((usable, _)) => usable,
                 Err(_) => 0,
@@ -643,7 +682,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                     let id = id.clone();
                                                                     identity_action_error.set(None);
                                                                     identity_action_busy.set(Some(t("Waiting for GhostKey delegate approval…")));
-                                                                    wasm_bindgen_futures::spawn_local(async move {
+                                                                    spawn(async move {
                                                                         match crate::components::app::ghostkey::bind_ghostkey_with_picker(&member_id).await {
                                                                             Ok((proof, verified, _label)) => {
                                                                                 BOARDS.with_mut(|b| {
@@ -700,7 +739,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                         move |_| {
                                                                             let id = id.clone();
                                                                             identity_action_error.set(None);
-                                                                            wasm_bindgen_futures::spawn_local(async move {
+                                                                            spawn(async move {
                                                                                 if let Err(e) = crate::components::app::viso_client::start_viso_delegation_connect(id, member_id).await {
                                                                                     identity_action_error.set(Some(e));
                                                                                 }
@@ -720,7 +759,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                             let id = id.clone();
                                                                             identity_action_error.set(None);
                                                                             identity_action_busy.set(Some(t("Refreshing Viso persona…")));
-                                                                            wasm_bindgen_futures::spawn_local(async move {
+                                                                            spawn(async move {
                                                                                 match crate::components::app::viso_client::refresh_viso_persona_for_profile(&id, vpk).await {
                                                                                     Ok(pers) => {
                                                                                         if let Some(b) = pers.ante_bits {
@@ -876,7 +915,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                                             pow_cancel.set(flag.clone());
                                                                             pow_mining.set(true);
                                                                             identity_action_error.set(None);
-                                                                            wasm_bindgen_futures::spawn_local(async move {
+                                                                            spawn(async move {
                                                                                 match crate::util::pow_miner::mine_identity_pow(member_id, target, flag, move |prog| {
                                                                                     pow_progress.set(prog);
                                                                                 }).await {
@@ -1041,7 +1080,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                 let flag = std::rc::Rc::new(std::cell::Cell::new(false));
                                                 pow_cancel.set(flag.clone());
                                                 pow_mining.set(true);
-                                                wasm_bindgen_futures::spawn_local(async move {
+                                                spawn(async move {
                                                     match crate::util::pow_miner::mine_identity_pow(member_id, target, flag, move |prog| {
                                                         pow_progress.set(prog);
                                                     }).await {
@@ -1099,7 +1138,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                                     let is_standalone = *new_id_standalone.peek();
                                                     identity_action_error.set(None);
                                                     identity_action_busy.set(Some(t("Waiting for GhostKey delegate approval…")));
-                                                    wasm_bindgen_futures::spawn_local(async move {
+                                                    spawn(async move {
                                                         let (sk, hd_idx) = if is_standalone {
                                                             (crate::util::hd_wallet::generate_standalone_signing_key(), None)
                                                         } else {
@@ -1168,7 +1207,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         disabled: *pow_mining.read() || identity_action_busy.read().is_some(),
                                         onclick: move |_| {
                                             identity_action_error.set(None);
-                                            wasm_bindgen_futures::spawn_local(async move {
+                                            spawn(async move {
                                                 if let Err(e) = crate::components::app::viso_client::start_viso_identity_connect().await {
                                                     identity_action_error.set(Some(e));
                                                 }
@@ -1778,7 +1817,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         onclick: move |_| {
                                             let passphrase = backup_passphrase.read().clone();
                                             let confirm = backup_confirm.read().clone();
-                                            wasm_bindgen_futures::spawn_local(async move {
+                                            spawn(async move {
                                                 if passphrase != confirm {
                                                     crate::components::app::toasts::show_error(
                                                         t("The two passphrases do not match."),
@@ -1809,7 +1848,7 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         onclick: move |_| {
                                             let passphrase = backup_passphrase.read().clone();
                                             let confirm = backup_confirm.read().clone();
-                                            wasm_bindgen_futures::spawn_local(async move {
+                                            spawn(async move {
                                                 if passphrase != confirm {
                                                     crate::components::app::toasts::show_error(
                                                         t("The two passphrases do not match."),
@@ -1919,16 +1958,12 @@ fn DeviceDrawerBody(active: DeviceTab) -> Element {
                                         let passphrase = restore_passphrase.read().clone();
                                         let pasted = restore_text.read().trim().to_string();
                                         let input_id = format!("{id_prefix}-fora-backup-file");
-                                        wasm_bindgen_futures::spawn_local(async move {
+                                        spawn(async move {
                                             if !pasted.is_empty() {
-                                                match crate::util::backup::import_encrypted_text(&pasted, &passphrase).await {
-                                                    Ok(count) => {
+                                                match restore_encrypted_text(&pasted, &passphrase).await {
+                                                    Ok(()) => {
                                                         restore_passphrase.set(String::new());
                                                         restore_text.set(String::new());
-                                                        crate::components::app::toasts::show(tf(
-                                                            "Restored {count} forums.",
-                                                            &[("count", &count.to_string())],
-                                                        ));
                                                     }
                                                     Err(error) => {
                                                         backup_error.set(Some(error.clone()));

@@ -8,7 +8,6 @@ use freenet_scaffold::ComposableState;
 use fora_core::board_state::configuration::{AuthorizedConfigurationV1, Configuration};
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 use fora_core::crypto::KeySetId;
-use wasm_bindgen_futures::spawn_local;
 
 /// Images per message and the byte ceilings for static and animated images.
 #[component]
@@ -49,7 +48,7 @@ pub fn ImageLimitsField(
         busy.set(true);
         error_message.set(None);
 
-        spawn_local(async move {
+        spawn(async move {
             // Sign locally with the owner key; the delegate may hold a profile.
             let authorized = AuthorizedConfigurationV1::new(new_config, &self_sk);
             let delta = ChatBoardStateV1Delta {

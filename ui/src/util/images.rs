@@ -483,16 +483,6 @@ pub async fn put_raw_blob(parameters: &[u8], state: &[u8]) -> Result<(), String>
     await_blob_ack(instance, wait_for_node).await
 }
 
-/// PUT one blob state and wait for the node to acknowledge it.
-async fn put_blob(
-    parameters: &BlobParametersV1,
-    state: &BlobStateV1,
-) -> Result<[u8; 32], String> {
-    let (instance, receiver) = send_blob(parameters, state).await?;
-    await_blob_ack(instance, receiver).await?;
-    Ok(instance)
-}
-
 /// Send the PUT but do not wait for the node. The lock is held only for the
 /// socket write, so several chunks can be in flight at once.
 async fn send_blob(

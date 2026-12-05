@@ -208,35 +208,7 @@ pub fn RichMessageBody(
     #[props(default)] auto_load: bool,
     #[props(default)] extra_class: String,
 ) -> Element {
-    let mut used_inline = vec![false; images.len()];
-    let mut segments: Vec<Segment> = Vec::new();
-
-    if !html.is_empty() {
-        let mut rest = html.as_str();
-        while let Some(start) = rest.find("[img=") {
-            let prefix = &rest[..start];
-            let after_tag = &rest[start + 5..];
-            if let Some(end) = after_tag.find(']') {
-                let num_str = &after_tag[..end];
-                if let Ok(num) = num_str.parse::<usize>() {
-                    if num >= 1 && num <= images.len() {
-                        if !prefix.is_empty() {
-                            segments.push(Segment::Html(prefix.to_string()));
-                        }
-                        used_inline[num - 1] = true;
-                        segments.push(Segment::Image(num - 1));
-                        rest = &after_tag[end + 1..];
-                        continue;
-                    }
-                }
-            }
-            segments.push(Segment::Html(rest[..start + 5].to_string()));
-            rest = after_tag;
-        }
-        if !rest.is_empty() {
-            segments.push(Segment::Html(rest.to_string()));
-        }
-    }
+    let (segments, used_inline) = split_html_image_segments(&html, images.len());
 
     let before_images: Vec<(usize, ImageRef)> = images
         .iter()
@@ -264,9 +236,11 @@ pub fn RichMessageBody(
                     for (idx, img) in before_images {
                         {
                             let align = align_class(img.align);
+                            let inst_key = bs58::encode(&img.instance).into_string();
                             rsx! {
-                                div { key: "before-{idx}", class: "{align}",
+                                div { key: "before-{idx}-{inst_key}", class: "{align}",
                                     ImageAttachment {
+                                        key: "{inst_key}",
                                         image: img,
                                         auto_load,
                                         gallery: images.clone(),
@@ -289,9 +263,11 @@ pub fn RichMessageBody(
                     Segment::Image(img_idx) => {
                         let img = images[img_idx].clone();
                         let align = align_class(img.align);
+                        let inst_key = bs58::encode(&img.instance).into_string();
                         rsx! {
-                            div { key: "seg-img-{seg_idx}", class: "{align}",
+                            div { key: "seg-img-{seg_idx}-{inst_key}", class: "{align}",
                                 ImageAttachment {
+                                    key: "{inst_key}",
                                     image: img,
                                     auto_load,
                                     gallery: images.clone(),
@@ -306,9 +282,11 @@ pub fn RichMessageBody(
                     for (idx, img) in after_images {
                         {
                             let align = align_class(img.align);
+                            let inst_key = bs58::encode(&img.instance).into_string();
                             rsx! {
-                                div { key: "after-{idx}", class: "{align}",
+                                div { key: "after-{idx}-{inst_key}", class: "{align}",
                                     ImageAttachment {
+                                        key: "{inst_key}",
                                         image: img,
                                         auto_load,
                                         gallery: images.clone(),
@@ -323,9 +301,111 @@ pub fn RichMessageBody(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Segment {
     Html(String),
     Image(usize),
+}
+
+/// Split rendered HTML around `[img=N]` markers (1-based) while skipping markers
+/// inside HTML `<...>` tags/attributes, `<code>...</code>`, `<pre>...</pre>`,
+/// and `<a ...>...</a>` blocks so links and code spans are never corrupted.
+fn split_html_image_segments(html: &str, image_count: usize) -> (Vec<Segment>, Vec<bool>) {
+    let mut used_inline = vec![false; image_count];
+    let mut segments: Vec<Segment> = Vec::new();
+    if html.is_empty() {
+        return (segments, used_inline);
+    }
+
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+    let mut chunk_start = 0usize;
+    let mut skip_depth = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let mut j = i + 1;
+            let mut quote: Option<u8> = None;
+            while j < bytes.len() {
+                let b = bytes[j];
+                match quote {
+                    Some(q) => {
+                        if b == q {
+                            quote = None;
+                        }
+                    }
+                    None => {
+                        if b == b'"' || b == b'\'' {
+                            quote = Some(b);
+                        } else if b == b'>' {
+                            break;
+                        }
+                    }
+                }
+                j += 1;
+            }
+            if j >= bytes.len() {
+                // Unclosed tag: keep the rest as literal HTML.
+                break;
+            }
+            let inner = html[i + 1..j].trim();
+            let is_closing = inner.starts_with('/');
+            let is_self_closing = !is_closing && inner.ends_with('/');
+            let after_slash = if is_closing {
+                inner[1..].trim_start()
+            } else {
+                inner
+            };
+            let name_end = after_slash
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric())
+                .count();
+            let tag_name = &after_slash[..name_end];
+            let is_skip_tag = tag_name.eq_ignore_ascii_case("code")
+                || tag_name.eq_ignore_ascii_case("pre")
+                || tag_name.eq_ignore_ascii_case("a");
+            if is_skip_tag && !is_self_closing {
+                if is_closing {
+                    skip_depth = skip_depth.saturating_sub(1);
+                } else {
+                    skip_depth += 1;
+                }
+            }
+            i = j + 1;
+            continue;
+        }
+
+        if skip_depth == 0 && html[i..].starts_with("[img=") {
+            let after_tag = &html[i + 5..];
+            if let Some(end) = after_tag.find(']') {
+                let num_str = &after_tag[..end];
+                if !num_str.is_empty() && num_str.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(num) = num_str.parse::<usize>() {
+                        if num >= 1 && num <= image_count {
+                            if chunk_start < i {
+                                segments.push(Segment::Html(html[chunk_start..i].to_string()));
+                            }
+                            used_inline[num - 1] = true;
+                            segments.push(Segment::Image(num - 1));
+                            i = i + 5 + end + 1;
+                            chunk_start = i;
+                            continue;
+                        }
+                    }
+                }
+            }
+            i += 5;
+            continue;
+        }
+
+        i += html[i..].chars().next().map_or(1, char::len_utf8);
+    }
+
+    if chunk_start < html.len() {
+        segments.push(Segment::Html(html[chunk_start..].to_string()));
+    }
+
+    (segments, used_inline)
 }
 
 pub fn open_file_input(input_id: &str) {
@@ -1557,4 +1637,65 @@ fn transform_attachment(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{split_html_image_segments, Segment};
+
+    #[test]
+    fn splits_plain_inline_image_marker() {
+        let html = "<p>Hello [img=1] world</p>";
+        let (segments, used) = split_html_image_segments(html, 1);
+        assert_eq!(
+            segments,
+            vec![
+                Segment::Html("<p>Hello ".to_string()),
+                Segment::Image(0),
+                Segment::Html(" world</p>".to_string()),
+            ]
+        );
+        assert_eq!(used, vec![true]);
+    }
+
+    #[test]
+    fn skips_img_marker_inside_links_and_html_attributes() {
+        let html = r#"<p><a href="https://example.com/?q=[img=1]" title="[img=1]">see [img=1]</a></p>"#;
+        let (segments, used) = split_html_image_segments(html, 1);
+        assert_eq!(segments, vec![Segment::Html(html.to_string())]);
+        assert_eq!(used, vec![false]);
+    }
+
+    #[test]
+    fn skips_img_marker_inside_inline_code_and_pre_blocks() {
+        let html = "<p>Use <code>[img=1]</code> or <pre><code>[img=1]</code></pre> then [img=1]</p>";
+        let (segments, used) = split_html_image_segments(html, 1);
+        assert_eq!(
+            segments,
+            vec![
+                Segment::Html(
+                    "<p>Use <code>[img=1]</code> or <pre><code>[img=1]</code></pre> then "
+                        .to_string()
+                ),
+                Segment::Image(0),
+                Segment::Html("</p>".to_string()),
+            ]
+        );
+        assert_eq!(used, vec![true]);
+    }
+
+    #[test]
+    fn skips_quoted_gt_in_attribute_and_out_of_range_markers() {
+        let html = r#"<span title="a > [img=1]">[img=0] [img=2] [img=1]</span>"#;
+        let (segments, used) = split_html_image_segments(html, 1);
+        assert_eq!(
+            segments,
+            vec![
+                Segment::Html(r#"<span title="a > [img=1]">[img=0] [img=2] "#.to_string()),
+                Segment::Image(0),
+                Segment::Html("</span>".to_string()),
+            ]
+        );
+        assert_eq!(used, vec![true]);
+    }
 }

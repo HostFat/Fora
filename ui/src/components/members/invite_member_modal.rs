@@ -8,7 +8,6 @@ use dioxus::prelude::*;
 use dioxus_free_icons::icons::ld_icons::{LdCopy, LdRefreshCw, LdX};
 use fora_core::board_state::member::{AuthorizedMember, Member};
 use fora_core::crypto::ForaSigningKey;
-use std::rc::Rc;
 
 /// Build a universal `https://freenet.org/open` invitation link so recipients
 /// on any local Freenet port can open it directly.
@@ -164,6 +163,15 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
         // Backdrop + Modal wrapper (clicking outside the card closes the modal)
         div {
             class: "fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4",
+            role: "dialog",
+            aria_modal: "true",
+            tabindex: "0",
+            onkeydown: move |evt: KeyboardEvent| {
+                if evt.key() == Key::Escape {
+                    evt.prevent_default();
+                    is_active.set(false);
+                }
+            },
             onclick: move |_| is_active.set(false),
             div {
                 class: "bg-panel border border-border rounded-xl shadow-xl max-w-lg w-full max-h-[90vh] overflow-y-auto",
@@ -213,7 +221,6 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
                                 InvitationContent {
                                     invitation_text: default_msg,
                                     invitation_url: invite_url.clone(),
-                                    invitation: Rc::new(invitation.clone()),
                                     is_active: is_active,
                                     regenerate_trigger: regenerate_trigger
                                 }
@@ -253,7 +260,6 @@ pub fn InviteMemberModal(is_active: Signal<bool>) -> Element {
 fn InvitationContent(
     invitation_text: String,
     invitation_url: String,
-    invitation: Rc<Invitation>,
     is_active: Signal<bool>,
     regenerate_trigger: Signal<i32>,
 ) -> Element {

@@ -16,11 +16,9 @@ pub use actions::{
 };
 use moderation::{authority_from_board};
 pub use moderation::{
-    authority_hash, create_section, create_section_with_options, delete_section,
-    mark_authority_seen, merge_topic, move_topic, propagate_authority, reorder_sections,
-    report_body, report_post, resolve_report, section_name, set_section_images_allowed,
-    split_reply, sync_topic_authority, topic_reports, update_section, NewSection, SectionUpdate,
-    PROPAGATED_AUTHORITY,
+    authority_hash, create_section_with_options, delete_section, mark_authority_seen, merge_topic,
+    move_topic, propagate_authority, reorder_sections, report_body, report_post, resolve_report,
+    section_name, split_reply, sync_topic_authority, update_section, NewSection, SectionUpdate,
 };
 use crate::board_data::BoardData;
 use crate::components::app::{mark_needs_sync, mark_needs_sync_later, BOARDS};
@@ -1299,28 +1297,6 @@ where
     publish_prepared_reply(owner, prepared).await?;
     crate::util::owned_images::mark_published(&published_images);
     Ok(())
-}
-
-/// Create a poll reply. Votes are separate signed actions.
-pub async fn send_poll_reply(
-    owner: KeySetId,
-    topic_id: MessageId,
-    part: u32,
-    question: String,
-    options: Vec<String>,
-    multiselect: bool,
-) -> Result<(), String> {
-    send_poll_reply_with_options(
-        owner,
-        topic_id,
-        part,
-        question,
-        options,
-        multiselect,
-        None,
-        PollResultsVisibility::Always,
-    )
-    .await
 }
 
 #[allow(clippy::too_many_arguments)]

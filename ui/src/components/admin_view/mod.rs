@@ -17,7 +17,7 @@ use dioxus::prelude::*;
 use fora_core::board_state::member::MemberId;
 
 #[component]
-pub fn AdminView(#[props(default)] tab: String) -> Element {
+pub fn AdminView(tab: ReadSignal<String>) -> Element {
     /// Tabs live in the URL so a refresh lands on the same one.
     fn navigate_admin_tab(board_id: &str, tab: &str) {
         let path = match tab {
@@ -35,12 +35,8 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
             let _ = win.location().set_hash(&path);
         }
     }
-    let mut tab_signal = use_signal(|| tab.clone());
-    if *tab_signal.peek() != tab {
-        tab_signal.set(tab.clone());
-    }
     use_effect(move || {
-        let current_tab = tab_signal.read();
+        let current_tab = tab.read();
         if matches!(
             current_tab.as_str(),
             "" | "admins" | "bans" | "ownership" | "links"
@@ -69,10 +65,11 @@ pub fn AdminView(#[props(default)] tab: String) -> Element {
             })
     });
 
-    let active = if tab.is_empty() {
+    let tab_val = tab.read().clone();
+    let active = if tab_val.is_empty() {
         "moderation".to_string()
     } else {
-        tab.clone()
+        tab_val
     };
     let board_id_for_tabs = CURRENT_BOARD
         .read()

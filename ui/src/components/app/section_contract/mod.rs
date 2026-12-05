@@ -16,10 +16,9 @@ mod pages;
 
 use authority::{build_compact_page_delta, build_initial_section_page};
 pub use pages::{
-    active_page, clear_extra_pages, create_section_page, ensure_section_loaded,
-    ensure_section_page_loaded, has_more_pages, load_all_section_pages,
-    load_all_section_pages_for_board, load_next_pages, load_section_board, load_section_page,
-    load_section_pages,
+    active_page, clear_extra_pages, ensure_section_loaded, ensure_section_page_loaded,
+    has_more_pages, load_all_section_pages, load_all_section_pages_for_board, load_next_pages,
+    load_section_board, load_section_pages,
 };
 use dioxus::prelude::*;
 use freenet_stdlib::client_api::{ClientRequest, ContractRequest, ContractResponse};

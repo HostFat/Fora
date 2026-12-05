@@ -30,7 +30,13 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
             .read()
             .as_ref()
             .ok()
-            .map(|link| BOARDS.read().map.contains_key(&link.board))
+            .map(|link| {
+                BOARDS
+                    .read()
+                    .map
+                    .get(&link.board)
+                    .is_some_and(|b| !b.spectator)
+            })
             .unwrap_or(false)
     });
     use_effect(move || {
@@ -190,7 +196,12 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                         let key = link.board;
                                         spawn(async move {
                                             futures_timer::Delay::new(std::time::Duration::from_secs(25)).await;
-                                            if !BOARDS.read().map.contains_key(&key) {
+                                            if !BOARDS
+                                                .read()
+                                                .map
+                                                .get(&key)
+                                                .is_some_and(|b| !b.spectator)
+                                            {
                                                 timed_out.set(true);
                                             }
                                         });
@@ -224,6 +235,7 @@ pub fn JoinScreen(token: ReadSignal<String>) -> Element {
                                     class: "px-3 py-2 text-sm rounded-md bg-surface hover:bg-surface-hover text-text",
                                     onclick: move |_| {
                                         joining.set(false);
+                                        joined.set(false);
                                         timed_out.set(false);
                                         error.set(Some(t("Retry: enter the nickname and press Join again.")));
                                     },

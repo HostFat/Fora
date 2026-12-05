@@ -154,14 +154,6 @@ pub enum ReadingWidth {
 }
 
 impl ReadingWidth {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Full => "Full",
-            Self::Wide => "Wide",
-            Self::Compact => "Compact",
-        }
-    }
-
     pub fn next(self) -> Self {
         match self {
             Self::Full => Self::Wide,
@@ -713,16 +705,6 @@ fn save_board_aliases_to_local_storage(aliases: &std::collections::BTreeMap<Stri
     {
         let _ = aliases;
     }
-}
-
-/// Return the user's device-local custom alias for `board_owner`, if set.
-pub fn board_alias_for(board_owner: &KeySetId) -> Option<String> {
-    let key = board_owner.to_base58();
-    BOARD_ALIASES
-        .read()
-        .get(&key)
-        .filter(|s| !s.trim().is_empty())
-        .cloned()
 }
 
 /// Set or clear (when empty) a device-local custom alias for `board_owner`.

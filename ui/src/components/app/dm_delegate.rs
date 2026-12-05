@@ -19,8 +19,8 @@ use fora_dm_core::delegate::{
     DmDelegateEnvelope, DmDelegateRequestMsg, DmDelegateResponseMsg,
 };
 use fora_dm_core::{
-    derive_identity_seed, identity_id_from_seed, AuthorizedDmMessage, AuthorizedSealedDmKey,
-    DmDevice, DmIdentityId, KemPublicKey, SignatureSet, VerifyingKeySet,
+    derive_identity_seed, identity_id_from_seed, AuthorizedDmMessage, DmDevice, DmIdentityId,
+    VerifyingKeySet,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -376,10 +376,6 @@ async fn fire_legacy_dm_migration() {
     }
 }
 
-pub async fn status(identity: DmIdentityId) -> Result<DmDelegateResponseMsg, String> {
-    send_request(DmDelegateRequestMsg::GetStatus { identity }).await
-}
-
 pub async fn get_active_identity() -> Result<Option<DmIdentityId>, String> {
     match send_request(DmDelegateRequestMsg::GetActiveIdentity).await? {
         DmDelegateResponseMsg::ActiveIdentity { identity } => Ok(identity),
@@ -427,130 +423,8 @@ pub async fn list_devices(identity: DmIdentityId) -> Result<Vec<DmDevice>, Strin
     }
 }
 
-pub async fn sign_identity(
-    identity: DmIdentityId,
-    domain: Vec<u8>,
-    bytes: Vec<u8>,
-) -> Result<SignatureSet, String> {
-    match send_request(DmDelegateRequestMsg::SignIdentity {
-        identity,
-        domain,
-        bytes,
-    })
-    .await?
-    {
-        DmDelegateResponseMsg::Signature { signature } => Ok(signature),
-        DmDelegateResponseMsg::Error { message } => Err(message),
-        other => Err(format!("unexpected SignIdentity response: {other:?}")),
-    }
-}
-
-pub async fn sign_device(
-    identity: DmIdentityId,
-    device_id: [u8; 32],
-    domain: Vec<u8>,
-    bytes: Vec<u8>,
-) -> Result<SignatureSet, String> {
-    match send_request(DmDelegateRequestMsg::SignDevice {
-        identity,
-        device_id,
-        domain,
-        bytes,
-    })
-    .await?
-    {
-        DmDelegateResponseMsg::Signature { signature } => Ok(signature),
-        DmDelegateResponseMsg::Error { message } => Err(message),
-        other => Err(format!("unexpected SignDevice response: {other:?}")),
-    }
-}
-
 pub fn identity_id_for_active_profile() -> Option<DmIdentityId> {
     active_profile_seed().map(|seed| identity_id_from_seed(&derive_identity_seed(&seed)))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn seal_conversation_key(
-    identity: DmIdentityId,
-    sealer_device: [u8; 32],
-    contract_key: [u8; 32],
-    key_version: u32,
-    target_member: DmIdentityId,
-    target_device: [u8; 32],
-    target_kem_pk: KemPublicKey,
-    nonce: [u8; 24],
-    sealed_at: i64,
-) -> Result<AuthorizedSealedDmKey, String> {
-    match send_request(DmDelegateRequestMsg::SealConversationKey {
-        identity,
-        sealer_device,
-        contract_key,
-        key_version,
-        target_member,
-        target_device,
-        target_kem_pk,
-        nonce,
-        sealed_at,
-    })
-    .await?
-    {
-        DmDelegateResponseMsg::SealedKey { key } => Ok(key),
-        DmDelegateResponseMsg::Error { message } => Err(message),
-        other => Err(format!("unexpected SealConversationKey response: {other:?}")),
-    }
-}
-
-pub async fn open_conversation_key(
-    identity: DmIdentityId,
-    device_id: [u8; 32],
-    contract_key: [u8; 32],
-    signer_vks: VerifyingKeySet,
-    record: AuthorizedSealedDmKey,
-) -> Result<Option<[u8; 32]>, String> {
-    match send_request(DmDelegateRequestMsg::OpenConversationKey {
-        identity,
-        device_id,
-        contract_key,
-        signer_vks,
-        record,
-    })
-    .await?
-    {
-        DmDelegateResponseMsg::ConversationKey { key, .. } => Ok(key),
-        DmDelegateResponseMsg::Error { message } => Err(message),
-        other => Err(format!("unexpected OpenConversationKey response: {other:?}")),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn encrypt_message(
-    identity: DmIdentityId,
-    device_id: [u8; 32],
-    contract_key: [u8; 32],
-    key_version: u32,
-    plaintext: Vec<u8>,
-    content_type: u16,
-    reply_to: Option<[u8; 32]>,
-    created_at: i64,
-    nonce: [u8; 24],
-) -> Result<AuthorizedDmMessage, String> {
-    match send_request(DmDelegateRequestMsg::EncryptMessage {
-        identity,
-        device_id,
-        contract_key,
-        key_version,
-        plaintext,
-        content_type,
-        reply_to,
-        created_at,
-        nonce,
-    })
-    .await?
-    {
-        DmDelegateResponseMsg::MessageCreated { message } => Ok(message),
-        DmDelegateResponseMsg::Error { message } => Err(message),
-        other => Err(format!("unexpected EncryptMessage response: {other:?}")),
-    }
 }
 
 pub async fn decrypt_message(

@@ -131,7 +131,7 @@ pub fn AuditView() -> Element {
                 names
                     .get(&id)
                     .cloned()
-                    .unwrap_or_else(|| format!("{:?}", id))
+                    .unwrap_or_else(|| crate::util::format_short_member_id(&id.to_string()))
             })
             .unwrap_or_else(|| t("the owner"));
         entries.push((

@@ -5,8 +5,7 @@
 //! and uses `HasIdentity` / `SignWithDefault` to bind a GhostKey certificate
 //! to a Fora Ed25519 identity.
 
-use crate::components::app::WEB_API;
-use dioxus::prelude::ReadableExt;
+use crate::components::app::send_client_request;
 use ed25519_dalek::Signature;
 use freenet_stdlib::client_api::{ClientRequest, DelegateRequest};
 #[cfg(target_arch = "wasm32")]
@@ -384,19 +383,14 @@ async fn send_ghostkey_request(
         )],
     });
 
-    let api = {
-        let guard = WEB_API.read();
-        match guard.clone() {
-            Some(api) => api,
-            None => {
-                remove_pending_waiter(waiter_id);
-                return Err("Not connected to Freenet node WebSocket.".to_string());
-            }
-        }
-    };
-    if let Err(e) = api.lock().await.send(req).await {
+    if let Err(e) = send_client_request(req).await {
         remove_pending_waiter(waiter_id);
-        return Err(format!("Failed to send GhostKey delegate request: {e}"));
+        return match e {
+            freenet_stdlib::client_api::Error::ConnectionClosed => {
+                Err("Not connected to Freenet node WebSocket.".to_string())
+            }
+            other => Err(format!("Failed to send GhostKey delegate request: {other}")),
+        };
     }
 
     #[cfg(target_arch = "wasm32")]

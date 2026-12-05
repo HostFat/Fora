@@ -158,11 +158,11 @@ pub fn ImageAttachment(
     };
 
     use_effect(move || {
-        // NSFW images always need a click, even when auto-load is on.
+        // NSFW, retired, and locally blocked images must never auto-fetch over the network.
         let auto = auto_load
             || *crate::util::images::AUTO_LOAD_CURRENT.read()
             || *crate::util::images::AUTO_LOAD_IMAGES.read();
-        if auto && !nsfw && !opened() {
+        if auto && !nsfw && !retired() && !blocked() && !opened() {
             opened.set(true);
             request_image(instance, expected);
         }

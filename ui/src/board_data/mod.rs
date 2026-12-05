@@ -189,9 +189,6 @@ fn default_topic_boards() -> bool {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct ClientFeatures {
-    /// Append the short member id in the member list.
-    #[serde(default)]
-    pub show_member_ids: bool,
     /// New boards use section-sharded topic contracts. Defaults to `true`.
     #[serde(default = "default_topic_boards")]
     pub topic_boards: bool,
@@ -199,10 +196,7 @@ pub struct ClientFeatures {
 
 impl Default for ClientFeatures {
     fn default() -> Self {
-        Self {
-            show_member_ids: false,
-            topic_boards: true,
-        }
+        Self { topic_boards: true }
     }
 }
 

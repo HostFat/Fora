@@ -3,7 +3,7 @@
 //! can save or copy work in progress before refreshing.
 
 use crate::components::app::chat_delegate::save_boards_to_delegate;
-use crate::components::app::WEB_API;
+use crate::components::app::send_client_request;
 use crate::components::icons::Ld;
 use crate::i18n::{t, tf};
 use dioxus::logger::tracing::{info, warn};
@@ -120,15 +120,11 @@ pub async fn subscribe_to_web_container() {
             key: wc_id,
             summary: None,
         });
-        let api_rc = WEB_API.read().clone();
-        if let Some(api_rc) = api_rc {
-            let mut api = api_rc.lock().await;
-            if let Err(err) = api.send(request).await {
-                warn!("Failed to subscribe to web container contract {wc_id}: {err}");
-                schedule_periodic_fallback_check();
-            } else {
-                info!("Subscribed to web container contract {wc_id} for live updates");
-            }
+        if let Err(err) = send_client_request(request).await {
+            warn!("Failed to subscribe to web container contract {wc_id}: {err}");
+            schedule_periodic_fallback_check();
+        } else {
+            info!("Subscribed to web container contract {wc_id} for live updates");
         }
         spawn_version_check(false);
     } else if current_web_version().is_some() {

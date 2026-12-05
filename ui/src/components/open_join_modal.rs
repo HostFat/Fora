@@ -30,8 +30,8 @@ pub fn OpenJoinModal() -> Element {
     let mut selected_profile_id = use_signal(String::new);
     let mut nickname = use_signal(String::new);
     let mut nickname_customized = use_signal(|| false);
-    let mut include_ghostkey = use_signal(|| true);
-    let mut include_viso = use_signal(|| true);
+    let mut include_ghostkey = use_signal(|| false);
+    let mut include_viso = use_signal(|| false);
     let mut mining = use_signal(|| false);
     let mut mine_progress = use_signal(PowProgress::default);
     let mut cancel_flag = use_signal(|| Rc::new(Cell::new(false)));
@@ -50,6 +50,8 @@ pub fn OpenJoinModal() -> Element {
             mining.set(false);
             nickname_customized.set(false);
             standalone_id.set(false);
+            include_ghostkey.set(false);
+            include_viso.set(false);
             let first = BOARDS.peek().profiles.first().cloned();
             if let Some(first) = first {
                 selected_profile_id.set(first.id);
@@ -136,7 +138,7 @@ pub fn OpenJoinModal() -> Element {
             aria_modal: "true",
             tabindex: "0",
             onkeydown: move |evt: KeyboardEvent| {
-                if evt.key() == Key::Escape && !*mining.read() {
+                if evt.key() == Key::Escape && !(*mining.read() || busy_label.read().is_some()) {
                     evt.prevent_default();
                     close();
                 }
@@ -144,7 +146,7 @@ pub fn OpenJoinModal() -> Element {
             div {
                 class: "absolute inset-0 bg-black/55",
                 onclick: move |_| {
-                    if !*mining.read() {
+                    if !(*mining.read() || busy_label.read().is_some()) {
                         close();
                     }
                 },
@@ -180,8 +182,12 @@ pub fn OpenJoinModal() -> Element {
                         r#type: "button",
                         class: "p-1 text-text-muted hover:text-text transition-colors flex-shrink-0",
                         aria_label: t("Close"),
-                        disabled: *mining.read(),
-                        onclick: move |_| close(),
+                        disabled: is_busy,
+                        onclick: move |_| {
+                            if !(*mining.read() || busy_label.read().is_some()) {
+                                close();
+                            }
+                        },
                         Ld { icon: LdX, size: 16 }
                     }
                 }
@@ -550,8 +556,12 @@ pub fn OpenJoinModal() -> Element {
                         button {
                             r#type: "button",
                             class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs sm:text-sm text-text transition-colors",
-                            disabled: *mining.read(),
-                            onclick: move |_| close(),
+                            disabled: is_busy,
+                            onclick: move |_| {
+                                if !(*mining.read() || busy_label.read().is_some()) {
+                                    close();
+                                }
+                            },
                             {t("Cancel")}
                         }
                         button {
@@ -588,6 +598,17 @@ pub fn OpenJoinModal() -> Element {
                                                     busy_label.set(Some(t("Waiting for GhostKey approval…")));
                                                     match ghostkey::bind_ghostkey_with_picker(&member_id).await {
                                                         Ok((proof, verified, _label)) => {
+                                                            if verified.amount_usd < required_gk_usd {
+                                                                busy_label.set(None);
+                                                                error.set(Some(tf(
+                                                                    "This forum requires a GhostKey certificate of at least ${required} (selected: ${have}).",
+                                                                    &[
+                                                                        ("required", &required_gk_usd.to_string()),
+                                                                        ("have", &verified.amount_usd.to_string()),
+                                                                    ],
+                                                                )));
+                                                                return;
+                                                            }
                                                             p.ghostkey_proof = Some(proof);
                                                             p.ghostkey_fingerprint = Some(verified.fingerprint_b58);
                                                             p.ghostkey_amount_usd = Some(verified.amount_usd);

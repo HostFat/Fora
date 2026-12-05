@@ -597,6 +597,16 @@ pub fn BoardList() -> Element {
     let mut suppress_next_click = use_signal(|| false);
     let hold_seq = use_signal(|| 0u64);
     let mut hold_start_y = use_signal(|| 0.0f64);
+    let mut tracked_remove_target =
+        use_signal(|| REMOVE_BOARD_MODAL.peek().as_ref().map(|(k, _)| *k));
+    use_effect(move || {
+        let current_target = REMOVE_BOARD_MODAL.read().as_ref().map(|(k, _)| *k);
+        if *tracked_remove_target.peek() != current_target {
+            tracked_remove_target.set(current_target);
+            remove_confirm_input.set(String::new());
+            delist_on_remove.set(false);
+        }
+    });
 
     let items = collect_board_entries();
     let current_entry = items.iter().find(|e| e.is_current).cloned();

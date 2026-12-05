@@ -40,7 +40,7 @@
   --spacing-block-gap: 1rem;
 
   /* Font settings */
-  --font-family-sans: 'Lato', system-ui, sans-serif;
+  --font-sans: system-ui, sans-serif;
 }
 
 /* Default theme: D1 · Terminal Emerald (Dark Hacker) */
@@ -214,12 +214,14 @@ a.bg-accent {
   box-shadow: 0 0 12px color-mix(in srgb, var(--theme-accent) 30%, transparent);
 }
 
-button.bg-surface:not(.border-0) {
-  border: 1px solid var(--color-border);
-}
+@layer base {
+  button.bg-surface:not(.border-0) {
+    border: 1px solid var(--color-border);
+  }
 
-button.bg-surface:hover:not(:disabled) {
-  border-color: var(--color-border-hover);
+  button.bg-surface:hover:not(:disabled) {
+    border-color: var(--color-border-hover);
+  }
 }
 
 /* Compound utility classes that combine background + foreground */
@@ -229,7 +231,7 @@ button.bg-surface:hover:not(:disabled) {
 html, body {
   height: 100%;
   margin: 0;
-  font-family: var(--font-family-sans);
+  font-family: var(--font-sans);
   background-color: var(--color-bg);
   color: var(--color-text);
 }
@@ -319,9 +321,9 @@ html, body {
   color: var(--color-accent-hover);
 }
 
-/* Links in self-messages (blue background, white text) */
+/* Links in self-messages (accent background) */
 .bg-accent .prose a {
-  color: white;
+  color: var(--theme-accent-fg);
   text-decoration: underline;
   opacity: 0.95;
 }
@@ -447,15 +449,10 @@ button, a, input, textarea, select, [role="button"] {
   /* Always keep the gutter, so the bar does not appear and shift the layout. */
   scrollbar-gutter: stable;
   scrollbar-width: thin;
-  scrollbar-color: #3a3a3e transparent;
+  scrollbar-color: var(--color-border) transparent;
 }
 
-/* Always show a very small, dark scrollbar on the main scroll areas. */
-.overflow-y-auto {
-  overflow-y: scroll;
-}
-
-/* Scrollbar styling: 5px, dark thumb on a transparent track. */
+/* Scrollbar styling: 5px thumb on a transparent track. */
 ::-webkit-scrollbar {
   width: 5px;
   height: 5px;
@@ -466,12 +463,12 @@ button, a, input, textarea, select, [role="button"] {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #3a3a3e;
+  background: var(--color-border);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #55555a;
+  background: var(--color-border-hover);
 }
 
 /* Fenced code blocks: token colours are emitted by util/highlight.rs. */
@@ -606,7 +603,7 @@ button, a, input, textarea, select, [role="button"] {
 }
 .bg-accent .fora-mention {
   background: rgba(255, 255, 255, 0.2);
-  color: white;
+  color: var(--theme-accent-fg);
 }
 
 /* RTL (Arabic & Persian) safeguards: keep code, base58 keys, URLs, and tokens LTR. */

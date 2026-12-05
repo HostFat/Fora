@@ -500,16 +500,19 @@ mod tests {
 
     #[test]
     fn all_external_locale_catalogs_are_valid_complete_and_preserve_placeholders() {
-        let i18n_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("public")
-            .join("i18n");
-        let en_path = i18n_dir.join("en.json");
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let i18n_dir = manifest_dir.join("public").join("i18n");
+        let en_path = manifest_dir.join("i18n").join("en.json");
         let en_raw = std::fs::read_to_string(&en_path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", en_path.display()));
         let en_map: HashMap<String, String> =
             freenet_stdlib::prelude::serde_json::from_str(&en_raw)
                 .unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", en_path.display()));
         assert!(!en_map.is_empty(), "en.json must not be empty");
+        assert!(
+            !i18n_dir.join("en.json").exists(),
+            "en.json should live in ui/i18n/, not ui/public/i18n/ (avoids bundling 125 KB unused file)"
+        );
 
         for loc in Locale::EXTERNAL {
             let path = i18n_dir.join(format!("{}.json", loc.code()));
@@ -518,6 +521,14 @@ mod tests {
             let map: HashMap<String, String> =
                 freenet_stdlib::prelude::serde_json::from_str(&raw)
                     .unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", path.display()));
+            for key in map.keys() {
+                assert!(
+                    en_map.contains_key(key),
+                    "locale {} contains stale/extra key {:?}",
+                    loc.code(),
+                    key
+                );
+            }
             for key in en_map.keys() {
                 let val = map.get(key).unwrap_or_else(|| {
                     panic!("locale {} is missing key {:?}", loc.code(), key)

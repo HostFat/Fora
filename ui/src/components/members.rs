@@ -361,10 +361,26 @@ pub fn MembersView() -> Element {
     let mut dm_modal_targets = use_signal(Vec::<(MemberId, String)>::new);
     let mut dm_draft = use_signal(String::new);
     let mut dm_sending = use_signal(|| false);
+    let mut tracked_board = use_signal(|| CURRENT_BOARD.peek().owner_key);
 
-    // Load all member and profile shard buckets lazily when the Members list is open.
+    // Load all member and profile shard buckets lazily when the Members list is open,
+    // and reset per-board filter, selection, and modal state when switching boards.
     use_effect(move || {
-        if let Some(owner) = CURRENT_BOARD.read().owner_key {
+        let current = CURRENT_BOARD.read().owner_key;
+        if *tracked_board.peek() != current {
+            tracked_board.set(current);
+            role_filter.set(None);
+            selected_members.write().clear();
+            browse_selection_mode.set(false);
+            search_query.set(String::new());
+            ban_modal_targets.set(Vec::new());
+            dm_modal_targets.set(Vec::new());
+            roles_modal_targets.set(Vec::new());
+            open_row_menu.set(None);
+            top_menu_open.set(false);
+            role_menu_open.set(false);
+        }
+        if let Some(owner) = current {
             crate::util::safe_spawn_local(async move {
                 crate::components::app::member_contract::load_all_member_shards(owner).await;
                 crate::components::app::profile_contract::load_all_profile_shards(owner).await;
@@ -748,11 +764,6 @@ pub fn MembersView() -> Element {
     let selected_ids_for_fav: Vec<MemberId> = selected_rows.iter().map(|r| r.member_id).collect();
     let fav_board_id_top = back_board_id.clone();
     let fav_board_id_rows = back_board_id.clone();
-    let board_roles_for_select = board_roles.clone();
-    let current_role_select_value = active_role_filter
-        .and_then(|rid| board_roles.iter().position(|(id, _)| *id == rid))
-        .map(|idx| idx.to_string())
-        .unwrap_or_default();
     let top_can_assign_roles =
         viewer_can_assign_roles && !board_roles.is_empty() && !selected_rows.is_empty();
     let bannable_selected_ids: Vec<MemberId> = selected_rows
@@ -871,8 +882,6 @@ pub fn MembersView() -> Element {
                         } else {
                             "w-9 h-9 rounded-lg bg-surface hover:bg-surface-hover border border-border flex items-center justify-center flex-shrink-0 transition-colors"
                         };
-                        let _unused = &current_role_select_value;
-                        let _unused_roles = &board_roles_for_select;
                         rsx! {
                             div { class: "relative flex-shrink-0",
                                 button {
@@ -1711,7 +1720,7 @@ pub fn MembersView() -> Element {
                                         let days = *ban_duration_days.read();
                                         let duration = if days > 0 { Some(days) } else { None };
                                         ban_busy.set(true);
-                                        wasm_bindgen_futures::spawn_local(async move {
+                                        spawn(async move {
                                             let mut banned = 0usize;
                                             let mut failed = 0usize;
                                             for mid in &targets {
@@ -1826,7 +1835,7 @@ pub fn MembersView() -> Element {
                                         }
                                         let targets = dm_modal_targets.read().clone();
                                         dm_sending.set(true);
-                                        wasm_bindgen_futures::spawn_local(async move {
+                                        spawn(async move {
                                             let (sent, failed) =
                                                 crate::components::app::dm_inbox_contract::send_dm_to_members(
                                                     targets, text,
@@ -1869,19 +1878,8 @@ pub fn MembersView() -> Element {
 /// Globally mounted wrapper for `ExportIdentityModal` opened from "This device" -> Identities.
 #[component]
 pub fn GlobalExportIdentityModal() -> Element {
-    let mut is_active = use_signal(|| false);
-    let global_open = *crate::components::app::EXPORT_ID_MODAL.read();
-    if *is_active.peek() != global_open {
-        is_active.set(global_open);
-    }
-    use_effect(move || {
-        let local = *is_active.read();
-        if !local && *crate::components::app::EXPORT_ID_MODAL.peek() {
-            *crate::components::app::EXPORT_ID_MODAL.write() = false;
-        }
-    });
     rsx! {
-        ExportIdentityModal { is_active }
+        ExportIdentityModal { is_active: crate::components::app::EXPORT_ID_MODAL.signal() }
     }
 }
 

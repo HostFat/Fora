@@ -16,21 +16,18 @@ use freenet_scaffold::ComposableState;
 use freenet_stdlib::{
     client_api::{ClientRequest, ContractRequest},
     prelude::{
-        ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion, Parameters,
-        UpdateData, WrappedContract, WrappedState,
+        ContractContainer, ContractKey, ContractWasmAPIVersion, Parameters, UpdateData,
+        WrappedContract, WrappedState,
     },
 };
 use fora_core::board_state::member::MemberId;
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1, ChatBoardStateV1Delta};
 use fora_core::crypto::KeySetId;
-use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Identifies contracts that have changed in order to send state updates to Freene
-#[derive(Clone)]
-pub struct BoardSynchronizer {
-    contract_sync_info: HashMap<ContractInstanceId, ContractSyncInfo>,
-}
+/// Identifies contracts that have changed in order to send state updates to Freenet
+#[derive(Clone, Default)]
+pub struct BoardSynchronizer;
 
 impl BoardSynchronizer {
     /// Applies a delta update to a board's state.
@@ -210,9 +207,7 @@ impl BoardSynchronizer {
 
 impl BoardSynchronizer {
     pub fn new() -> Self {
-        Self {
-            contract_sync_info: HashMap::new(),
-        }
+        Self
     }
 
     /// Send updates to the network for any board that has changed locally
@@ -467,101 +462,7 @@ impl BoardSynchronizer {
 
         // Send upgrade pointers for migrated boards (owner only)
         if web_api_available {
-            let migrated_BOARDS: Vec<(KeySetId, freenet_stdlib::prelude::ContractKey)> =
-                BOARDS.with_mut(|boards| std::mem::take(&mut boards.migrated_boards));
-
-            for (owner_vk, old_contract_key) in &migrated_BOARDS {
-                // Only the board owner should send the upgrade pointer
-                let is_owner = BOARDS
-                    .read()
-                    .map
-                    .get(owner_vk)
-                    .is_some_and(|rd| rd.is_current_owner());
-
-                if !is_owner {
-                    continue;
-                }
-
-                info!(
-                    "Sending upgrade pointer for migrated board {:?} from old contract {} to new contract",
-                    MemberId::from(*owner_vk),
-                    old_contract_key.id()
-                );
-
-                // Build the upgrade state
-                let (upgrade_state, _new_contract_key) = {
-                    let boards = BOARDS.read();
-                    if let Some(board_data) = boards.map.get(owner_vk) {
-                        use fora_core::board_state::upgrade::{
-                            AuthorizedUpgradeV1, OptionalUpgradeV1, UpgradeV1,
-                        };
-
-                        let new_contract_id = board_data.contract_key.id();
-                        let mut id_bytes = [0u8; 32];
-                        id_bytes.copy_from_slice(new_contract_id.as_bytes());
-                        let new_address = blake3::Hash::from(id_bytes);
-                        let now_ms = fora_core::board_state::rate_limit::system_time_ms(
-                            crate::util::get_current_system_time(),
-                        );
-                        let upgrade = UpgradeV1 {
-                            owner_member_id: board_data.owner_id(),
-                            version: 1,
-                            new_chatboard_address: new_address,
-                            new_revision: fora_core::CONTRACT_REVISION,
-                            created_at: now_ms,
-                        };
-                        let authorized_upgrade =
-                            AuthorizedUpgradeV1::new(upgrade, board_data.owner_key());
-
-                        // Create a minimal state with owner_keys, ownership chain, and upgrade field set
-                        let upgrade_state = ChatBoardStateV1 {
-                            owner_keys: board_data.board_state.owner_keys.clone(),
-                            ownership: board_data.board_state.ownership.clone(),
-                            upgrade: OptionalUpgradeV1(Some(authorized_upgrade)),
-                            ..Default::default()
-                        };
-
-                        (upgrade_state, board_data.contract_key)
-                    } else {
-                        continue;
-                    }
-                };
-
-                let update_request = ContractRequest::Update {
-                    key: *old_contract_key,
-                    data: UpdateData::State(to_cbor_vec(&upgrade_state).into()),
-                };
-
-                let client_request = ClientRequest::ContractOp(update_request);
-
-                if WEB_API.read().is_some() {
-                    match crate::components::app::send_client_request(client_request).await {
-                        Ok(_) => {
-                            info!(
-                                "Sent upgrade pointer for board {:?} to old contract {}",
-                                MemberId::from(*owner_vk),
-                                old_contract_key.id()
-                            );
-                            crate::components::app::toasts::show(
-                                "Upgrade pointer sent to the old contract.",
-                            );
-                        }
-                        Err(e) => {
-                            warn!(
-                                "Failed to send upgrade pointer for board {:?}: {}",
-                                MemberId::from(*owner_vk),
-                                e
-                            );
-                            BOARDS.with_mut(|boards| {
-                                boards.migrated_boards.push((*owner_vk, *old_contract_key));
-                            });
-                            crate::components::app::toasts::show_error(format!(
-                                "Could not send the upgrade pointer: {e}"
-                            ));
-                        }
-                    }
-                }
-            }
+            let _ = send_upgrade_pointers_inner(true).await;
         }
 
         info!("Checking for boards to update");
@@ -989,26 +890,28 @@ impl BoardSynchronizer {
     }
 }
 
-/// Stores information about a contract being synchronized
-#[derive(Clone)]
-pub struct ContractSyncInfo {
-    pub owner_vk: KeySetId,
+struct UpgradePointerStats {
+    queued: usize,
+    sent: usize,
+    skipped: usize,
+    failed: usize,
 }
 
-/// Send upgrade pointers for boards whose contract key changed. Called right
-/// after the board load, so the pointer does not wait for a sync tick or a
-/// reload that would drop the non-persisted migration list.
-pub async fn send_upgrade_pointers() -> usize {
+async fn send_upgrade_pointers_inner(per_board_toasts: bool) -> UpgradePointerStats {
     use fora_core::board_state::upgrade::{
         AuthorizedUpgradeV1, OptionalUpgradeV1, UpgradeV1,
     };
-    let migrated: Vec<(KeySetId, freenet_stdlib::prelude::ContractKey)> =
+
+    let migrated_boards: Vec<(KeySetId, ContractKey)> =
         BOARDS.with_mut(|boards| std::mem::take(&mut boards.migrated_boards));
-    let queued = migrated.len();
-    let mut sent = 0usize;
-    let mut skipped = 0usize;
-    let mut failed = 0usize;
-    for (owner_vk, old_contract_key) in migrated {
+    let mut stats = UpgradePointerStats {
+        queued: migrated_boards.len(),
+        sent: 0,
+        skipped: 0,
+        failed: 0,
+    };
+
+    for (owner_vk, old_contract_key) in migrated_boards {
         let snapshot = {
             let boards = BOARDS.read();
             match boards.map.get(&owner_vk) {
@@ -1026,9 +929,16 @@ pub async fn send_upgrade_pointers() -> usize {
         let Some((new_id, owner_id, owner_key, owner_keys, ownership)) = snapshot else {
             // Only the owner can sign the pointer. Other clients should not
             // report this as a failure.
-            skipped += 1;
+            stats.skipped += 1;
             continue;
         };
+
+        info!(
+            "Sending upgrade pointer for migrated board {:?} from old contract {} to new contract",
+            MemberId::from(owner_vk),
+            old_contract_key.id()
+        );
+
         let mut id_bytes = [0u8; 32];
         id_bytes.copy_from_slice(&new_id);
         let now_ms = fora_core::board_state::rate_limit::system_time_ms(
@@ -1042,33 +952,65 @@ pub async fn send_upgrade_pointers() -> usize {
             created_at: now_ms,
         };
         let authorized = AuthorizedUpgradeV1::new(upgrade, &owner_key);
-        let upgrade_state = fora_core::board_state::ChatBoardStateV1 {
+        let upgrade_state = ChatBoardStateV1 {
             owner_keys,
             ownership,
             upgrade: OptionalUpgradeV1(Some(authorized)),
             ..Default::default()
         };
-        let update_request = freenet_stdlib::client_api::ContractRequest::Update {
+        let update_request = ContractRequest::Update {
             key: old_contract_key,
-            data: freenet_stdlib::prelude::UpdateData::State(
-                to_cbor_vec(&upgrade_state).into(),
-            ),
+            data: UpdateData::State(to_cbor_vec(&upgrade_state).into()),
         };
-        if crate::components::app::send_client_request(
-            freenet_stdlib::client_api::ClientRequest::ContractOp(update_request),
-        )
-        .await
-        .is_ok()
+
+        match crate::components::app::send_client_request(ClientRequest::ContractOp(update_request))
+            .await
         {
-            sent += 1;
-        } else {
-            failed += 1;
+            Ok(_) => {
+                info!(
+                    "Sent upgrade pointer for board {:?} to old contract {}",
+                    MemberId::from(owner_vk),
+                    old_contract_key.id()
+                );
+                stats.sent += 1;
+                if per_board_toasts {
+                    crate::components::app::toasts::show(
+                        "Upgrade pointer sent to the old contract.",
+                    );
+                }
+            }
+            Err(e) => {
+                warn!(
+                    "Failed to send upgrade pointer for board {:?}: {}",
+                    MemberId::from(owner_vk),
+                    e
+                );
+                BOARDS.with_mut(|boards| {
+                    boards.migrated_boards.push((owner_vk, old_contract_key));
+                });
+                stats.failed += 1;
+                if per_board_toasts {
+                    crate::components::app::toasts::show_error(format!(
+                        "Could not send the upgrade pointer: {e}"
+                    ));
+                }
+            }
         }
     }
-    if queued > 0 || sent > 0 || skipped > 0 || failed > 0 {
+
+    stats
+}
+
+/// Send upgrade pointers for boards whose contract key changed. Called right
+/// after the board load, so the pointer does not wait for a sync tick or a
+/// reload that would drop the non-persisted migration list.
+pub async fn send_upgrade_pointers() -> usize {
+    let stats = send_upgrade_pointers_inner(false).await;
+    if stats.queued > 0 || stats.sent > 0 || stats.skipped > 0 || stats.failed > 0 {
         crate::components::app::toasts::show(format!(
-            "Upgrade pointers: {queued} queued, {sent} sent, {skipped} not owner, {failed} failed"
+            "Upgrade pointers: {} queued, {} sent, {} not owner, {} failed",
+            stats.queued, stats.sent, stats.skipped, stats.failed
         ));
     }
-    sent
+    stats.sent
 }

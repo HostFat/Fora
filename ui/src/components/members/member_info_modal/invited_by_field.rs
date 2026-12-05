@@ -1,4 +1,5 @@
 use crate::components::app::MEMBER_INFO_MODAL;
+use crate::i18n::t;
 use dioxus::prelude::*;
 use fora_core::board_state::member::MemberId;
 
@@ -7,7 +8,7 @@ pub fn InvitedByField(invited_by: String, inviter_id: Option<MemberId>) -> Eleme
     rsx! {
         div {
             class: "mb-4",
-            label { class: "block text-sm font-medium text-text-muted mb-2", "Invited by" }
+            label { class: "block text-sm font-medium text-text-muted mb-2", {t("Invited by")} }
             div {
                 class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-text flex items-center min-h-[2.5rem]",
                 {

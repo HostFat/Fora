@@ -9,7 +9,6 @@ use fora_core::board_state::identity_proof::{MAX_IDENTITY_POW_BITS, MAX_POST_POW
 use fora_core::board_state::privacy::PrivacyMode;
 use fora_core::board_state::{ChatBoardParametersV1, ChatBoardStateV1Delta};
 use fora_core::crypto::KeySetId;
-use wasm_bindgen_futures::spawn_local;
 
 /// Concise human-readable entry policy summary for non-owner read-only settings.
 pub fn entry_policy_summary(config: &Configuration) -> String {
@@ -86,7 +85,7 @@ fn apply_config_change(
     new_config.configuration_version += 1;
     busy.set(true);
 
-    spawn_local(async move {
+    spawn(async move {
         // Sign locally with the owner key. The delegate may hold the
         // profile key after a reload, which fails verification.
         let authorized = AuthorizedConfigurationV1::new(new_config, &self_sk);

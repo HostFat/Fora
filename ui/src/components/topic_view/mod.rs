@@ -292,20 +292,33 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         compose_open.set(true);
     });
 
-    // Install Ctrl+V image paste handler for the reply modal (auto-cleaned on unmount).
+    // Install Ctrl+V image paste handler for the reply modal once the active board
+    // is resolved (auto-cleaned on unmount when the signal drops).
     #[cfg(target_arch = "wasm32")]
     {
-        let _paste_guard = use_hook(move || {
-            CURRENT_BOARD.read().owner_key.and_then(|owner| {
-                crate::components::conversation::image_composer::install_paste_listener(
-                    compose_open,
-                    owner,
-                    section_signal,
-                    image_mode,
-                    attachments,
-                    next_attachment_id,
-                )
-            })
+        let mut paste_guard = use_signal(|| {
+            None::<
+                std::rc::Rc<
+                    crate::components::conversation::image_composer::PasteListenerGuard,
+                >,
+            >
+        });
+        use_effect(move || {
+            let Some(owner) = CURRENT_BOARD.read().owner_key else {
+                return;
+            };
+            if paste_guard.peek().is_none() {
+                paste_guard.set(
+                    crate::components::conversation::image_composer::install_paste_listener(
+                        compose_open,
+                        owner,
+                        section_signal,
+                        image_mode,
+                        attachments,
+                        next_attachment_id,
+                    ),
+                );
+            }
         });
     }
 
@@ -549,6 +562,20 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
         });
     });
 
+    // Keep `section_signal` synced with the topic's effective section inside an effect
+    // instead of mutating a signal during render.
+    use_effect(move || {
+        let next_section = board
+            .read()
+            .as_ref()
+            .and_then(|b| topic_contract::topic_head(b.owner_vk, topic_id_value))
+            .and_then(|head| head.effective_section())
+            .map(|section| section.section);
+        if *section_signal.peek() != next_section {
+            section_signal.set(next_section);
+        }
+    });
+
     let Some(board_data) = board.read().clone() else {
         return rsx! {
             div { class: "max-w-3xl mx-auto px-4 py-8 text-text-muted", {t("Loading forum…")} }
@@ -677,10 +704,6 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
     let board_for_reply = board_data.clone();
     let split_navigator = navigator.clone();
     let branch = board_id.clone();
-
-    if *section_signal.peek() != effective_section_id {
-        section_signal.set(effective_section_id);
-    }
 
     let auto_load = crate::util::images::auto_load_for(&topic_key);
     let topic_key_for_toggle = topic_key.clone();
@@ -1643,43 +1666,45 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                     title: t("Report topic"),
                                     aria_label: t("Report topic"),
                                     onclick: move |_| {
-                                        let reason = web_sys::window().and_then(|window| {
-                                            window
-                                                .prompt_with_message(&t("Why are you reporting this topic?"))
-                                                .ok()
-                                                .flatten()
-                                        });
-                                        let Some(reason) = reason else { return; };
-                                        let reason = reason.trim().to_string();
-                                        if reason.is_empty() {
-                                            crate::components::app::toasts::show_error(
-                                                t("Please enter a reason for the report."),
-                                            );
-                                            return;
-                                        }
                                         let owner = board_data.owner_vk;
-                                        spawn(async move {
-                                            match topic_contract::report_post(
-                                                owner,
-                                                topic_id_value,
-                                                None,
-                                                ReportReason::Other,
-                                                reason,
-                                            )
-                                            .await
-                                            {
-                                                Ok(()) => {
-                                                    crate::components::app::toasts::show(
-                                                        t("Report submitted."),
-                                                    );
-                                                }
-                                                Err(e) => {
+                                        crate::components::confirm_modal::ask_confirm_with_input(
+                                            t("Report topic"),
+                                            t("Why are you reporting this topic?"),
+                                            t("Report"),
+                                            t("Reason"),
+                                            t("Why are you reporting this topic?"),
+                                            move |reason| {
+                                                let reason = reason.trim().to_string();
+                                                if reason.is_empty() {
                                                     crate::components::app::toasts::show_error(
-                                                        tf("Could not submit report: {err}", &[("err", &e)]),
+                                                        t("Please enter a reason for the report."),
                                                     );
+                                                    return;
                                                 }
-                                            }
-                                        });
+                                                spawn(async move {
+                                                    match topic_contract::report_post(
+                                                        owner,
+                                                        topic_id_value,
+                                                        None,
+                                                        ReportReason::Other,
+                                                        reason,
+                                                    )
+                                                    .await
+                                                    {
+                                                        Ok(()) => {
+                                                            crate::components::app::toasts::show(
+                                                                t("Report submitted."),
+                                                            );
+                                                        }
+                                                        Err(e) => {
+                                                            crate::components::app::toasts::show_error(
+                                                                tf("Could not submit report: {err}", &[("err", &e)]),
+                                                            );
+                                                        }
+                                                    }
+                                                });
+                                            },
+                                        );
                                     },
                                     Ld { icon: LdFlag, size: 12 }
                                 }
@@ -2137,35 +2162,39 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                         r#type: "button",
                                                         class: "px-2 py-0.5 text-xs rounded border border-border bg-surface hover:bg-surface-hover text-accent",
                                                         onclick: move |_| {
-                                                            let title = web_sys::window()
-                                                                .and_then(|window| {
-                                                                    window.prompt_with_message(&t("New topic title")).ok().flatten()
-                                                                });
-                                                            let Some(title) = title else { return; };
-                                                            let title = title.trim().to_string();
-                                                            if title.is_empty() {
-                                                                crate::components::app::toasts::show_error(
-                                                                    t("Please enter a title for the new topic."),
-                                                                );
-                                                                return;
-                                                            }
                                                             let owner = board_for_reply.owner_vk;
                                                             let section = effective_section_id;
                                                             let navigator = navigator_split.clone();
                                                             let board_id = split_board.clone();
-                                                            spawn(async move {
-                                                                match topic_contract::split_reply(
-                                                                    owner, topic_id_value, part, id, title, section,
-                                                                ).await {
-                                                                    Ok(new_topic) => {
-                                                                        navigator.push(Route::Topic {
-                                                                            board_id,
-                                                                            topic_id: bs58::encode(new_topic.as_bytes()).into_string(),
-                                                                        });
+                                                            crate::components::confirm_modal::ask_confirm_with_input(
+                                                                t("Split reply"),
+                                                                t("Move this reply into a new topic."),
+                                                                t("Split"),
+                                                                t("New topic title"),
+                                                                t("Topic title"),
+                                                                move |title| {
+                                                                    let title = title.trim().to_string();
+                                                                    if title.is_empty() {
+                                                                        crate::components::app::toasts::show_error(
+                                                                            t("Please enter a title for the new topic."),
+                                                                        );
+                                                                        return;
                                                                     }
-                                                                    Err(message) => error.set(Some(message)),
-                                                                }
-                                                            });
+                                                                    spawn(async move {
+                                                                        match topic_contract::split_reply(
+                                                                            owner, topic_id_value, part, id, title, section,
+                                                                        ).await {
+                                                                            Ok(new_topic) => {
+                                                                                navigator.push(Route::Topic {
+                                                                                    board_id,
+                                                                                    topic_id: bs58::encode(new_topic.as_bytes()).into_string(),
+                                                                                });
+                                                                            }
+                                                                            Err(message) => error.set(Some(message)),
+                                                                        }
+                                                                    });
+                                                                },
+                                                            );
                                                         },
                                                         {t("Split")}
                                                     }
@@ -2210,6 +2239,7 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     poll_id: id,
                                                     self_id,
                                                     can_edit,
+                                                    can_participate,
                                                     edited: post_edited,
                                                 }
                                             }
@@ -2296,35 +2326,39 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                     title: t("Report reply"),
                                                     aria_label: t("Report reply"),
                                                     onclick: move |_| {
-                                                        let reason = web_sys::window()
-                                                            .and_then(|window| {
-                                                                window.prompt_with_message(&t("Why are you reporting this reply?")).ok().flatten()
-                                                            });
-                                                        let Some(reason) = reason else { return; };
-                                                        let reason = reason.trim().to_string();
-                                                        if reason.is_empty() {
-                                                            crate::components::app::toasts::show_error(
-                                                                t("Please enter a reason for the report."),
-                                                            );
-                                                            return;
-                                                        }
                                                         let owner = owner;
-                                                        spawn(async move {
-                                                            match topic_contract::report_post(
-                                                                owner, topic_id_value, Some(id), ReportReason::Other, reason,
-                                                            ).await {
-                                                                Ok(()) => {
-                                                                    crate::components::app::toasts::show(
-                                                                        t("Report submitted."),
-                                                                    );
-                                                                }
-                                                                Err(e) => {
+                                                        crate::components::confirm_modal::ask_confirm_with_input(
+                                                            t("Report reply"),
+                                                            t("Why are you reporting this reply?"),
+                                                            t("Report"),
+                                                            t("Reason"),
+                                                            t("Why are you reporting this reply?"),
+                                                            move |reason| {
+                                                                let reason = reason.trim().to_string();
+                                                                if reason.is_empty() {
                                                                     crate::components::app::toasts::show_error(
-                                                                        tf("Could not submit report: {err}", &[("err", &e)]),
+                                                                        t("Please enter a reason for the report."),
                                                                     );
+                                                                    return;
                                                                 }
-                                                            }
-                                                        });
+                                                                spawn(async move {
+                                                                    match topic_contract::report_post(
+                                                                        owner, topic_id_value, Some(id), ReportReason::Other, reason,
+                                                                    ).await {
+                                                                        Ok(()) => {
+                                                                            crate::components::app::toasts::show(
+                                                                                t("Report submitted."),
+                                                                            );
+                                                                        }
+                                                                        Err(e) => {
+                                                                            crate::components::app::toasts::show_error(
+                                                                                tf("Could not submit report: {err}", &[("err", &e)]),
+                                                                            );
+                                                                        }
+                                                                    }
+                                                                });
+                                                            },
+                                                        );
                                                     },
                                                     Ld { icon: LdFlag, size: 12 }
                                                 }
@@ -2450,35 +2484,39 @@ fn TopicViewInner(board_id: String, topic_id_value: MessageId) -> Element {
                                                                             class: "text-left px-2 py-1 rounded hover:bg-surface text-accent",
                                                                             onclick: move |_| {
                                                                                 mobile_post_menu.set(None);
-                                                                                let title = web_sys::window()
-                                                                                    .and_then(|window| {
-                                                                                        window.prompt_with_message(&t("New topic title")).ok().flatten()
-                                                                                    });
-                                                                                let Some(title) = title else { return; };
-                                                                                let title = title.trim().to_string();
-                                                                                if title.is_empty() {
-                                                                                    crate::components::app::toasts::show_error(
-                                                                                        t("Please enter a title for the new topic."),
-                                                                                    );
-                                                                                    return;
-                                                                                }
                                                                                 let owner = board_for_reply.owner_vk;
                                                                                 let section = effective_section_id;
                                                                                 let navigator = navigator_split_m.clone();
                                                                                 let board_id = split_board_m.clone();
-                                                                                spawn(async move {
-                                                                                    match topic_contract::split_reply(
-                                                                                        owner, topic_id_value, part, id, title, section,
-                                                                                    ).await {
-                                                                                        Ok(new_topic) => {
-                                                                                            navigator.push(Route::Topic {
-                                                                                                board_id,
-                                                                                                topic_id: bs58::encode(new_topic.as_bytes()).into_string(),
-                                                                                            });
+                                                                                crate::components::confirm_modal::ask_confirm_with_input(
+                                                                                    t("Split reply"),
+                                                                                    t("Move this reply into a new topic."),
+                                                                                    t("Split"),
+                                                                                    t("New topic title"),
+                                                                                    t("Topic title"),
+                                                                                    move |title| {
+                                                                                        let title = title.trim().to_string();
+                                                                                        if title.is_empty() {
+                                                                                            crate::components::app::toasts::show_error(
+                                                                                                t("Please enter a title for the new topic."),
+                                                                                            );
+                                                                                            return;
                                                                                         }
-                                                                                        Err(message) => error.set(Some(message)),
-                                                                                    }
-                                                                                });
+                                                                                        spawn(async move {
+                                                                                            match topic_contract::split_reply(
+                                                                                                owner, topic_id_value, part, id, title, section,
+                                                                                            ).await {
+                                                                                                Ok(new_topic) => {
+                                                                                                    navigator.push(Route::Topic {
+                                                                                                        board_id,
+                                                                                                        topic_id: bs58::encode(new_topic.as_bytes()).into_string(),
+                                                                                                    });
+                                                                                                }
+                                                                                                Err(message) => error.set(Some(message)),
+                                                                                            }
+                                                                                        });
+                                                                                    },
+                                                                                );
                                                                             },
                                                                             {t("Split")}
                                                                         }

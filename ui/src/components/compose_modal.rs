@@ -74,10 +74,10 @@ fn persist_saved_drafts(owner: KeySetId, drafts: &[SavedTopicDraft]) {
 #[component]
 pub fn ComposeTopicModal(
     open: Signal<bool>,
-    owner: KeySetId,
-    board_id: String,
-    sections: Vec<(MessageId, String)>,
-    initial_section: Option<MessageId>,
+    owner: ReadSignal<KeySetId>,
+    board_id: ReadSignal<String>,
+    sections: ReadSignal<Vec<(MessageId, String)>>,
+    initial_section: ReadSignal<Option<MessageId>>,
     #[props(default)] on_navigate: Option<EventHandler<Option<MessageId>>>,
 ) -> Element {
     let mut title = use_signal(String::new);
@@ -103,23 +103,25 @@ pub fn ComposeTopicModal(
     let mut error = use_signal(|| None::<String>);
     let mut mention_autocomplete = use_signal(|| None::<MentionAutocomplete>);
     let mut primed = use_signal(|| false);
-    let mut section_signal = use_signal(|| initial_section);
+    let mut section_signal = use_signal(move || *initial_section.peek());
     let navigator = navigator();
 
-    let starting_section = initial_section
-        .map(|id| bs58::encode(id.as_bytes()).into_string())
-        .or_else(|| {
-            sections
-                .first()
-                .map(|(id, _)| bs58::encode(id.as_bytes()).into_string())
-        })
-        .unwrap_or_default();
+    let mut close_composer = move || {
+        if let Some(flag) = pow_cancel.peek().as_ref() {
+            flag.set(true);
+        }
+        pow_cancel.set(None);
+        pow_progress.set(None);
+        auto_send.set(false);
+        open.set(false);
+    };
 
     let mut trigger_publish = {
-        let board_id = board_id.clone();
         let navigator = navigator.clone();
-        let has_sections = !sections.is_empty();
         move || {
+            let cur_owner = *owner.peek();
+            let cur_board_id = board_id.peek().clone();
+            let has_sections = !sections.peek().is_empty();
             if *busy.peek() || !has_sections {
                 return;
             }
@@ -171,7 +173,7 @@ pub fn ComposeTopicModal(
             let section_auto_allowed = BOARDS
                 .peek()
                 .map
-                .get(&owner)
+                .get(&cur_owner)
                 .map(|b| {
                     b.board_state
                         .sections
@@ -200,10 +202,9 @@ pub fn ComposeTopicModal(
             pow_cancel.set(Some(cancel_flag.clone()));
             pow_progress.set(None);
             let navigator = navigator.clone();
-            let board_id = board_id.clone();
             spawn(async move {
                 match topic_contract::create_topic_with_pow(
-                    owner,
+                    cur_owner,
                     title_text.clone(),
                     body_text,
                     Some(section),
@@ -219,8 +220,8 @@ pub fn ComposeTopicModal(
                         pow_progress.set(None);
                         pow_cancel.set(None);
                         if with_poll {
-                            let _ = topic_contract::send_poll_reply_with_options(
-                                owner,
+                            if let Err(err) = topic_contract::send_poll_reply_with_options(
+                                cur_owner,
                                 topic_id,
                                 0,
                                 title_text,
@@ -229,13 +230,16 @@ pub fn ComposeTopicModal(
                                 closes_at,
                                 results_visibility,
                             )
-                            .await;
+                            .await
+                            {
+                                crate::components::app::toasts::show_error(err);
+                            }
                         }
-                        crate::util::pending_uploads::remove_many(owner, &sent_ids);
+                        crate::util::pending_uploads::remove_many(cur_owner, &sent_ids);
                         attachments.set(Vec::new());
                         open.set(false);
                         navigator.push(Route::Topic {
-                            board_id,
+                            board_id: cur_board_id,
                             topic_id: bs58::encode(topic_id.as_bytes()).into_string(),
                         });
                     }
@@ -250,6 +254,17 @@ pub fn ComposeTopicModal(
 
     use_effect(move || {
         let is_open = *open.read();
+        let cur_owner = *owner.read();
+        let cur_initial_section = *initial_section.read();
+        let starting_section = cur_initial_section
+            .map(|id| bs58::encode(id.as_bytes()).into_string())
+            .or_else(|| {
+                sections
+                    .read()
+                    .first()
+                    .map(|(id, _)| bs58::encode(id.as_bytes()).into_string())
+            })
+            .unwrap_or_default();
         if is_open && !*primed.peek() {
             primed.set(true);
             title.set(String::new());
@@ -281,7 +296,7 @@ pub fn ComposeTopicModal(
             poll_results.set(PollResultsVisibility::Always);
             auto_send.set(false);
             attachments.set(Vec::new());
-            restore_pending_uploads(owner, attachments);
+            restore_pending_uploads(cur_owner, attachments);
             error.set(None);
             mention_autocomplete.set(None);
             section_value.set(starting_section.clone());
@@ -290,6 +305,11 @@ pub fn ComposeTopicModal(
         if !is_open {
             primed.set(false);
             auto_send.set(false);
+            if let Some(flag) = pow_cancel.peek().as_ref() {
+                flag.set(true);
+            }
+            pow_cancel.set(None);
+            pow_progress.set(None);
         }
     });
 
@@ -338,7 +358,7 @@ pub fn ComposeTopicModal(
         let _paste_guard = use_hook(move || {
             crate::components::conversation::image_composer::install_paste_listener(
                 open,
-                owner,
+                *owner.peek(),
                 section_signal,
                 image_mode,
                 attachments,
@@ -350,13 +370,14 @@ pub fn ComposeTopicModal(
     // Fetch public directory metadata lazily when opening the composer on a public board
     // so `+ Additional Options...` knows whether the board is listed in Explore.
     use_effect(move || {
+        let cur_owner = *owner.read();
         if *open.read()
             && !*crate::components::app::directory_contract::DIRECTORY_SYNCED.peek()
         {
             let is_pub = BOARDS
                 .peek()
                 .map
-                .get(&owner)
+                .get(&cur_owner)
                 .is_some_and(|b| !b.is_private());
             if is_pub {
                 spawn(async {
@@ -366,9 +387,20 @@ pub fn ComposeTopicModal(
         }
     });
 
+    // Cancel any in-flight PoW mining immediately if the composer unmounts.
+    use_drop(move || {
+        if let Some(flag) = pow_cancel.peek().as_ref() {
+            flag.set(true);
+        }
+    });
+
     if !*open.read() {
         return rsx! {};
     }
+
+    let owner = *owner.read();
+    let board_id = board_id.read().clone();
+    let sections = sections.read().clone();
 
     let width_class = READING_WIDTH.read().container_class();
     let board = BOARDS.read().map.get(&owner).cloned();
@@ -463,8 +495,7 @@ pub fn ComposeTopicModal(
                         r#type: "button",
                         class: "inline-flex items-center gap-1 text-text-muted hover:text-accent transition-colors",
                         onclick: move |_| {
-                            auto_send.set(false);
-                            open.set(false);
+                            close_composer();
                             if let Some(cb) = home_cb.as_ref() {
                                 cb.call(None);
                             }
@@ -485,8 +516,7 @@ pub fn ComposeTopicModal(
                             r#type: "button",
                             class: "text-text-muted hover:text-accent transition-colors",
                             onclick: move |_| {
-                                auto_send.set(false);
-                                open.set(false);
+                                close_composer();
                                 if let Some(cb) = sec_cb.as_ref() {
                                     cb.call(Some(sec_id));
                                 }
@@ -505,8 +535,7 @@ pub fn ComposeTopicModal(
                     r#type: "button",
                     class: "text-xs sm:text-sm text-accent hover:underline flex-shrink-0",
                     onclick: move |_| {
-                        auto_send.set(false);
-                        open.set(false);
+                        close_composer();
                     },
                     {t("← Back to forum")}
                 }
@@ -1114,8 +1143,7 @@ pub fn ComposeTopicModal(
                             r#type: "button",
                             class: "px-3 py-1.5 rounded-lg border border-border text-xs sm:text-sm text-text hover:bg-surface",
                             onclick: move |_| {
-                                auto_send.set(false);
-                                open.set(false);
+                                close_composer();
                             },
                             {t("Cancel")}
                         }

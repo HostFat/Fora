@@ -1,4 +1,5 @@
 use crate::components::app::{mark_needs_sync, BOARDS, CURRENT_BOARD, MEMBER_INFO_MODAL};
+use crate::i18n::{t, tf};
 use crate::util::get_current_system_time;
 use dioxus::logger::tracing::{error, info};
 use dioxus::prelude::*;
@@ -317,11 +318,14 @@ pub fn BanButton(
         spawn_local(async move {
             match ban_member(member_to_ban, if days > 0 { Some(days) } else { None }).await {
                 Ok(()) => {
-                    crate::components::app::toasts::show("Member banned. Syncing with the network…");
+                    crate::components::app::toasts::show(t("Member banned. Syncing with the network…"));
                 }
                 Err(e) => {
                     error!("Failed to ban member: {}", e);
-                    crate::components::app::toasts::show_error(format!("Could not ban member: {e}"));
+                    crate::components::app::toasts::show_error(tf(
+                        "Could not ban member: {error}",
+                        &[("error", &e)],
+                    ));
                 }
             }
         });
@@ -333,7 +337,7 @@ pub fn BanButton(
                 button {
                     class: "px-4 py-2 bg-red-500 hover:bg-red-600 text-white font-medium rounded-lg transition-colors",
                     onclick: move |_| show_confirmation.set(true),
-                    "Ban User"
+                    {t("Ban User")}
                 }
 
                 if *show_confirmation.read() {
@@ -351,7 +355,7 @@ pub fn BanButton(
                             // Header
                             div {
                                 class: "px-6 py-4 border-b border-border flex items-center justify-between",
-                                h2 { class: "text-lg font-semibold text-text", "Confirm Ban" }
+                                h2 { class: "text-lg font-semibold text-text", {t("Confirm Ban")} }
                                 button {
                                     class: "p-1 text-text-muted hover:text-text transition-colors",
                                     onclick: move |_| show_confirmation.set(false),
@@ -366,19 +370,22 @@ pub fn BanButton(
                             div {
                                 class: "px-6 py-4",
                                 p { class: "text-text",
-                                    "Are you sure you want to ban "
+                                    {t("Are you sure you want to ban ")}
                                     span { class: "font-semibold", "{nickname}" }
-                                    " (ID: "
+                                    " ("
+                                    {t("ID")}
+                                    ": "
                                     code { class: "text-sm bg-surface px-1 rounded", "{member_to_ban}" }
-                                    ")? The member is removed from the forum. You can lift the ban later from Admin → Banned."
+                                    ")? "
+                                    {t("The member is removed from the forum. You can lift the ban later from Manage → Moderation → Banned.")}
                                 }
                                 div { class: "flex flex-wrap items-center gap-2 mt-3 text-sm",
-                                    span { class: "text-text-muted", "Duration" }
+                                    span { class: "text-text-muted", {t("Duration")} }
                                     for (label, days) in [
-                                        ("Permanent", 0i64),
-                                        ("1 day", 1),
-                                        ("7 days", 7),
-                                        ("30 days", 30),
+                                        (t("Permanent"), 0i64),
+                                        (t("1 day"), 1),
+                                        (t("7 days"), 7),
+                                        (t("30 days"), 30),
                                     ] {
                                         button {
                                             r#type: "button",
@@ -393,7 +400,7 @@ pub fn BanButton(
                                     }
                                 }
                                 p { class: "text-xs text-text-muted mt-2",
-                                    "A timed ban still needs a lift: the contract cannot read a clock, so an expired ban is shown as expired in Admin → Banned until a moderator lifts it."
+                                    {t("A timed ban still needs a lift: the contract cannot read a clock, so an expired ban is shown as expired in Manage → Moderation → Banned until a moderator lifts it.")}
                                 }
                             }
 
@@ -403,12 +410,12 @@ pub fn BanButton(
                                 button {
                                     class: "px-4 py-2 bg-surface hover:bg-surface-hover text-text rounded-lg transition-colors",
                                     onclick: move |_| show_confirmation.set(false),
-                                    "Cancel"
+                                    {t("Cancel")}
                                 }
                                 button {
                                     class: "px-4 py-2 bg-red-500 hover:bg-red-600 text-white font-medium rounded-lg transition-colors",
                                     onclick: execute_ban,
-                                    "Yes, Ban User"
+                                    {t("Yes, Ban User")}
                                 }
                             }
                         }

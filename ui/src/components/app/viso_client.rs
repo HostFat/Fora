@@ -11,7 +11,7 @@ use crate::components::app::chat_delegate::{
     delete_raw_value_from_delegate, load_raw_value_from_delegate, save_boards_and_wait,
     save_raw_value_to_delegate,
 };
-use crate::components::app::{BOARDS, VISO_SITE_CONTRACT_ID, WEB_API};
+use crate::components::app::{send_client_request, BOARDS, VISO_SITE_CONTRACT_ID};
 use crate::util::viso::{
     build_viso_identity_proof, clear_viso_query_from_url, decrypt_viso_esk, navigate_to_viso,
     prepare_viso_delegation_connect, prepare_viso_identity_connect,
@@ -93,19 +93,14 @@ pub async fn fetch_viso_persona(viso_pk: &VerifyingKey) -> Result<VerifiedVisoPe
         subscribe: false,
         blocking_subscribe: false,
     });
-    let api = {
-        let guard = WEB_API.read();
-        match guard.clone() {
-            Some(api) => api,
-            None => {
-                remove_viso_waiter(&instance_id, waiter_id);
-                return Err("Not connected to Freenet node.".to_string());
-            }
-        }
-    };
-    if let Err(e) = api.lock().await.send(req).await {
+    if let Err(e) = send_client_request(req).await {
         remove_viso_waiter(&instance_id, waiter_id);
-        return Err(format!("Failed to request Viso persona contract: {e}"));
+        return match e {
+            freenet_stdlib::client_api::Error::ConnectionClosed => {
+                Err("Not connected to Freenet node.".to_string())
+            }
+            other => Err(format!("Failed to request Viso persona contract: {other}")),
+        };
     }
 
     #[cfg(target_arch = "wasm32")]

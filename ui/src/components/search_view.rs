@@ -24,6 +24,20 @@ fn TopicSearchView() -> Element {
 
     let mut loading_pages = use_signal(|| false);
     let mut indexing_archive = use_signal(|| false);
+    let mut last_board = use_signal(|| CURRENT_BOARD.read().owner_key);
+
+    // Reset board-scoped search filters whenever the user switches to a different forum.
+    use_effect(move || {
+        let current = CURRENT_BOARD.read().owner_key;
+        if *last_board.peek() != current {
+            last_board.set(current);
+            section_index.set(0);
+            query.set(String::new());
+            author.set(String::new());
+            from_date.set(String::new());
+            to_date.set(String::new());
+        }
+    });
 
     let board = use_memo(move || {
         let current = CURRENT_BOARD.read().owner_key?;
@@ -120,7 +134,7 @@ fn TopicSearchView() -> Element {
         .map(|entry| {
             let id = entry.section.id;
             let name = topic_contract::section_name(&board_data, &id)
-                .unwrap_or_else(|| "Section".to_string());
+                .unwrap_or_else(|| t("Section"));
             (id, name)
         })
         .collect();
@@ -167,7 +181,7 @@ fn TopicSearchView() -> Element {
                     }
                 }
                 let title = topic_contract::read_text(&board_data, &entry.entry.title)
-                    .unwrap_or_else(|| "Untitled".to_string());
+                    .unwrap_or_else(|| t("Untitled"));
                 let preview = topic_contract::read_text(&board_data, &entry.entry.preview)
                     .map(|raw| crate::util::mentions::readable_mentions(&raw))
                     .unwrap_or_default();

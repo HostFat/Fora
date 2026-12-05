@@ -6,6 +6,7 @@
 
 use crate::board_data::NotificationMode;
 use crate::components::app::{BOARDS, BOARDS_LOADED, CURRENT_BOARD};
+use crate::i18n::{t, tf};
 use crate::util::notifications;
 use dioxus::prelude::*;
 use fora_core::board_state::message::MessageId;
@@ -83,11 +84,11 @@ pub fn SystemNotificationsBridge() -> Element {
                     &board,
                     &entry.entry.title,
                 )
-                .unwrap_or_else(|| "Untitled".to_string());
+                .unwrap_or_else(|| t("Untitled"));
                 let heading = if prev_seen.is_some() || reply_count > 0 {
-                    "New reply".to_string()
+                    t("New reply")
                 } else {
-                    format!("New topic from {author}")
+                    tf("New topic from {author}", &[("author", &author)])
                 };
                 pending.push((heading, title_text, topic_id));
             }

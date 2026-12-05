@@ -21,9 +21,9 @@ fn notifications_api_available() -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 enum PermissionState {
     UnavailableBrowser,
-    Unavailable,
     Granted,
     Denied,
     NotEnabled,
@@ -33,7 +33,6 @@ impl PermissionState {
     fn label(self) -> String {
         match self {
             Self::UnavailableBrowser => t("System notifications unavailable in this browser"),
-            Self::Unavailable => t("System notifications unavailable"),
             Self::Granted => t("System notifications allowed"),
             Self::Denied => t("System notifications blocked by the browser"),
             Self::NotEnabled => t("System notifications not enabled"),
@@ -43,7 +42,10 @@ impl PermissionState {
 
 #[component]
 fn NotificationPermissionStatus() -> Element {
+    #[cfg(target_arch = "wasm32")]
     let mut state = use_signal(current_permission_state);
+    #[cfg(not(target_arch = "wasm32"))]
+    let state = use_signal(current_permission_state);
     let request = move |_| {
         #[cfg(target_arch = "wasm32")]
         {
@@ -90,7 +92,7 @@ fn current_permission_state() -> PermissionState {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn current_permission_state() -> PermissionState {
-    PermissionState::Unavailable
+    PermissionState::UnavailableBrowser
 }
 
 #[component]

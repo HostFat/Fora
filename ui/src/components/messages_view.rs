@@ -624,7 +624,11 @@ pub fn MessagesView() -> Element {
                         class: "inline-flex md:hidden items-center gap-1 px-2.5 py-1 rounded-lg bg-surface hover:bg-surface-hover border border-border text-accent text-xs sm:text-sm font-medium transition-colors",
                         title: t("Back to forum"),
                         onclick: move |_| {
-                            let target = format!("/forum/{back_board_id}");
+                            let target = if back_board_id.is_empty() {
+                                "/".to_string()
+                            } else {
+                                format!("/forum/{back_board_id}")
+                            };
                             if let Some(window) = web_sys::window() {
                                 let _ = window.location().set_hash(&target);
                             }
@@ -935,10 +939,8 @@ pub fn MessagesView() -> Element {
                                         Some(PendingDmDelete::Message { msg_id, .. }) => Some(msg_id),
                                         _ => None,
                                     };
-                                    let last_visible_msg = conversation
-                                        .state
-                                        .messages
-                                        .messages
+                                    let all_messages = conversation.all_messages();
+                                    let last_visible_msg = all_messages
                                         .iter()
                                         .filter(|m| {
                                             pending_deleted_msg != Some(m.message.id)

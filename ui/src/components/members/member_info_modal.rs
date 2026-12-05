@@ -38,13 +38,6 @@ pub fn MemberInfoModal() -> Element {
                     .map(|board| board.with_merged_topics())
             })
     });
-    let _self_member_id: Memo<Option<MemberId>> = use_memo(move || {
-        BOARDS
-            .read()
-            .map
-            .get(&CURRENT_BOARD.read().owner_key?)
-            .map(|r| MemberId::from(&r.self_sk.verifying_key()))
-    });
 
     // Memoized values
     let owner_key_signal = use_memo(move || CURRENT_BOARD.read().owner_key);
@@ -268,15 +261,20 @@ pub fn MemberInfoModal() -> Element {
 
         // Get the member ID string to display
         let member_id_str = member_id.to_string();
+        let member_id_key = member_id_str.clone();
         let member_id_copy = member_id_str.clone();
         let mail_address = board_state.mail_address_for(member_id);
-        let target_nickname = match unseal_bytes_with_secrets(
-            &member_info.member_info.preferred_nickname,
-            &board_state.secrets,
-        ) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
-            Err(_) => member_info.member_info.preferred_nickname.to_string_lossy(),
-        };
+        let target_nickname = board_state
+            .display_nickname(member_id)
+            .unwrap_or_else(|| {
+                match unseal_bytes_with_secrets(
+                    &member_info.member_info.preferred_nickname,
+                    &board_state.secrets,
+                ) {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+                    Err(_) => member_info.member_info.preferred_nickname.to_string_lossy(),
+                }
+            });
         let target_role_names: Vec<String> = board_roles
             .iter()
             .filter(|r| {
@@ -422,6 +420,7 @@ pub fn MemberInfoModal() -> Element {
                         }
 
                         NicknameField {
+                            key: "nick-{member_id_key}",
                             member_info: member_info.clone()
                         }
 
@@ -627,15 +626,21 @@ pub fn MemberInfoModal() -> Element {
                         }
 
                         if !is_owner && member_id != viewer_id {
-                            BanButton {
-                                member_to_ban: member_id,
-                                show_trigger: viewer_can_ban,
-                                nickname: target_nickname.clone()
-                            }
+                            for action_key in [member_id_key.clone()] {
+                                div {
+                                    key: "member-actions-{action_key}",
+                                    class: "contents",
+                                    BanButton {
+                                        member_to_ban: member_id,
+                                        show_trigger: viewer_can_ban,
+                                        nickname: target_nickname.clone()
+                                    }
 
-                            MemberModerationPanel {
-                                member_id: member_id,
-                                is_owner: is_owner,
+                                    MemberModerationPanel {
+                                        member_id: member_id,
+                                        is_owner: is_owner,
+                                    }
+                                }
                             }
                         }
                     }

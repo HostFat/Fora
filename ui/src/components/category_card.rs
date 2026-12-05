@@ -21,7 +21,7 @@ pub const COLOR_PRESETS: &[(&str, &str)] = &[
     ("#6b7280", "Gray"),
 ];
 
-fn color_preset_label(hex: &str) -> String {
+pub fn color_preset_label(hex: &str) -> String {
     match hex {
         "#6366f1" => t("Indigo"),
         "#8b5cf6" => t("Violet"),

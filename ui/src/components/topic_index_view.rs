@@ -145,11 +145,12 @@ fn decode_section_id(raw: &str) -> Option<MessageId> {
 #[component]
 pub fn TopicIndexView(
     board_id: String,
-    #[props(default)] initial_section_id: Option<String>,
+    #[props(default)] initial_section_id: ReadSignal<Option<String>>,
 ) -> Element {
     let mut page = use_signal(|| 0usize);
-    let mut active_section_filter = use_signal(|| {
+    let mut active_section_filter = use_signal(move || {
         initial_section_id
+            .peek()
             .as_deref()
             .and_then(decode_section_id)
     });
@@ -166,15 +167,18 @@ pub fn TopicIndexView(
     let mut drag_over = use_signal(|| None::<ReorderDropTarget>);
     let navigator = navigator();
 
-    let mut last_initial_section = use_signal(|| initial_section_id.clone());
-    if *last_initial_section.peek() != initial_section_id {
-        last_initial_section.set(initial_section_id.clone());
-        active_section_filter.set(initial_section_id.as_deref().and_then(decode_section_id));
-        page.set(0);
-        reorder_mode.set(false);
-        drag_item.set(None);
-        drag_over.set(None);
-    }
+    let mut last_initial_section = use_signal(move || initial_section_id.peek().clone());
+    use_effect(move || {
+        let next_initial = initial_section_id.read().clone();
+        if *last_initial_section.peek() != next_initial {
+            last_initial_section.set(next_initial.clone());
+            active_section_filter.set(next_initial.as_deref().and_then(decode_section_id));
+            page.set(0);
+            reorder_mode.set(false);
+            drag_item.set(None);
+            drag_over.set(None);
+        }
+    });
 
     let mut last_compose_req = use_signal(|| *COMPOSE_REQUEST.read());
     use_effect(move || {
@@ -203,7 +207,10 @@ pub fn TopicIndexView(
         let current_key = CURRENT_BOARD.read().owner_key;
         if *last_board_key.peek() != current_key {
             last_board_key.set(current_key);
-            active_section_filter.set(None);
+            let next_initial = initial_section_id.peek().clone();
+            last_initial_section.set(next_initial.clone());
+            active_section_filter.set(next_initial.as_deref().and_then(decode_section_id));
+            compose_open.set(false);
             page.set(0);
             reorder_mode.set(false);
             drag_item.set(None);
@@ -497,21 +504,26 @@ pub fn TopicIndexView(
     let reading_width = *READING_WIDTH.read();
     let width_class = reading_width.container_class();
     let composing = *compose_open.read();
+    let owner_b58 = bs58::encode(owner.as_bytes()).into_string();
 
     rsx! {
         div { class: "flex-1 min-h-0 w-full overflow-y-auto flex flex-col",
             // Keep ComposeTopicModal mounted in the scroll root so A2 fills the page cleanly
-            // without leaking the window paste listener on open/close.
-            ComposeTopicModal {
-                open: compose_open,
-                owner,
-                board_id: board_id.clone(),
-                sections: topic_sections.clone(),
-                initial_section,
-                on_navigate: move |target: Option<MessageId>| {
-                    active_section_filter.set(target);
-                    page.set(0);
-                },
+            // without leaking the window paste listener on open/close, keyed by board owner so
+            // switching boards cleanly resets modal state and cancels any active PoW.
+            for compose_key in [owner_b58] {
+                ComposeTopicModal {
+                    key: "{compose_key}",
+                    open: compose_open,
+                    owner,
+                    board_id: board_id.clone(),
+                    sections: topic_sections.clone(),
+                    initial_section,
+                    on_navigate: move |target: Option<MessageId>| {
+                        active_section_filter.set(target);
+                        page.set(0);
+                    },
+                }
             }
             div { class: if composing { "hidden" } else { "{width_class} py-3 sm:py-5 flex flex-col gap-4 flex-1" },
 
@@ -1802,41 +1814,44 @@ pub fn TopicIndexView(
                                                         class: "hidden md:inline-flex p-1.5 text-xs rounded text-text-muted hover:text-icon-danger hover:bg-surface items-center justify-center",
                                                         title: t("Report topic"),
                                                         onclick: move |_| {
-                                                            let reason = web_sys::window().and_then(|w| {
-                                                                w.prompt_with_message(&t("Why are you reporting this topic?"))
-                                                                    .ok()
-                                                                    .flatten()
-                                                            });
-                                                            let Some(reason) = reason else { return; };
-                                                            let reason = reason.trim().to_string();
-                                                            if reason.is_empty() {
-                                                                crate::components::app::toasts::show_error(
-                                                                    t("Please enter a reason for the report."),
-                                                                );
-                                                                return;
-                                                            }
-                                                            spawn(async move {
-                                                                match topic_contract::report_post(
-                                                                    owner,
-                                                                    tid_val,
-                                                                    None,
-                                                                    ReportReason::Other,
-                                                                    reason,
-                                                                )
-                                                                .await
-                                                                {
-                                                                    Ok(()) => {
-                                                                        crate::components::app::toasts::show(
-                                                                            t("Report submitted."),
-                                                                        );
-                                                                    }
-                                                                    Err(e) => {
+                                                            crate::components::confirm_modal::ask_confirm_with_input(
+                                                                t("Report topic"),
+                                                                t("Why are you reporting this topic?"),
+                                                                t("Report"),
+                                                                t("Reason"),
+                                                                t("Why are you reporting this topic?"),
+                                                                move |reason| {
+                                                                    let reason = reason.trim().to_string();
+                                                                    if reason.is_empty() {
                                                                         crate::components::app::toasts::show_error(
-                                                                            tf("Could not submit report: {err}", &[("err", &e)]),
+                                                                            t("Please enter a reason for the report."),
                                                                         );
+                                                                        return;
                                                                     }
-                                                                }
-                                                            });
+                                                                    spawn(async move {
+                                                                        match topic_contract::report_post(
+                                                                            owner,
+                                                                            tid_val,
+                                                                            None,
+                                                                            ReportReason::Other,
+                                                                            reason,
+                                                                        )
+                                                                        .await
+                                                                        {
+                                                                            Ok(()) => {
+                                                                                crate::components::app::toasts::show(
+                                                                                    t("Report submitted."),
+                                                                                );
+                                                                            }
+                                                                            Err(e) => {
+                                                                                crate::components::app::toasts::show_error(
+                                                                                    tf("Could not submit report: {err}", &[("err", &e)]),
+                                                                                );
+                                                                            }
+                                                                        }
+                                                                    });
+                                                                },
+                                                            );
                                                         },
                                                         Ld { icon: LdFlag, size: 14 }
                                                     }
@@ -1911,41 +1926,44 @@ pub fn TopicIndexView(
                                                                                 class: "md:hidden w-full flex items-center gap-2 px-3 py-2 text-left text-icon-danger hover:bg-surface transition-colors border-t border-border/50",
                                                                                 onclick: move |_| {
                                                                                     mod_menu_topic.set(None);
-                                                                                    let reason = web_sys::window().and_then(|w| {
-                                                                                        w.prompt_with_message(&t("Why are you reporting this topic?"))
-                                                                                            .ok()
-                                                                                            .flatten()
-                                                                                    });
-                                                                                    let Some(reason) = reason else { return; };
-                                                                                    let reason = reason.trim().to_string();
-                                                                                    if reason.is_empty() {
-                                                                                        crate::components::app::toasts::show_error(
-                                                                                            t("Please enter a reason for the report."),
-                                                                                        );
-                                                                                        return;
-                                                                                    }
-                                                                                    spawn(async move {
-                                                                                        match topic_contract::report_post(
-                                                                                            owner,
-                                                                                            tid_val,
-                                                                                            None,
-                                                                                            ReportReason::Other,
-                                                                                            reason,
-                                                                                        )
-                                                                                        .await
-                                                                                        {
-                                                                                            Ok(()) => {
-                                                                                                crate::components::app::toasts::show(
-                                                                                                    t("Report submitted."),
-                                                                                                );
-                                                                                            }
-                                                                                            Err(e) => {
+                                                                                    crate::components::confirm_modal::ask_confirm_with_input(
+                                                                                        t("Report topic"),
+                                                                                        t("Why are you reporting this topic?"),
+                                                                                        t("Report"),
+                                                                                        t("Reason"),
+                                                                                        t("Why are you reporting this topic?"),
+                                                                                        move |reason| {
+                                                                                            let reason = reason.trim().to_string();
+                                                                                            if reason.is_empty() {
                                                                                                 crate::components::app::toasts::show_error(
-                                                                                                    tf("Could not submit report: {err}", &[("err", &e)]),
+                                                                                                    t("Please enter a reason for the report."),
                                                                                                 );
+                                                                                                return;
                                                                                             }
-                                                                                        }
-                                                                                    });
+                                                                                            spawn(async move {
+                                                                                                match topic_contract::report_post(
+                                                                                                    owner,
+                                                                                                    tid_val,
+                                                                                                    None,
+                                                                                                    ReportReason::Other,
+                                                                                                    reason,
+                                                                                                )
+                                                                                                .await
+                                                                                                {
+                                                                                                    Ok(()) => {
+                                                                                                        crate::components::app::toasts::show(
+                                                                                                            t("Report submitted."),
+                                                                                                        );
+                                                                                                    }
+                                                                                                    Err(e) => {
+                                                                                                        crate::components::app::toasts::show_error(
+                                                                                                            tf("Could not submit report: {err}", &[("err", &e)]),
+                                                                                                        );
+                                                                                                    }
+                                                                                                }
+                                                                                            });
+                                                                                        },
+                                                                                    );
                                                                                 },
                                                                                 Ld { icon: LdFlag, size: 14, class: "text-icon-danger" }
                                                                                 span { {t("Report")} }

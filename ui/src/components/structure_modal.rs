@@ -3,40 +3,12 @@
 
 use crate::components::app::topic_contract::{self, NewSection};
 use crate::components::app::BOARDS;
+use crate::components::category_card::{color_preset_label, COLOR_PRESETS};
 use crate::i18n::{t, tf};
 use dioxus::prelude::*;
 use fora_core::board_state::message::MessageId;
 use fora_core::board_state::roles::RoleId;
 use fora_core::crypto::KeySetId;
-
-const COLORS: &[(&str, &str)] = &[
-    ("#6366f1", "Indigo"),
-    ("#8b5cf6", "Violet"),
-    ("#ec4899", "Pink"),
-    ("#ef4444", "Red"),
-    ("#f97316", "Orange"),
-    ("#eab308", "Yellow"),
-    ("#22c55e", "Green"),
-    ("#14b8a6", "Teal"),
-    ("#0ea5e9", "Sky"),
-    ("#6b7280", "Gray"),
-];
-
-fn color_label(hex: &str) -> String {
-    match hex {
-        "#6366f1" => t("Indigo"),
-        "#8b5cf6" => t("Violet"),
-        "#ec4899" => t("Pink"),
-        "#ef4444" => t("Red"),
-        "#f97316" => t("Orange"),
-        "#eab308" => t("Yellow"),
-        "#22c55e" => t("Green"),
-        "#14b8a6" => t("Teal"),
-        "#0ea5e9" => t("Sky"),
-        "#6b7280" => t("Gray"),
-        _ => hex.to_string(),
-    }
-}
 
 /// What the pen and the structure buttons ask the modal to create.
 #[derive(Clone, PartialEq)]
@@ -137,6 +109,15 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
     rsx! {
         div {
             class: "fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4",
+            role: "dialog",
+            aria_modal: "true",
+            tabindex: "0",
+            onkeydown: move |evt: KeyboardEvent| {
+                if evt.key() == Key::Escape {
+                    evt.prevent_default();
+                    open.set(None);
+                }
+            },
             onclick: move |_| open.set(None),
             div {
                 class: "bg-panel rounded-xl shadow-xl max-w-md w-full max-h-[90vh] flex flex-col",
@@ -250,11 +231,11 @@ pub fn StructureModal(open: Signal<Option<StructureRequest>>, owner: KeySetId) -
                     div {
                         label { class: "block text-sm font-medium text-text mb-2", {t("Color *")} }
                         div { class: "flex flex-wrap gap-2",
-                            for (hex, _color_name) in COLORS.iter() {
+                            for (hex, _color_name) in COLOR_PRESETS.iter() {
                                 button {
                                     key: "{hex}",
                                     r#type: "button",
-                                    title: color_label(hex),
+                                    title: color_preset_label(hex),
                                     class: if color.read().eq_ignore_ascii_case(hex) {
                                         "w-8 h-8 rounded-full ring-2 ring-offset-2 ring-accent ring-offset-panel"
                                     } else {

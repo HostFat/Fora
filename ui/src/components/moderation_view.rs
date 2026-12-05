@@ -47,6 +47,75 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
         });
     });
 
+    // Load extra pages only for sections whose loaded moderation feed reports a
+    // topic not yet in the loaded manifests, and fetch member/profile shards
+    // only for reporters visible in the queue.
+    use_effect(move || {
+        let Some(board) = board.read().clone() else {
+            return;
+        };
+        let owner_vk = board.owner_vk;
+        let resolved_reports: std::collections::HashSet<_> = board
+            .board_state
+            .topics
+            .report_resolutions
+            .iter()
+            .map(|entry| {
+                (
+                    entry.resolution.topic_id,
+                    entry.resolution.post_id,
+                    entry.resolution.reporter,
+                )
+            })
+            .collect();
+        let missing_sections =
+            crate::components::app::moderation_contract::missing_report_sections(
+                owner_vk,
+                &board.board_state.topics,
+            );
+        let queue_members: Vec<MemberId> = board
+            .board_state
+            .topics
+            .reports
+            .iter()
+            .filter(|entry| {
+                !resolved_reports.contains(&(
+                    entry.report.topic_id,
+                    entry.report.post_id,
+                    entry.report.reporter,
+                ))
+            })
+            .map(|entry| entry.report.reporter)
+            .collect();
+        let prefetch_key = (owner_vk, missing_sections, queue_members);
+        if last_prefetch.peek().as_ref() != Some(&prefetch_key) {
+            let (owner_vk_req, missing_sections, queue_members) = prefetch_key.clone();
+            last_prefetch.set(Some(prefetch_key));
+            if !missing_sections.is_empty() || !queue_members.is_empty() {
+                crate::util::safe_spawn_local(async move {
+                    for section in missing_sections {
+                        let _ = crate::components::app::section_contract::load_section_pages(
+                            owner_vk_req, section,
+                        )
+                        .await;
+                    }
+                    if !queue_members.is_empty() {
+                        crate::components::app::member_contract::load_member_shards_for(
+                            owner_vk_req,
+                            queue_members.iter().copied(),
+                        )
+                        .await;
+                        crate::components::app::profile_contract::load_profile_shards_for(
+                            owner_vk_req,
+                            queue_members,
+                        )
+                        .await;
+                    }
+                });
+            }
+        }
+    });
+
     let Some(board) = board.read().clone() else {
         return rsx! {};
     };
@@ -108,48 +177,6 @@ pub fn ModerationView(#[props(default)] initial_tab: String) -> Element {
             ))
         })
         .collect();
-
-    // Load extra pages only for sections whose loaded moderation feed reports a
-    // topic not yet in the loaded manifests, and fetch member/profile shards
-    // only for reporters visible in the queue (inside use_effect, never per-render).
-    let prefetch_key = {
-        let missing_sections =
-            crate::components::app::moderation_contract::missing_report_sections(
-                owner_vk,
-                &board.board_state.topics,
-            );
-        let queue_members: Vec<MemberId> = topic_reports
-            .iter()
-            .map(|entry| entry.report.reporter)
-            .collect();
-        (owner_vk, missing_sections, queue_members)
-    };
-    if last_prefetch.peek().as_ref() != Some(&prefetch_key) {
-        let (owner_vk_req, missing_sections, queue_members) = prefetch_key.clone();
-        last_prefetch.set(Some(prefetch_key));
-        if !missing_sections.is_empty() || !queue_members.is_empty() {
-            crate::util::safe_spawn_local(async move {
-                for section in missing_sections {
-                    let _ = crate::components::app::section_contract::load_section_pages(
-                        owner_vk_req, section,
-                    )
-                    .await;
-                }
-                if !queue_members.is_empty() {
-                    crate::components::app::member_contract::load_member_shards_for(
-                        owner_vk_req,
-                        queue_members.iter().copied(),
-                    )
-                    .await;
-                    crate::components::app::profile_contract::load_profile_shards_for(
-                        owner_vk_req,
-                        queue_members,
-                    )
-                    .await;
-                }
-            });
-        }
-    }
 
     rsx! {
         div { class: "flex flex-col gap-5",

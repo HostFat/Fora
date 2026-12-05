@@ -3,6 +3,7 @@
 //! closes it.
 
 use crate::components::app::LIGHTBOX;
+use crate::i18n::t;
 use crate::util::images::{image_object_url, request_image, ImageStatus, IMAGES};
 use dioxus::prelude::*;
 
@@ -21,11 +22,17 @@ fn move_lightbox(delta: isize) {
 pub fn Lightbox() -> Element {
     let mut zoomed = use_signal(|| false);
     let mut url = use_signal(|| None::<String>);
+    let mut active_url_key = use_signal(|| None::<([u8; 32], usize)>);
+    let mut last_viewed = use_signal(|| None::<([u8; 32], usize)>);
 
-    // Download the open image and keep exactly one object URL alive.
+    // Download the open image and keep exactly one object URL alive without
+    // churning it on unrelated IMAGES map updates.
     use_effect(move || {
         let state = LIGHTBOX.read().clone();
         let Some(state) = state else {
+            zoomed.set(false);
+            last_viewed.set(None);
+            active_url_key.set(None);
             let previous = url.peek().clone();
             if let Some(previous) = previous {
                 url.set(None);
@@ -33,9 +40,24 @@ pub fn Lightbox() -> Element {
             }
             return;
         };
-        let Some(image) = state.images.get(state.index) else {
+        if state.images.is_empty() {
+            zoomed.set(false);
+            last_viewed.set(None);
+            active_url_key.set(None);
+            let previous = url.peek().clone();
+            if let Some(previous) = previous {
+                url.set(None);
+                let _ = web_sys::Url::revoke_object_url(&previous);
+            }
             return;
-        };
+        }
+        let index = state.index.min(state.images.len() - 1);
+        let image = &state.images[index];
+        let viewed = (image.instance, index);
+        if *last_viewed.peek() != Some(viewed) {
+            last_viewed.set(Some(viewed));
+            zoomed.set(false);
+        }
         request_image(image.instance, image.sha256);
         let bytes = IMAGES.read().get(&image.instance).and_then(|fetch| {
             if let ImageStatus::Ready(bytes) = &fetch.status {
@@ -44,18 +66,32 @@ pub fn Lightbox() -> Element {
                 None
             }
         });
-        let previous = url.peek().clone();
-        if let Some(bytes) = bytes {
-            if let Some(created) = image_object_url(&bytes, &image.mime) {
-                url.set(Some(created));
-            } else {
-                url.set(None);
+        match bytes {
+            Some(bytes) => {
+                let key = (image.instance, bytes.len());
+                if *active_url_key.peek() == Some(key) && url.peek().is_some() {
+                    return;
+                }
+                let previous = url.peek().clone();
+                if let Some(created) = image_object_url(&bytes, &image.mime) {
+                    url.set(Some(created));
+                    active_url_key.set(Some(key));
+                } else {
+                    url.set(None);
+                    active_url_key.set(None);
+                }
+                if let Some(previous) = previous {
+                    let _ = web_sys::Url::revoke_object_url(&previous);
+                }
             }
-        } else {
-            url.set(None);
-        }
-        if let Some(previous) = previous {
-            let _ = web_sys::Url::revoke_object_url(&previous);
+            None => {
+                active_url_key.set(None);
+                let previous = url.peek().clone();
+                if let Some(previous) = previous {
+                    url.set(None);
+                    let _ = web_sys::Url::revoke_object_url(&previous);
+                }
+            }
         }
     });
     use_drop(move || {
@@ -84,7 +120,10 @@ pub fn Lightbox() -> Element {
             None
         }
     });
-    let close = move || *LIGHTBOX.write() = None;
+    let mut close = move || {
+        zoomed.set(false);
+        *LIGHTBOX.write() = None;
+    };
 
     rsx! {
         div {
@@ -132,13 +171,13 @@ pub fn Lightbox() -> Element {
             } else {
                 div { class: "flex flex-col items-center gap-3 text-white/70 text-sm",
                     if let Some(reason) = failed_reason {
-                        "Image unavailable"
+                        {t("Image unavailable")}
                         if !reason.is_empty() {
                             span { class: "text-white/50", " ({reason})" }
                         }
                     } else {
                         div { class: "animate-spin w-6 h-6 border-2 border-white/30 border-t-white rounded-full" }
-                        "Loading image…"
+                        {t("Loading image…")}
                     }
                 }
             }

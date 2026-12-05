@@ -108,22 +108,6 @@ fn get_current_board_name() -> Option<String> {
     }
 }
 
-/// Count unread topics in a board (0 when spectator, muted, or archived).
-pub fn count_unread_messages_in_board(board_owner: &fora_core::crypto::KeySetId) -> usize {
-    let boards = BOARDS.read();
-    if boards.is_archived(*board_owner) {
-        return 0;
-    }
-    let Some(board_data) = boards.map.get(board_owner) else {
-        return 0;
-    };
-    if board_data.spectator || board_data.notification_mode == crate::board_data::NotificationMode::Muted {
-        return 0;
-    }
-    let board = board_data.clone().with_merged_topics();
-    crate::util::notifications::count_unread_topics(&board)
-}
-
 /// Count total unread topics across all joined, non-archived, non-muted boards
 pub fn count_total_unread_messages() -> usize {
     let boards = BOARDS.read();

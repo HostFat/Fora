@@ -420,22 +420,6 @@ pub async fn resolve_report(
         .await
 }
 
-pub fn topic_reports(
-    board: &BoardData,
-    topic_id: MessageId,
-) -> Vec<TopicReportV1> {
-    let mut reports: Vec<_> = board
-        .board_state
-        .topics
-        .reports
-        .iter()
-        .filter(|entry| entry.report.topic_id == topic_id)
-        .map(|entry| entry.report.clone())
-        .collect();
-    reports.sort_by_key(|report| (report.created_at, report.generation));
-    reports
-}
-
 pub fn report_body(board: &BoardData, report: &TopicReportV1) -> String {
     read_text(board, &report.body).unwrap_or_default()
 }
@@ -532,26 +516,6 @@ fn expand_group_locally(owner: KeySetId, group_id: MessageId) {
             board.collapsed_groups.retain(|id| *id != group_id);
         }
     });
-}
-
-/// Create a section with the default color and no extra fields.
-pub async fn create_section(owner: KeySetId, name: String) -> Result<MessageId, String> {
-    create_section_with_options(
-        owner,
-        NewSection {
-            name,
-            description: None,
-            icon: None,
-            color: "#eab308".to_string(),
-            parent: None,
-            is_group: false,
-            allowed_roles: Vec::new(),
-            hidden: false,
-            images_allowed: true,
-            auto_moderated_topics: None,
-        },
-    )
-    .await
 }
 
 /// Create a group or a section using the fields `SectionV1` already signs.
@@ -891,41 +855,6 @@ pub async fn delete_section(owner: KeySetId, section_id: MessageId) -> Result<()
         ..Default::default()
     };
     apply_board_delta(owner, delta)
-}
-
-/// Toggle `images_allowed` on an existing section.
-pub async fn set_section_images_allowed(
-    owner: KeySetId,
-    section_id: MessageId,
-    images_allowed: bool,
-) -> Result<(), String> {
-    let board = board_for(owner)?;
-    let (signer_sk, authority) = section_signer(&board)?;
-    let existing = board
-        .board_state
-        .sections
-        .section(&section_id)
-        .ok_or("the section does not exist")?
-        .clone();
-    if existing.is_group {
-        return Ok(());
-    }
-    let now = get_current_system_time();
-    let next = SectionV1 {
-        images_allowed,
-        generation: existing.generation + 1,
-        signed_at: now,
-        ..existing
-    };
-    let authorized = AuthorizedSectionV1::new(next, signer_sk, authority);
-    let delta = ChatBoardStateV1Delta {
-        sections: Some(SectionsDelta {
-            sections: vec![authorized],
-        }),
-        ..Default::default()
-    };
-    apply_board_delta(owner, delta)?;
-    Ok(())
 }
 
 /// Batch-update `parent` and `sort_order` for one or more sections/groups in a

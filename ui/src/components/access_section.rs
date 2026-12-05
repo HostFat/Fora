@@ -721,6 +721,14 @@ pub fn InviteLinksSection() -> Element {
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
+    let mut merged_members = data.board_state.members.clone();
+    if !tokens.is_empty() {
+        crate::components::app::member_contract::apply_to_members(
+            data.owner_vk,
+            &data.board_state,
+            &mut merged_members,
+        );
+    }
 
     let is_public_board = data.board_state.configuration.configuration.privacy_mode
         == fora_core::board_state::privacy::PrivacyMode::Public;
@@ -884,12 +892,6 @@ pub fn InviteLinksSection() -> Element {
                         let role_name = data.board_state.roles.role(&token.role_id)
                             .map(|r| r.name.clone())
                             .unwrap_or_else(|| t("(role deleted)"));
-                        let mut merged_members = data.board_state.members.clone();
-                        crate::components::app::member_contract::apply_to_members(
-                            data.owner_vk,
-                            &data.board_state,
-                            &mut merged_members,
-                        );
                         let uses = fora_core::board_state::invites::members_joined_via(
                             &merged_members.members,
                             &token_id,
@@ -902,7 +904,7 @@ pub fn InviteLinksSection() -> Element {
                         } else {
                             token.label.clone()
                         };
-                        let label_for_edit = label.clone();
+                        let label_for_edit = token.label.clone();
                         let created = format_created_at(token.created_at);
                         let includes_keys = token.includes_category_keys;
                         let editing_this = *editing_label.read() == Some(token_id);
