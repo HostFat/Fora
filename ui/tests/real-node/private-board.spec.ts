@@ -302,7 +302,6 @@ async function openDmWithMember(
 
 test.beforeAll(async ({ browser }) => {
   const page = await browser.newPage();
-  page.on("dialog", (dialog) => dialog.accept());
   const app = page.frameLocator("iframe");
 
   // Clear the delegate store so the run starts from a known state.
@@ -310,6 +309,11 @@ test.beforeAll(async ({ browser }) => {
   const reset = app.getByRole("button", { name: "Reset local data" });
   await expect(reset).toBeVisible({ timeout: 30_000 });
   await reset.click();
+  const confirmBtn = app
+    .locator(".confirm-modal")
+    .getByRole("button", { name: "Reset local data" });
+  await expect(confirmBtn).toBeVisible({ timeout: 10_000 });
+  await confirmBtn.click();
   await page.waitForTimeout(2_000);
   await page.goto(BASE);
   await expect(app.getByText(/Select or Create Forum/).first()).toBeVisible({

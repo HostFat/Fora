@@ -32,58 +32,58 @@ fn clear_fora_local_storage() {
     }
 }
 
-/// Ask for confirmation, then delete the local stores and reload.
+/// Ask for confirmation via the in-app `ConfirmModal` (avoiding `window.confirm`,
+/// which is deprecated inside cross-origin Freenet web-container iframes), then
+/// delete the local stores and reload.
 pub fn confirm_and_reset(skip_legacy: bool) {
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let confirmed = window
-        .confirm_with_message(
-            "Clear all forums, identities, HD master seed, DMs, and uploaded image data from this device? Forums stay online on Freenet. Without your 24-word recovery phrase or backup file you will not be able to recover these identities.",
-        )
-        .ok()
-        .unwrap_or(false);
-    if !confirmed {
-        return;
-    }
-
-    wasm_bindgen_futures::spawn_local(async move {
-        // Clear the chat delegate and write the skip-legacy marker first so a
-        // slow or unreachable DM delegate cannot prevent the board reset.
-        match reset_local_data(skip_legacy).await {
-            Ok(()) => {
-                if let Err(error) = crate::components::app::dm_delegate::reset().await {
-                    dioxus::logger::tracing::warn!("Could not reset the DM delegate: {error}");
+    crate::components::confirm_modal::ask_confirm(
+        crate::i18n::t("Reset all local data"),
+        crate::i18n::t(
+            "Clear every forum, identity and cached image stored on this device. Forums stay online on Freenet.",
+        ),
+        crate::i18n::t("Reset local data"),
+        move || {
+            wasm_bindgen_futures::spawn_local(async move {
+                // Clear the chat delegate and write the skip-legacy marker first so a
+                // slow or unreachable DM delegate cannot prevent the board reset.
+                match reset_local_data(skip_legacy).await {
+                    Ok(()) => {
+                        if let Err(error) = crate::components::app::dm_delegate::reset().await {
+                            dioxus::logger::tracing::warn!(
+                                "Could not reset the DM delegate: {error}"
+                            );
+                        }
+                        BOARDS.with_mut(|boards| {
+                            boards.map.clear();
+                            boards.profiles.clear();
+                            boards.forgotten_profiles.clear();
+                            boards.forgotten_hd_profiles.clear();
+                            boards.archived_hd_profile_names.clear();
+                            boards.board_order.clear();
+                            boards.archived.clear();
+                            boards.owned_images.clear();
+                            boards.removed.clear();
+                            boards.removed_at.clear();
+                            boards.joined_at.clear();
+                            boards.blocked_image_hashes.clear();
+                            boards.current_board_key = None;
+                        });
+                        crate::board_data::Boards::clear_cached_key_vault();
+                        crate::util::hd_wallet::clear_in_memory_hd_seed();
+                        crate::util::owned_images::clear_all_tombstones();
+                        clear_fora_local_storage();
+                        crate::components::app::search_index::clear_memory();
+                        crate::components::app::select_board(None);
+                        toasts::show("Local data cleared. Reloading…");
+                        // Let the delete requests and the toast reach the screen.
+                        crate::util::sleep(Duration::from_millis(1000)).await;
+                        crate::util::reload_app(Some("/"));
+                    }
+                    Err(error) => {
+                        toasts::show_error(format!("Could not clear the local data: {error}"));
+                    }
                 }
-                BOARDS.with_mut(|boards| {
-                    boards.map.clear();
-                    boards.profiles.clear();
-                    boards.forgotten_profiles.clear();
-                    boards.forgotten_hd_profiles.clear();
-                    boards.archived_hd_profile_names.clear();
-                    boards.board_order.clear();
-                    boards.archived.clear();
-                    boards.owned_images.clear();
-                    boards.removed.clear();
-                    boards.removed_at.clear();
-                    boards.joined_at.clear();
-                    boards.blocked_image_hashes.clear();
-                    boards.current_board_key = None;
-                });
-                crate::board_data::Boards::clear_cached_key_vault();
-                crate::util::hd_wallet::clear_in_memory_hd_seed();
-                crate::util::owned_images::clear_all_tombstones();
-                clear_fora_local_storage();
-                crate::components::app::search_index::clear_memory();
-                crate::components::app::select_board(None);
-                toasts::show("Local data cleared. Reloading…");
-                // Let the delete requests and the toast reach the screen.
-                crate::util::sleep(Duration::from_millis(1000)).await;
-                crate::util::reload_app(Some("/"));
-            }
-            Err(error) => {
-                toasts::show_error(format!("Could not clear the local data: {error}"));
-            }
-        }
-    });
+            });
+        },
+    );
 }

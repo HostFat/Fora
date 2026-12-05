@@ -230,12 +230,16 @@ async function joinWithInvite(
 
 test.beforeAll(async ({ browser }) => {
   const page = await browser.newPage();
-  page.on("dialog", (dialog) => dialog.accept());
   await page.goto(`${BASE}#/test-reset`);
   const app = page.frameLocator("iframe");
   const reset = app.getByRole("button", { name: "Reset local data" });
   await expect(reset).toBeVisible({ timeout: 30_000 });
   await reset.click();
+  const confirmBtn = app
+    .locator(".confirm-modal")
+    .getByRole("button", { name: "Reset local data" });
+  await expect(confirmBtn).toBeVisible({ timeout: 10_000 });
+  await confirmBtn.click();
   // The reset also stores a delegate marker that keeps the legacy delegates
   // out of the next load; without it they repopulate the old boards and their
   // invalid-signature updates slow every later test.
