@@ -1,4 +1,5 @@
 pub mod chat_delegate;
+pub mod contract_migration;
 pub mod directory_contract;
 pub mod vault_contract;
 pub mod dm_contract;

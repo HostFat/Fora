@@ -98,16 +98,23 @@ impl WasmAsset {
     }
 }
 
+/// Derive a full `ContractKey` (instance ID + code hash) synchronously from an
+/// arbitrary BLAKE3 `code_hash` and raw contract parameter bytes. Used both for
+/// active contracts and for reconstructing predecessor `ContractKey`s during
+/// lazy backward-probe migrations.
+pub fn contract_key_from_code_hash(code_hash_bytes: [u8; 32], params: &[u8]) -> ContractKey {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&code_hash_bytes);
+    hasher.update(params);
+    let instance_id = ContractInstanceId::new(*hasher.finalize().as_bytes());
+    ContractKey::from_id_and_code(instance_id, CodeHash::new(code_hash_bytes))
+}
+
 /// Derive a full `ContractKey` (instance ID + code hash) synchronously from the
 /// build-time BLAKE3 code hash and contract parameters, without needing the
 /// contract WASM bytes in memory.
 pub fn contract_key_for(asset: WasmAsset, params: Parameters<'static>) -> ContractKey {
-    let code_hash_bytes = asset.code_hash_bytes();
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(&code_hash_bytes);
-    hasher.update(params.as_ref());
-    let instance_id = ContractInstanceId::new(*hasher.finalize().as_bytes());
-    ContractKey::from_id_and_code(instance_id, CodeHash::new(code_hash_bytes))
+    contract_key_from_code_hash(asset.code_hash_bytes(), params.as_ref())
 }
 
 /// Derive a `DelegateKey` synchronously from the build-time BLAKE3 code hash

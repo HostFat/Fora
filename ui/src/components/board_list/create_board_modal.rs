@@ -147,6 +147,7 @@ pub fn CreateBoardModal() -> Element {
 
         // Mark board as needing sync (this will trigger use_effect in app.rs)
         info!("🔵 Marking board for synchronization...");
+        crate::components::app::contract_migration::mark_board_fresh(new_board_key);
         mark_needs_sync(new_board_key);
         info!("🔵 Board marked for sync");
         crate::components::app::toasts::show(t("Forum created. Publishing it now…"));

@@ -61,13 +61,15 @@ fn main() {
     println!("cargo:rustc-env=WEB_CONTAINER_VERSION={}", deploy_version);
 
     generate_legacy_delegates();
+    generate_legacy_contracts();
     generate_wasm_hashes();
 
     // Explicit rerun directives so incremental builds pick up delegate registry,
-    // contract WASM, git HEAD, and deploy version updates without a manual touch.
+    // contract registry, contract WASM, git HEAD, and deploy version updates.
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../legacy_delegates.toml");
     println!("cargo:rerun-if-changed=../legacy_dm_delegates.toml");
+    println!("cargo:rerun-if-changed=../legacy_contracts.toml");
     println!("cargo:rerun-if-changed=public/contracts");
     println!("cargo:rerun-if-changed=../.git/HEAD");
     if let Ok(head) = fs::read_to_string("../.git/HEAD") {
@@ -295,4 +297,119 @@ fn generate_wasm_hashes() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     fs::write(out_dir.join("wasm_hashes.rs"), out)
         .unwrap_or_else(|e| panic!("write wasm_hashes.rs: {e}"));
+}
+
+/// Turn `legacy_contracts.toml` into per-contract historical hash slices so the
+/// UI can lazily probe and carry forward existing forums across compatible WASM
+/// upgrades. When `legacy_contracts.toml` has no entries, every slice is empty
+/// and backward probing stays completely dormant.
+fn generate_legacy_contracts() {
+    let manifest_dir =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let registry = manifest_dir
+        .parent()
+        .expect("ui/ must live under the repository root")
+        .join("legacy_contracts.toml");
+
+    let text = fs::read_to_string(&registry).unwrap_or_default();
+
+    let kinds: &[(&str, &str)] = &[
+        ("board", "LEGACY_BOARD_CONTRACTS"),
+        ("section", "LEGACY_SECTION_CONTRACTS"),
+        ("topic", "LEGACY_TOPIC_CONTRACTS"),
+        ("member", "LEGACY_MEMBER_CONTRACTS"),
+        ("profile", "LEGACY_PROFILE_CONTRACTS"),
+        ("secret", "LEGACY_SECRET_CONTRACTS"),
+        ("moderation", "LEGACY_MODERATION_CONTRACTS"),
+        ("activity", "LEGACY_ACTIVITY_CONTRACTS"),
+    ];
+
+    let mut by_kind: std::collections::BTreeMap<String, Vec<(String, [u8; 32])>> =
+        std::collections::BTreeMap::new();
+
+    let mut cur_kind = String::new();
+    let mut cur_version = String::new();
+    let mut cur_hash: Option<[u8; 32]> = None;
+    let mut line_no = 0usize;
+
+    let flush = |by_kind: &mut std::collections::BTreeMap<String, Vec<(String, [u8; 32])>>,
+                 kind: &mut String,
+                 version: &mut String,
+                 hash: &mut Option<[u8; 32]>| {
+        if kind.is_empty() && version.is_empty() && hash.is_none() {
+            return;
+        }
+        assert!(
+            !kind.is_empty(),
+            "legacy_contracts.toml entry (version {version:?}) is missing kind"
+        );
+        assert!(
+            kinds.iter().any(|(k, _)| *k == kind.as_str()),
+            "legacy_contracts.toml has unknown contract kind {kind:?}"
+        );
+        let h = hash.unwrap_or_else(|| {
+            panic!("legacy_contracts.toml entry ({kind} {version}) is missing code_hash")
+        });
+        let list = by_kind.entry(std::mem::take(kind)).or_default();
+        if !list.iter().any(|(_, existing)| *existing == h) {
+            list.push((std::mem::take(version), h));
+        } else {
+            version.clear();
+        }
+        *hash = None;
+    };
+
+    for line in text.lines() {
+        line_no += 1;
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line == "[[entry]]" {
+            flush(&mut by_kind, &mut cur_kind, &mut cur_version, &mut cur_hash);
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("kind = ") {
+            cur_kind = value.trim().trim_matches('"').to_string();
+        } else if let Some(value) = line.strip_prefix("version = ") {
+            cur_version = value.trim().trim_matches('"').to_string();
+        } else if let Some(value) = line.strip_prefix("code_hash = ") {
+            cur_hash = Some(parse_hex32(
+                "legacy_contracts.toml",
+                value.trim(),
+                "code_hash",
+                line_no,
+            ));
+        }
+    }
+    flush(&mut by_kind, &mut cur_kind, &mut cur_version, &mut cur_hash);
+
+    let mut out = String::from(
+        "// Generated from legacy_contracts.toml by ui/build.rs. Do not edit.\n\
+         #[derive(Clone, Copy, Debug, PartialEq, Eq)]\n\
+         pub struct LegacyContractGen {\n\
+             pub version: &'static str,\n\
+             pub code_hash: [u8; 32],\n\
+         }\n",
+    );
+
+    for (kind, const_name) in kinds {
+        out.push_str(&format!(
+            "pub const {const_name}: &[LegacyContractGen] = &[\n"
+        ));
+        if let Some(entries) = by_kind.get(*kind) {
+            for (ver, hash) in entries {
+                let escaped = ver.replace('\\', "\\\\").replace('"', "\\\"");
+                out.push_str(&format!(
+                    "    LegacyContractGen {{ version: \"{escaped}\", code_hash: {} }},\n",
+                    format_bytes(hash)
+                ));
+            }
+        }
+        out.push_str("];\n");
+    }
+
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    fs::write(out_dir.join("legacy_contracts.rs"), out)
+        .unwrap_or_else(|e| panic!("write legacy_contracts.rs: {e}"));
 }

@@ -324,15 +324,34 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::NotFound { instance_id } => {
             let now = now_ms();
-            if let Ok(mut pending) = PENDING_PROFILE_SHARDS.lock() {
-                if let Some(entry) = pending.get_mut(&instance_id) {
-                    entry.not_found_at = Some(now);
-                    entry.last_fetch = now;
-                }
-            }
+            let probe_params = PENDING_PROFILE_SHARDS
+                .lock()
+                .ok()
+                .and_then(|mut pending| {
+                    pending.get_mut(&instance_id).map(|entry| {
+                        entry.not_found_at = Some(now);
+                        entry.last_fetch = now;
+                        entry.params.clone()
+                    })
+                })
+                .or_else(|| {
+                    PROFILE_SHARDS
+                        .peek()
+                        .get(&instance_id)
+                        .map(|b| b.params.clone())
+                });
             dioxus::logger::tracing::debug!(
                 "Profile shard contract not found on network (empty bucket): {instance_id}"
             );
+            if let Some(params) = probe_params {
+                crate::components::app::contract_migration::maybe_start_child_probe(
+                    crate::components::app::contract_migration::ContractKind::Profile,
+                    params.owner,
+                    instance_id,
+                    to_cbor_vec(&params),
+                )
+                .await;
+            }
         }
         ContractResponse::PutResponse { key }
         | ContractResponse::UpdateResponse { key, .. } => {

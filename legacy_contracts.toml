@@ -1,0 +1,75 @@
+# Legacy Contract Registry
+#
+# Single source of truth for previous WASM code hashes of Fora's 8 forum-family
+# contracts (`board`, `section`, `topic`, `member`, `profile`, `secret`,
+# `moderation`, `activity`).
+#
+# When this file has no [[entry]] blocks, backward contract probing is dormant
+# (zero extra GETs). When entries are present, the UI lazily probes older
+# generations on `NotFound`, validates recovered states fail-closed via the
+# current contract's `verify()`, and carries them forward via re-PUT onto the
+# current contract key while preserving `#/forum/<owner_key>` URLs.
+#
+# To record current contract hashes before a compatible WASM upgrade:
+#   cargo make add-contracts V2 "Description of upgrade"
+#   (or: cargo run --locked --manifest-path tools/wasm-tool/Cargo.toml -- add-contracts V2 "Description")
+#
+# Entries are ordered oldest -> newest per kind. At runtime the UI probes newest
+# first, capped to MAX_AUTO_PROBE_GENERATIONS (5), using the root board's
+# generation hint so new and already-current boards perform zero backward probes.
+
+[[entry]]
+kind = "board"
+version = "v836"
+description = "Pre-news-banner forum contracts (before BoardNoticeV1 and Admin::can_edit_news)"
+date = "2026-12-05"
+code_hash = "c740d8b367ec300afa59b1a4bb5763d73d594109e1b5471c2f09b1dde9954917"
+
+[[entry]]
+kind = "section"
+version = "v836"
+description = "Pre-news-banner forum contracts (before BoardNoticeV1 and Admin::can_edit_news)"
+date = "2026-12-05"
+code_hash = "711e5aaf99733d9179fa3e40049b91b31d0e2f3a4de2fcef35d172e7df53d8e6"
+
+[[entry]]
+kind = "topic"
+version = "v836"
+description = "Pre-news-banner forum contracts (before BoardNoticeV1 and Admin::can_edit_news)"
+date = "2026-12-05"
+code_hash = "4a8f0fe959f0e51522de9c03fc94fed3ac3347945fb5d00c54b1767ac8003e4c"
+
+[[entry]]
+kind = "member"
+version = "v836"
+description = "Pre-news-banner forum contracts (before BoardNoticeV1 and Admin::can_edit_news)"
+date = "2026-12-05"
+code_hash = "9c83201715f90069f072c07cb92c7f396fe9619abdbb26163f971b54fe2dffef"
+
+[[entry]]
+kind = "profile"
+version = "v836"
+description = "Pre-news-banner forum contracts (before BoardNoticeV1 and Admin::can_edit_news)"
+date = "2026-12-05"
+code_hash = "064d76f1c979798728b855eff260bd1c9ad53a70e451f7d1bd9b5a0b34e25c21"
+
+[[entry]]
+kind = "secret"
+version = "v836"
+description = "Pre-news-banner forum contracts (before BoardNoticeV1 and Admin::can_edit_news)"
+date = "2026-12-05"
+code_hash = "01eb1a46edbe2e1e96095c384e9a9d8051aded81a76a623029384d0b99742b62"
+
+[[entry]]
+kind = "moderation"
+version = "v836"
+description = "Pre-news-banner forum contracts (before BoardNoticeV1 and Admin::can_edit_news)"
+date = "2026-12-05"
+code_hash = "b1d76866efe8fa316bb8b3418cc332728a5543052de71062b41cec0e55bc54d5"
+
+[[entry]]
+kind = "activity"
+version = "v836"
+description = "Pre-news-banner forum contracts (before BoardNoticeV1 and Admin::can_edit_news)"
+date = "2026-12-05"
+code_hash = "43a1c84d192e4bfecdc1b9ed98f65af54867ea18e54ffe972070358c6b11618c"

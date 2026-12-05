@@ -297,6 +297,19 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             dioxus::logger::tracing::debug!(
                 "Moderation feed contract not found on network yet: {instance_id}"
             );
+            let probe_params = MODERATION_BOARDS
+                .peek()
+                .get(&instance_id)
+                .map(|b| b.params.clone());
+            if let Some(params) = probe_params {
+                crate::components::app::contract_migration::maybe_start_child_probe(
+                    crate::components::app::contract_migration::ContractKind::Moderation,
+                    params.owner,
+                    instance_id,
+                    to_cbor_vec(&params),
+                )
+                .await;
+            }
         }
         ContractResponse::UpdateNotification { key, update } => {
             let Some((params, mut state)) = MODERATION_BOARDS

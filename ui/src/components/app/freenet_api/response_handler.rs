@@ -78,6 +78,27 @@ impl ResponseHandler {
                 info!("Received OK response from API");
             }
             HostResponse::ContractResponse(contract_response) => {
+                if crate::components::app::contract_migration::is_legacy_probe_response(
+                    &contract_response,
+                ) {
+                    if let Some(carried) =
+                        crate::components::app::contract_migration::handle_probe_response(
+                            contract_response,
+                        )
+                        .await
+                    {
+                        let synthetic = ContractResponse::GetResponse {
+                            key: carried.current_key,
+                            contract: None,
+                            state: freenet_stdlib::prelude::WrappedState::new(carried.state_bytes),
+                        };
+                        return Box::pin(self.handle_api_response(
+                            HostResponse::ContractResponse(synthetic),
+                        ))
+                        .await;
+                    }
+                    return Ok(flags);
+                }
                 if crate::components::app::web_update::is_web_container_response(
                     &contract_response,
                 ) {
@@ -242,6 +263,32 @@ impl ResponseHandler {
                 }
                 ContractResponse::NotFound { instance_id } => {
                     debug!("Contract not found on network: {}", instance_id);
+                    let owner_vk = SYNC_INFO
+                        .read()
+                        .get_owner_vk_for_instance_id(&instance_id)
+                        .or_else(|| {
+                            crate::components::app::PENDING_INVITES
+                                .read()
+                                .map
+                                .keys()
+                                .copied()
+                                .find(|k| *owner_vk_to_contract_key(k).id() == instance_id)
+                        })
+                        .or_else(|| {
+                            BOARDS
+                                .read()
+                                .map
+                                .iter()
+                                .find(|(_, b)| *b.contract_key.id() == instance_id)
+                                .map(|(k, _)| *k)
+                        });
+                    if let Some(owner_vk) = owner_vk {
+                        crate::components::app::contract_migration::maybe_start_board_probe(
+                            owner_vk,
+                            instance_id,
+                        )
+                        .await;
+                    }
                 }
                 _ => {
                     info!("Unhandled contract response: {:?}", contract_response);

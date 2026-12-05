@@ -631,7 +631,7 @@ pub async fn create_section_board(
     let section_id = section.section.id;
     let key = section_key(owner, section_id);
     let child_id = *key.id();
-    if section.section.contract != Some(child_id) {
+    if section.section.contract.is_none() {
         return Err("the section does not point to its child board".to_string());
     }
 
@@ -855,6 +855,24 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 }
             });
             schedule_section_save();
+        }
+        ContractResponse::NotFound { instance_id } => {
+            dioxus::logger::tracing::debug!(
+                "Section page contract not found on network: {instance_id}"
+            );
+            let probe_params = SECTION_BOARDS
+                .peek()
+                .get(&instance_id)
+                .map(|b| b.params.clone());
+            if let Some(params) = probe_params {
+                crate::components::app::contract_migration::maybe_start_child_probe(
+                    crate::components::app::contract_migration::ContractKind::Section,
+                    params.owner,
+                    instance_id,
+                    to_cbor_vec(&params),
+                )
+                .await;
+            }
         }
         _ => {}
     }

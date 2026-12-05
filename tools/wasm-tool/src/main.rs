@@ -20,6 +20,20 @@ const COMMITTED_WASM: &str = "ui/public/contracts/fora_delegate.wasm";
 const REGISTRY: &str = "legacy_delegates.toml";
 const COMMITTED_DM_WASM: &str = "ui/public/contracts/fora_dm_delegate.wasm";
 const DM_REGISTRY: &str = "legacy_dm_delegates.toml";
+const CONTRACTS_REGISTRY: &str = "legacy_contracts.toml";
+
+/// Forum-family contracts tracked in `legacy_contracts.toml` for lazy
+/// backward-probe carry-forward across compatible WASM upgrades.
+const TRACKED_FORUM_CONTRACTS: &[(&str, &str)] = &[
+    ("board", "ui/public/contracts/fora_contract.wasm"),
+    ("section", "ui/public/contracts/fora_section_contract.wasm"),
+    ("topic", "ui/public/contracts/fora_topic_contract.wasm"),
+    ("member", "ui/public/contracts/fora_member_contract.wasm"),
+    ("profile", "ui/public/contracts/fora_profile_contract.wasm"),
+    ("secret", "ui/public/contracts/fora_secret_contract.wasm"),
+    ("moderation", "ui/public/contracts/fora_moderation_contract.wasm"),
+    ("activity", "ui/public/contracts/fora_activity_contract.wasm"),
+];
 
 /// Binaryen `wasm-opt` major version pinned to match `flake.lock`.
 /// A different binaryen version changes output bytes and re-keys every WASM.
@@ -37,6 +51,7 @@ fn main() {
     let code = match args.first().map(String::as_str) {
         Some("hash") => cmd_hash(args.get(1)),
         Some("add") => cmd_add(&args[1..]),
+        Some("add-contracts") => cmd_add_contracts(&args[1..]),
         Some("check") => cmd_check(&args[1..]),
         Some("sync") => cmd_sync(&args[1..]),
         _ => usage(),
@@ -49,7 +64,7 @@ fn main() {
 
 fn usage() -> Result<(), String> {
     eprintln!(
-        "usage:\n  wasm-tool hash <file>\n  wasm-tool add [--dm] <version> <description>\n  wasm-tool check [--staged | --ci <base> <head>]\n  wasm-tool sync [--changed] [--only <package>...]"
+        "usage:\n  wasm-tool hash <file>\n  wasm-tool add [--dm] <version> <description>\n  wasm-tool add-contracts <version> <description>\n  wasm-tool check [--staged | --ci <base> <head>]\n  wasm-tool sync [--changed] [--only <package>...]"
     );
     Err("no subcommand".into())
 }
@@ -151,6 +166,86 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
     println!("  code_hash:    {code_hash}");
     println!("  delegate_key: {delegate_key}");
     println!("\nNext: rebuild the WASMs, then commit {registry_rel} with them.");
+    Ok(())
+}
+
+fn registry_contains_kind_and_hash(registry: &str, kind: &str, hash: &str) -> bool {
+    let mut cur_kind: Option<&str> = None;
+    let mut cur_hash: Option<&str> = None;
+    let flush = |k: Option<&str>, h: Option<&str>| k == Some(kind) && h == Some(hash);
+
+    for line in registry.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[[entry]]" {
+            if flush(cur_kind, cur_hash) {
+                return true;
+            }
+            cur_kind = None;
+            cur_hash = None;
+            continue;
+        }
+        if let Some(val) = trimmed
+            .strip_prefix("kind")
+            .and_then(|rest| rest.trim_start().strip_prefix('='))
+        {
+            cur_kind = Some(val.trim().trim_matches('"'));
+        } else if let Some(val) = trimmed
+            .strip_prefix("code_hash")
+            .and_then(|rest| rest.trim_start().strip_prefix('='))
+        {
+            cur_hash = Some(val.trim().trim_matches('"'));
+        }
+    }
+    flush(cur_kind, cur_hash)
+}
+
+fn cmd_add_contracts(args: &[String]) -> Result<(), String> {
+    let version = args
+        .first()
+        .map(String::as_str)
+        .ok_or("add-contracts needs a version, e.g. V1")?;
+    let description = args
+        .get(1)
+        .map(String::as_str)
+        .ok_or("add-contracts needs a description")?;
+
+    let root = repo_root();
+    let registry = root.join(CONTRACTS_REGISTRY);
+    let mut text = fs::read_to_string(&registry)
+        .map_err(|e| format!("cannot read {}: {e}", registry.display()))?;
+
+    let date = today();
+    let escaped_version = escape_toml_string(version);
+    let escaped_description = escape_toml_string(description);
+
+    let mut added = 0usize;
+    for (kind, wasm_rel) in TRACKED_FORUM_CONTRACTS {
+        let wasm = root.join(wasm_rel);
+        let bytes = fs::read(&wasm).map_err(|e| {
+            format!(
+                "cannot read {}: {e}. Run `wasm-tool sync` first.",
+                wasm.display()
+            )
+        })?;
+        let (code_hash, _) = hashes(&bytes);
+        if registry_contains_kind_and_hash(&text, kind, &code_hash) {
+            println!("  {kind}: already recorded ({code_hash})");
+            continue;
+        }
+        text.push_str(&format!(
+            "\n[[entry]]\nkind = \"{kind}\"\nversion = \"{escaped_version}\"\ndescription = \"{escaped_description}\"\ndate = \"{date}\"\ncode_hash = \"{code_hash}\"\n"
+        ));
+        println!("  {kind}: added {version} ({code_hash})");
+        added += 1;
+    }
+
+    if added > 0 {
+        fs::write(&registry, text)
+            .map_err(|e| format!("cannot write {}: {e}", registry.display()))?;
+        println!("\nRecorded {added} contract hash(es) in {CONTRACTS_REGISTRY}.");
+    } else {
+        println!("\nAll current forum contract hashes are already in {CONTRACTS_REGISTRY}.");
+    }
     Ok(())
 }
 

@@ -258,3 +258,8 @@ args = ["run", "--locked", "--manifest-path", "tools/wasm-tool/Cargo.toml", "--"
 description = "Record the committed DM delegate WASM in legacy_dm_delegates.toml (usage: cargo make add-dm-migration V2 \"what changed\")"
 command = "cargo"
 args = ["run", "--locked", "--manifest-path", "tools/wasm-tool/Cargo.toml", "--", "add", "--dm", "${@}"]
+
+[tasks.add-contracts]
+description = "Record the committed forum contract WASM hashes in legacy_contracts.toml before a compatible schema upgrade"
+command = "cargo"
+args = ["run", "--locked", "--manifest-path", "tools/wasm-tool/Cargo.toml", "--", "add-contracts", "${@}"]

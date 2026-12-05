@@ -115,6 +115,10 @@ pub async fn handle_get_response(
                     return Ok(());
                 }
             };
+            crate::components::app::contract_migration::inspect_board_lineage(
+                owner_vk,
+                &retrieved_state,
+            );
 
             // Mark this invite as in-flight so back-to-back GET responses cannot
             // re-enter this branch while PUT is running, without removing the
@@ -649,6 +653,10 @@ pub async fn handle_get_response(
                     return Ok(());
                 }
             };
+            crate::components::app::contract_migration::inspect_board_lineage(
+                owner_vk,
+                &retrieved_state,
+            );
             info!(
                 "GET response for existing board {:?}: {} members, {} owner transfers",
                 MemberId::from(owner_vk),

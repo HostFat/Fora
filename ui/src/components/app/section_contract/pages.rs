@@ -702,7 +702,7 @@ pub async fn ensure_section_loaded(owner: KeySetId, section: SectionId) -> Resul
                 })
             };
             if let Some((auth_sec, parent_state, topic_pages, signer_sk, authority)) = parent_info {
-                if auth_sec.section.contract == Some(contract_id) {
+                if auth_sec.section.contract.is_some() {
                     if let Err(err) = create_section_board(
                         owner,
                         &auth_sec,

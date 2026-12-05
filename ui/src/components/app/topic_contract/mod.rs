@@ -2892,6 +2892,24 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 fetch_topic(*key.id()).await?;
             }
         }
+        ContractResponse::NotFound { instance_id } => {
+            dioxus::logger::tracing::debug!(
+                "Topic contract not found on network: {instance_id}"
+            );
+            let probe_params = TOPIC_CACHE
+                .peek()
+                .get(&instance_id)
+                .map(|conv| conv.params.clone());
+            if let Some(params) = probe_params {
+                crate::components::app::contract_migration::maybe_start_child_probe(
+                    crate::components::app::contract_migration::ContractKind::Topic,
+                    params.board_owner,
+                    instance_id,
+                    to_cbor_vec(&params),
+                )
+                .await;
+            }
+        }
         _ => {}
     }
     Ok(())
