@@ -262,6 +262,27 @@ pub struct TopicConversation {
 pub static TOPIC_CACHE: GlobalSignal<HashMap<ContractInstanceId, TopicConversation>> =
     Global::new(HashMap::new);
 
+/// Per-topic last-fetch timestamps to prevent redundant GET requests while an
+/// unsynced topic fetch/re-subscription is already in flight.
+static TOPIC_LAST_FETCH: std::sync::LazyLock<Mutex<HashMap<ContractInstanceId, i64>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+const TOPIC_UNSYNCED_FETCH_COOLDOWN_MS: i64 = 5_000;
+
+/// Reset cached sync/subscription flags on all topics after a WebSocket
+/// disconnect so the next load/view re-subscribes without discarding cached UI
+/// state.
+pub fn reset_sync_state_on_disconnect() {
+    TOPIC_CACHE.with_mut(|topics| {
+        for conversation in topics.values_mut() {
+            conversation.synced = false;
+        }
+    });
+    TOPIC_LAST_FETCH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
 /// Keep the state of recently opened topics and their pages. The node
 /// subscription is not cancelled here; the client only drops the cached state.
 const MAX_CACHED_TOPICS: usize = 48;
@@ -276,6 +297,7 @@ fn touch_topic(contract_id: ContractInstanceId) {
 }
 
 fn evict_topics(protect: ContractInstanceId) {
+    let mut evicted = Vec::new();
     TOPIC_CACHE.with_mut(|topics| {
         while topics.len() > MAX_CACHED_TOPICS {
             let victim = topics
@@ -286,12 +308,21 @@ fn evict_topics(protect: ContractInstanceId) {
             match victim {
                 Some(id) => {
                     topics.remove(&id);
+                    evicted.push(id);
                     crate::components::app::notify_contract_evicted("topic", id);
                 }
                 None => break,
             }
         }
     });
+    if !evicted.is_empty() {
+        let mut fetches = TOPIC_LAST_FETCH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for id in evicted {
+            fetches.remove(&id);
+        }
+    }
 }
 
 /// Multi-version topic contract asset registry. Keeping this dispatch table
@@ -470,30 +501,56 @@ pub async fn load_topic(
 ) -> Result<ContractInstanceId, String> {
     let key = topic_key_for(owner, topic_id, part);
     let contract_id = *key.id();
-    let already_loaded = TOPIC_CACHE
+    let already_synced = TOPIC_CACHE
         .read()
         .get(&contract_id)
-        .map(|conversation| conversation.state.is_loaded())
+        .map(|conversation| conversation.synced && conversation.state.is_loaded())
         .unwrap_or(false);
-    if !already_loaded {
+    if !already_synced {
+        let now = system_time_ms(get_current_system_time());
+        let recently_fetched = {
+            let mut fetches = TOPIC_LAST_FETCH
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(&last) = fetches.get(&contract_id) {
+                if now.saturating_sub(last) < TOPIC_UNSYNCED_FETCH_COOLDOWN_MS {
+                    true
+                } else {
+                    fetches.insert(contract_id, now);
+                    false
+                }
+            } else {
+                fetches.insert(contract_id, now);
+                false
+            }
+        };
         TOPIC_CACHE.with_mut(|topics| {
             topics.entry(contract_id).or_insert_with(|| TopicConversation {
                 key,
                 params: TopicParamsV1::new(owner, *topic_id.as_bytes(), part),
                 state: TopicPartState::empty_for_part(part),
                 synced: false,
-                last_used: system_time_ms(get_current_system_time()),
+                last_used: now,
             });
         });
         evict_topics(contract_id);
-        send_contract_request(ContractRequest::Get {
-            key: contract_id,
-            return_contract_code: false,
-            subscribe: true,
-            blocking_subscribe: false,
-        })
-        .await
-        .map_err(|error| format!("topic get {contract_id:?} part {part}: {error}"))?;
+        if !recently_fetched {
+            let res = send_contract_request(ContractRequest::Get {
+                key: contract_id,
+                return_contract_code: false,
+                subscribe: true,
+                blocking_subscribe: false,
+            })
+            .await
+            .map_err(|error| format!("topic get {contract_id:?} part {part}: {error}"));
+            if res.is_err() {
+                TOPIC_LAST_FETCH
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&contract_id);
+            }
+            res?;
+        }
     }
     touch_topic(contract_id);
     Ok(contract_id)
@@ -503,7 +560,7 @@ pub async fn fetch_topic(contract_id: ContractInstanceId) -> Result<(), String> 
     send_contract_request(ContractRequest::Get {
         key: contract_id,
         return_contract_code: false,
-        subscribe: true,
+        subscribe: false,
         blocking_subscribe: false,
     })
     .await
@@ -2274,7 +2331,7 @@ async fn send_topic_delta_bytes(
         Err(error) => {
             PENDING_TOPIC_DELTAS
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .push(PendingTopicDelta {
                     key: retry_key,
                     bytes: retry_bytes,
@@ -2395,6 +2452,13 @@ pub async fn retry_pending_topic_deltas() {
     if RETRY_RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
+    struct RetryRunningGuard;
+    impl Drop for RetryRunningGuard {
+        fn drop(&mut self) {
+            RETRY_RUNNING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _guard = RetryRunningGuard;
     let pending = {
         let mut queue = PENDING_TOPIC_DELTAS
             .lock()
@@ -2428,7 +2492,6 @@ pub async fn retry_pending_topic_deltas() {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .extend(keep);
-    RETRY_RUNNING.store(false, Ordering::SeqCst);
 }
 
 /// Start the periodic retry loop once per page.
@@ -2462,7 +2525,7 @@ async fn wait_topic_synced(contract_id: ContractInstanceId) -> Result<(), String
     {
     for _ in 0..150 {
         if TOPIC_CACHE
-            .read()
+            .peek()
             .get(&contract_id)
             .map(|conversation| conversation.synced)
             .unwrap_or(false)
@@ -2481,6 +2544,10 @@ fn mark_synced(key: &ContractKey) {
             conversation.synced = true;
         }
     });
+    TOPIC_LAST_FETCH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(key.id());
 }
 
 fn apply_topic_update_notification(
@@ -2606,11 +2673,40 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
             };
             TOPIC_CACHE.with_mut(|topics| {
                 if let Some(conversation) = topics.get_mut(key.id()) {
-                    conversation.state = decoded;
+                    let params = conversation.params.clone();
+                    match (&mut conversation.state, decoded) {
+                        (TopicPartState::Head(existing), TopicPartState::Head(incoming)) => {
+                            if existing.header.is_none() {
+                                *existing = incoming;
+                            } else if let Err(err) = existing.merge(&params, &incoming) {
+                                dioxus::logger::tracing::warn!(
+                                    "topic head GetResponse merge failed ({err}); replacing with network state"
+                                );
+                                *existing = incoming;
+                            }
+                        }
+                        (TopicPartState::Page(existing), TopicPartState::Page(incoming)) => {
+                            if existing.header.is_none() {
+                                *existing = incoming;
+                            } else if let Err(err) = existing.merge(&params, &incoming) {
+                                dioxus::logger::tracing::warn!(
+                                    "topic page GetResponse merge failed ({err}); replacing with network state"
+                                );
+                                *existing = incoming;
+                            }
+                        }
+                        (existing, incoming) => {
+                            *existing = incoming;
+                        }
+                    }
                     conversation.synced = true;
                     conversation.last_used = system_time_ms(get_current_system_time());
                 }
             });
+            TOPIC_LAST_FETCH
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(key.id());
         }
         ContractResponse::PutResponse { key } => {
             mark_synced(&key);

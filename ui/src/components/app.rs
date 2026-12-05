@@ -1541,9 +1541,10 @@ pub fn App() -> Element {
         get_auth_token_from_window();
         spawn_local(async {
             debug!("Starting FreenetSynchronizer from App component");
-            // Note: The synchronizer will set up the chat delegate after connection is established
-            let mut synchronizer = SYNCHRONIZER.write();
-            synchronizer.start().await;
+            // Note: The synchronizer will set up the chat delegate after connection is established.
+            // `start()` is synchronous (it takes `message_rx` and spawns the message loop), so
+            // the `SYNCHRONIZER.write()` guard is never held across an `.await`.
+            SYNCHRONIZER.write().start();
         });
     });
 
@@ -1679,17 +1680,39 @@ pub fn App() -> Element {
             if boards.map.contains_key(&current) {
                 return;
             }
+            // Prefer unambiguous board/owner key matches first (deterministic by key bytes),
+            // matching `select_board`.
             boards
                 .map
                 .iter()
-                .find(|(map_key, board)| {
+                .filter(|(map_key, board)| {
                     **map_key == current
                         || board.owner_sk.as_ref().is_some_and(|sk| sk.key_set_id() == current)
                         || KeySetId::from(board.current_owner_id()) == current
-                        || board.self_sk.key_set_id() == current
                         || board.owner_vk == current
                 })
                 .map(|(map_key, _)| *map_key)
+                .min_by(|a, b| a.as_bytes().cmp(b.as_bytes()))
+                .or_else(|| {
+                    // Fallback when `current` is a shared profile key: prefer the persisted
+                    // `current_board_key` if it matches, otherwise choose deterministically by key.
+                    boards
+                        .current_board_key
+                        .filter(|k| {
+                            boards
+                                .map
+                                .get(k)
+                                .is_some_and(|b| b.self_sk.key_set_id() == current)
+                        })
+                        .or_else(|| {
+                            boards
+                                .map
+                                .iter()
+                                .filter(|(_, board)| board.self_sk.key_set_id() == current)
+                                .map(|(map_key, _)| *map_key)
+                                .min_by(|a, b| a.as_bytes().cmp(b.as_bytes()))
+                        })
+                })
         };
         if let Some(resolved) = resolved {
             select_board(Some(resolved));
@@ -1780,10 +1803,11 @@ pub fn App() -> Element {
                     boards_needing_sync.len()
                 );
 
-                // Get all the data we need upfront to avoid nested borrows
-                let message_sender = SYNCHRONIZER.read().get_message_sender();
-                let has_boards = !BOARDS.read().map.is_empty();
-                let has_invitations = !PENDING_INVITES.read().map.is_empty();
+                // Peek auxiliary signals so unrelated BOARDS / PENDING_INVITES / SYNCHRONIZER
+                // updates do not re-trigger this effect.
+                let message_sender = SYNCHRONIZER.peek().get_message_sender();
+                let has_boards = !BOARDS.peek().map.is_empty();
+                let has_invitations = !PENDING_INVITES.peek().map.is_empty();
 
                 if has_boards || has_invitations {
                     info!("Sending ProcessBoards message to synchronizer, has_boards={}, has_invitations={}", has_boards, has_invitations);
@@ -1796,14 +1820,18 @@ pub fn App() -> Element {
                         info!("ProcessBoards message sent successfully");
 
                         // Clear the sync queue after successfully sending message
-                        NEEDS_SYNC.write().clear();
+                        if !NEEDS_SYNC.peek().is_empty() {
+                            NEEDS_SYNC.write().clear();
+                        }
                     }
                     // Note: mark_needs_sync() already schedules save_boards_and_wait()
                     // to persist BOARDS to the delegate, so no duplicate save is needed here.
                 } else {
                     debug!("No boards to synchronize");
                     // Clear the queue even if there's nothing to sync
-                    NEEDS_SYNC.write().clear();
+                    if !NEEDS_SYNC.peek().is_empty() {
+                        NEEDS_SYNC.write().clear();
+                    }
                 }
             }
         });
@@ -2390,25 +2418,34 @@ pub fn JoinBoard(token: String) -> Element {
 /// the local identity as a member.
 #[component]
 fn DmJoin(
-    contract_id: String,
-    token: String,
-    key_version: String,
-    key_b58: String,
+    contract_id: ReadSignal<String>,
+    token: ReadSignal<String>,
+    key_version: ReadSignal<String>,
+    key_b58: ReadSignal<String>,
 ) -> Element {
-    let _ = (&contract_id, &token, &key_version, &key_b58);
-    let mut started = use_signal(|| false);
+    let nav = navigator();
+    let mut started_key = use_signal(|| None::<String>);
     let mut join_error = use_signal(|| None::<String>);
 
     use_effect(move || {
-        if *started.peek() {
+        let current_key = format!(
+            "{}/{}/{}/{}",
+            contract_id.read(),
+            token.read(),
+            key_version.read(),
+            key_b58.read()
+        );
+        if started_key.peek().as_deref() == Some(current_key.as_str()) {
             return;
         }
-        started.set(true);
+        started_key.set(Some(current_key.clone()));
+        join_error.set(None);
         let href = web_sys::window()
             .and_then(|window| window.location().href().ok())
             .unwrap_or_default();
         match dm_contract::parse_join_link(&href) {
             Ok(parsed) => {
+                let expected_key = current_key;
                 wasm_bindgen_futures::spawn_local(async move {
                     match dm_contract::join_from_link(
                         parsed.contract_id,
@@ -2419,11 +2456,39 @@ fn DmJoin(
                     .await
                     {
                         Ok(_) => {
+                            if started_key.peek().as_deref() != Some(expected_key.as_str()) {
+                                return;
+                            }
                             let _ = dm_contract::subscribe_conversation(parsed.contract_id).await;
                             *DM_SELECTED.write() = Some(parsed.contract_id);
-                            dm_inbox_contract::navigate_to_messages_page();
+                            if CURRENT_BOARD.peek().owner_key.is_none() {
+                                let fallback_board = {
+                                    let boards = BOARDS.peek();
+                                    boards
+                                        .current_board_key
+                                        .filter(|k| boards.map.contains_key(k))
+                                        .or_else(|| {
+                                            boards
+                                                .map
+                                                .keys()
+                                                .min_by(|a, b| a.as_bytes().cmp(b.as_bytes()))
+                                                .copied()
+                                        })
+                                };
+                                if let Some(board_key) = fallback_board {
+                                    select_board(Some(board_key));
+                                }
+                            }
+                            if CURRENT_BOARD.peek().owner_key.is_some() {
+                                dm_inbox_contract::navigate_to_messages_page();
+                            } else {
+                                nav.replace(Route::Home);
+                            }
                         }
                         Err(err) => {
+                            if started_key.peek().as_deref() != Some(expected_key.as_str()) {
+                                return;
+                            }
                             toasts::show_error(tf(
                                 "Could not open direct message: {err}",
                                 &[("err", &err)],

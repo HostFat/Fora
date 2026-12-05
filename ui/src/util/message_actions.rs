@@ -138,13 +138,28 @@ pub async fn set_nickname(ctx: ActionContext, member_id: MemberId, nickname: Str
         preferred_nickname,
     };
     let authorized = AuthorizedMemberInfo::new_with_member_key(info, signing_key);
+    let signer_key = signing_key.verifying_key();
+    let owner = ctx.current_board;
     let delta = ChatBoardStateV1Delta {
-        member_info: Some(vec![authorized]),
+        member_info: Some(vec![authorized.clone()]),
         ..Default::default()
     };
 
     match apply_state_delta(&ctx, delta) {
-        Ok(()) => crate::components::app::toasts::show("Nickname updated. Syncing with the network…"),
+        Ok(()) => {
+            if let Err(e) = crate::components::app::profile_contract::record_member_info(
+                owner,
+                authorized,
+                signer_key,
+            )
+            .await
+            {
+                dioxus::logger::tracing::warn!(
+                    "Publish nickname to profile-contract failed: {e}"
+                );
+            }
+            crate::components::app::toasts::show("Nickname updated. Syncing with the network…");
+        }
         Err(err) => crate::components::app::toasts::show_error(format!(
             "Could not update nickname: {err}"
         )),

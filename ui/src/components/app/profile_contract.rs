@@ -72,6 +72,17 @@ pub struct ProfileShardBoard {
 pub static PROFILE_SHARDS: GlobalSignal<HashMap<ContractInstanceId, ProfileShardBoard>> =
     Global::new(HashMap::new);
 
+/// Reset cached sync/subscription flags after a WebSocket disconnect so the
+/// next load/view re-subscribes without discarding cached UI state.
+pub fn reset_sync_state_on_disconnect() {
+    PROFILE_SHARDS.with_mut(|shards| {
+        for board in shards.values_mut() {
+            board.synced = false;
+            board.last_fetch = 0;
+        }
+    });
+}
+
 pub fn profile_shard_key(owner: KeySetId, bucket: u16) -> ContractKey {
     let params = ProfileShardParametersV1 { owner, bucket };
     let parameters = Parameters::from(to_cbor_vec(&params));
@@ -276,14 +287,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     state: state_bytes,
                     delta: delta_bytes,
                 } => {
-                    if !delta_bytes.as_ref().is_empty() {
-                        let delta =
-                            ciborium::de::from_reader::<ProfileDeltaV1, _>(delta_bytes.as_ref())
-                                .map_err(|error| format!("decode profile shard delta: {error}"))?;
-                        state
-                            .apply_delta(&params, &delta)
-                            .map_err(|error| format!("apply profile shard delta: {error}"))?;
-                    } else if !state_bytes.as_ref().is_empty() {
+                    if !state_bytes.as_ref().is_empty() {
                         let network =
                             ciborium::de::from_reader::<ProfileStateV1, _>(state_bytes.as_ref())
                                 .map_err(|error| format!("decode profile shard update: {error}"))?;
@@ -295,6 +299,14 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         state
                             .apply_delta(&params, &delta)
                             .map_err(|error| format!("apply profile shard state: {error}"))?;
+                    }
+                    if !delta_bytes.as_ref().is_empty() {
+                        let delta =
+                            ciborium::de::from_reader::<ProfileDeltaV1, _>(delta_bytes.as_ref())
+                                .map_err(|error| format!("decode profile shard delta: {error}"))?;
+                        state
+                            .apply_delta(&params, &delta)
+                            .map_err(|error| format!("apply profile shard delta: {error}"))?;
                     }
                 }
                 _ => {}

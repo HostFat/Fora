@@ -34,6 +34,15 @@ const DIRECTORY_LOAD_TIMEOUT_SECS: u64 = 10;
 static SENT_PINGS_SESSION: LazyLock<Mutex<HashSet<([u8; 32], u32, [u8; 16])>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
+/// Reset directory sync and in-flight flags after a WebSocket disconnect so
+/// the next load/view re-subscribes without discarding cached directory state.
+pub fn reset_sync_state_on_disconnect() {
+    DIRECTORY_LOAD_GEN.fetch_add(1, Ordering::SeqCst);
+    *DIRECTORY_SYNCED.write() = false;
+    *DIRECTORY_LOADING.write() = false;
+    *DIRECTORY_LAST_FETCH_MS.write() = 0;
+}
+
 fn now_ms() -> i64 {
     fora_core::board_state::rate_limit::system_time_ms(crate::util::get_current_system_time())
 }
@@ -389,16 +398,16 @@ pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
             return;
         }
         let owner_bytes = board_owner.to_bytes();
-        let now = now_ms();
-        let Ok(day) = utc_day_from_ms(now) else {
+        let initial_ts = now_ms();
+        let Ok(initial_day) = utc_day_from_ms(initial_ts) else {
             return;
         };
-        let author_tag = derive_daily_author_tag(&owner_bytes, author_id.as_bytes(), day);
+        let initial_tag = derive_daily_author_tag(&owner_bytes, author_id.as_bytes(), initial_day);
 
         if SENT_PINGS_SESSION
             .lock()
-            .map(|set| set.contains(&(owner_bytes, day, author_tag)))
-            .unwrap_or(false)
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&(owner_bytes, initial_day, initial_tag))
         {
             return;
         }
@@ -422,6 +431,17 @@ pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
                 }
             }
 
+            // Compute a single consistent `(ping_ts, ping_day, ping_tag)` after
+            // awaiting directory sync so session deduplication, the signed ping
+            // payload, and any error-path rollback stay identical across UTC
+            // midnight rollovers.
+            let ping_ts = now_ms();
+            let Ok(ping_day) = utc_day_from_ms(ping_ts) else {
+                return;
+            };
+            let ping_tag = derive_daily_author_tag(&owner_bytes, author_id.as_bytes(), ping_day);
+            let ping_key = (owner_bytes, ping_day, ping_tag);
+
             // Only ping boards that are actively listed in the directory and not already
             // pinged today by this user's daily salted author_tag.
             let should_ping = {
@@ -434,7 +454,7 @@ pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
                         !entry
                             .recent_pings
                             .iter()
-                            .any(|p| p.day == day && p.author_tag == author_tag)
+                            .any(|p| p.day == ping_day && p.author_tag == ping_tag)
                     })
                     .unwrap_or(false)
             };
@@ -442,8 +462,11 @@ pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
                 return;
             }
 
-            if let Ok(mut set) = SENT_PINGS_SESSION.lock() {
-                if !set.insert((owner_bytes, day, author_tag)) {
+            {
+                let mut set = SENT_PINGS_SESSION
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if !set.insert(ping_key) {
                     return;
                 }
             }
@@ -458,11 +481,6 @@ pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
                     .copied()
                     .unwrap_or(filter_prefs.send_ping_pow_bits),
             );
-            let ping_ts = now_ms();
-            let Ok(ping_day) = utc_day_from_ms(ping_ts) else {
-                return;
-            };
-            let ping_tag = derive_daily_author_tag(&owner_bytes, author_id.as_bytes(), ping_day);
 
             // Per-identity GhostKey ping opt-in (with optional per-forum override).
             // Only the posting identity's own linked GhostKey is ever eligible,
@@ -531,13 +549,18 @@ pub fn maybe_ping_board_activity(board_owner: KeySetId, author_id: MemberId) {
                     .await
                     {
                         debug!("background directory activity ping failed: {err}");
-                        if let Ok(mut set) = SENT_PINGS_SESSION.lock() {
-                            set.remove(&(owner_bytes, day, author_tag));
-                        }
+                        SENT_PINGS_SESSION
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&ping_key);
                     }
                 }
                 Err(err) => {
                     debug!("directory activity ping mine failed: {err}");
+                    SENT_PINGS_SESSION
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&ping_key);
                 }
             }
         });

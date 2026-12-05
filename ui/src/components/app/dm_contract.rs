@@ -178,13 +178,27 @@ pub fn is_known_conversation(key: &ContractInstanceId) -> bool {
     DM_CONVERSATIONS.read().contains_key(key)
 }
 
+/// Reset cached sync/subscription flags on all DM conversations and continuation
+/// parts (`part > 0`) after a WebSocket disconnect so the next load/view
+/// re-subscribes without discarding cached UI state.
+pub fn reset_sync_state_on_disconnect() {
+    DM_CONVERSATIONS.with_mut(|conversations| {
+        for conv in conversations.values_mut() {
+            conv.synced = false;
+            for part in conv.parts.values_mut() {
+                part.synced = false;
+            }
+        }
+    });
+}
+
 /// Wait until `DM_CONVERSATIONS[contract_id].synced` becomes true (Put/Update
 /// confirmed by the Freenet node), up to `timeout_ms`.
 async fn wait_for_synced(contract_id: ContractInstanceId, timeout_ms: u64) -> bool {
     let steps = (timeout_ms / 50).max(1);
     for _ in 0..steps {
         let is_synced = DM_CONVERSATIONS
-            .read()
+            .peek()
             .get(&contract_id)
             .map(|c| c.synced)
             .unwrap_or(false);
@@ -619,7 +633,17 @@ async fn fetch_part_by_key(part_id: ContractInstanceId) -> Result<(), String> {
     send_contract_request(ContractRequest::Get {
         key: part_id,
         return_contract_code: false,
-        subscribe: true,
+        subscribe: false,
+        blocking_subscribe: false,
+    })
+    .await
+}
+
+async fn fetch_dm_state_only(contract_id: ContractInstanceId) -> Result<(), String> {
+    send_contract_request(ContractRequest::Get {
+        key: contract_id,
+        return_contract_code: false,
+        subscribe: false,
         blocking_subscribe: false,
     })
     .await
@@ -697,7 +721,13 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         decoded,
                     );
                     let active = conversation.active_part();
-                    if active > 0 && !conversation.parts.contains_key(&active) {
+                    if active > 0
+                        && !conversation
+                            .parts
+                            .get(&active)
+                            .map(|part| part.synced)
+                            .unwrap_or(false)
+                    {
                         auto_load_active = Some((*key.id(), active));
                     }
                 }
@@ -777,7 +807,13 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 if part_target.is_none() {
                     if let Some(conv) = conversations.get(key.id()) {
                         let active = conv.active_part();
-                        if active > 0 && !conv.parts.contains_key(&active) {
+                        if active > 0
+                            && !conv
+                                .parts
+                                .get(&active)
+                                .map(|part| part.synced)
+                                .unwrap_or(false)
+                        {
                             auto_load_active = Some((*key.id(), active));
                         }
                     }
@@ -787,7 +823,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 if part_target.is_some() {
                     fetch_part_by_key(*key.id()).await?;
                 } else {
-                    fetch_conversation(*key.id()).await?;
+                    fetch_dm_state_only(*key.id()).await?;
                 }
             }
             if let Some((root_id, active_part)) = auto_load_active {
@@ -796,11 +832,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
         }
         ContractResponse::SubscribeResponse { key, subscribed } => {
             if subscribed && is_dm_key(&key) {
-                if DM_PART_INDEX.peek().contains_key(key.id()) {
-                    fetch_part_by_key(*key.id()).await?;
-                } else {
-                    fetch_conversation(*key.id()).await?;
-                }
+                fetch_dm_state_only(*key.id()).await?;
             }
         }
         _ => {}
@@ -1651,6 +1683,7 @@ pub async fn load_conversations() -> Result<(), String> {
     if identity_changed {
         DM_CONVERSATIONS.with_mut(|conversations| conversations.clear());
         DM_PART_INDEX.with_mut(|idx| idx.clear());
+        DM_PLAINTEXT_CACHE.with_mut(|cache| cache.clear());
         DM_DECRYPT_IN_FLIGHT.with_mut(|set| set.clear());
         DM_DECRYPT_FAILED.with_mut(|set| set.clear());
         *crate::components::messages_view::DM_SELECTED.write() = None;
@@ -1663,7 +1696,12 @@ pub async fn load_conversations() -> Result<(), String> {
             conversation.peer,
             conversation.title.clone(),
         );
-        if !DM_CONVERSATIONS.read().contains_key(&contract_id) {
+        let needs_fetch = DM_CONVERSATIONS
+            .peek()
+            .get(&contract_id)
+            .map(|c| !c.synced)
+            .unwrap_or(true);
+        if !DM_CONVERSATIONS.peek().contains_key(&contract_id) {
             let key = ContractKey::from_id_and_code(contract_id, code_hash);
             DM_CONVERSATIONS.with_mut(|conversations| {
                 conversations.insert(
@@ -1677,6 +1715,8 @@ pub async fn load_conversations() -> Result<(), String> {
                     },
                 );
             });
+        }
+        if needs_fetch {
             to_fetch.push(contract_id);
         }
     }

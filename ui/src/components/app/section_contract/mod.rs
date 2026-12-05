@@ -87,21 +87,40 @@ fn now_ms() -> i64 {
 }
 
 static SECTION_SAVE_SCHEDULED: AtomicBool = AtomicBool::new(false);
+static SECTION_SAVE_DIRTY: AtomicBool = AtomicBool::new(false);
 static SECTION_LOAD_STARTED: AtomicBool = AtomicBool::new(false);
 
 fn schedule_section_save() {
     if crate::components::app::chat_delegate::LOCAL_RESET.load(Ordering::SeqCst) {
         return;
     }
+    SECTION_SAVE_DIRTY.store(true, Ordering::SeqCst);
     if SECTION_SAVE_SCHEDULED.swap(true, Ordering::SeqCst) {
         return;
     }
     crate::util::safe_spawn_local(async {
-        crate::util::sleep(std::time::Duration::from_secs(1)).await;
-        if let Err(error) = save_section_boards_now().await {
-            dioxus::logger::tracing::warn!("could not save section boards: {error}");
+        struct SaveGuard;
+        impl Drop for SaveGuard {
+            fn drop(&mut self) {
+                SECTION_SAVE_SCHEDULED.store(false, Ordering::SeqCst);
+            }
         }
-        SECTION_SAVE_SCHEDULED.store(false, Ordering::SeqCst);
+        let mut _guard = Some(SaveGuard);
+        loop {
+            crate::util::sleep(std::time::Duration::from_secs(1)).await;
+            SECTION_SAVE_DIRTY.store(false, Ordering::SeqCst);
+            drop(_guard.take());
+            if let Err(error) = save_section_boards_now().await {
+                dioxus::logger::tracing::warn!("could not save section boards: {error}");
+            }
+            if !SECTION_SAVE_DIRTY.load(Ordering::SeqCst) {
+                return;
+            }
+            if SECTION_SAVE_SCHEDULED.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            _guard = Some(SaveGuard);
+        }
     });
 }
 
@@ -317,6 +336,18 @@ impl SectionBoard {
 
 pub static SECTION_BOARDS: GlobalSignal<HashMap<ContractInstanceId, SectionBoard>> =
     Global::new(HashMap::new);
+
+/// Reset cached sync/subscription flags on all section manifests and pages after
+/// a WebSocket disconnect so the next load/view re-subscribes without discarding
+/// cached UI state.
+pub fn reset_sync_state_on_disconnect() {
+    SECTION_BOARDS.with_mut(|boards| {
+        for board in boards.values_mut() {
+            board.synced = false;
+            board.last_fetch = 0;
+        }
+    });
+}
 
 /// Seed a pre-built section page 0 manifest into `SECTION_BOARDS` for the
 /// static `example-data` build.
@@ -568,17 +599,12 @@ pub async fn apply_section_delta(
     {
         schedule_section_save();
         let bytes = to_cbor_vec(&page_delta);
-        let result = send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
+        send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
             key,
             data: UpdateData::Delta(bytes.into()),
         }))
-        .await;
-        SECTION_BOARDS.with_mut(|boards| {
-            if let Some(board) = boards.get_mut(&contract_id) {
-                board.dirty = true;
-            }
-        });
-        result.map_err(|error| format!("send section page delta: {error}"))
+        .await
+        .map_err(|error| format!("send section page delta: {error}"))
     }
 }
 

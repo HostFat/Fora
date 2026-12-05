@@ -32,15 +32,53 @@ static GHOSTKEY_DELEGATE_KEY: LazyLock<Mutex<Option<DelegateKey>>> =
 
 static NEXT_GHOSTKEY_WAITER_ID: AtomicU64 = AtomicU64::new(1);
 
-static PENDING_GHOSTKEY_REQUESTS: LazyLock<
-    Mutex<VecDeque<(u64, oneshot::Sender<Result<GhostkeyResponse, String>>)>>,
-> = LazyLock::new(|| Mutex::new(VecDeque::new()));
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResponseClass {
+    Check,
+    Access,
+    Sign,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ExpectedResponseKind {
+    Check,
+    Access,
+    SignForFingerprint(String),
+    SignDefault,
+}
+
+impl ExpectedResponseKind {
+    fn class(&self) -> ResponseClass {
+        match self {
+            Self::Check => ResponseClass::Check,
+            Self::Access => ResponseClass::Access,
+            Self::SignForFingerprint(_) | Self::SignDefault => ResponseClass::Sign,
+        }
+    }
+}
+
+struct PendingGhostkeyWaiter {
+    id: u64,
+    expected: ExpectedResponseKind,
+    tx: oneshot::Sender<Result<GhostkeyResponse, String>>,
+}
+
+static PENDING_GHOSTKEY_REQUESTS: LazyLock<Mutex<VecDeque<PendingGhostkeyWaiter>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
 
 fn remove_pending_waiter(waiter_id: u64) {
     let mut q = PENDING_GHOSTKEY_REQUESTS
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    q.retain(|(id, _)| *id != waiter_id);
+    q.retain(|w| w.id != waiter_id);
+}
+
+struct PendingWaiterGuard(u64);
+
+impl Drop for PendingWaiterGuard {
+    fn drop(&mut self) {
+        remove_pending_waiter(self.0);
+    }
 }
 
 /// Wire-compatible subset of `ghostkey-common 0.3.0` requests.
@@ -57,6 +95,19 @@ enum GhostkeyRequest {
         #[serde(with = "serde_bytes")]
         message: Vec<u8>,
     },
+}
+
+impl GhostkeyRequest {
+    fn expected_response_kind(&self) -> ExpectedResponseKind {
+        match self {
+            Self::HasIdentity => ExpectedResponseKind::Check,
+            Self::RequestAnyAccess => ExpectedResponseKind::Access,
+            Self::SignMessage { fingerprint, .. } => {
+                ExpectedResponseKind::SignForFingerprint(fingerprint.clone())
+            }
+            Self::SignWithDefault { .. } => ExpectedResponseKind::SignDefault,
+        }
+    }
 }
 
 /// Wire-compatible subset of `ghostkey-common 0.3.0` key metadata.
@@ -118,23 +169,96 @@ pub fn is_ghostkey_delegate_key(key_bytes: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
+fn select_waiter_index(
+    queue: &VecDeque<PendingGhostkeyWaiter>,
+    parsed: &Result<GhostkeyResponse, String>,
+) -> Option<usize> {
+    if queue.is_empty() {
+        return None;
+    }
+    match parsed {
+        Ok(GhostkeyResponse::IdentityPresence { .. }) => queue
+            .iter()
+            .position(|w| matches!(w.expected, ExpectedResponseKind::Check)),
+        Ok(GhostkeyResponse::GhostKeyList { .. }) => queue
+            .iter()
+            .position(|w| matches!(w.expected, ExpectedResponseKind::Access)),
+        Ok(GhostkeyResponse::SignResult { .. }) => queue
+            .iter()
+            .position(|w| w.expected.class() == ResponseClass::Sign),
+        Ok(GhostkeyResponse::KeyNotFound { fingerprint }) => queue
+            .iter()
+            .position(|w| matches!(&w.expected, ExpectedResponseKind::SignForFingerprint(fp) if fp == fingerprint))
+            .or_else(|| {
+                queue
+                    .iter()
+                    .position(|w| w.expected.class() == ResponseClass::Sign)
+            }),
+        Ok(GhostkeyResponse::PermissionDenied { fingerprint }) => queue
+            .iter()
+            .position(|w| matches!(&w.expected, ExpectedResponseKind::SignForFingerprint(fp) if fp == fingerprint))
+            .or_else(|| {
+                queue
+                    .iter()
+                    .position(|w| w.expected.class() == ResponseClass::Sign)
+            })
+            .or_else(|| {
+                queue
+                    .iter()
+                    .position(|w| matches!(w.expected, ExpectedResponseKind::Access))
+            }),
+        Ok(GhostkeyResponse::AccessDenied {} | GhostkeyResponse::NoIdentityAvailable) => queue
+            .iter()
+            .position(|w| {
+                matches!(
+                    w.expected.class(),
+                    ResponseClass::Access | ResponseClass::Sign
+                )
+            }),
+        Ok(GhostkeyResponse::Error { .. } | GhostkeyResponse::Other) | Err(_) => {
+            let first_class = queue[0].expected.class();
+            if queue.len() == 1 || queue.iter().all(|w| w.expected.class() == first_class) {
+                Some(0)
+            } else {
+                None
+            }
+        }
+    }
+}
+
 /// Called by `response_handler.rs` whenever a `HostResponse::DelegateResponse`
 /// arrives for the resolved GhostKeys delegate key.
 pub fn complete_pending_response(payload: &[u8]) -> bool {
+    let mut parsed = ciborium::de::from_reader::<GhostkeyResponse, _>(payload)
+        .map_err(|e| format!("Failed to decode GhostKey delegate response: {e}"));
     loop {
         let sender = {
             let mut q = PENDING_GHOSTKEY_REQUESTS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            q.pop_front().map(|(_, tx)| tx)
+            q.retain(|w| !w.tx.is_canceled());
+            match select_waiter_index(&q, &parsed) {
+                Some(idx) => q.remove(idx).map(|w| w.tx),
+                None => {
+                    if !q.is_empty() {
+                        dioxus::logger::tracing::warn!(
+                            "GhostKey response {:?} had no unambiguous matching waiter among {} pending request(s)",
+                            parsed.as_ref().map(std::mem::discriminant),
+                            q.len()
+                        );
+                    }
+                    None
+                }
+            }
         };
         let Some(tx) = sender else {
             return false;
         };
-        let parsed = ciborium::de::from_reader::<GhostkeyResponse, _>(payload)
-            .map_err(|e| format!("Failed to decode GhostKey delegate response: {e}"));
-        if tx.send(parsed).is_ok() {
-            return true;
+        match tx.send(parsed) {
+            Ok(()) => return true,
+            Err(returned) => {
+                parsed = returned;
+            }
         }
     }
 }
@@ -237,14 +361,20 @@ async fn send_ghostkey_request(
     ciborium::ser::into_writer(&request, &mut payload)
         .map_err(|e| format!("Failed to encode GhostKey request: {e}"))?;
 
+    let expected = request.expected_response_kind();
     let waiter_id = NEXT_GHOSTKEY_WAITER_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     {
         let mut q = PENDING_GHOSTKEY_REQUESTS
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        q.push_back((waiter_id, tx));
+        q.push_back(PendingGhostkeyWaiter {
+            id: waiter_id,
+            expected,
+            tx,
+        });
     }
+    let _waiter_guard = PendingWaiterGuard(waiter_id);
 
     let req = ClientRequest::DelegateOp(DelegateRequest::ApplicationMessages {
         key,
@@ -543,4 +673,63 @@ pub async fn sign_directory_ping_ghostkey_default(
     )
     .await?;
     verify_directory_sign_response(resp, &expected_payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn waiter(id: u64, expected: ExpectedResponseKind) -> (PendingGhostkeyWaiter, oneshot::Receiver<Result<GhostkeyResponse, String>>) {
+        let (tx, rx) = oneshot::channel();
+        (PendingGhostkeyWaiter { id, expected, tx }, rx)
+    }
+
+    #[test]
+    fn background_sign_result_does_not_steal_interactive_access_waiter() {
+        let mut q = VecDeque::new();
+        let (w_access, _rx1) = waiter(1, ExpectedResponseKind::Access);
+        let (w_sign, _rx2) = waiter(2, ExpectedResponseKind::SignForFingerprint("fp-ping".to_string()));
+        q.push_back(w_access);
+        q.push_back(w_sign);
+
+        let sign_resp = Ok(GhostkeyResponse::SignResult {
+            scoped_payload: vec![1, 2, 3],
+            signature: vec![0u8; 64],
+            certificate_pem: String::new(),
+        });
+        assert_eq!(select_waiter_index(&q, &sign_resp), Some(1));
+
+        let perm_denied = Ok(GhostkeyResponse::PermissionDenied {
+            fingerprint: "fp-ping".to_string(),
+        });
+        assert_eq!(select_waiter_index(&q, &perm_denied), Some(1));
+
+        let list_resp = Ok(GhostkeyResponse::GhostKeyList { keys: Vec::new() });
+        assert_eq!(select_waiter_index(&q, &list_resp), Some(0));
+
+        let presence_resp = Ok(GhostkeyResponse::IdentityPresence {
+            usable: 1,
+            unusable: 0,
+        });
+        assert_eq!(select_waiter_index(&q, &presence_resp), None);
+    }
+
+    #[test]
+    fn generic_error_only_matches_when_unambiguous() {
+        let mut mixed = VecDeque::new();
+        let (w_access, _rx1) = waiter(1, ExpectedResponseKind::Access);
+        let (w_sign, _rx2) = waiter(2, ExpectedResponseKind::SignDefault);
+        mixed.push_back(w_access);
+        mixed.push_back(w_sign);
+
+        let err_resp = Ok(GhostkeyResponse::Error {
+            message: "boom".to_string(),
+        });
+        assert_eq!(select_waiter_index(&mixed, &err_resp), None);
+
+        let mut single = VecDeque::new();
+        let (w_only, _rx3) = waiter(3, ExpectedResponseKind::Access);
+        single.push_back(w_only);
+        assert_eq!(select_waiter_index(&single, &err_resp), Some(0));
+    }
 }

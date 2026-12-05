@@ -22,7 +22,7 @@ use freenet_stdlib::prelude::{
 };
 use futures::channel::oneshot;
 use futures::future::{select, Either};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
@@ -101,29 +101,46 @@ type UploadCacheKey = ([u8; 32], [u8; 32], [u8; 32], [u8; 32]);
 static UPLOADED_IMAGES: LazyLock<Mutex<HashMap<UploadCacheKey, ([u8; 32], u32)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Blob contracts whose PUT the node has not acknowledged yet. The upload is
-/// only removed from the pending queue once the node answers, so a node that
-/// dies between the send and the store still leaves a resumable entry.
-static PENDING_BLOB_PUTS: LazyLock<Mutex<HashMap<[u8; 32], oneshot::Sender<()>>>> =
+/// Blob contracts whose PUT the node has not acknowledged yet. Multiple
+/// concurrent transfers for the same content-addressed instance share the key
+/// so every waiter is notified rather than cancelling earlier waiters.
+static PENDING_BLOB_PUTS: LazyLock<Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Blob states a chunk assembler is waiting for.
-static PENDING_BLOB_GETS: LazyLock<Mutex<HashMap<[u8; 32], oneshot::Sender<Vec<u8>>>>> =
+/// Blob states one or more chunk assemblers or callers are waiting for.
+static PENDING_BLOB_GETS: LazyLock<Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<Vec<u8>>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Complete a waiting upload when the node acknowledges its PUT. Returns true
+/// Manifests currently assembling chunks so the top-level `request_image`
+/// timeout does not fail an in-progress multi-chunk download.
+static CHUNK_LOADS_IN_FLIGHT: LazyLock<Mutex<HashSet<[u8; 32]>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+struct ChunkLoadGuard([u8; 32]);
+
+impl Drop for ChunkLoadGuard {
+    fn drop(&mut self) {
+        if let Ok(mut in_flight) = CHUNK_LOADS_IN_FLIGHT.lock() {
+            in_flight.remove(&self.0);
+        }
+    }
+}
+
+/// Complete all waiting uploads when the node acknowledges a PUT. Returns true
 /// when the contract belonged to an image upload.
 pub fn complete_blob_put(instance: &[u8; 32]) -> bool {
-    let sender = PENDING_BLOB_PUTS
+    let senders = PENDING_BLOB_PUTS
         .lock()
         .ok()
         .and_then(|mut waiting| waiting.remove(instance));
-    match sender {
-        Some(sender) => {
-            let _ = sender.send(());
+    match senders {
+        Some(senders) if !senders.is_empty() => {
+            for sender in senders {
+                let _ = sender.send(());
+            }
             true
         }
-        None => false,
+        _ => false,
     }
 }
 
@@ -454,12 +471,13 @@ pub async fn put_raw_blob(parameters: &[u8], state: &[u8]) -> Result<(), String>
 
     let (acknowledged, wait_for_node) = oneshot::channel();
     if let Ok(mut waiting) = PENDING_BLOB_PUTS.lock() {
-        waiting.insert(instance, acknowledged);
+        waiting.entry(instance).or_default().push(acknowledged);
     }
     if let Err(error) =
         crate::components::app::send_client_request(ClientRequest::ContractOp(request)).await
     {
-        forget_blob_put(&instance);
+        drop(wait_for_node);
+        prune_blob_put(&instance);
         return Err(error.to_string());
     }
     await_blob_ack(instance, wait_for_node).await
@@ -503,13 +521,14 @@ async fn send_blob(
 
     let (acknowledged, wait_for_node) = oneshot::channel();
     if let Ok(mut waiting) = PENDING_BLOB_PUTS.lock() {
-        waiting.insert(instance, acknowledged);
+        waiting.entry(instance).or_default().push(acknowledged);
     }
 
     if let Err(error) =
         crate::components::app::send_client_request(ClientRequest::ContractOp(request)).await
     {
-        forget_blob_put(&instance);
+        drop(wait_for_node);
+        prune_blob_put(&instance);
         return Err(error.to_string());
     }
     Ok((instance, wait_for_node))
@@ -525,11 +544,12 @@ async fn await_blob_ack(
     match select(wait_for_node, timeout).await {
         Either::Left((Ok(()), _)) => Ok(()),
         Either::Left((Err(_), _)) => {
-            forget_blob_put(&instance);
+            prune_blob_put(&instance);
             Err("The upload was cancelled".to_string())
         }
-        Either::Right((_, _)) => {
-            forget_blob_put(&instance);
+        Either::Right((_, wait_for_node)) => {
+            drop(wait_for_node);
+            prune_blob_put(&instance);
             Err(
                 "The node did not confirm the image; it stays in the queue for the next try"
                     .to_string(),
@@ -538,9 +558,14 @@ async fn await_blob_ack(
     }
 }
 
-fn forget_blob_put(instance: &[u8; 32]) {
+fn prune_blob_put(instance: &[u8; 32]) {
     if let Ok(mut waiting) = PENDING_BLOB_PUTS.lock() {
-        waiting.remove(instance);
+        if let Some(senders) = waiting.get_mut(instance) {
+            senders.retain(|tx| !tx.is_canceled());
+            if senders.is_empty() {
+                waiting.remove(instance);
+            }
+        }
     }
 }
 
@@ -617,6 +642,28 @@ pub fn request_image(instance: [u8; 32], expected_sha256: [u8; 32]) {
             crate::components::app::send_client_request(ClientRequest::ContractOp(request)).await
         {
             fail_image(instance, error.to_string());
+            return;
+        }
+        // Recover from dropped or not-found GET responses so the placeholder
+        // transitions out of `Loading` and lets the user retry instead of
+        // spinning forever.
+        crate::util::sleep(Duration::from_secs(25)).await;
+        let assembling_chunks = CHUNK_LOADS_IN_FLIGHT
+            .lock()
+            .map(|in_flight| in_flight.contains(&instance))
+            .unwrap_or(false);
+        if assembling_chunks {
+            return;
+        }
+        let still_loading = IMAGES
+            .peek()
+            .get(&instance)
+            .is_some_and(|entry| matches!(entry.status, ImageStatus::Loading));
+        if still_loading {
+            fail_image(
+                instance,
+                "The image did not respond in time. Click to retry.".to_string(),
+            );
         }
     });
 }
@@ -624,14 +671,28 @@ pub fn request_image(instance: [u8; 32], expected_sha256: [u8; 32]) {
 /// Called from the GET response handler for every response whose instance id
 /// is a pending image.
 pub fn handle_image_response(instance: [u8; 32], state: &[u8]) -> bool {
-    // A chunk or manifest fetched by the assembler: hand the raw state over.
-    if let Some(sender) = PENDING_BLOB_GETS
+    // A chunk or manifest fetched by one or more callers: hand the raw state
+    // to every waiter.
+    if let Some(senders) = PENDING_BLOB_GETS
         .lock()
         .ok()
         .and_then(|mut waiting| waiting.remove(&instance))
     {
-        let _ = sender.send(state.to_vec());
-        return true;
+        let mut delivered = false;
+        for sender in senders {
+            if sender.send(state.to_vec()).is_ok() {
+                delivered = true;
+            }
+        }
+        if delivered {
+            let also_loading_view = IMAGES
+                .read()
+                .get(&instance)
+                .is_some_and(|entry| matches!(entry.status, ImageStatus::Loading));
+            if !also_loading_view {
+                return true;
+            }
+        }
     }
 
     let expected = {
@@ -794,7 +855,12 @@ fn start_chunk_load(instance: [u8; 32], expected: [u8; 32], manifest: BlobStateV
         return;
     }
 
+    if let Ok(mut in_flight) = CHUNK_LOADS_IN_FLIGHT.lock() {
+        in_flight.insert(instance);
+    }
+
     crate::util::safe_spawn_local(async move {
+        let _guard = ChunkLoadGuard(instance);
         let mut all = Vec::with_capacity(declared_total);
         // Three chunk downloads in flight at a time.
         for batch in manifest.chunks.chunks(3) {
@@ -839,7 +905,7 @@ fn start_chunk_load(instance: [u8; 32], expected: [u8; 32], manifest: BlobStateV
 async fn fetch_blob_state(instance: [u8; 32]) -> Result<Vec<u8>, String> {
     let (sender, receiver) = oneshot::channel();
     if let Ok(mut waiting) = PENDING_BLOB_GETS.lock() {
-        waiting.insert(instance, sender);
+        waiting.entry(instance).or_default().push(sender);
     }
 
     {
@@ -852,7 +918,8 @@ async fn fetch_blob_state(instance: [u8; 32]) -> Result<Vec<u8>, String> {
         if let Err(error) =
             crate::components::app::send_client_request(ClientRequest::ContractOp(request)).await
         {
-            forget_get(instance);
+            drop(receiver);
+            prune_blob_get(instance);
             return Err(error.to_string());
         }
     }
@@ -860,17 +927,26 @@ async fn fetch_blob_state(instance: [u8; 32]) -> Result<Vec<u8>, String> {
     let timeout = Box::pin(crate::util::sleep(Duration::from_secs(20)));
     match select(receiver, timeout).await {
         Either::Left((Ok(state), _)) => Ok(state),
-        Either::Left((Err(_), _)) => Err("The download was cancelled".to_string()),
-        Either::Right((_, _)) => {
-            forget_get(instance);
+        Either::Left((Err(_), _)) => {
+            prune_blob_get(instance);
+            Err("The download was cancelled".to_string())
+        }
+        Either::Right((_, receiver)) => {
+            drop(receiver);
+            prune_blob_get(instance);
             Err("The node did not answer the chunk request".to_string())
         }
     }
 }
 
-fn forget_get(instance: [u8; 32]) {
+fn prune_blob_get(instance: [u8; 32]) {
     if let Ok(mut waiting) = PENDING_BLOB_GETS.lock() {
-        waiting.remove(&instance);
+        if let Some(senders) = waiting.get_mut(&instance) {
+            senders.retain(|tx| !tx.is_canceled());
+            if senders.is_empty() {
+                waiting.remove(&instance);
+            }
+        }
     }
 }
 
@@ -910,27 +986,7 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
         image_sha256(&state.data)
     };
 
-    let Some(board_key) = CURRENT_BOARD.read().owner_key else {
-        return Err("No forum selected".to_string());
-    };
-    let Some(board) = BOARDS.read().map.get(&board_key).cloned() else {
-        return Err("Forum data is not loaded".to_string());
-    };
-    let self_id = board.self_sk.key_set_id();
-    let owner_id = board.owner_key().key_set_id();
-    // Blob parameters name three keys: the uploader profile, the founding owner
-    // and the current owner. Sign each role with the matching key.
-    let (signing_key, role) = if state.uploader == self_id.to_bytes() {
-        (board.self_sk.clone(), RetirementRole::Uploader)
-    } else if owner_id == board.owner_vk {
-        (board.owner_key().clone(), RetirementRole::OwnerFounding)
-    } else if owner_id == board.current_owner_key() {
-        (board.owner_key().clone(), RetirementRole::OwnerCurrent)
-    } else {
-        return Err(
-            "Only the uploader or a forum owner can retire the contract itself".to_string(),
-        );
-    };
+    let (signing_key, role) = resolve_retirement_signer(&instance, &state.uploader)?;
 
     let signer_keys = signing_key.verifying_key();
     let signer_hybrid_sk = SigningKeySet::from_seed(signing_key.as_bytes(), HYBRID_DEFAULT)
@@ -975,6 +1031,78 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
     fail_image(instance, "retired".to_string());
     info!("Sent contract retirement for image {instance:?}");
     Ok(())
+}
+
+/// Find a local signing key authorized to retire `instance` (matching the
+/// blob's uploader across all joined boards/profiles, or the board owner from
+/// owned-image parameters or the currently selected board). This lets
+/// `retire_unused` succeed from Home, Explore, or another board.
+fn resolve_retirement_signer(
+    instance: &[u8; 32],
+    state_uploader: &[u8; 32],
+) -> Result<(ForaSigningKey, RetirementRole), String> {
+    let boards = BOARDS.read();
+
+    // 1. Prefer an uploader key match across all joined boards and saved profiles.
+    for board in boards.map.values() {
+        if board.self_sk.key_set_id().to_bytes() == *state_uploader {
+            return Ok((board.self_sk.clone(), RetirementRole::Uploader));
+        }
+        if let Some(ref owner_sk) = board.owner_sk {
+            if owner_sk.key_set_id().to_bytes() == *state_uploader {
+                return Ok((owner_sk.clone(), RetirementRole::Uploader));
+            }
+        }
+    }
+    for profile in &boards.profiles {
+        if profile.signing_key.key_set_id().to_bytes() == *state_uploader {
+            return Ok((profile.signing_key.clone(), RetirementRole::Uploader));
+        }
+    }
+
+    // 2. If this device recorded the blob's parameters, match its founding or
+    //    current board owner across all boards in `BOARDS`.
+    let owned_params = boards
+        .owned_images
+        .iter()
+        .find(|entry| {
+            entry.image.instance == *instance
+                || entry
+                    .image
+                    .thumb
+                    .as_ref()
+                    .is_some_and(|thumb| thumb.instance == *instance)
+        })
+        .and_then(|entry| {
+            ciborium::de::from_reader::<BlobParametersV1, &[u8]>(&entry.parameters[..]).ok()
+        });
+    if let Some(params) = owned_params {
+        for board in boards.map.values() {
+            let owner_bytes = board.owner_key().key_set_id().to_bytes();
+            if owner_bytes == params.owner_founding {
+                return Ok((board.owner_key().clone(), RetirementRole::OwnerFounding));
+            }
+            if owner_bytes == params.owner_current {
+                return Ok((board.owner_key().clone(), RetirementRole::OwnerCurrent));
+            }
+        }
+    }
+
+    // 3. Fallback: owner of the currently selected board (e.g. a board owner
+    //    retiring another member's upload while viewing that board).
+    if let Some(board_key) = CURRENT_BOARD.read().owner_key {
+        if let Some(board) = boards.map.get(&board_key) {
+            let owner_id = board.owner_key().key_set_id();
+            if owner_id == board.owner_vk {
+                return Ok((board.owner_key().clone(), RetirementRole::OwnerFounding));
+            }
+            if owner_id == board.current_owner_key() {
+                return Ok((board.owner_key().clone(), RetirementRole::OwnerCurrent));
+            }
+        }
+    }
+
+    Err("Only the uploader or a forum owner can retire the contract itself".to_string())
 }
 
 async fn send_retirement(instance: [u8; 32], retired: &BlobStateV1) -> Result<(), String> {
@@ -1030,5 +1158,51 @@ mod tests {
         assert_eq!(safe_raster_mime("text/html"), None);
         assert_eq!(safe_raster_mime("application/xhtml+xml"), None);
         assert_eq!(safe_raster_mime(""), None);
+    }
+
+    #[test]
+    fn concurrent_blob_put_waiters_all_receive_ack_and_pruning_preserves_live_waiters() {
+        let instance = [0xABu8; 32];
+        let (tx1, mut rx1) = oneshot::channel();
+        let (tx2, mut rx2) = oneshot::channel();
+        let (tx_dropped, rx_dropped) = oneshot::channel();
+        {
+            let mut waiting = PENDING_BLOB_PUTS.lock().unwrap();
+            let list = waiting.entry(instance).or_default();
+            list.push(tx1);
+            list.push(tx_dropped);
+            list.push(tx2);
+        }
+        drop(rx_dropped);
+        prune_blob_put(&instance);
+        assert!(complete_blob_put(&instance));
+        assert_eq!(rx1.try_recv(), Ok(Some(())));
+        assert_eq!(rx2.try_recv(), Ok(Some(())));
+        assert!(!complete_blob_put(&instance));
+    }
+
+    #[test]
+    fn concurrent_blob_get_waiters_prune_only_cancelled_waiters() {
+        let instance = [0xCDu8; 32];
+        let (tx1, mut rx1) = oneshot::channel();
+        let (tx2, rx2) = oneshot::channel();
+        {
+            let mut waiting = PENDING_BLOB_GETS.lock().unwrap();
+            let list = waiting.entry(instance).or_default();
+            list.push(tx1);
+            list.push(tx2);
+        }
+        drop(rx2);
+        prune_blob_get(instance);
+        let senders = PENDING_BLOB_GETS
+            .lock()
+            .unwrap()
+            .remove(&instance)
+            .expect("live waiter must remain registered");
+        assert_eq!(senders.len(), 1);
+        for tx in senders {
+            let _ = tx.send(vec![1, 2, 3]);
+        }
+        assert_eq!(rx1.try_recv(), Ok(Some(vec![1, 2, 3])));
     }
 }

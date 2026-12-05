@@ -74,16 +74,16 @@ pub fn mark_spectator_unavailable(owner_vk: KeySetId) {
 }
 
 /// Send one `ContractRequest::Get` for a single read-only preview board and
-/// record the attempt timestamp.
-async fn send_spectator_get(owner_vk: KeySetId) {
+/// record the attempt timestamp. Returns `true` when the GET was transmitted.
+async fn send_spectator_get(owner_vk: KeySetId) -> bool {
     if WEB_API.read().is_none() {
-        return;
+        return false;
     }
     let still_awaiting = BOARDS.peek().map.get(&owner_vk).is_some_and(|b| {
         b.spectator && b.is_awaiting_initial_sync()
     });
     if !still_awaiting {
-        return;
+        return false;
     }
     let contract_key = crate::util::owner_vk_to_contract_key(&owner_vk);
     let request = ContractRequest::Get {
@@ -107,22 +107,46 @@ async fn send_spectator_get(owner_vk: KeySetId) {
                 entry.0 = now;
                 entry.1 = entry.1.saturating_add(1);
             });
+            true
         }
-        Err(error) => warn!(
-            "Could not request the state for read-only board {:?}: {error}",
-            fora_core::board_state::member::MemberId::from(&owner_vk)
-        ),
+        Err(error) => {
+            warn!(
+                "Could not request the state for read-only board {:?}: {error}",
+                fora_core::board_state::member::MemberId::from(&owner_vk)
+            );
+            false
+        }
     }
 }
 
 /// Fast interactive fetch schedule (~12s total) for a preview board the user
 /// just opened or retried:
+/// - Waits for `WEB_API` to become available before starting the countdown
 /// - t = 0s: immediate `GET`
 /// - t = 5s: quick second `GET` if state has not arrived
-/// - t = 12s: mark unavailable (and auto-hide from Explore) if still unanswered
+/// - t = 12s: mark unavailable (and auto-hide from Explore) only if at least
+///   one `GET` was actually transmitted and still went unanswered
 fn spawn_fast_spectator_fetch(owner_vk: KeySetId) {
     crate::util::safe_spawn_local(async move {
-        send_spectator_get(owner_vk).await;
+        for _ in 0..30 {
+            if WEB_API.peek().is_some() {
+                break;
+            }
+            let still_waiting = BOARDS
+                .peek()
+                .map
+                .get(&owner_vk)
+                .is_some_and(|b| b.spectator && b.is_awaiting_initial_sync());
+            if !still_waiting || is_spectator_unavailable(&owner_vk) {
+                return;
+            }
+            crate::util::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        if WEB_API.peek().is_none() {
+            return;
+        }
+
+        let mut sent_any = send_spectator_get(owner_vk).await;
         crate::util::sleep(std::time::Duration::from_secs(5)).await;
         let still_waiting = BOARDS
             .peek()
@@ -132,7 +156,10 @@ fn spawn_fast_spectator_fetch(owner_vk: KeySetId) {
         if !still_waiting || is_spectator_unavailable(&owner_vk) {
             return;
         }
-        send_spectator_get(owner_vk).await;
+        sent_any |= send_spectator_get(owner_vk).await;
+        if !sent_any {
+            return;
+        }
         crate::util::sleep(std::time::Duration::from_secs(7)).await;
         let still_waiting = BOARDS
             .peek()

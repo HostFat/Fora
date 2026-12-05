@@ -185,13 +185,15 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
 
             PUBLISHED_ON_NETWORK.store(true, Ordering::SeqCst);
             let parsed = decode_and_verify_vault_state(state.as_ref(), &params);
-            if let Ok(mut slot) = RESTORE_WAITER.lock() {
-                if let Some(tx) = slot.take() {
-                    let _ = tx.send(parsed.clone());
+            let consumed_by_restore = RESTORE_WAITER
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+                .is_some_and(|tx| tx.send(parsed.clone()).is_ok());
+            if !consumed_by_restore {
+                if let Some(vault_state) = parsed {
+                    apply_remote_vault_state_nonblocking(&vault_state, master_seed);
                 }
-            }
-            if let Some(vault_state) = parsed {
-                apply_remote_vault_state_nonblocking(&vault_state, master_seed);
             }
         }
         ContractResponse::UpdateNotification { update, .. } => {
@@ -445,10 +447,6 @@ async fn sync_vault_now_inner(store: &MasterSeedStoreV1) -> Result<u64, String> 
     let params = vault_params(&store.master_seed);
     let params_bytes = Parameters::from(to_cbor_vec(&params));
 
-    if let Ok(mut guard) = LATEST_REMOTE_SNAPSHOT.lock() {
-        *guard = Some(snapshot.clone());
-    }
-
     let send_res = if PUBLISHED_ON_NETWORK.load(Ordering::SeqCst) {
         let delta = VaultDeltaV1 {
             snapshot: snapshot.clone(),
@@ -478,9 +476,15 @@ async fn sync_vault_now_inner(store: &MasterSeedStoreV1) -> Result<u64, String> 
         .await
     };
 
-    send_res
-        .map(|()| next_rev)
-        .map_err(|err| format!("Could not publish personal vault: {err}"))
+    match send_res {
+        Ok(()) => {
+            if let Ok(mut guard) = LATEST_REMOTE_SNAPSHOT.lock() {
+                *guard = Some(snapshot);
+            }
+            Ok(next_rev)
+        }
+        Err(err) => Err(format!("Could not publish personal vault: {err}")),
+    }
 }
 
 /// Restore HD identities, forums, secrets, and DMs from a 24-word BIP-39 phrase.
@@ -614,16 +618,23 @@ pub async fn restore_from_24_words(phrase: &str) -> Result<RestoreStats, String>
                 continue;
             }
             let contract_key = crate::util::owner_vk_to_contract_key(&owner_vk);
+            let contract_id = *contract_key.id();
             if let Ok(mut probes) = PENDING_GAP_PROBES.lock() {
-                probes.insert(*contract_key.id(), (owner_vk, owner_sk, j));
+                probes.insert(contract_id, (owner_vk, owner_sk, j));
             }
-            let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
-                key: *contract_key.id(),
+            if let Err(err) = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
+                key: contract_id,
                 return_contract_code: false,
                 subscribe: true,
                 blocking_subscribe: false,
             }))
-            .await;
+            .await
+            {
+                if let Ok(mut probes) = PENDING_GAP_PROBES.lock() {
+                    probes.remove(&contract_id);
+                }
+                debug!("Gap-limit probe Get failed for index {j}: {err}");
+            }
         }
     }
 

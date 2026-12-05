@@ -134,8 +134,27 @@ static ACTIVE_MASTER_SEED_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<[u8
 
 pub fn cache_active_master_seed(seed: Option<[u8; 32]>) {
     if let Ok(mut guard) = ACTIVE_MASTER_SEED_CACHE.lock() {
+        if let Some(ref mut existing) = *guard {
+            existing.zeroize();
+        }
         *guard = seed;
     }
+}
+
+/// Zeroize and clear all in-memory HD Master Seed state (used during local
+/// device reset before reload).
+pub fn clear_in_memory_hd_seed() {
+    cache_active_master_seed(None);
+    crate::util::with_runtime(|| {
+        HD_STORE.with_mut(|slot| {
+            if let Some(ref mut store) = *slot {
+                store.master_seed.zeroize();
+            }
+            *slot = None;
+        });
+        *HD_STORE_LOADED.write() = false;
+        *VAULT_SYNC_STATUS.write() = VaultSyncStatus::Idle;
+    });
 }
 
 pub fn cached_active_master_seed() -> Option<[u8; 32]> {
@@ -602,8 +621,9 @@ pub fn build_vault_payload(
             continue;
         }
         let derived_identity = if let Some(hd_idx) = profile_hd_index {
-            let root_seed = derive_profile_seed(&store.master_seed, hd_idx);
+            let mut root_seed = derive_profile_seed(&store.master_seed, hd_idx);
             let root_sk = ForaSigningKey::from_bytes(&root_seed);
+            root_seed.zeroize();
             bd.self_sk.key_set_id() != root_sk.key_set_id()
         } else {
             false
@@ -820,7 +840,8 @@ pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> 
                         })
                         .or_insert((v, sec));
                 }
-                if b.updated_at_ms > ex.updated_at_ms {
+                let b_is_newer = b.updated_at_ms > ex.updated_at_ms;
+                if b_is_newer {
                     ex.archived = b.archived;
                     ex.order_index = b.order_index.or(ex.order_index);
                     ex.updated_at_ms = b.updated_at_ms;
@@ -834,7 +855,7 @@ pub fn merge_vault_payloads(local: &VaultPayloadV1, remote: &VaultPayloadV1) -> 
                 if ex.self_member_info.is_none() {
                     ex.self_member_info = b.self_member_info.clone();
                 }
-                if ex.cached_name.is_none() || (b.cached_name.is_some() && b.updated_at_ms > ex.updated_at_ms) {
+                if ex.cached_name.is_none() || (b.cached_name.is_some() && b_is_newer) {
                     if b.cached_name.is_some() {
                         ex.cached_name = b.cached_name.clone();
                     }
@@ -1295,15 +1316,59 @@ fn apply_vault_payload_to_local_inner(
     }
 
     if !newly_added_boards.is_empty() {
-        for vk in newly_added_boards {
-            SYNC_INFO.with_mut(|si| si.register_new_board(vk));
+        for &vk in &newly_added_boards {
+            // Mark restored placeholder boards as `Subscribing` instead of
+            // `Disconnected` so `BoardSynchronizer::process_boards` does NOT
+            // issue a `ContractRequest::Put` of the unsigned default state.
+            SYNC_INFO.with_mut(|si| {
+                si.register_new_board(vk);
+                si.update_sync_status(
+                    &vk,
+                    crate::components::app::sync_info::BoardSyncStatus::Subscribing,
+                );
+            });
         }
-        let sender = crate::components::app::SYNCHRONIZER
-            .peek()
-            .get_message_sender();
-        let _ = sender.unbounded_send(
-            crate::components::app::freenet_api::freenet_synchronizer::SynchronizerMessage::ProcessBoards,
-        );
+        #[cfg(not(feature = "no-sync"))]
+        {
+            crate::util::safe_spawn_local(async move {
+                // Wait briefly for the WebAPI connection if restore ran at startup.
+                for _ in 0..20 {
+                    if crate::components::app::WEB_API.peek().is_some() {
+                        break;
+                    }
+                    crate::util::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                if crate::components::app::WEB_API.peek().is_none() {
+                    return;
+                }
+                for vk in newly_added_boards {
+                    let still_placeholder = crate::util::with_runtime(|| {
+                        BOARDS.peek().map.get(&vk).is_some_and(|b| {
+                            b.board_state.configuration.configuration.owner_member_id
+                                != fora_core::board_state::member::MemberId::from(&vk)
+                        })
+                    });
+                    if !still_placeholder {
+                        continue;
+                    }
+                    let contract_key = crate::util::owner_vk_to_contract_key(&vk);
+                    let request = freenet_stdlib::client_api::ClientRequest::ContractOp(
+                        freenet_stdlib::client_api::ContractRequest::Get {
+                            key: *contract_key.id(),
+                            return_contract_code: true,
+                            subscribe: true,
+                            blocking_subscribe: false,
+                        },
+                    );
+                    if let Err(err) = crate::components::app::send_client_request(request).await {
+                        dioxus::logger::tracing::warn!(
+                            "Failed to fetch restored board {:?} via Get: {err}",
+                            fora_core::board_state::member::MemberId::from(&vk)
+                        );
+                    }
+                }
+            });
+        }
     }
 
     stats
@@ -1677,5 +1742,54 @@ mod tests {
         assert_eq!(merged_restored.profiles.len(), 2);
         assert!(merged_restored.removed_profiles.is_empty());
         assert!(merged_restored.archived_profile_names.is_empty());
+    }
+
+    #[test]
+    fn merge_vault_payloads_updates_cached_name_when_remote_is_newer() {
+        let board_vk = ForaSigningKey::from_bytes(&[0x33; 32]).key_set_id();
+        let make_board = |name: Option<&str>, updated_at_ms: i64| VaultBoardEntry {
+            owner_vk: board_vk,
+            owner_hd_index: Some(0),
+            profile_hd_index: Some(0),
+            derived_identity: false,
+            secrets: BTreeMap::new(),
+            current_secret_version: None,
+            category_secrets: BTreeMap::new(),
+            archived: false,
+            order_index: Some(0),
+            self_authorized_member: None,
+            invite_chain: Vec::new(),
+            self_member_info: None,
+            cached_name: name.map(str::to_string),
+            updated_at_ms,
+        };
+
+        let local = VaultPayloadV1 {
+            boards: vec![make_board(Some("Old Forum Name"), 100)],
+            ..Default::default()
+        };
+        let remote_newer = VaultPayloadV1 {
+            boards: vec![make_board(Some("New Forum Name"), 200)],
+            ..Default::default()
+        };
+        let merged = merge_vault_payloads(&local, &remote_newer);
+        assert_eq!(merged.boards.len(), 1);
+        assert_eq!(
+            merged.boards[0].cached_name.as_deref(),
+            Some("New Forum Name"),
+            "newer remote cached_name must win over older local cached_name"
+        );
+        assert_eq!(merged.boards[0].updated_at_ms, 200);
+
+        let remote_older = VaultPayloadV1 {
+            boards: vec![make_board(Some("Stale Name"), 50)],
+            ..Default::default()
+        };
+        let merged_keep = merge_vault_payloads(&local, &remote_older);
+        assert_eq!(
+            merged_keep.boards[0].cached_name.as_deref(),
+            Some("Old Forum Name"),
+            "older remote cached_name must not overwrite newer local cached_name"
+        );
     }
 }

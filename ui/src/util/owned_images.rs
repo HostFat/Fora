@@ -12,7 +12,9 @@ use fora_core::board_state::images::ImageRef;
 use fora_core::chat_delegate::{
     ChatDelegateKey, ChatDelegateRequestMsg, ChatDelegateResponseMsg,
 };
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use wasm_bindgen_futures::spawn_local;
 
@@ -28,6 +30,47 @@ const MAX_AUTO_RENEWALS: usize = 10;
 static OWNED_IMAGES_DIRTY: AtomicBool = AtomicBool::new(false);
 /// The boards blob still carried the index when it was loaded.
 static LEGACY_OWNED_IMAGES: AtomicBool = AtomicBool::new(false);
+/// Tombstones for locally forgotten/retired image instances so merging a stale
+/// delegate copy during `save_if_dirty()` or `apply_loaded()` never resurrects
+/// deleted images.
+static FORGOTTEN_INSTANCES: LazyLock<Mutex<HashSet<[u8; 32]>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn record_tombstones(ids: impl IntoIterator<Item = [u8; 32]>) {
+    if let Ok(mut set) = FORGOTTEN_INSTANCES.lock() {
+        set.extend(ids);
+    }
+}
+
+fn clear_tombstones(ids: impl IntoIterator<Item = [u8; 32]>) {
+    if let Ok(mut set) = FORGOTTEN_INSTANCES.lock() {
+        for id in ids {
+            set.remove(&id);
+        }
+    }
+}
+
+fn forgotten_snapshot() -> HashSet<[u8; 32]> {
+    FORGOTTEN_INSTANCES
+        .lock()
+        .map(|set| set.clone())
+        .unwrap_or_default()
+}
+
+pub fn clear_all_tombstones() {
+    if let Ok(mut set) = FORGOTTEN_INSTANCES.lock() {
+        set.clear();
+    }
+}
+
+fn is_tombstoned(entry: &OwnedImage, tombstones: &HashSet<[u8; 32]>) -> bool {
+    tombstones.contains(&entry.image.instance)
+        || entry
+            .image
+            .thumb
+            .as_ref()
+            .is_some_and(|thumb| tombstones.contains(&thumb.instance))
+}
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -65,20 +108,42 @@ pub fn mark_dirty() {
 /// wins, so a tab that renewed an image while this one loaded is not undone.
 pub fn apply_loaded(loaded: Option<Vec<OwnedImage>>) {
     let Some(loaded) = loaded else { return };
-    BOARDS.with_mut(|boards| merge_entries(&mut boards.owned_images, loaded));
+    let tombstones = forgotten_snapshot();
+    BOARDS.with_mut(|boards| {
+        merge_entries_with_tombstones(&mut boards.owned_images, loaded, &tombstones)
+    });
     renew_if_due();
 }
 
 /// Pure merge used by the load path and its test.
 pub fn merge_entries(current: &mut Vec<OwnedImage>, loaded: Vec<OwnedImage>) {
+    merge_entries_with_tombstones(current, loaded, &HashSet::new());
+}
+
+/// Pure merge respecting locally forgotten/retired tombstones and preserving
+/// strictly fresher `renewed_at` timestamps.
+pub fn merge_entries_with_tombstones(
+    current: &mut Vec<OwnedImage>,
+    loaded: Vec<OwnedImage>,
+    tombstones: &HashSet<[u8; 32]>,
+) {
+    if !tombstones.is_empty() {
+        current.retain(|existing| !is_tombstoned(existing, tombstones));
+    }
     for entry in loaded {
+        if !tombstones.is_empty() && is_tombstoned(&entry, tombstones) {
+            continue;
+        }
         match current
             .iter_mut()
             .find(|existing| existing.image.instance == entry.image.instance)
         {
             Some(existing) => {
                 let was_published = existing.published || entry.published;
-                if entry.uploaded_at >= existing.uploaded_at {
+                if entry.renewed_at > existing.renewed_at
+                    || (entry.renewed_at == existing.renewed_at
+                        && entry.uploaded_at > existing.uploaded_at)
+                {
                     *existing = entry;
                 }
                 existing.published = was_published;
@@ -127,7 +192,10 @@ pub async fn save_if_dirty() -> Result<(), String> {
         _ => None,
     };
     if let Some(stored) = stored {
-        BOARDS.with_mut(|boards| merge_entries(&mut boards.owned_images, stored));
+        let tombstones = forgotten_snapshot();
+        BOARDS.with_mut(|boards| {
+            merge_entries_with_tombstones(&mut boards.owned_images, stored, &tombstones)
+        });
     }
     let value = {
         let owned = BOARDS.read().owned_images.clone();
@@ -181,6 +249,11 @@ pub fn record(image: &ImageRef, copy: BlobCopy) {
         renewed_at: now_ms(),
         published: false,
     };
+    let mut unforgotten = vec![image.instance];
+    if let Some(thumb) = &image.thumb {
+        unforgotten.push(thumb.instance);
+    }
+    clear_tombstones(unforgotten);
     BOARDS.with_mut(|boards| {
         boards
             .owned_images
@@ -300,7 +373,21 @@ pub fn unreferenced(min_age_ms: i64) -> Vec<OwnedImage> {
 
 /// Drop one entry from the index, for example after its contract was retired.
 pub fn forget(instance: [u8; 32]) {
+    let mut tombstones = vec![instance];
     BOARDS.with_mut(|boards| {
+        for entry in &boards.owned_images {
+            let matches_thumb = entry
+                .image
+                .thumb
+                .as_ref()
+                .is_some_and(|thumb| thumb.instance == instance);
+            if entry.image.instance == instance || matches_thumb {
+                tombstones.push(entry.image.instance);
+                if let Some(thumb) = &entry.image.thumb {
+                    tombstones.push(thumb.instance);
+                }
+            }
+        }
         boards.owned_images.retain(|entry| {
             entry.image.instance != instance
                 && entry
@@ -310,6 +397,7 @@ pub fn forget(instance: [u8; 32]) {
                     .map_or(true, |thumb| thumb.instance != instance)
         });
     });
+    record_tombstones(tombstones);
     OWNED_IMAGES_DIRTY.store(true, Ordering::SeqCst);
     persist();
 }
@@ -351,6 +439,11 @@ pub fn retire_unused(announce: bool) {
             match crate::util::images::retire_in_contract(entry.image.instance).await {
                 Ok(()) => {
                     retired += 1;
+                    let mut tombstones = vec![entry.image.instance];
+                    if let Some(thumb) = &entry.image.thumb {
+                        tombstones.push(thumb.instance);
+                    }
+                    record_tombstones(tombstones);
                     BOARDS.with_mut(|boards| {
                         boards
                             .owned_images
@@ -540,5 +633,45 @@ mod tests {
         assert_eq!(current.len(), 2);
         assert_eq!(current[0].image.instance, [2u8; 32]);
         assert_eq!(current[1].image.instance, [3u8; 32]);
+    }
+
+    #[test]
+    fn merging_keeps_fresher_renewed_at_against_stale_delegate_copy() {
+        let mut renewed = entry(1, 100, 4);
+        renewed.renewed_at = 500;
+        let stale_stored = entry(1, 100, 4); // uploaded_at == 100, renewed_at == 100
+
+        let mut current = vec![renewed];
+        merge_entries(&mut current, vec![stale_stored]);
+        assert_eq!(current.len(), 1);
+        assert_eq!(
+            current[0].renewed_at, 500,
+            "stale delegate entry with equal uploaded_at must not clobber renewed_at"
+        );
+
+        let mut fresher_remote = entry(1, 100, 4);
+        fresher_remote.renewed_at = 900;
+        merge_entries(&mut current, vec![fresher_remote]);
+        assert_eq!(current[0].renewed_at, 900);
+    }
+
+    #[test]
+    fn tombstones_prevent_forgotten_or_retired_images_from_resurrecting() {
+        let mut current = vec![entry(1, 10, 4)];
+        let stored = vec![entry(1, 10, 4), entry(2, 20, 4)];
+        let mut tombstones = HashSet::new();
+        tombstones.insert([2u8; 32]);
+
+        merge_entries_with_tombstones(&mut current, stored, &tombstones);
+        assert_eq!(current.len(), 1);
+        assert_eq!(
+            current[0].image.instance, [1u8; 32],
+            "tombstoned image must not be resurrected from delegate storage"
+        );
+
+        // Even if the tombstoned image was still in `current`, merging prunes it.
+        tombstones.insert([1u8; 32]);
+        merge_entries_with_tombstones(&mut current, vec![entry(1, 10, 4)], &tombstones);
+        assert!(current.is_empty());
     }
 }

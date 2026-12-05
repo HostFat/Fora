@@ -652,9 +652,7 @@ pub fn is_conversation_hidden_by_clear(
     }
     let my_id = dm_delegate::active_identity_for_ops();
     !conv
-        .state
-        .messages
-        .messages
+        .all_messages()
         .iter()
         .any(|m| is_message_visible(contract_id, m, my_id))
 }
@@ -712,7 +710,7 @@ pub fn conversation_belongs_to_current_board(contract_id: ContractInstanceId) ->
         let (synced, has_messages) = dm_contract::DM_CONVERSATIONS
             .read()
             .get(&contract_id)
-            .map(|conv| (conv.synced, !conv.state.messages.messages.is_empty()))
+            .map(|conv| (conv.synced, conv.total_message_count() > 0))
             .unwrap_or((false, false));
         return should_show_unscoped_conversation(is_selected, synced, has_messages);
     };
@@ -817,9 +815,7 @@ pub fn unread_count_for_conversation(
     let cid = contract_id.to_string();
     let last_read = DM_LAST_READ.read().get(&cid).copied().unwrap_or(0);
     let unread_msgs = conv
-        .state
-        .messages
-        .messages
+        .all_messages()
         .iter()
         .filter(|m| {
             is_message_visible(contract_id, m, Some(my_id))

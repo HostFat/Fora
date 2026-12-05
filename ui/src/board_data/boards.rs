@@ -398,11 +398,20 @@ pub struct Boards {
 impl PartialEq for Boards {
     fn eq(&self, other: &Self) -> bool {
         self.map == other.map
+            && self.current_board_key == other.current_board_key
+            && self.profiles == other.profiles
+            && self.forgotten_profiles == other.forgotten_profiles
+            && self.forgotten_hd_profiles == other.forgotten_hd_profiles
+            && self.archived_hd_profile_names == other.archived_hd_profile_names
             && self.removed == other.removed
+            && self.removed_at == other.removed_at
+            && self.joined_at == other.joined_at
             && self.board_order == other.board_order
             && self.archived == other.archived
             && self.client_features == other.client_features
             && self.blocked_image_hashes == other.blocked_image_hashes
+            && self.auto_renew_images == other.auto_renew_images
+            && self.last_auto_renew_at == other.last_auto_renew_at
             && self.owned_images == other.owned_images
     }
 }
@@ -1351,13 +1360,9 @@ impl Boards {
         if self.archived.is_empty() {
             self.archived = other.archived.clone();
         }
-        // A board the user left stays gone even when an older snapshot still
-        // carries it.
-        for key in other.removed {
-            if !self.removed.contains(&key) {
-                self.removed.push(key);
-            }
-        }
+        // Merge removal and join timestamps first (newest timestamp wins) so we
+        // never retain stale `removed` tombstones for boards already present in
+        // `self.map` with a newer `joined_at`.
         for (key, ts) in other.removed_at {
             let entry = self.removed_at.entry(key).or_insert(ts);
             if ts > *entry {
@@ -1370,6 +1375,31 @@ impl Boards {
                 *entry = ts;
             }
         }
+        // A board the user left stays gone even when an older snapshot still
+        // carries it, unless it is present locally with a strictly newer join.
+        for key in other.removed {
+            let rejoined_locally = self.map.contains_key(&key)
+                && self.joined_at.get(&key).copied().unwrap_or(0)
+                    > self.removed_at.get(&key).copied().unwrap_or(0);
+            if !rejoined_locally && !self.removed.contains(&key) {
+                self.removed.push(key);
+            }
+        }
+        self.removed.retain(|key| {
+            if !self.map.contains_key(key) {
+                return true;
+            }
+            let joined = self.joined_at.get(key).copied().unwrap_or(0);
+            let removed = self.removed_at.get(key).copied().unwrap_or(0);
+            removed >= joined
+        });
+        self.removed_at.retain(|key, removed| {
+            if !self.map.contains_key(key) {
+                return true;
+            }
+            let joined = self.joined_at.get(key).copied().unwrap_or(0);
+            *removed >= joined
+        });
         // The device denylist follows the union rule: a hash blocked on
         // another tab or in an older snapshot stays blocked here.
         for hash in other.blocked_image_hashes {
@@ -1547,6 +1577,7 @@ impl Boards {
                             self_board_data.owner_sk = Some(incoming_owner_sk.clone());
                         }
                     }
+                    merge_local_board_fields(self_board_data, &board_data, true, !incoming_self_scrubbed);
                     if self_is_placeholder {
                         self_board_data.board_state = board_data.board_state;
                     } else if let Err(e) = self_board_data.board_state.merge(
@@ -1571,7 +1602,9 @@ impl Boards {
                         );
                     }
                 } else {
-                    if !incoming_self_scrubbed && self_board_data.self_sk != board_data.self_sk {
+                    let switched_identity =
+                        !incoming_self_scrubbed && self_board_data.self_sk != board_data.self_sk;
+                    if switched_identity {
                         // The visible identity is a local choice and can be
                         // switched; keep the incoming profile and its membership
                         // data, and keep an owner key from either side.
@@ -1590,6 +1623,7 @@ impl Boards {
                             self_board_data.owner_sk = Some(incoming_owner_sk.clone());
                         }
                     }
+                    merge_local_board_fields(self_board_data, &board_data, false, switched_identity);
                     if self_is_placeholder {
                         self_board_data.board_state = board_data.board_state;
                     } else if !incoming_is_placeholder {
@@ -1751,27 +1785,41 @@ impl Boards {
                 .as_ref()
                 .is_some_and(is_scrubbed_signing_key)
             {
-                let restored_owner_bytes = vault
+                let expected_current = board.current_owner_key();
+                let matches_owner = |bytes: &[u8; 32]| -> Option<ForaSigningKey> {
+                    if *bytes == SCRUBBED_KEY_SENTINEL {
+                        return None;
+                    }
+                    let sk = ForaSigningKey::from_bytes(bytes);
+                    let id = sk.key_set_id();
+                    if id == *owner_vk || id == expected_current {
+                        Some(sk)
+                    } else {
+                        None
+                    }
+                };
+                let restored_owner_sk = vault
                     .board_owner_keys
                     .get(&board_key)
-                    .copied()
-                    .filter(|b| *b != SCRUBBED_KEY_SENTINEL)
+                    .and_then(|b| {
+                        (*b != SCRUBBED_KEY_SENTINEL).then(|| ForaSigningKey::from_bytes(b))
+                    })
                     .or_else(|| {
                         board
                             .owner_profile_id
                             .as_deref()
-                            .and_then(|id| vault.profile_keys.get(id).copied())
-                            .filter(|b| *b != SCRUBBED_KEY_SENTINEL)
+                            .and_then(|id| vault.profile_keys.get(id))
+                            .and_then(matches_owner)
                     })
                     .or_else(|| {
                         board
                             .profile_id
                             .as_deref()
-                            .and_then(|id| vault.profile_keys.get(id).copied())
-                            .filter(|b| *b != SCRUBBED_KEY_SENTINEL)
+                            .and_then(|id| vault.profile_keys.get(id))
+                            .and_then(matches_owner)
                     });
-                if let Some(owner_bytes) = restored_owner_bytes {
-                    board.owner_sk = Some(ForaSigningKey::from_bytes(&owner_bytes));
+                if let Some(owner_sk) = restored_owner_sk {
+                    board.owner_sk = Some(owner_sk);
                     hydrated += 1;
                 }
             }
@@ -1906,6 +1954,176 @@ impl Boards {
             Ok(Some(current_vault.encode()?))
         } else {
             Ok(None)
+        }
+    }
+}
+
+/// Merge per-board local fields from `incoming` into `target` without dropping
+/// secrets, drafts, read cursors, subscriptions, or local preferences when
+/// upgrading a spectator placeholder or merging stored board state.
+fn merge_local_board_fields(
+    target: &mut BoardData,
+    incoming: &BoardData,
+    upgrading_spectator: bool,
+    switched_identity: bool,
+) {
+    if target.profile_id.is_none() && incoming.profile_id.is_some() {
+        target.profile_id = incoming.profile_id.clone();
+    }
+    if target.owner_profile_id.is_none() && incoming.owner_profile_id.is_some() {
+        target.owner_profile_id = incoming.owner_profile_id.clone();
+    }
+    let target_member_id = target.self_sk.member_id();
+    if target.self_authorized_member.is_none() {
+        if let Some(ref member) = incoming.self_authorized_member {
+            if member.member.id() == target_member_id {
+                target.self_authorized_member = Some(member.clone());
+            }
+        }
+    }
+    if target.self_member_info.is_none() {
+        if let Some(ref info) = incoming.self_member_info {
+            if info.member_info.member_id == target_member_id {
+                target.self_member_info = Some(info.clone());
+            }
+        }
+    }
+
+    for (&ver, &secret) in &incoming.secrets {
+        target.secrets.entry(ver).or_insert(secret);
+    }
+    if let Some(inc_ver) = incoming.current_secret_version {
+        if target
+            .current_secret_version
+            .is_none_or(|cur| inc_ver > cur)
+        {
+            target.current_secret_version = Some(inc_ver);
+        }
+    }
+    if let Some(inc_rot) = incoming.last_secret_rotation {
+        if target.last_secret_rotation.is_none_or(|cur| inc_rot > cur) {
+            target.last_secret_rotation = Some(inc_rot);
+        }
+    }
+
+    for (cat_id, &(inc_ver, inc_key)) in &incoming.category_secrets {
+        match target.category_secrets.get(cat_id).copied() {
+            None => {
+                target
+                    .category_secrets
+                    .insert(cat_id.clone(), (inc_ver, inc_key));
+            }
+            Some((cur_ver, cur_key)) if inc_ver > cur_ver => {
+                target
+                    .old_category_secrets
+                    .entry(cat_id.clone())
+                    .or_default()
+                    .entry(cur_ver)
+                    .or_insert(cur_key);
+                target
+                    .category_secrets
+                    .insert(cat_id.clone(), (inc_ver, inc_key));
+            }
+            Some((cur_ver, _)) if inc_ver < cur_ver => {
+                target
+                    .old_category_secrets
+                    .entry(cat_id.clone())
+                    .or_default()
+                    .entry(inc_ver)
+                    .or_insert(inc_key);
+            }
+            Some(_) => {}
+        }
+    }
+    for (cat_id, versions) in &incoming.old_category_secrets {
+        let entry = target
+            .old_category_secrets
+            .entry(cat_id.clone())
+            .or_default();
+        for (&ver, &key) in versions {
+            entry.entry(ver).or_insert(key);
+        }
+    }
+
+    if !incoming.invite_chain.is_empty()
+        && (upgrading_spectator || switched_identity || target.invite_chain.is_empty())
+    {
+        target.invite_chain = incoming.invite_chain.clone();
+    }
+    if target.owner_hd_index.is_none() {
+        target.owner_hd_index = incoming.owner_hd_index;
+    }
+    target.standalone |= incoming.standalone;
+
+    for (topic_id, &ts) in &incoming.topic_read {
+        let entry = target.topic_read.entry(topic_id.clone()).or_insert(ts);
+        if ts > *entry {
+            *entry = ts;
+        }
+    }
+    for (topic_id, draft) in &incoming.topic_drafts {
+        if !draft.trim().is_empty() {
+            target
+                .topic_drafts
+                .entry(topic_id.clone())
+                .or_insert_with(|| draft.clone());
+        }
+    }
+    target.last_visit = target.last_visit.max(incoming.last_visit);
+
+    for cat_id in &incoming.subscribed_categories {
+        if !target.subscribed_categories.contains(cat_id) {
+            target.subscribed_categories.push(cat_id.clone());
+        }
+    }
+    for group_id in &incoming.collapsed_groups {
+        if !target.collapsed_groups.contains(group_id) {
+            target.collapsed_groups.push(group_id.clone());
+        }
+    }
+
+    if upgrading_spectator
+        || (target.notification_mode == NotificationMode::MentionsAndReplies
+            && incoming.notification_mode != NotificationMode::MentionsAndReplies)
+    {
+        target.notification_mode = incoming.notification_mode;
+    }
+    if upgrading_spectator
+        || (target.mail_visibility == MailVisibility::Hidden
+            && incoming.mail_visibility != MailVisibility::Hidden)
+    {
+        target.mail_visibility = incoming.mail_visibility;
+    }
+
+    for upload in &incoming.pending_uploads {
+        match target
+            .pending_uploads
+            .iter_mut()
+            .find(|existing| existing.id == upload.id)
+        {
+            Some(existing) => {
+                if existing.image.is_none() && upload.image.is_some() {
+                    *existing = upload.clone();
+                }
+            }
+            None => target.pending_uploads.push(upload.clone()),
+        }
+    }
+
+    for req in &incoming.nickname_requests {
+        match target
+            .nickname_requests
+            .iter_mut()
+            .find(|existing| existing.id == req.id)
+        {
+            Some(existing) => {
+                if existing.status == NicknameRequestStatus::Pending
+                    && req.status != NicknameRequestStatus::Pending
+                {
+                    existing.status = req.status;
+                }
+            }
+            None => target.nickname_requests.push(req.clone()),
         }
     }
 }
@@ -2408,5 +2626,266 @@ mod key_vault_tests {
             Some(&board_b_sk),
             "other boards' cached keys must not be dropped"
         );
+    }
+
+    #[test]
+    fn merge_spectator_upgrade_and_normal_merge_preserve_local_fields() {
+        let mut joined = empty_boards();
+        let owner_sk = make_signing_key(90);
+        let profile_sk = make_signing_key(91);
+        let profile = IdentityProfile::new("Grace".to_string(), profile_sk.clone());
+        let vk = joined.create_new_board_with_identity(
+            owner_sk.clone(),
+            profile,
+            BoardIdentityMode::Same,
+            "Rich Board".to_string(),
+            "Grace".to_string(),
+            true,
+        );
+
+        let cat_id = MessageId::from_bytes([11u8; 32]);
+        let group_id = MessageId::from_bytes([12u8; 32]);
+        let topic_id = MessageId::from_bytes([13u8; 32]);
+        let topic_id_2 = MessageId::from_bytes([14u8; 32]);
+        let invite_member = AuthorizedMember::new(
+            Member {
+                owner_member_id: MemberId::from(&vk),
+                invited_by: MemberId::from(&vk),
+                member_vk: profile_sk.verifying_key(),
+                join_proof: None,
+                open_join: None,
+            },
+            &owner_sk,
+        );
+
+        {
+            let b = joined.map.get_mut(&vk).unwrap();
+            b.secrets.insert(1, [0x11; 32]);
+            b.current_secret_version = Some(1);
+            b.category_secrets.insert(cat_id.clone(), (2, [0x22; 32]));
+            b.old_category_secrets
+                .entry(cat_id.clone())
+                .or_default()
+                .insert(1, [0x21; 32]);
+            b.invite_chain = vec![invite_member.clone()];
+            b.owner_hd_index = Some(3);
+            b.standalone = true;
+            b.topic_read.insert(topic_id.clone(), 500);
+            b.topic_drafts
+                .insert(topic_id.clone(), "saved draft".to_string());
+            b.last_visit = 1234;
+            b.subscribed_categories.push(cat_id.clone());
+            b.collapsed_groups.push(group_id.clone());
+            b.notification_mode = NotificationMode::Muted;
+            b.mail_visibility = MailVisibility::Board;
+            b.pending_uploads.push(PendingUpload {
+                id: "up-1".to_string(),
+                name: "pic.png".to_string(),
+                alt: String::new(),
+                nsfw: false,
+                mime: "image/png".to_string(),
+                width: 10,
+                height: 10,
+                animated: false,
+                bytes: vec![1, 2, 3],
+                secret: None,
+                image: None,
+            });
+            b.nickname_requests.push(NicknameRequest {
+                id: "nr-1".to_string(),
+                member_id: profile_sk.member_id(),
+                current_name: "Grace".to_string(),
+                requested_name: "Grace2".to_string(),
+                created_at: 100,
+                status: NicknameRequestStatus::Approved,
+            });
+        }
+
+        // Case 1: Spectator placeholder upgraded by stored joined board.
+        let mut live = empty_boards();
+        let mut spectator = joined.map.get(&vk).unwrap().clone();
+        spectator.spectator = true;
+        spectator.board_state = ChatBoardStateV1::default();
+        spectator.self_sk = make_signing_key(99);
+        spectator.owner_sk = None;
+        spectator.secrets.clear();
+        spectator.current_secret_version = None;
+        spectator.category_secrets.clear();
+        spectator.old_category_secrets.clear();
+        spectator.invite_chain.clear();
+        spectator.owner_hd_index = None;
+        spectator.standalone = false;
+        spectator.topic_read.clear();
+        spectator.topic_drafts.clear();
+        spectator.last_visit = 0;
+        spectator.subscribed_categories.clear();
+        spectator.collapsed_groups.clear();
+        spectator.notification_mode = NotificationMode::MentionsAndReplies;
+        spectator.mail_visibility = MailVisibility::Hidden;
+        spectator.pending_uploads.clear();
+        spectator.nickname_requests.clear();
+        live.map.insert(vk, spectator);
+
+        live.merge(joined.clone()).expect("spectator upgrade merge");
+        let upgraded = live.map.get(&vk).unwrap();
+        assert!(!upgraded.spectator);
+        assert_eq!(upgraded.secrets.get(&1), Some(&[0x11; 32]));
+        assert_eq!(upgraded.current_secret_version, Some(1));
+        assert_eq!(upgraded.category_secrets.get(&cat_id), Some(&(2, [0x22; 32])));
+        assert_eq!(
+            upgraded
+                .old_category_secrets
+                .get(&cat_id)
+                .and_then(|m| m.get(&1)),
+            Some(&[0x21; 32])
+        );
+        assert_eq!(upgraded.invite_chain.len(), 1);
+        assert_eq!(upgraded.owner_hd_index, Some(3));
+        assert!(upgraded.standalone);
+        assert_eq!(upgraded.topic_read.get(&topic_id), Some(&500));
+        assert_eq!(
+            upgraded.topic_drafts.get(&topic_id).map(String::as_str),
+            Some("saved draft")
+        );
+        assert_eq!(upgraded.last_visit, 1234);
+        assert!(upgraded.subscribed_categories.contains(&cat_id));
+        assert!(upgraded.collapsed_groups.contains(&group_id));
+        assert_eq!(upgraded.notification_mode, NotificationMode::Muted);
+        assert_eq!(upgraded.mail_visibility, MailVisibility::Board);
+        assert_eq!(upgraded.pending_uploads.len(), 1);
+        assert_eq!(upgraded.nickname_requests.len(), 1);
+
+        // Case 2: Normal merge combines newer read timestamps, drafts, secrets, and category keys.
+        let mut incoming = joined.clone();
+        {
+            let b = incoming.map.get_mut(&vk).unwrap();
+            b.secrets.insert(2, [0x12; 32]);
+            b.current_secret_version = Some(2);
+            b.category_secrets.insert(cat_id.clone(), (3, [0x23; 32]));
+            b.topic_read.insert(topic_id.clone(), 900);
+            b.topic_read.insert(topic_id_2.clone(), 400);
+            b.topic_drafts
+                .insert(topic_id_2.clone(), "second draft".to_string());
+            b.last_visit = 2000;
+        }
+        live.merge(incoming).expect("normal merge");
+        let merged = live.map.get(&vk).unwrap();
+        assert_eq!(merged.secrets.get(&1), Some(&[0x11; 32]));
+        assert_eq!(merged.secrets.get(&2), Some(&[0x12; 32]));
+        assert_eq!(merged.current_secret_version, Some(2));
+        assert_eq!(merged.category_secrets.get(&cat_id), Some(&(3, [0x23; 32])));
+        assert_eq!(
+            merged
+                .old_category_secrets
+                .get(&cat_id)
+                .and_then(|m| m.get(&2)),
+            Some(&[0x22; 32]),
+            "superseded category key must be archived into old_category_secrets"
+        );
+        assert_eq!(merged.topic_read.get(&topic_id), Some(&900));
+        assert_eq!(merged.topic_read.get(&topic_id_2), Some(&400));
+        assert_eq!(
+            merged.topic_drafts.get(&topic_id).map(String::as_str),
+            Some("saved draft")
+        );
+        assert_eq!(
+            merged.topic_drafts.get(&topic_id_2).map(String::as_str),
+            Some("second draft")
+        );
+        assert_eq!(merged.last_visit, 2000);
+    }
+
+    #[test]
+    fn merge_does_not_keep_stale_removed_tombstone_for_rejoined_board() {
+        let mut live = empty_boards();
+        let owner_sk = make_signing_key(95);
+        let vk = live.create_new_board_with_name(
+            owner_sk,
+            "Rejoined".to_string(),
+            "Heidi".to_string(),
+            false,
+        );
+        live.mark_board_joined(vk, 200);
+
+        let mut older_removed = empty_boards();
+        older_removed.mark_board_removed(vk, 100);
+
+        live.merge(older_removed).expect("merge succeeds");
+        assert!(live.map.contains_key(&vk));
+        assert!(
+            !live.removed.contains(&vk),
+            "stale removed tombstone must not linger for a board present with newer joined_at"
+        );
+        assert!(!live.removed_at.contains_key(&vk));
+    }
+
+    #[test]
+    fn hydrate_private_keys_rejects_mismatched_profile_fallback_for_owner_sk() {
+        let mut boards = empty_boards();
+        let owner_sk = make_signing_key(101);
+        let profile_sk = make_signing_key(102);
+        let profile = IdentityProfile::new("Ivan".to_string(), profile_sk.clone());
+        let vk = boards.create_new_board_with_identity(
+            owner_sk.clone(),
+            profile.clone(),
+            BoardIdentityMode::Same,
+            "Separate Owner".to_string(),
+            "Ivan".to_string(),
+            false,
+        );
+        let mut vault = boards.extract_key_vault();
+        // Remove the explicit board_owner_keys entry so hydration falls back to profile_keys.
+        vault.board_owner_keys.remove(&vk.to_bytes());
+        boards.scrub_private_keys_for_storage();
+
+        boards.hydrate_private_keys_from_vault(&vault);
+        let board = boards.map.get(&vk).unwrap();
+        assert!(
+            is_scrubbed_signing_key(board.owner_sk.as_ref().unwrap()),
+            "mismatched profile key must NOT be installed as board.owner_sk"
+        );
+
+        // When profile_keys actually matches the board owner, fallback succeeds.
+        let mut self_owned = empty_boards();
+        let same_owner_vk = self_owned.create_new_board_with_name(
+            owner_sk.clone(),
+            "Self Owned".to_string(),
+            "Owner".to_string(),
+            false,
+        );
+        let mut self_vault = self_owned.extract_key_vault();
+        self_vault.board_owner_keys.remove(&same_owner_vk.to_bytes());
+        self_owned.scrub_private_keys_for_storage();
+        self_owned.hydrate_private_keys_from_vault(&self_vault);
+        let restored = self_owned.map.get(&same_owner_vk).unwrap();
+        assert_eq!(
+            restored.owner_sk.as_ref().unwrap().key_set_id(),
+            same_owner_vk
+        );
+    }
+
+    #[test]
+    fn boards_partial_eq_detects_persisted_field_changes() {
+        let base = empty_boards();
+        let mut changed = base.clone();
+        changed.auto_renew_images = true;
+        assert!(base != changed);
+
+        let mut changed_ts = base.clone();
+        changed_ts.last_auto_renew_at = 42;
+        assert!(base != changed_ts);
+
+        let mut changed_profiles = base.clone();
+        changed_profiles.remember_profile(IdentityProfile::new(
+            "Judy".to_string(),
+            make_signing_key(105),
+        ));
+        assert!(base != changed_profiles);
+
+        let mut changed_forgotten = base.clone();
+        changed_forgotten
+            .forgotten_profiles
+            .insert("p1".to_string(), 10);
+        assert!(base != changed_forgotten);
     }
 }

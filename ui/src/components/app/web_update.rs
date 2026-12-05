@@ -159,20 +159,26 @@ async fn fetch_remote_version() -> Option<u64> {
 fn mark_update_available(new_version: Option<u64>) {
     crate::util::defer(move || {
         let mut guard = WEB_UPDATE_AVAILABLE.write();
-        let was_different = new_version.is_some() && guard.new_version != new_version;
+        let is_newer = match (guard.new_version, new_version) {
+            (Some(prev), Some(next)) => next > prev,
+            (None, Some(_)) => true,
+            (_, None) => !guard.available,
+        };
         guard.available = true;
-        if new_version.is_some() {
-            guard.new_version = new_version;
+        if let Some(next) = new_version {
+            if guard.new_version.is_none_or(|prev| next > prev) {
+                guard.new_version = Some(next);
+            }
         }
         // If an even newer version arrives while minimized, surface the banner again.
-        if was_different {
+        if is_newer {
             guard.minimized = false;
         }
     });
 }
 
 fn schedule_periodic_fallback_check() {
-    if !can_check_remote_version() || WEB_UPDATE_AVAILABLE.peek().available {
+    if !can_check_remote_version() {
         return;
     }
     if FALLBACK_POLL_STARTED.swap(true, Ordering::SeqCst) {
@@ -185,29 +191,33 @@ fn schedule_periodic_fallback_check() {
     spawn_local(async {
         loop {
             crate::util::sleep(FALLBACK_POLL_INTERVAL).await;
-            if WEB_UPDATE_AVAILABLE.peek().available {
-                break;
-            }
             spawn_version_check(false);
         }
-        FALLBACK_POLL_STARTED.store(false, Ordering::SeqCst);
     });
 }
 
-/// Check the node's served `version.txt` against our compiled `WEB_CONTAINER_VERSION`.
+fn known_highest_version() -> Option<u64> {
+    let local = current_web_version();
+    let noticed = WEB_UPDATE_AVAILABLE.peek().new_version;
+    match (local, noticed) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Check the node's served `version.txt` against our compiled `WEB_CONTAINER_VERSION`
+/// (and any already-detected newer version, so a subsequent `N+1` release updates and
+/// re-surfaces a minimized banner).
 /// When `from_update_notification` is true, also handles slight gateway extraction lag
 /// and falls back to notifying even if `version.txt` is unavailable.
 pub fn spawn_version_check(from_update_notification: bool) {
     if !can_check_remote_version() {
         return;
     }
-    if WEB_UPDATE_AVAILABLE.peek().available {
-        return;
-    }
     spawn_local(async move {
-        let local = current_web_version();
+        let baseline = known_highest_version();
         let remote = fetch_remote_version().await;
-        match (local, remote) {
+        match (baseline, remote) {
             (Some(cur), Some(rem)) if rem > cur => {
                 info!("Detected newer web container version: v{cur} -> v{rem}");
                 mark_update_available(Some(rem));
@@ -217,13 +227,14 @@ pub fn spawn_version_check(from_update_notification: bool) {
                 // Retry up to 3 times with increasing backoff (1s, 2.5s, 5s).
                 for delay_ms in [1_000u64, 2_500, 5_000] {
                     crate::util::sleep(Duration::from_millis(delay_ms)).await;
-                    if WEB_UPDATE_AVAILABLE.peek().available {
+                    let latest_known = known_highest_version().unwrap_or(cur);
+                    if latest_known > cur {
                         return;
                     }
                     if let Some(rem_retry) = fetch_remote_version().await {
-                        if rem_retry > cur {
+                        if rem_retry > latest_known {
                             info!(
-                                "Detected newer web container version after {delay_ms}ms retry: v{cur} -> v{rem_retry}"
+                                "Detected newer web container version after {delay_ms}ms retry: v{latest_known} -> v{rem_retry}"
                             );
                             mark_update_available(Some(rem_retry));
                             return;

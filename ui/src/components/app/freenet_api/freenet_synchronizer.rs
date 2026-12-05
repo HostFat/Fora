@@ -111,7 +111,7 @@ impl FreenetSynchronizer {
         self.message_tx.clone()
     }
 
-    pub async fn start(&mut self) {
+    pub fn start(&mut self) {
         info!("Starting FreenetSynchronizer");
         if self.message_rx.is_none() {
             info!("FreenetSynchronizer is already running, ignoring start request");
@@ -261,12 +261,42 @@ impl FreenetSynchronizer {
                         }
                     }
                     SynchronizerMessage::ConnectionLost => {
-                        // Clear the web API so is_connected() returns false, and reset DM sync state
-                        crate::util::defer(|| {
-                            WEB_API.write().take();
-                            *SYNC_STATUS.write() = SynchronizerStatus::Disconnected;
-                            crate::components::app::dm_inbox_contract::reset_sync_state_on_disconnect();
+                        // Clear the web API and reset sync state synchronously (start() already
+                        // runs inside the Dioxus runtime) so no subsequent SynchronizerMessage
+                        // observes stale Connected/Subscribed state before reconnect.
+                        WEB_API.write().take();
+                        *SYNC_STATUS.write() = SynchronizerStatus::Disconnected;
+
+                        // Mark every tracked board as Disconnected so reconnect re-subscribes cleanly.
+                        let mut board_keys: Vec<KeySetId> =
+                            BOARDS.peek().map.keys().copied().collect();
+                        for owner_vk in crate::components::app::PENDING_INVITES.peek().map.keys() {
+                            if !board_keys.contains(owner_vk) {
+                                board_keys.push(*owner_vk);
+                            }
+                        }
+                        SYNC_INFO.with_mut(|sync_info| {
+                            for owner_vk in &board_keys {
+                                sync_info.update_sync_status(
+                                    owner_vk,
+                                    BoardSyncStatus::Disconnected,
+                                );
+                            }
                         });
+
+                        // Reset all feature contract sync caches so reconnect re-subscribes
+                        // and refreshes cleanly without hitting stale in-flight or cooldown guards.
+                        crate::components::app::section_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::topic_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::activity_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::member_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::moderation_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::profile_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::secret_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::directory_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::dm_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::dm_inbox_contract::reset_sync_state_on_disconnect();
+
                         schedule_reconnect(
                             &mut consecutive_failures,
                             &mut reconnect_generation,
@@ -393,6 +423,96 @@ impl FreenetSynchronizer {
                                         error!("Error processing boards after connection: {}", e);
                                     } else {
                                         info!("Successfully processed boards after connection");
+                                    }
+
+                                    // Re-subscribe / refresh the active board's sections, shards,
+                                    // public directory (when viewing Explore), and personal vault
+                                    // after reconnect so live pushes resume immediately.
+                                    let active_board_plan = {
+                                        let owner_opt =
+                                            crate::components::app::CURRENT_BOARD.peek().owner_key;
+                                        owner_opt.and_then(|owner| {
+                                            let boards = BOARDS.peek();
+                                            let board = boards.map.get(&owner)?;
+                                            let self_profile_id = board.self_sk.member_id();
+                                            let self_member_id = (self_profile_id
+                                                != board.current_owner_id())
+                                            .then_some(self_profile_id);
+                                            let needs_secrets = board.is_private()
+                                                || !board.restricted_categories().is_empty();
+                                            let sectioned = board.board_state.mode
+                                                == fora_core::board_state::BoardModeV1::SectionedTopicIndex;
+                                            let section_ids = if sectioned {
+                                                board
+                                                    .board_state
+                                                    .sections
+                                                    .sections
+                                                    .iter()
+                                                    .filter_map(|entry| {
+                                                        entry
+                                                            .section
+                                                            .contract
+                                                            .map(|_| entry.section.id)
+                                                    })
+                                                    .collect::<Vec<_>>()
+                                            } else {
+                                                Vec::new()
+                                            };
+                                            Some((
+                                                owner,
+                                                self_profile_id,
+                                                self_member_id,
+                                                needs_secrets,
+                                                sectioned,
+                                                section_ids,
+                                            ))
+                                        })
+                                    };
+                                    if let Some((
+                                        owner,
+                                        self_profile_id,
+                                        self_member_id,
+                                        needs_secrets,
+                                        sectioned,
+                                        sections,
+                                    )) = active_board_plan
+                                    {
+                                        spawn_local(async move {
+                                            if !sectioned {
+                                                let _ = crate::components::app::activity_contract::load_activity(owner, None).await;
+                                            }
+                                            let profile_bucket = fora_core::board_state::profiles::profile_shard_bucket(&self_profile_id);
+                                            let _ = crate::components::app::profile_contract::load_profile_shard(owner, profile_bucket).await;
+                                            if let Some(member_id) = self_member_id {
+                                                let member_bucket = fora_core::board_state::member_shards::member_shard_bucket(&member_id);
+                                                let _ = crate::components::app::member_contract::load_member_shard(owner, member_bucket).await;
+                                            }
+                                            if needs_secrets {
+                                                let _ = crate::components::app::secret_contract::load_own_secret_shard(owner, self_profile_id).await;
+                                            }
+                                            let _ = crate::components::app::moderation_contract::load_moderation(owner, None).await;
+                                            for section in sections {
+                                                let _ = crate::components::app::section_contract::load_section_board(owner, section).await;
+                                                let _ = crate::components::app::activity_contract::load_activity(owner, Some(section)).await;
+                                            }
+                                        });
+                                    }
+                                    if crate::components::app::CURRENT_HASH
+                                        .peek()
+                                        .starts_with("#/explore")
+                                    {
+                                        spawn_local(async {
+                                            let _ = crate::components::app::directory_contract::load_directory(false).await;
+                                        });
+                                    }
+                                    if crate::util::hd_wallet::HD_STORE
+                                        .peek()
+                                        .as_ref()
+                                        .is_some_and(|s| s.vault_sync_enabled)
+                                    {
+                                        spawn_local(async {
+                                            let _ = crate::components::app::vault_contract::load_and_subscribe_vault().await;
+                                        });
                                     }
                                 } else {
                                     error!("API not available after successful connection");
@@ -541,6 +661,22 @@ impl FreenetSynchronizer {
                                         crate::components::app::directory_contract::handle_directory_not_found();
                                     });
                                     continue;
+                                }
+
+                                // If the error references the active personal encrypted vault
+                                // contract (e.g. GET failed / not found before first publish),
+                                // wake any pending 24-word restore waiter immediately.
+                                if let Some(vault_id) =
+                                    crate::components::app::vault_contract::active_vault_contract_id()
+                                {
+                                    let vault_id_str = vault_id.to_string();
+                                    if err_str.contains(&vault_id_str) {
+                                        info!(
+                                            "Personal vault contract {vault_id_str} error/not found on Freenet ({err_str}); notifying pending restore waiter"
+                                        );
+                                        crate::components::app::vault_contract::notify_vault_get_not_found();
+                                        continue;
+                                    }
                                 }
 
                                 // Log more details about the error

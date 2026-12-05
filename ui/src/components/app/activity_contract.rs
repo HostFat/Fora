@@ -72,6 +72,17 @@ pub struct ActivityBoard {
 pub static ACTIVITY_BOARDS: GlobalSignal<HashMap<ContractInstanceId, ActivityBoard>> =
     Global::new(HashMap::new);
 
+/// Reset cached sync/subscription flags after a WebSocket disconnect so the
+/// next load/view re-subscribes without discarding cached UI state.
+pub fn reset_sync_state_on_disconnect() {
+    ACTIVITY_BOARDS.with_mut(|boards| {
+        for board in boards.values_mut() {
+            board.synced = false;
+            board.last_fetch = 0;
+        }
+    });
+}
+
 #[cfg(feature = "example-data")]
 pub fn seed_activity(
     owner: KeySetId,
@@ -267,14 +278,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     state: state_bytes,
                     delta: delta_bytes,
                 } => {
-                    if !delta_bytes.as_ref().is_empty() {
-                        let delta =
-                            ciborium::de::from_reader::<ActivityDeltaV1, _>(delta_bytes.as_ref())
-                                .map_err(|error| format!("decode activity delta: {error}"))?;
-                        activity
-                            .apply_delta(&params, &delta)
-                            .map_err(|error| format!("apply activity delta: {error}"))?;
-                    } else if !state_bytes.as_ref().is_empty() {
+                    if !state_bytes.as_ref().is_empty() {
                         let network =
                             ciborium::de::from_reader::<ActivityStateV1, _>(state_bytes.as_ref())
                                 .map_err(|error| format!("decode activity update: {error}"))?;
@@ -285,6 +289,14 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         activity
                             .apply_delta(&params, &delta)
                             .map_err(|error| format!("apply activity state: {error}"))?;
+                    }
+                    if !delta_bytes.as_ref().is_empty() {
+                        let delta =
+                            ciborium::de::from_reader::<ActivityDeltaV1, _>(delta_bytes.as_ref())
+                                .map_err(|error| format!("decode activity delta: {error}"))?;
+                        activity
+                            .apply_delta(&params, &delta)
+                            .map_err(|error| format!("apply activity delta: {error}"))?;
                     }
                 }
                 _ => {}

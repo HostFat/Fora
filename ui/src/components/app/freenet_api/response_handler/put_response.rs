@@ -80,29 +80,53 @@ pub async fn handle_put_response(
                 });
             }
 
+            let current_status = SYNC_INFO.read().sync_status_of(&owner_vk);
+
             // The node accepted the published state: every revision it carried
             // is confirmed, and the posts waiting for a badge can clear.
             crate::util::defer(move || {
                 SYNC_INFO.with_mut(|info| info.mark_acked(&owner_vk));
             });
 
-            // Now subscribe to the contract
-            let subscribe_result = board_synchronizer.subscribe_to_contract(&key).await;
-
-            if let Err(e) = subscribe_result {
-                error!("Failed to subscribe to contract after PUT: {}", e);
-                let error_msg = e.to_string();
-                crate::util::defer(move || {
-                    SYNC_INFO
-                        .write()
-                        .update_sync_status(&owner_vk, BoardSyncStatus::Error(error_msg));
-                });
+            // Only issue a separate Subscribe when the board is not already
+            // Subscribed or Subscribing (e.g. `board_synchronizer::process_boards`
+            // already puts with `subscribe: true` and marks `Subscribing`, and
+            // `republish_board` callers send `Subscribe` right after putting).
+            // Never mark `Subscribed` prematurely before `SubscribeResponse` confirms.
+            if matches!(
+                current_status,
+                Some(BoardSyncStatus::Subscribed) | Some(BoardSyncStatus::Subscribing)
+            ) {
+                info!(
+                    "Board {:?} is already {:?}; skipping redundant Subscribe after PUT",
+                    MemberId::from(owner_vk),
+                    current_status
+                );
             } else {
-                crate::util::defer(move || {
-                    SYNC_INFO
-                        .write()
-                        .update_sync_status(&owner_vk, BoardSyncStatus::Subscribed);
-                });
+                let subscribe_result = board_synchronizer.subscribe_to_contract(&key).await;
+
+                if let Err(e) = subscribe_result {
+                    error!("Failed to subscribe to contract after PUT: {}", e);
+                    let error_msg = e.to_string();
+                    crate::util::defer(move || {
+                        SYNC_INFO
+                            .write()
+                            .update_sync_status(&owner_vk, BoardSyncStatus::Error(error_msg));
+                    });
+                } else {
+                    crate::util::defer(move || {
+                        SYNC_INFO.with_mut(|sync_info| {
+                            if sync_info.sync_status_of(&owner_vk)
+                                != Some(BoardSyncStatus::Subscribed)
+                            {
+                                sync_info.update_sync_status(
+                                    &owner_vk,
+                                    BoardSyncStatus::Subscribing,
+                                );
+                            }
+                        });
+                    });
+                }
             }
 
             // Log the current state of all boards after successful PUT

@@ -129,6 +129,7 @@ pub async fn create_section_page(owner: KeySetId, section: SectionId) -> Result<
     let (parent_state, owner_sk, current_owner, self_sk) = parent;
     let (signer_sk, authority) =
         resolve_section_page_signer(&parent_state, owner_sk, current_owner, self_sk)?;
+    ensure_section_loaded(owner, section).await?;
     let existing_pages = pages_for(owner, section);
     let page_size = page_size_for(owner, section).unwrap_or_else(current_topic_page_size);
 
@@ -209,20 +210,42 @@ pub async fn create_section_page(owner: KeySetId, section: SectionId) -> Result<
     .await
     .map_err(|error| format!("put section page: {error}"))?;
 
-    // Page 0 owns the signed extra page list.
+    // Page 0 owns the signed extra page list. Ensure page 0 is loaded/synced
+    // before reading `pages_for` so we never overwrite previously recorded pages.
     let page0_key = section_page_key(owner, section, 0);
     let page0_id = *page0_key.id();
     if !SECTION_BOARDS
-        .read()
+        .peek()
         .get(&page0_id)
         .map(|board| board.synced)
         .unwrap_or(false)
     {
-        let _ = load_section_page(owner, section, 0).await;
+        ensure_section_loaded(owner, section).await?;
+        if !SECTION_BOARDS
+            .peek()
+            .get(&page0_id)
+            .map(|board| board.synced)
+            .unwrap_or(false)
+        {
+            let _ = load_section_page(owner, section, 0).await;
+            for _ in 0..25 {
+                if SECTION_BOARDS
+                    .peek()
+                    .get(&page0_id)
+                    .map(|board| board.synced)
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+                crate::util::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        }
     }
     let mut pages = pages_for(owner, section);
     pages.retain(|existing| *existing > 0);
-    pages.push(page);
+    if !pages.contains(&page) {
+        pages.push(page);
+    }
     let list = AuthorizedTopicPageListV1::new_with_authority(
         section,
         pages,

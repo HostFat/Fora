@@ -1186,20 +1186,26 @@ pub async fn save_boards_direct() -> Result<(), String> {
     }
 }
 
-pub async fn save_boards_to_delegate() -> Result<(), String> {
-    if SAVE_RUNNING.swap(true, Ordering::SeqCst) {
-        SAVE_AGAIN.store(true, Ordering::SeqCst);
-        return Ok(());
+struct AtomicFlagGuard(&'static AtomicBool);
+
+impl Drop for AtomicFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
-    let mut result;
+}
+
+pub async fn save_boards_to_delegate() -> Result<(), String> {
     loop {
-        result = save_boards_once().await;
-        SAVE_RUNNING.store(false, Ordering::SeqCst);
-        // No await between these atomics, so no other task can interleave.
+        if SAVE_RUNNING.swap(true, Ordering::SeqCst) {
+            SAVE_AGAIN.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
+        let guard = AtomicFlagGuard(&SAVE_RUNNING);
+        let result = save_boards_once().await;
+        drop(guard);
         if !SAVE_AGAIN.swap(false, Ordering::SeqCst) {
             return result;
         }
-        SAVE_RUNNING.store(true, Ordering::SeqCst);
     }
 }
 
@@ -1310,7 +1316,15 @@ async fn save_boards_once() -> Result<(), String> {
 /// Add boards that another tab stored but this one never loaded. Local entries
 /// win: they may hold changes this tab has not saved yet.
 async fn merge_stored_boards() {
+    // Never run a save-merge read before the initial startup boards load has
+    // completed, so the two `BOARDS_STORAGE_KEY` reads can never misroute each other.
+    if !*crate::components::app::BOARDS_LOADED.peek() {
+        info!("Skipping merge_stored_boards: initial boards load not completed yet");
+        return;
+    }
+
     BOARDS_READ_FOR_MERGE.store(true, Ordering::SeqCst);
+    let merge_guard = AtomicFlagGuard(&BOARDS_READ_FOR_MERGE);
     let stored = match send_delegate_request(ChatDelegateRequestMsg::GetRequest {
         key: ChatDelegateKey::new(BOARDS_STORAGE_KEY.to_vec()),
     })
@@ -1321,7 +1335,7 @@ async fn merge_stored_boards() {
         }) => crate::board_data::Boards::decode(bytes.as_slice()),
         _ => None,
     };
-    BOARDS_READ_FOR_MERGE.store(false, Ordering::SeqCst);
+    drop(merge_guard);
 
     let Some(mut stored) = stored else {
         return;
@@ -1660,6 +1674,7 @@ fn legacy_migration_storage_key() -> String {
 /// delegates (in addition to everything returned by `ListRequest`).
 const KNOWN_LEGACY_APP_KEYS: &[&[u8]] = &[
     SIGNING_KEYS_VAULT_STORAGE_KEY,
+    crate::util::hd_wallet::MASTER_SEED_STORAGE_KEY,
     BOARDS_STORAGE_KEY,
     OWNED_IMAGES_STORAGE_KEY,
     PENDING_UPLOADS_STORAGE_KEY,
@@ -2490,6 +2505,23 @@ async fn fire_legacy_migration_request() {
                                         value_for_ui,
                                     ));
                                 });
+                            } else if key_bytes == crate::util::hd_wallet::MASTER_SEED_STORAGE_KEY {
+                                if let Some(parsed) =
+                                    crate::util::hd_wallet::MasterSeedStoreV1::decode(&value_for_ui)
+                                {
+                                    let sync_on = parsed.vault_sync_enabled;
+                                    crate::util::hd_wallet::cache_active_master_seed(Some(
+                                        parsed.master_seed,
+                                    ));
+                                    crate::util::defer(move || {
+                                        crate::util::hd_wallet::apply_loaded_hd_store(Some(parsed));
+                                        if sync_on {
+                                            crate::util::safe_spawn_local(async {
+                                                let _ = crate::components::app::vault_contract::load_and_subscribe_vault().await;
+                                            });
+                                        }
+                                    });
+                                }
                             }
                         }
                         other => {

@@ -582,6 +582,13 @@ pub fn ensure_identity_for_active_board() {
     }
     info!("DM identity: board became active");
     wasm_bindgen_futures::spawn_local(async {
+        struct EnsureRunningGuard;
+        impl Drop for EnsureRunningGuard {
+            fn drop(&mut self) {
+                ENSURE_RUNNING.store(false, Ordering::SeqCst);
+            }
+        }
+        let mut _guard = Some(EnsureRunningGuard);
         loop {
             ENSURE_DIRTY.store(false, Ordering::SeqCst);
             for attempt in 0..6 {
@@ -599,13 +606,14 @@ pub fn ensure_identity_for_active_board() {
                 }
             }
             if !ENSURE_DIRTY.swap(false, Ordering::SeqCst) {
-                ENSURE_RUNNING.store(false, Ordering::SeqCst);
+                drop(_guard.take());
                 if !ENSURE_DIRTY.swap(false, Ordering::SeqCst) {
                     return;
                 }
                 if ENSURE_RUNNING.swap(true, Ordering::SeqCst) {
                     return;
                 }
+                _guard = Some(EnsureRunningGuard);
             }
         }
     });

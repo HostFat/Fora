@@ -15,7 +15,7 @@ use freenet_stdlib::prelude::{
 };
 use fora_core::board_state::category_secrets::CategorySecretSet;
 use fora_core::board_state::member::MemberId;
-use fora_core::board_state::pq_secrets::PqSecretSet;
+use fora_core::board_state::pq_secrets::{AuthorizedPqSecretSet, PqSecretSet};
 use fora_core::board_state::secret_shards::{
     secret_shard_bucket, SecretShardDeltaV1, SecretShardParametersV1, SecretShardPqKeyEntryV1,
     SecretShardStateV1, SECRET_SHARD_COUNT,
@@ -71,6 +71,17 @@ pub struct SecretShardBoard {
 
 pub static SECRET_SHARDS: GlobalSignal<HashMap<ContractInstanceId, SecretShardBoard>> =
     Global::new(HashMap::new);
+
+/// Reset cached sync/subscription flags after a WebSocket disconnect so the
+/// next load/view re-subscribes without discarding cached UI state.
+pub fn reset_sync_state_on_disconnect() {
+    SECRET_SHARDS.with_mut(|shards| {
+        for board in shards.values_mut() {
+            board.synced = false;
+            board.last_fetch = 0;
+        }
+    });
+}
 
 pub fn secret_shard_key(owner: KeySetId, bucket: u16) -> ContractKey {
     let params = SecretShardParametersV1 { owner, bucket };
@@ -269,7 +280,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 let _ = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
                     key: *key.id(),
                     return_contract_code: false,
-                    subscribe: true,
+                    subscribe: false,
                     blocking_subscribe: false,
                 }))
                 .await;
@@ -365,13 +376,34 @@ pub async fn publish_board_secrets_from_state(
                 .pq_secrets
                 .push(set.clone());
         } else {
-            // Multi-bucket set: filter only if all recipients share one bucket;
-            // re-signed per-bucket sets are handled by callers on rotation.
+            // Multi-bucket set: re-sign each bucket subset with our local signing key
+            // when we are the original signer so standalone per-bucket verification succeeds.
+            let expected_signer = set.signer.unwrap_or_else(|| MemberId::from(&owner));
+            let local_signer = crate::components::app::BOARDS
+                .peek()
+                .map
+                .get(&owner)
+                .and_then(|bd| {
+                    if bd.is_current_owner() && bd.owner_key().member_id() == expected_signer {
+                        Some(bd.owner_key().clone())
+                    } else if bd.self_sk.member_id() == expected_signer {
+                        Some(bd.self_sk.clone())
+                    } else {
+                        None
+                    }
+                });
             for (bucket, secrets) in buckets {
-                let mut per_bucket = set.clone();
-                per_bucket.set = PqSecretSet {
+                let per_bucket_inner = PqSecretSet {
                     secrets,
                     ..set.set.clone()
+                };
+                let per_bucket = if let Some(ref sk) = local_signer {
+                    AuthorizedPqSecretSet::new(per_bucket_inner, sk)
+                        .with_optional_authority(set.authority.as_deref().cloned())
+                } else {
+                    let mut unsigned = set.clone();
+                    unsigned.set = per_bucket_inner;
+                    unsigned
                 };
                 let params = SecretShardParametersV1 { owner, bucket };
                 let mut probe = SecretShardStateV1::default();

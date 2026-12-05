@@ -50,21 +50,40 @@ pub static SEARCH_INDEX: GlobalSignal<HashMap<KeySetId, HashMap<MessageId, Index
     Global::new(HashMap::new);
 
 static SEARCH_SAVE_SCHEDULED: AtomicBool = AtomicBool::new(false);
+static SEARCH_SAVE_DIRTY: AtomicBool = AtomicBool::new(false);
 static SEARCH_LOAD_STARTED: AtomicBool = AtomicBool::new(false);
 
 fn schedule_search_index_save() {
     if crate::components::app::chat_delegate::LOCAL_RESET.load(Ordering::SeqCst) {
         return;
     }
+    SEARCH_SAVE_DIRTY.store(true, Ordering::SeqCst);
     if SEARCH_SAVE_SCHEDULED.swap(true, Ordering::SeqCst) {
         return;
     }
     crate::util::safe_spawn_local(async {
-        crate::util::sleep(std::time::Duration::from_millis(1_500)).await;
-        if let Err(error) = save_search_index_now().await {
-            dioxus::logger::tracing::warn!("could not save local search index: {error}");
+        struct SaveGuard;
+        impl Drop for SaveGuard {
+            fn drop(&mut self) {
+                SEARCH_SAVE_SCHEDULED.store(false, Ordering::SeqCst);
+            }
         }
-        SEARCH_SAVE_SCHEDULED.store(false, Ordering::SeqCst);
+        let mut _guard = Some(SaveGuard);
+        loop {
+            crate::util::sleep(std::time::Duration::from_millis(1_500)).await;
+            SEARCH_SAVE_DIRTY.store(false, Ordering::SeqCst);
+            drop(_guard.take());
+            if let Err(error) = save_search_index_now().await {
+                dioxus::logger::tracing::warn!("could not save local search index: {error}");
+            }
+            if !SEARCH_SAVE_DIRTY.load(Ordering::SeqCst) {
+                return;
+            }
+            if SEARCH_SAVE_SCHEDULED.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            _guard = Some(SaveGuard);
+        }
     });
 }
 

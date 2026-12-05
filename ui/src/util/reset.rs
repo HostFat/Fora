@@ -58,6 +58,9 @@ pub fn confirm_and_reset(skip_legacy: bool) {
                 BOARDS.with_mut(|boards| {
                     boards.map.clear();
                     boards.profiles.clear();
+                    boards.forgotten_profiles.clear();
+                    boards.forgotten_hd_profiles.clear();
+                    boards.archived_hd_profile_names.clear();
                     boards.board_order.clear();
                     boards.archived.clear();
                     boards.owned_images.clear();
@@ -67,6 +70,9 @@ pub fn confirm_and_reset(skip_legacy: bool) {
                     boards.blocked_image_hashes.clear();
                     boards.current_board_key = None;
                 });
+                crate::board_data::Boards::clear_cached_key_vault();
+                crate::util::hd_wallet::clear_in_memory_hd_seed();
+                crate::util::owned_images::clear_all_tombstones();
                 clear_fora_local_storage();
                 crate::components::app::search_index::clear_memory();
                 crate::components::app::select_board(None);

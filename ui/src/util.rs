@@ -221,12 +221,17 @@ export function keep_container_sticky_bottom_during_keyboard(id) {
 export function install_sticky_bottom_scroll(id) {
     const el = document.getElementById(id);
     if (!el || el.__stickyBottomInstalled) return;
+    if (typeof window.__foraStickyScrollCleanup === 'function') {
+        try { window.__foraStickyScrollCleanup(); } catch (e) {}
+        window.__foraStickyScrollCleanup = null;
+    }
     el.__stickyBottomInstalled = true;
     if (typeof el.__stickyBottom !== 'boolean') {
         el.__stickyBottom = true;
     }
     el.__lastClientHeight = el.clientHeight;
 
+    let cleaned = false;
     const snapIfPinned = () => {
         if (!el.isConnected) {
             cleanup();
@@ -281,6 +286,9 @@ export function install_sticky_bottom_scroll(id) {
     window.addEventListener('resize', snapIfPinned);
 
     const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        el.__stickyBottomInstalled = false;
         el.removeEventListener('scroll', onScroll);
         if (ro) {
             try { ro.disconnect(); } catch (e) {}
@@ -290,7 +298,11 @@ export function install_sticky_bottom_scroll(id) {
             vv.removeEventListener('resize', snapIfPinned);
         }
         window.removeEventListener('resize', snapIfPinned);
+        if (window.__foraStickyScrollCleanup === cleanup) {
+            window.__foraStickyScrollCleanup = null;
+        }
     };
+    window.__foraStickyScrollCleanup = cleanup;
 }
 export function install_shell_hash_bridge() {
     if (window.__fora_hash_bridge) return;

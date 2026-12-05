@@ -239,8 +239,9 @@ fn set_favicon() {
 /// Initialize the document title management system.
 /// Should be called once when the app starts.
 pub fn init_document_title_manager() {
-    // Only initialize once
-    if *TITLE_MANAGER_INITIALIZED.read() {
+    // Only initialize once — use `.peek()` so calling this inside a one-shot
+    // `use_effect` does not subscribe to `TITLE_MANAGER_INITIALIZED`.
+    if *TITLE_MANAGER_INITIALIZED.peek() {
         return;
     }
     *TITLE_MANAGER_INITIALIZED.write() = true;
@@ -248,9 +249,10 @@ pub fn init_document_title_manager() {
     // Set initial visibility state
     *DOCUMENT_VISIBLE.write() = get_visibility_state();
 
-    // Set initial title and tab icon
+    // Set initial tab icon; the dedicated reactive `DocumentTitleUpdater` effect
+    // handles `update_document_title()` so this init effect does not subscribe to
+    // `DOCUMENT_VISIBLE`, `CURRENT_BOARD`, or `BOARDS`.
     set_favicon();
-    update_document_title();
 
     // Add visibility change listener
     if let Some(document) = web_sys::window().and_then(|w| w.document()) {

@@ -71,6 +71,17 @@ pub struct MemberShardBoard {
 pub static MEMBER_SHARDS: GlobalSignal<HashMap<ContractInstanceId, MemberShardBoard>> =
     Global::new(HashMap::new);
 
+/// Reset cached sync/subscription flags after a WebSocket disconnect so the
+/// next load/view re-subscribes without discarding cached UI state.
+pub fn reset_sync_state_on_disconnect() {
+    MEMBER_SHARDS.with_mut(|shards| {
+        for board in shards.values_mut() {
+            board.synced = false;
+            board.last_fetch = 0;
+        }
+    });
+}
+
 /// Look up the founding board owner's full [`VerifyingKeySet`] from local board state.
 pub fn owner_verifying_keys_for(owner: KeySetId) -> Option<VerifyingKeySet> {
     crate::components::app::BOARDS
@@ -259,15 +270,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     state: state_bytes,
                     delta: delta_bytes,
                 } => {
-                    if !delta_bytes.as_ref().is_empty() {
-                        let delta = ciborium::de::from_reader::<MemberShardDeltaV1, _>(
-                            delta_bytes.as_ref(),
-                        )
-                        .map_err(|error| format!("decode member shard delta: {error}"))?;
-                        state
-                            .apply_delta(&params, &delta)
-                            .map_err(|error| format!("apply member shard delta: {error}"))?;
-                    } else if !state_bytes.as_ref().is_empty() {
+                    if !state_bytes.as_ref().is_empty() {
                         let network = ciborium::de::from_reader::<MemberShardStateV1, _>(
                             state_bytes.as_ref(),
                         )
@@ -279,6 +282,15 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         state
                             .apply_delta(&params, &delta)
                             .map_err(|error| format!("apply member shard state: {error}"))?;
+                    }
+                    if !delta_bytes.as_ref().is_empty() {
+                        let delta = ciborium::de::from_reader::<MemberShardDeltaV1, _>(
+                            delta_bytes.as_ref(),
+                        )
+                        .map_err(|error| format!("decode member shard delta: {error}"))?;
+                        state
+                            .apply_delta(&params, &delta)
+                            .map_err(|error| format!("apply member shard delta: {error}"))?;
                     }
                 }
                 _ => {}

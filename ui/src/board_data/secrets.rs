@@ -57,9 +57,13 @@ impl BoardData {
             }
         }
 
-        // Forget categories that no longer have a secret set.
-        self.category_secrets
-            .retain(|id, _| self.board_state.category_secrets.set(id).is_some());
+        // Forget categories that no longer have a secret set when the board state
+        // carries inline category secret sets (skip on slim-root boards where sets
+        // live in `secret-contract` or arrive via invite links).
+        if !self.board_state.category_secrets.categories.is_empty() {
+            self.category_secrets
+                .retain(|id, _| self.board_state.category_secrets.set(id).is_some());
+        }
 
         self.decrypt_pq_category_secrets();
     }
@@ -535,7 +539,12 @@ impl BoardData {
                 }
             }
         }
-        self.current_secret_version = Some(current_version);
+        if current_version > self.current_secret_version.unwrap_or(0)
+            || (self.current_secret_version.is_none()
+                && (self.secrets.is_empty() || self.secrets.contains_key(&current_version)))
+        {
+            self.current_secret_version = Some(current_version);
+        }
         self.decrypt_pq_board_secrets();
     }
 
@@ -597,7 +606,12 @@ impl BoardData {
                 }
             }
         }
-        self.current_secret_version = Some(current_version);
+        if current_version > self.current_secret_version.unwrap_or(0)
+            || (self.current_secret_version.is_none()
+                && (self.secrets.is_empty() || self.secrets.contains_key(&current_version)))
+        {
+            self.current_secret_version = Some(current_version);
+        }
         for key in &candidates {
             self.decrypt_pq_board_secrets_for_key(key);
         }

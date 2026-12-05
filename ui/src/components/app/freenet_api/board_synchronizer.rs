@@ -49,6 +49,8 @@ impl BoardSynchronizer {
         // Set when the owner hands the board secret to a newly joined member,
         // so an update is sent without waiting for the next sync tick.
         let mut distributed_secrets = false;
+        let mut applied_state: Option<ChatBoardStateV1> = None;
+        let delta_for_baseline = delta.clone();
 
         BOARDS.with_mut(|boards| {
             if let Some(board_data) = boards.map.get_mut(&owner_vk) {
@@ -62,6 +64,7 @@ impl BoardSynchronizer {
                     .apply_delta(&state_clone, &params, &Some(delta))
                 {
                     Ok(_) => {
+                        applied_state = Some(board_data.board_state.clone());
                         board_data.decrypt_board_secrets();
                         board_data.decrypt_category_secrets();
 
@@ -151,6 +154,30 @@ impl BoardSynchronizer {
                 warn!("Board not found in boards map for apply_delta, ignoring delta");
             }
         });
+
+        // Advance the last-synced baseline with the received remote delta so the
+        // next ProcessBoards does not echo the received delta back to the network.
+        // If local changes are still unacked, advance the previous baseline with the
+        // remote delta so pending local changes are preserved for publishing.
+        if let Some(new_state) = applied_state {
+            SYNC_INFO.with_mut(|sync_info| {
+                sync_info.register_new_board(owner_vk);
+                if sync_info.has_unacked(&owner_vk) {
+                    if let Some(mut baseline) = sync_info.last_synced_state(&owner_vk) {
+                        let params = ChatBoardParametersV1 { owner: owner_vk };
+                        let before = baseline.clone();
+                        if baseline
+                            .apply_delta(&before, &params, &Some(delta_for_baseline))
+                            .is_ok()
+                        {
+                            sync_info.update_last_synced_state(&owner_vk, &baseline);
+                            return;
+                        }
+                    }
+                }
+                sync_info.update_last_synced_state(&owner_vk, &new_state);
+            });
+        }
 
         // Update document title after BOARDS.with_mut completes (update_document_title calls BOARDS.read())
         update_document_title();

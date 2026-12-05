@@ -80,6 +80,17 @@ pub struct ModerationBoard {
 pub static MODERATION_BOARDS: GlobalSignal<HashMap<ContractInstanceId, ModerationBoard>> =
     Global::new(HashMap::new);
 
+/// Reset cached sync/subscription flags after a WebSocket disconnect so the
+/// next load/view re-subscribes without discarding cached UI state.
+pub fn reset_sync_state_on_disconnect() {
+    MODERATION_BOARDS.with_mut(|boards| {
+        for board in boards.values_mut() {
+            board.synced = false;
+            board.last_fetch = 0;
+        }
+    });
+}
+
 pub fn moderation_key(owner: KeySetId, section: Option<SectionId>) -> ContractKey {
     let params = ModerationParametersV1 { owner, section };
     let parameters = Parameters::from(to_cbor_vec(&params));
@@ -323,15 +334,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     state: state_bytes,
                     delta: delta_bytes,
                 } => {
-                    if !delta_bytes.as_ref().is_empty() {
-                        let delta = ciborium::de::from_reader::<ReportFeedDeltaV1, _>(
-                            delta_bytes.as_ref(),
-                        )
-                        .map_err(|error| format!("decode moderation delta: {error}"))?;
-                        state
-                            .apply_delta(&params, &delta)
-                            .map_err(|error| format!("apply moderation delta: {error}"))?;
-                    } else if !state_bytes.as_ref().is_empty() {
+                    if !state_bytes.as_ref().is_empty() {
                         let network = ciborium::de::from_reader::<ReportFeedStateV1, _>(
                             state_bytes.as_ref(),
                         )
@@ -349,6 +352,15 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                         state
                             .apply_delta(&params, &delta)
                             .map_err(|error| format!("apply moderation state: {error}"))?;
+                    }
+                    if !delta_bytes.as_ref().is_empty() {
+                        let delta = ciborium::de::from_reader::<ReportFeedDeltaV1, _>(
+                            delta_bytes.as_ref(),
+                        )
+                        .map_err(|error| format!("decode moderation delta: {error}"))?;
+                        state
+                            .apply_delta(&params, &delta)
+                            .map_err(|error| format!("apply moderation delta: {error}"))?;
                     }
                 }
                 _ => {}

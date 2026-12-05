@@ -469,11 +469,17 @@ impl ResponseHandler {
                                         }
 
                                         // Check if this is the startup boards load.
-                                        // Save-merge reads must not re-run startup.
-                                        if key.as_bytes() == BOARDS_STORAGE_KEY
-                                            && !crate::components::app::chat_delegate::BOARDS_READ_FOR_MERGE
-                                                .swap(false, std::sync::atomic::Ordering::SeqCst)
-                                        {
+                                        // Save-merge reads must not re-run startup; the RAII guard
+                                        // in `merge_stored_boards()` owns clearing the flag.
+                                        if key.as_bytes() == BOARDS_STORAGE_KEY {
+                                            if crate::components::app::chat_delegate::BOARDS_READ_FOR_MERGE
+                                                .load(std::sync::atomic::Ordering::SeqCst)
+                                            {
+                                                info!(
+                                                    "Ignoring unmatched boards_data GetResponse while save-merge is active"
+                                                );
+                                                continue;
+                                            }
                                             if let Some(boards_data) = value {
                                                 // Decode with per-board recovery support
                                                 match Boards::decode(&boards_data)
@@ -985,9 +991,10 @@ pub(crate) async fn republish_board(
         code,
         Parameters::from(crate::util::to_cbor_vec(&parameters)),
     )));
+    let slim_state = state.slim_root_projection();
     let request = ContractRequest::Put {
         contract,
-        state: WrappedState::new(crate::util::to_cbor_vec(state)),
+        state: WrappedState::new(crate::util::to_cbor_vec(&slim_state)),
         related_contracts: Default::default(),
         subscribe: false,
         blocking_subscribe: false,
