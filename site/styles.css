@@ -327,6 +327,21 @@ a {
   color: var(--text-muted);
 }
 
+.mini-steps {
+  margin: 4px 0 6px;
+  padding-inline-start: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.9rem;
+  color: var(--text);
+}
+
+.mini-steps li::marker {
+  color: var(--accent);
+  font-weight: 700;
+}
+
 .card-actions {
   margin-top: auto;
   padding-top: 8px;

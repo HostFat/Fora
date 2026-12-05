@@ -6,11 +6,11 @@
   // Support Forum button opens Explore on web.freenet.org.
   const SUPPORT_BOARD_ID = "";
   const GATEWAY_ORIGIN = "https://web.freenet.org";
-  const LOCAL_ORIGIN = "http://127.0.0.1:7509";
+  const FREENET_OPEN_ORIGIN = "https://freenet.org/open";
   const STORAGE_KEY = "freefora_site_lang_v1";
   const RTL_LOCALES = new Set(["ar", "fa"]);
 
-  const localBase = `${LOCAL_ORIGIN}/v1/contract/web/${CONTRACT_ID}/`;
+  const freenetOpenBase = `${FREENET_OPEN_ORIGIN}/#${CONTRACT_ID}/`;
   const gatewayBase = `${GATEWAY_ORIGIN}/v1/contract/web/${CONTRACT_ID}/`;
   const supportRoute = SUPPORT_BOARD_ID ? `#/view/${SUPPORT_BOARD_ID}` : "#/explore";
 
@@ -23,8 +23,8 @@
   const supportNote = document.getElementById("support-note");
   const contractCode = document.getElementById("contract-id-code");
 
-  if (ctaLocal) ctaLocal.href = localBase;
-  if (cardLocal) cardLocal.href = localBase;
+  if (ctaLocal) ctaLocal.href = freenetOpenBase;
+  if (cardLocal) cardLocal.href = freenetOpenBase;
   if (ctaGateway) ctaGateway.href = `${gatewayBase}#/explore`;
   if (cardGateway) cardGateway.href = `${gatewayBase}#/explore`;
   if (footerGateway) footerGateway.href = `${gatewayBase}#/explore`;
