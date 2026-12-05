@@ -38,12 +38,117 @@ pub fn reset_spectator_fetch(owner_vk: &KeySetId) {
     });
 }
 
+/// Immediately mark a read-only preview board as unavailable (e.g. after fast
+/// timeout or explicit `"contract not found"` response from the node) and
+/// auto-hide its Explore directory entry on this device.
+pub fn mark_spectator_unavailable(owner_vk: KeySetId) {
+    let still_awaiting = BOARDS.peek().map.get(&owner_vk).is_some_and(|b| {
+        b.spectator && b.is_awaiting_initial_sync()
+    });
+    if !still_awaiting {
+        return;
+    }
+    let was_already_unavailable = is_spectator_unavailable(&owner_vk);
+    let now = crate::util::get_current_system_time()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as f64)
+        .unwrap_or(0.0);
+    SPECTATOR_FETCHES.with_mut(|fetches| {
+        let entry = fetches.entry(owner_vk).or_insert((now, 0));
+        entry.0 = now;
+        if entry.1 < SPECTATOR_UNAVAILABLE_AFTER_ATTEMPTS {
+            entry.1 = SPECTATOR_UNAVAILABLE_AFTER_ATTEMPTS;
+        }
+    });
+    if !was_already_unavailable {
+        if let Some(listing) =
+            crate::components::app::directory_contract::listing_for_board(&owner_vk)
+        {
+            let b58 = bs58::encode(owner_vk.as_bytes()).into_string();
+            crate::components::app::hide_directory_board(b58, listing.name);
+            crate::components::app::toasts::show(crate::i18n::t(
+                "Forum could not be reached on Freenet and was hidden from Explore.",
+            ));
+        }
+    }
+}
+
+/// Send one `ContractRequest::Get` for a single read-only preview board and
+/// record the attempt timestamp.
+async fn send_spectator_get(owner_vk: KeySetId) {
+    if WEB_API.read().is_none() {
+        return;
+    }
+    let still_awaiting = BOARDS.peek().map.get(&owner_vk).is_some_and(|b| {
+        b.spectator && b.is_awaiting_initial_sync()
+    });
+    if !still_awaiting {
+        return;
+    }
+    let contract_key = crate::util::owner_vk_to_contract_key(&owner_vk);
+    let request = ContractRequest::Get {
+        key: *contract_key.id(),
+        return_contract_code: true,
+        subscribe: true,
+        blocking_subscribe: false,
+    };
+    let now = crate::util::get_current_system_time()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as f64)
+        .unwrap_or(0.0);
+    match crate::components::app::send_client_request(ClientRequest::ContractOp(request)).await {
+        Ok(_) => {
+            info!(
+                "Requesting state for read-only board {:?}",
+                fora_core::board_state::member::MemberId::from(&owner_vk)
+            );
+            SPECTATOR_FETCHES.with_mut(|fetches| {
+                let entry = fetches.entry(owner_vk).or_insert((0.0, 0));
+                entry.0 = now;
+                entry.1 = entry.1.saturating_add(1);
+            });
+        }
+        Err(error) => warn!(
+            "Could not request the state for read-only board {:?}: {error}",
+            fora_core::board_state::member::MemberId::from(&owner_vk)
+        ),
+    }
+}
+
+/// Fast interactive fetch schedule (~12s total) for a preview board the user
+/// just opened or retried:
+/// - t = 0s: immediate `GET`
+/// - t = 5s: quick second `GET` if state has not arrived
+/// - t = 12s: mark unavailable (and auto-hide from Explore) if still unanswered
+fn spawn_fast_spectator_fetch(owner_vk: KeySetId) {
+    crate::util::safe_spawn_local(async move {
+        send_spectator_get(owner_vk).await;
+        crate::util::sleep(std::time::Duration::from_secs(5)).await;
+        let still_waiting = BOARDS
+            .peek()
+            .map
+            .get(&owner_vk)
+            .is_some_and(|b| b.spectator && b.is_awaiting_initial_sync());
+        if !still_waiting || is_spectator_unavailable(&owner_vk) {
+            return;
+        }
+        send_spectator_get(owner_vk).await;
+        crate::util::sleep(std::time::Duration::from_secs(7)).await;
+        let still_waiting = BOARDS
+            .peek()
+            .map
+            .get(&owner_vk)
+            .is_some_and(|b| b.spectator && b.is_awaiting_initial_sync());
+        if still_waiting && !is_spectator_unavailable(&owner_vk) {
+            mark_spectator_unavailable(owner_vk);
+        }
+    });
+}
+
 /// Reset retry state and immediately re-request a read-only preview board from Freenet.
 pub fn retry_spectator_board(owner_vk: KeySetId) {
     reset_spectator_fetch(&owner_vk);
-    crate::util::safe_spawn_local(async {
-        fetch_pending_spectator_boards().await;
-    });
+    spawn_fast_spectator_fetch(owner_vk);
 }
 
 /// Hide an unreachable preview forum from Explore, drop its local placeholder,
@@ -122,10 +227,9 @@ pub fn open_spectator_board(owner_vk: KeySetId) -> Result<(), String> {
         fora_core::board_state::member::MemberId::from(&owner_vk),
         contract_key.id()
     );
-    // Trigger an immediate fetch instead of waiting for the next periodic tick.
-    crate::util::safe_spawn_local(async {
-        fetch_pending_spectator_boards().await;
-    });
+    // Trigger an immediate fast fetch schedule (~12s timeout) instead of
+    // waiting for the 60s background housekeeping tick.
+    spawn_fast_spectator_fetch(owner_vk);
     Ok(())
 }
 

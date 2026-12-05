@@ -1564,40 +1564,44 @@ pub fn TopicIndexView(
                 }
 
                 // --- TOPICS LIST HEADER + SORT TOGGLE ---
-                div { class: "flex items-center justify-between gap-3 flex-wrap pt-1",
-                    h2 { class: "text-base font-semibold text-text",
-                        {if active_filter.is_some() {
-                            tf("Topics ({count})", &[("count", &total.to_string())])
-                        } else {
-                            tf("Recent Topics ({count})", &[("count", &total.to_string())])
-                        }}
-                    }
-                    div { class: "flex items-center gap-1 text-xs",
-                        button {
-                            r#type: "button",
-                            class: if current_sort == SortMode::RecentActivity {
-                                "px-2.5 py-1 rounded-md bg-accent/20 text-accent font-medium"
+                if !(board_data.spectator && board_data.is_awaiting_initial_sync()) {
+                    div { class: "flex items-center justify-between gap-3 flex-wrap pt-1",
+                        h2 { class: "text-base font-semibold text-text",
+                            {if active_filter.is_some() {
+                                tf("Topics ({count})", &[("count", &total.to_string())])
                             } else {
-                                "px-2.5 py-1 rounded-md bg-surface text-text-muted hover:text-text"
-                            },
-                            onclick: move |_| sort_mode.set(SortMode::RecentActivity),
-                            {t("Recent activity")}
+                                tf("Recent Topics ({count})", &[("count", &total.to_string())])
+                            }}
                         }
-                        button {
-                            r#type: "button",
-                            class: if current_sort == SortMode::Newest {
-                                "px-2.5 py-1 rounded-md bg-accent/20 text-accent font-medium"
-                            } else {
-                                "px-2.5 py-1 rounded-md bg-surface text-text-muted hover:text-text"
-                            },
-                            onclick: move |_| sort_mode.set(SortMode::Newest),
-                            {t("Newest")}
+                        div { class: "flex items-center gap-1 text-xs",
+                            button {
+                                r#type: "button",
+                                class: if current_sort == SortMode::RecentActivity {
+                                    "px-2.5 py-1 rounded-md bg-accent/20 text-accent font-medium"
+                                } else {
+                                    "px-2.5 py-1 rounded-md bg-surface text-text-muted hover:text-text"
+                                },
+                                onclick: move |_| sort_mode.set(SortMode::RecentActivity),
+                                {t("Recent activity")}
+                            }
+                            button {
+                                r#type: "button",
+                                class: if current_sort == SortMode::Newest {
+                                    "px-2.5 py-1 rounded-md bg-accent/20 text-accent font-medium"
+                                } else {
+                                    "px-2.5 py-1 rounded-md bg-surface text-text-muted hover:text-text"
+                                },
+                                onclick: move |_| sort_mode.set(SortMode::Newest),
+                                {t("Newest")}
+                            }
                         }
                     }
                 }
 
                 // --- FORUM-STYLE TOPIC ROWS (PostRow) ---
-                if visible.is_empty() {
+                if board_data.spectator && board_data.is_awaiting_initial_sync() {
+                    // Loading / unavailable card is already shown above.
+                } else if visible.is_empty() {
                     p { class: "text-text-muted text-sm", {t("No topics yet. Use New Topic to start the first discussion.")} }
                 } else {
                     div { class: "flex flex-col gap-2",

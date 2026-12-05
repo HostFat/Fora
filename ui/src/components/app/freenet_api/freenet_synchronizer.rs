@@ -551,6 +551,29 @@ impl FreenetSynchronizer {
                                         }
 
                                         if found {
+                                            // If a read-only preview board explicitly returned "contract not found",
+                                            // mark it unavailable right away instead of waiting for further ticks.
+                                            let spectator_not_found: Vec<KeySetId> = {
+                                                let boards = BOARDS.read();
+                                                matching_boards
+                                                    .iter()
+                                                    .copied()
+                                                    .filter(|bk| {
+                                                        boards.map.get(bk).is_some_and(|bd| {
+                                                            bd.spectator
+                                                                && bd.is_awaiting_initial_sync()
+                                                        })
+                                                    })
+                                                    .collect()
+                                            };
+                                            if !spectator_not_found.is_empty() {
+                                                crate::util::defer(move || {
+                                                    for bk in spectator_not_found {
+                                                        crate::util::spectator::mark_spectator_unavailable(bk);
+                                                    }
+                                                });
+                                            }
+
                                             // This is likely a race condition where the contract creation
                                             // hasn't completed before we try to access it
                                             // see: https://github.com/freenet/freenet-core/issues/1470
