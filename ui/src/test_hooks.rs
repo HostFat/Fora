@@ -125,6 +125,3 @@ pub fn install() {
 
     let _ = Reflect::set(&window, &JsValue::from_str("__foraTest"), &api);
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn install() {}

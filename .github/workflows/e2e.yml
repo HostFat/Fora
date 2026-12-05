@@ -90,8 +90,8 @@ jobs:
 
     - name: Build stylesheet
       run: |
-        nix develop --command npm --prefix ui ci --no-audit --no-fund
-        nix develop --command npm --prefix ui run build:css
+        npm --prefix ui ci --no-audit --no-fund
+        npm --prefix ui run build:css
 
     # Run the Node process outside Nix: WebKit crashes when it inherits the
     # Nix dev shell's library paths. Only dx needs the shell.

@@ -13,8 +13,5 @@
 
 public/*
 !public/contracts/
-!public/contracts/board_contract.wasm
-!public/contracts/fora_delegate.wasm
 !public/i18n/
-!public/i18n/*.json
 node_modules/

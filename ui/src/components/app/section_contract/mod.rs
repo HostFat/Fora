@@ -350,7 +350,7 @@ pub fn reset_sync_state_on_disconnect() {
 
 /// Seed a pre-built section page 0 manifest into `SECTION_BOARDS` for the
 /// static `example-data` build.
-#[cfg(feature = "example-data")]
+#[cfg(all(feature = "example-data", target_arch = "wasm32"))]
 pub fn seed_section_manifest(
     owner: KeySetId,
     section: SectionId,

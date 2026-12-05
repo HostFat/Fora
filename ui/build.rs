@@ -63,11 +63,21 @@ fn main() {
     generate_legacy_delegates();
     generate_wasm_hashes();
 
-    // Note: We intentionally do NOT use cargo:rerun-if-changed here.
-    // Without it, Cargo will re-run this build script on every compilation,
-    // ensuring the timestamp is always fresh. This is important for development
-    // to verify which version of the code is deployed. The registry file is
-    // re-read on every run for the same reason.
+    // Explicit rerun directives so incremental builds pick up delegate registry,
+    // contract WASM, git HEAD, and deploy version updates without a manual touch.
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../legacy_delegates.toml");
+    println!("cargo:rerun-if-changed=../legacy_dm_delegates.toml");
+    println!("cargo:rerun-if-changed=public/contracts");
+    println!("cargo:rerun-if-changed=../.git/HEAD");
+    if let Ok(head) = fs::read_to_string("../.git/HEAD") {
+        if let Some(ref_path) = head.trim().strip_prefix("ref: ") {
+            if PathBuf::from("../.git").join(ref_path).exists() {
+                println!("cargo:rerun-if-changed=../.git/{ref_path}");
+            }
+        }
+    }
+    println!("cargo:rerun-if-env-changed=WEB_CONTAINER_VERSION");
 }
 
 /// Turn `legacy_delegates.toml` into the `LEGACY_DELEGATES` const the UI uses.
@@ -248,6 +258,7 @@ fn generate_wasm_hashes() {
     let mut dm_delegate_hash: Option<[u8; 32]> = None;
 
     for (const_name, filename) in assets {
+        println!("cargo:rerun-if-changed=public/contracts/{filename}");
         let path = contracts_dir.join(filename);
         let bytes = fs::read(&path).unwrap_or_else(|e| {
             panic!(

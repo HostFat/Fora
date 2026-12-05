@@ -10,7 +10,7 @@ example-data = []
 no-sync = []
 
 [dependencies]
-bs58 = "0.5.0"
+bs58.workspace = true
 serde.workspace = true
 fora-topic-core.workspace = true
 fora-directory-core.workspace = true
@@ -90,7 +90,7 @@ serde_bytes = "0.11"
 markdown = "1.0.0-alpha.21"
 identicon-rs = "7.1"
 base64.workspace = true
-ciborium = "0.2.2"
+ciborium.workspace = true
 js-sys = "0.3.64"
 thiserror = "2.0.12"
 log = "0.4" # Add log crate
@@ -110,4 +110,4 @@ futures-timer = { version = "3.0.3", features = ["wasm-bindgen"] }
 # Add this section for the build script
 [build-dependencies]
 blake3.workspace = true
-chrono = "0.4"
+chrono.workspace = true

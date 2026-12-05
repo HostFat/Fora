@@ -9,9 +9,12 @@
 //!   `<html>`.
 
 use dioxus::prelude::{Global, GlobalSignal, ReadableExt};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(target_arch = "wasm32")]
+use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
+#[cfg(target_arch = "wasm32")]
 const LANGUAGE_STORAGE_KEY: &str = "fora-language";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -257,6 +260,7 @@ pub static I18N_REVISION: GlobalSignal<u64> = Global::new(|| 0);
 static CATALOGS: LazyLock<Mutex<HashMap<Locale, HashMap<String, String>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+#[cfg(target_arch = "wasm32")]
 static IN_FLIGHT_LOCALES: LazyLock<Mutex<HashSet<Locale>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 

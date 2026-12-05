@@ -12,9 +12,12 @@ const dx = process.env.DX_BIN || "dx";
 const port = Number(process.env.PORT ?? 8082);
 const host = process.env.HOST ?? "127.0.0.1";
 
+const targetDir = process.env.CARGO_TARGET_DIR
+  ? path.resolve(process.env.CARGO_TARGET_DIR)
+  : path.resolve("..", "target");
 const candidates = [
-  path.resolve("..", "target", "dx", "fora-ui", "debug", "web", "public"),
-  path.resolve("..", "target", "dx", "fora-ui", "release", "web", "public"),
+  path.join(targetDir, "dx", "fora-ui", "debug", "web", "public"),
+  path.join(targetDir, "dx", "fora-ui", "release", "web", "public"),
 ];
 const existingBundle = candidates.find((candidate) =>
   existsSync(path.join(candidate, "index.html")),
@@ -25,16 +28,25 @@ if (process.env.SKIP_DX_BUILD === "1" && existingBundle) {
   // A clean checkout has no generated styles.css. The stylesheet is enough for
   // the static server and the dx build; node_modules is only needed to generate
   // it. CI downloads the stylesheet from the Rust job and skips npm entirely.
-  const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   if (!existsSync(path.resolve("assets", "styles.css"))) {
     console.log("Installing UI dependencies and building Tailwind CSS...");
-    let step = spawnSync(npm, ["install", "--no-audit", "--no-fund"], {
+    const npmOptions = {
       stdio: "inherit",
-    });
+      shell: process.platform === "win32",
+    };
+    let step = spawnSync("npm", ["install", "--no-audit", "--no-fund"], npmOptions);
+    if (step.error) {
+      console.error(`Could not run npm install: ${step.error.message}`);
+      process.exit(1);
+    }
     if (step.status !== 0) {
       process.exit(step.status ?? 1);
     }
-    step = spawnSync(npm, ["run", "build:css"], { stdio: "inherit" });
+    step = spawnSync("npm", ["run", "build:css"], npmOptions);
+    if (step.error) {
+      console.error(`Could not run npm run build:css: ${step.error.message}`);
+      process.exit(1);
+    }
     if (step.status !== 0) {
       process.exit(step.status ?? 1);
     }
@@ -99,7 +111,7 @@ const root = candidates.find((candidate) =>
 );
 if (!root) {
   console.error(
-    "Could not find target/dx/fora-ui/*/web/public/index.html after dx build.",
+    `Could not find ${path.join(targetDir, "dx", "fora-ui", "*", "web", "public", "index.html")} after dx build.`,
   );
   process.exit(1);
 }

@@ -28,13 +28,13 @@ npm test
 
 Use `-Project chromium`, `-Project firefox` or `-Project webkit` for one
 browser, or `-Headed` to watch the run. The projects are Chromium, Firefox,
-WebKit and mobile Chrome. On CI the workflow installs the browsers with their
-system dependencies and runs Playwright inside the Nix shell, which provides
-`dx`.
+WebKit and mobile Chrome. On CI, `.github/workflows/rust.yml` builds the static
+`example-data` UI bundle once inside the Nix dev shell (which provides `dx`)
+and runs Playwright against that artifact without Nix or Rust.
 
 ## Fixtures
 
-`example-data` seeds four boards:
+`example-data` seeds five boards:
 
 | Board | Visible identity |
 |---|---|
@@ -75,10 +75,15 @@ valid invite opens the join screen and creates a new identity.
 
 ## CI
 
-`.github/workflows/e2e.yml` runs the suite on every push and pull request to
-`trunk`. It installs Chromium, Firefox and WebKit with `--with-deps`, runs
-Playwright inside the Nix dev shell (for `dx`), and uploads `playwright-report`
-and `test-results` when a test fails.
+Push and pull request E2E runs live in `.github/workflows/rust.yml`: the
+`e2e-build` job builds the static `example-data,no-sync` UI bundle once inside
+the Nix dev shell, and the `e2e` matrix downloads it and runs Playwright with
+`SKIP_DX_BUILD=1` (Chromium on pushes to `trunk`; Chromium, Firefox, WebKit and
+mobile Chrome on pull requests), uploading `playwright-report-<browser>` on
+failure.
+
+`.github/workflows/e2e.yml` is `workflow_dispatch`-only for standalone manual
+runs (a single selected project or the full browser matrix).
 
 ## Notes
 

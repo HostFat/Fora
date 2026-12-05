@@ -35,6 +35,9 @@ function Invoke-TestStep {
         @("test") + $TargetArgs
     }
     if ($Filter) {
+        if ($useNextest) {
+            $argsList += "--no-tests=pass"
+        }
         $argsList += $Filter
     }
     & cargo @argsList
@@ -47,27 +50,33 @@ function Invoke-TestStep {
     }
 }
 
+function Invoke-ContractTests {
+    Invoke-TestStep "fora-contract" @("--locked", "--manifest-path", "fora-contract/Cargo.toml", "--lib")
+    $isolatedContracts = @(
+        "fora-delegate", "fora-blob",
+        "dm-contract", "dm-inbox-contract", "dm-delegate",
+        "topic-contract", "section-contract", "activity-contract",
+        "moderation-contract", "profile-contract", "member-contract",
+        "secret-contract", "directory-contract", "vault-contract"
+    )
+    foreach ($dir in $isolatedContracts) {
+        Invoke-TestStep $dir @("--locked", "--manifest-path", "$dir/Cargo.toml")
+    }
+}
+
 $total = [System.Diagnostics.Stopwatch]::StartNew()
 $selected = $Core -or $Topic -or $Ui -or $Contracts
 
 if ($All) {
     Invoke-TestStep "workspace" @("--workspace")
+    Invoke-TestStep "fora-ui (example-data)" @("-p", "fora-ui", "--features", "example-data")
+    if ($Contracts) {
+        Invoke-ContractTests
+    }
 } elseif ($selected) {
     if ($Core) { Invoke-TestStep "fora-core --lib" @("-p", "fora-core", "--lib") }
     if ($Topic) { Invoke-TestStep "fora-topic-core --lib" @("-p", "fora-topic-core", "--lib") }
-    if ($Contracts) {
-        Invoke-TestStep "fora-contract" @("--locked", "--manifest-path", "fora-contract/Cargo.toml", "--lib")
-        $isolatedContracts = @(
-            "fora-delegate", "fora-blob",
-            "dm-contract", "dm-inbox-contract", "dm-delegate",
-            "topic-contract", "section-contract", "activity-contract",
-            "moderation-contract", "profile-contract", "member-contract",
-            "secret-contract", "directory-contract", "vault-contract"
-        )
-        foreach ($dir in $isolatedContracts) {
-            Invoke-TestStep $dir @("--locked", "--manifest-path", "$dir/Cargo.toml")
-        }
-    }
+    if ($Contracts) { Invoke-ContractTests }
     if ($Ui) { Invoke-TestStep "fora-ui" @("-p", "fora-ui", "--bin", "fora-ui") }
 } else {
     Invoke-TestStep "fora-core --lib" @("-p", "fora-core", "--lib")

@@ -7,7 +7,7 @@
 //! Subcommands:
 //!   hash <file>                        print code_hash and delegate_key
 //!   add [--dm] <version> <description> append the committed delegate WASM to its registry
-//!   check [--ci <base> <head>]         fail when a committed delegate WASM changed without a registry entry
+//!   check [--staged | --ci <base> <head>] fail when a committed delegate WASM changed without a registry entry
 //!   sync [--changed] [--only <pkg>...] build WASMs reproducibly and copy to committed paths
 //!
 //! Exits non-zero on any error so `cargo make` tasks and CI stop.
@@ -49,7 +49,7 @@ fn main() {
 
 fn usage() -> Result<(), String> {
     eprintln!(
-        "usage:\n  wasm-tool hash <file>\n  wasm-tool add [--dm] <version> <description>\n  wasm-tool check [--ci <base> <head>]\n  wasm-tool sync [--changed] [--only <package>...]"
+        "usage:\n  wasm-tool hash <file>\n  wasm-tool add [--dm] <version> <description>\n  wasm-tool check [--staged | --ci <base> <head>]\n  wasm-tool sync [--changed] [--only <package>...]"
     );
     Err("no subcommand".into())
 }
@@ -106,7 +106,7 @@ fn registry_contains_code_hash(registry: &str, hash: &str) -> bool {
     })
 }
 
-fn parse_add_args<'a>(args: &'a [String]) -> Result<(bool, &'a str, &'a str), String> {
+fn parse_add_args(args: &[String]) -> Result<(bool, &str, &str), String> {
     let (is_dm, rest) = match args.first().map(String::as_str) {
         Some("--dm") => (true, &args[1..]),
         _ => (false, args),
@@ -175,7 +175,11 @@ const WASM_TARGETS: &[WasmTarget] = &[
         manifest_dir: "fora-delegate",
         wasm_file: "fora_delegate.wasm",
         destinations: &["ui/public/contracts/fora_delegate.wasm"],
-        watch_paths: &["fora-delegate", "common/src/chat_delegate.rs"],
+        watch_paths: &[
+            "fora-delegate",
+            "common/src/chat_delegate.rs",
+            "common/src/crypto.rs",
+        ],
     },
     WasmTarget {
         package: "fora-dm-delegate",
@@ -196,7 +200,12 @@ const WASM_TARGETS: &[WasmTarget] = &[
         manifest_dir: "dm-inbox-contract",
         wasm_file: "fora_dm_inbox_contract.wasm",
         destinations: &["ui/public/contracts/fora_dm_inbox_contract.wasm"],
-        watch_paths: &["dm-inbox-contract", "common/src/dm_inbox.rs"],
+        watch_paths: &[
+            "dm-inbox-contract",
+            "common/src/dm_inbox.rs",
+            "common/src/crypto.rs",
+            "common/src/board_state/member_shards.rs",
+        ],
     },
     WasmTarget {
         package: "fora-topic-contract",
@@ -291,7 +300,7 @@ fn newest_mtime(path: &Path) -> Option<std::time::SystemTime> {
         }
         let mtime = newest_mtime(&p);
         if let Some(t) = mtime {
-            if newest.map_or(true, |cur| t > cur) {
+            if newest.is_none_or(|cur| t > cur) {
                 newest = Some(t);
             }
         }
@@ -309,7 +318,7 @@ fn target_needs_rebuild(root: &Path, target: &WasmTarget) -> bool {
         let Ok(mtime) = meta.modified() else {
             return true;
         };
-        if oldest_dst.map_or(true, |cur| mtime < cur) {
+        if oldest_dst.is_none_or(|cur| mtime < cur) {
             oldest_dst = Some(mtime);
         }
     }
@@ -467,64 +476,157 @@ fn cmd_sync(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+enum CheckMode<'a> {
+    WorkingTree,
+    Staged,
+    Ci { base: &'a str, head: &'a str },
+}
+
+fn parse_check_mode(args: &[String]) -> Result<CheckMode<'_>, String> {
+    match args.first().map(String::as_str) {
+        None => Ok(CheckMode::WorkingTree),
+        Some("--staged") => {
+            if args.len() > 1 {
+                return Err(format!(
+                    "unexpected extra argument for check --staged: {}",
+                    args[1]
+                ));
+            }
+            Ok(CheckMode::Staged)
+        }
+        Some("--ci") => {
+            let base = args
+                .get(1)
+                .map(String::as_str)
+                .ok_or("check --ci needs BASE_SHA")?;
+            let head = args
+                .get(2)
+                .map(String::as_str)
+                .ok_or("check --ci needs HEAD_SHA")?;
+            if args.len() > 3 {
+                return Err(format!(
+                    "unexpected extra argument for check --ci: {}",
+                    args[3]
+                ));
+            }
+            Ok(CheckMode::Ci { base, head })
+        }
+        Some(other) => Err(format!("unknown check option: {other}")),
+    }
+}
+
 fn cmd_check(args: &[String]) -> Result<(), String> {
+    let mode = parse_check_mode(args)?;
     let root = repo_root();
     for (wasm, registry) in TRACKED_DELEGATES {
-        check_one(&root, wasm, registry, args)?;
+        check_one(&root, wasm, registry, &mode)?;
     }
     Ok(())
 }
 
-fn check_one(root: &Path, wasm: &str, registry_rel: &str, args: &[String]) -> Result<(), String> {
-    let wasm_path = root.join(wasm);
-    let registry_path = root.join(registry_rel);
-    let registry = fs::read_to_string(&registry_path)
-        .map_err(|e| format!("cannot read {}: {e}", registry_path.display()))?;
-
-    if args.first().map(String::as_str) == Some("--ci") {
-        let base = args.get(1).ok_or("check --ci needs BASE_SHA")?;
-        let head = args.get(2).ok_or("check --ci needs HEAD_SHA")?;
-        let base_hash = hash_at_ref(root, base, wasm)?;
-        let head_hash = hash_at_ref(root, head, wasm)?;
-        let Some(base_hash) = base_hash else {
-            println!("{wasm} did not exist at base {base} - no migration needed");
-            return Ok(());
-        };
-        let head_hash = head_hash.ok_or_else(|| format!("{wasm} was deleted at head {head}"))?;
-        if base_hash == head_hash {
-            println!("{wasm} unchanged - no migration needed");
-            return Ok(());
+fn check_one(root: &Path, wasm: &str, registry_rel: &str, mode: &CheckMode<'_>) -> Result<(), String> {
+    match mode {
+        CheckMode::Ci { base, head } => {
+            let base_hash = hash_at_ref(root, base, wasm)?;
+            let head_hash = hash_at_ref(root, head, wasm)?;
+            let Some(base_hash) = base_hash else {
+                println!("{wasm} did not exist at base {base} - no migration needed");
+                return Ok(());
+            };
+            let head_hash = head_hash.ok_or_else(|| format!("{wasm} was deleted at head {head}"))?;
+            if base_hash == head_hash {
+                println!("{wasm} unchanged - no migration needed");
+                return Ok(());
+            }
+            let head_registry = file_at_ref(root, head, registry_rel)?;
+            if registry_contains_code_hash(&head_registry, &base_hash) {
+                println!("{wasm} changed and the old hash is registered - OK");
+                return Ok(());
+            }
+            Err(format!(
+                "{wasm} changed ({base_hash} -> {head_hash}) but {base_hash} is not in \
+                 {registry_rel} on HEAD. Record the outgoing code_hash before replacing the WASM."
+            ))
         }
-        let head_registry = file_at_ref(root, head, registry_rel)?;
-        if registry_contains_code_hash(&head_registry, &base_hash) {
-            println!("{wasm} changed and the old hash is registered - OK");
-            return Ok(());
+        CheckMode::Staged => {
+            let Some(head_hash) = hash_at_ref(root, "HEAD", wasm)? else {
+                println!("{wasm} is not tracked at HEAD - treating as a new baseline");
+                return Ok(());
+            };
+            let staged_wasm = staged_bytes(root, wasm)?.ok_or_else(|| {
+                format!("{wasm} is not present in the git index (deleted or unstaged)")
+            })?;
+            let (staged_hash, _) = hashes(&staged_wasm);
+            if staged_hash == head_hash {
+                println!("{wasm} staged matches HEAD - no migration needed");
+                return Ok(());
+            }
+            let staged_registry = staged_bytes(root, registry_rel)?.ok_or_else(|| {
+                format!(
+                    "{wasm} changed in the git index ({head_hash} -> {staged_hash}) and \
+                     {registry_rel} is not present in the git index. Record the outgoing \
+                     code_hash and stage {registry_rel} first."
+                )
+            })?;
+            let staged_registry = String::from_utf8_lossy(&staged_registry);
+            if registry_contains_code_hash(&staged_registry, &head_hash) {
+                println!("{wasm} changed in index and the old hash is registered - OK");
+                return Ok(());
+            }
+            Err(format!(
+                "{wasm} changed in the git index ({head_hash} -> {staged_hash}) and \
+                 {head_hash} is not in staged {registry_rel}. Record the outgoing code_hash \
+                 and stage {registry_rel} first."
+            ))
         }
-        return Err(format!(
-            "{wasm} changed ({base_hash} -> {head_hash}) but {base_hash} is not in \
-             {registry_rel} on HEAD. Record the outgoing code_hash before replacing the WASM."
-        ));
+        CheckMode::WorkingTree => {
+            let wasm_path = root.join(wasm);
+            let registry_path = root.join(registry_rel);
+            let registry = fs::read_to_string(&registry_path)
+                .map_err(|e| format!("cannot read {}: {e}", registry_path.display()))?;
+            let working = fs::read(&wasm_path)
+                .map_err(|e| format!("cannot read {}: {e}", wasm_path.display()))?;
+            let (working_hash, _) = hashes(&working);
+            let Some(head_hash) = hash_at_ref(root, "HEAD", wasm)? else {
+                println!("{wasm} is not tracked at HEAD - treating as a new baseline");
+                return Ok(());
+            };
+            if working_hash == head_hash {
+                println!("{wasm} matches HEAD - no migration needed");
+                return Ok(());
+            }
+            if registry_contains_code_hash(&registry, &head_hash) {
+                println!("{wasm} changed and the old hash is registered - OK");
+                return Ok(());
+            }
+            Err(format!(
+                "{wasm} changed in the working tree ({head_hash} -> {working_hash}) and \
+                 {head_hash} is not in {registry_rel}. Record the outgoing code_hash first."
+            ))
+        }
     }
+}
 
-    let working = fs::read(&wasm_path)
-        .map_err(|e| format!("cannot read {}: {e}", wasm_path.display()))?;
-    let (working_hash, _) = hashes(&working);
-    let Some(head_hash) = hash_at_ref(root, "HEAD", wasm)? else {
-        println!("{wasm} is not tracked at HEAD - treating as a new baseline");
-        return Ok(());
-    };
-    if working_hash == head_hash {
-        println!("{wasm} matches HEAD - no migration needed");
-        return Ok(());
+fn staged_bytes(root: &Path, path: &str) -> Result<Option<Vec<u8>>, String> {
+    let spec = format!(":{path}");
+    let exists = Command::new("git")
+        .args(["cat-file", "-e", &spec])
+        .current_dir(root)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if !exists.success() {
+        return Ok(None);
     }
-    if registry_contains_code_hash(&registry, &head_hash) {
-        println!("{wasm} changed and the old hash is registered - OK");
-        return Ok(());
+    let out = Command::new("git")
+        .args(["show", &spec])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("cannot run git show: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git show failed for {spec}"));
     }
-    Err(format!(
-        "{wasm} changed in the working tree ({head_hash} -> {working_hash}) and \
-         {head_hash} is not in {registry_rel}. Record the outgoing code_hash first."
-    ))
+    Ok(Some(out.stdout))
 }
 
 fn hash_at_ref(root: &Path, git_ref: &str, wasm: &str) -> Result<Option<String>, String> {

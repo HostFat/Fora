@@ -472,7 +472,7 @@ fn mark_own_topic_activity_read(owner: KeySetId, topic_id: MessageId, at: i64) {
 }
 
 /// Seed a pre-built topic head into `TOPIC_CACHE` for the static `example-data` build.
-#[cfg(feature = "example-data")]
+#[cfg(all(feature = "example-data", target_arch = "wasm32"))]
 pub fn seed_topic_head(owner: KeySetId, topic_id: MessageId, state: TopicStateV1) {
     let key = topic_key_for(owner, topic_id, 0);
     let contract_id = *key.id();

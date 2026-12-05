@@ -156,7 +156,7 @@ if ($SkipIfUnchanged) {
     if ($bundleIndex) {
         $lastBuild = (Get-Item (Join-Path $bundleIndex.FullName 'index.html')).LastWriteTime
         $inputDirs = @(
-            'ui\src', 'ui\assets', 'ui\public', 'common\src',
+            'ui\src', 'ui\assets', 'ui\public', 'ui\i18n', 'common\src',
             'fora-contract\src', 'fora-delegate\src',
             'fora-blob-core\src', 'fora-blob\src',
             'dm-core\src', 'dm-contract\src', 'dm-inbox-contract\src', 'dm-delegate\src',
@@ -176,7 +176,9 @@ if ($SkipIfUnchanged) {
             'Cargo.lock',
             'legacy_delegates.toml',
             'legacy_dm_delegates.toml',
-            'ui\build.rs'
+            'ui\build.rs',
+            'ui\Cargo.toml',
+            'ui\Dioxus.toml'
         ) |
             ForEach-Object { Join-Path $repoRoot $_ } |
             Where-Object { Test-Path $_ }
@@ -214,75 +216,45 @@ $buildProfile = if ($Production) { "release" } elseif ($DevBuild) { "wasm-dev" }
 # source. They use the same target dir as the UI build, which shares the
 # compiled dependencies.
 if (-not $SkipContractBuild) {
-    # Each artifact watches only the sources that change its own compiled
-    # bytes. The delegate store is keyed by its WASM, so rebuilding it for an
-    # unrelated `common` change would throw away the board list and the stored
-    # signing keys. Watch only the delegate crate and the request/response
-    # types it shares.
-    $artifactSources = @{
-        'fora_contract.wasm' = @('common\src', 'fora-contract\src')
-        'fora_delegate.wasm' = @('fora-delegate\src', 'common\src\chat_delegate.rs')
-        'fora_dm_delegate.wasm' = @('dm-delegate\src', 'dm-core\src')
-        'fora_dm_contract.wasm' = @('dm-contract\src', 'dm-core\src')
-        'fora_dm_inbox_contract.wasm' = @('dm-inbox-contract\src', 'common\src\dm_inbox.rs')
-        'fora_topic_contract.wasm' = @('topic-contract\src', 'topic-core\src', 'common\src')
-        'fora_section_contract.wasm' = @('section-contract\src', 'common\src')
-        'fora_activity_contract.wasm' = @('activity-contract\src', 'common\src')
-        'fora_moderation_contract.wasm' = @('moderation-contract\src', 'common\src')
-        'fora_profile_contract.wasm' = @('profile-contract\src', 'common\src')
-        'fora_member_contract.wasm' = @('member-contract\src', 'common\src')
-        'fora_secret_contract.wasm' = @('secret-contract\src', 'common\src')
-        'fora_blob.wasm' = @('fora-blob-core\src', 'fora-blob\src')
-        'fora_directory_contract.wasm' = @('directory-contract\src', 'directory-core\src')
-        'fora_vault_contract.wasm' = @('vault-contract\src', 'vault-core\src')
-    }
+    # Delegate staleness detection and reproducible rebuilds to `wasm-tool sync --changed`
+    # so `tools/wasm-tool/src/main.rs` remains the single source of truth for watched
+    # sources, Cargo.toml, and Cargo.lock. Delegates are excluded unless -RebuildDelegates
+    # is passed (or the WASM is missing) so unrelated changes do not re-key stored data;
+    # fora-blob is similarly excluded unless -AcceptBlobRekey is passed.
     $wasmArtifacts = @(
-        @{ File = 'fora_contract.wasm'; Dest = 'fora_contract.wasm'; Package = 'fora-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'fora_delegate.wasm'; Dest = 'fora_delegate.wasm'; Package = 'fora-delegate'; Profile = 'release'; IsDelegate = $true },
-        @{ File = 'fora_dm_delegate.wasm'; Dest = 'fora_dm_delegate.wasm'; Package = 'fora-dm-delegate'; Profile = 'release'; IsDelegate = $true },
-        @{ File = 'fora_dm_contract.wasm'; Dest = 'fora_dm_contract.wasm'; Package = 'fora-dm-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'fora_dm_inbox_contract.wasm'; Dest = 'fora_dm_inbox_contract.wasm'; Package = 'fora-dm-inbox-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'fora_topic_contract.wasm'; Dest = 'fora_topic_contract.wasm'; Package = 'fora-topic-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'fora_section_contract.wasm'; Dest = 'fora_section_contract.wasm'; Package = 'fora-section-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'fora_activity_contract.wasm'; Dest = 'fora_activity_contract.wasm'; Package = 'fora-activity-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'fora_moderation_contract.wasm'; Dest = 'fora_moderation_contract.wasm'; Package = 'fora-moderation-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'fora_profile_contract.wasm'; Dest = 'fora_profile_contract.wasm'; Package = 'fora-profile-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'fora_member_contract.wasm'; Dest = 'fora_member_contract.wasm'; Package = 'fora-member-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'fora_secret_contract.wasm'; Dest = 'fora_secret_contract.wasm'; Package = 'fora-secret-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'fora_blob.wasm'; Dest = 'fora_blob.wasm'; Package = 'fora-blob'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'fora_directory_contract.wasm'; Dest = 'fora_directory_contract.wasm'; Package = 'fora-directory-contract'; Profile = 'release'; IsDelegate = $false },
-        @{ File = 'fora_vault_contract.wasm'; Dest = 'fora_vault_contract.wasm'; Package = 'fora-vault-contract'; Profile = 'release'; IsDelegate = $false }
+        @{ Dest = 'fora_contract.wasm'; Package = 'fora-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_delegate.wasm'; Package = 'fora-delegate'; IsDelegate = $true },
+        @{ Dest = 'fora_dm_delegate.wasm'; Package = 'fora-dm-delegate'; IsDelegate = $true },
+        @{ Dest = 'fora_dm_contract.wasm'; Package = 'fora-dm-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_dm_inbox_contract.wasm'; Package = 'fora-dm-inbox-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_topic_contract.wasm'; Package = 'fora-topic-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_section_contract.wasm'; Package = 'fora-section-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_activity_contract.wasm'; Package = 'fora-activity-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_moderation_contract.wasm'; Package = 'fora-moderation-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_profile_contract.wasm'; Package = 'fora-profile-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_member_contract.wasm'; Package = 'fora-member-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_secret_contract.wasm'; Package = 'fora-secret-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_blob.wasm'; Package = 'fora-blob'; IsDelegate = $false },
+        @{ Dest = 'fora_directory_contract.wasm'; Package = 'fora-directory-contract'; IsDelegate = $false },
+        @{ Dest = 'fora_vault_contract.wasm'; Package = 'fora-vault-contract'; IsDelegate = $false }
     )
-    $stalePackages = @()
+    $allowedPackages = @()
     foreach ($artifact in $wasmArtifacts) {
         $wasmPath = Join-Path $repoRoot "ui\public\contracts\$($artifact.Dest)"
-        $sources = $artifactSources[$artifact.File] |
-            ForEach-Object { Join-Path $repoRoot $_ } |
-            Where-Object { Test-Path $_ }
-        $newestSource = Get-ChildItem $sources -Recurse -Filter *.rs |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
-        if ((Test-Path $wasmPath) -and $newestSource -and
-            (Get-Item $wasmPath).LastWriteTime -ge $newestSource.LastWriteTime) {
-            Write-Host "Contract $($artifact.Dest) is up to date."
-            continue
-        }
         if ($artifact.IsDelegate -and (Test-Path $wasmPath) -and -not $RebuildDelegates) {
-            Write-Warning "Skipping delegate rebuild for $($artifact.Dest) to preserve delegate key (use 'wasm-tool sync' or pass -RebuildDelegates to overwrite)."
             continue
         }
-        if ($artifact.File -eq 'fora_blob.wasm' -and (Test-Path $wasmPath) -and -not $AcceptBlobRekey) {
-            Write-Warning "Skipping blob contract rebuild to avoid re-keying images (pass -AcceptBlobRekey to overwrite)."
+        if ($artifact.Package -eq 'fora-blob' -and (Test-Path $wasmPath) -and -not $AcceptBlobRekey) {
             continue
         }
         if ($artifact.IsDelegate) {
-            Write-Warning "Rebuilding delegate $($artifact.Dest) via wasm-tool sync; ensure old delegate keys are registered in legacy_delegates.toml / legacy_dm_delegates.toml."
+            Write-Warning "Delegate rebuild enabled for $($artifact.Dest); ensure old delegate keys are registered in legacy_delegates.toml / legacy_dm_delegates.toml."
         }
-        $stalePackages += $artifact.Package
+        $allowedPackages += $artifact.Package
     }
-    if ($stalePackages.Count -gt 0) {
-        Write-Host ("Rebuilding contracts reproducibly via wasm-tool sync: {0}" -f ($stalePackages -join ', '))
-        $syncArgs = @('run', '--locked', '--manifest-path', (Join-Path $repoRoot 'tools\wasm-tool\Cargo.toml'), '--', 'sync', '--only') + $stalePackages
+    if ($allowedPackages.Count -gt 0) {
+        Write-Host "Checking contract/delegate WASMs via wasm-tool sync --changed..."
+        $syncArgs = @('run', '--locked', '--manifest-path', (Join-Path $repoRoot 'tools\wasm-tool\Cargo.toml'), '--', 'sync', '--changed', '--only') + $allowedPackages
         & cargo @syncArgs
         if ($LASTEXITCODE -ne 0) { throw "wasm-tool sync failed." }
     }

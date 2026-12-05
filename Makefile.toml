@@ -40,7 +40,7 @@ args = ["run", "--locked", "--manifest-path", "tools/wasm-tool/Cargo.toml", "--"
 description = "Build the Dioxus UI using the committed contract/delegate WASMs"
 dependencies = ["build-tailwind"]
 command = "dx"
-args = ["build", "--${BUILD_PROFILE}", "--features", "${UI_FEATURES}"]
+args = ["build", "--profile", "${BUILD_PROFILE}"]
 cwd = "./ui"
 
 [tasks.build-ui-example]
@@ -48,7 +48,7 @@ description = "Build the Dioxus UI with example data"
 env = { UI_FEATURES = "example-data" }
 dependencies = ["build-tailwind"]
 command = "dx"
-args = ["build", "--${BUILD_PROFILE}", "--features", "${UI_FEATURES}"]
+args = ["build", "--profile", "${BUILD_PROFILE}", "--features", "${UI_FEATURES}"]
 cwd = "./ui"
 
 [tasks.build-ui-no-sync]
@@ -56,7 +56,7 @@ description = "Build the Dioxus UI without Freenet sync"
 env = { UI_FEATURES = "no-sync" }
 dependencies = ["build-tailwind"]
 command = "dx"
-args = ["build", "--${BUILD_PROFILE}", "--features", "${UI_FEATURES}"]
+args = ["build", "--profile", "${BUILD_PROFILE}", "--features", "${UI_FEATURES}"]
 cwd = "./ui"
 
 [tasks.build-ui-example-no-sync]
@@ -64,7 +64,7 @@ description = "Build the Dioxus UI with example data and no Freenet sync"
 env = { UI_FEATURES = "example-data,no-sync" }
 dependencies = ["build-tailwind"]
 command = "dx"
-args = ["build", "--${BUILD_PROFILE}", "--features", "${UI_FEATURES}"]
+args = ["build", "--profile", "${BUILD_PROFILE}", "--features", "${UI_FEATURES}"]
 cwd = "./ui"
 
 [tasks.test-fora-contract]
@@ -178,8 +178,8 @@ command = "cargo"
 args = ["test", "--locked", "--package", "fora-ui", "--bin", "fora-ui"]
 
 [tasks.test]
-description = "Run workspace and core contract tests"
-dependencies = ["test-workspace", "test-fora-contract", "test-chat-delegate"]
+description = "Run workspace and all isolated contract tests"
+dependencies = ["test-workspace", "test-contracts"]
 
 # ─── Developer Setup ───────────────────────────────────────────────────────────
 #

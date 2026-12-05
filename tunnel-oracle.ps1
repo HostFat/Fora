@@ -66,6 +66,7 @@ while ($true) {
         -o ServerAliveCountMax=3 `
         -i $KeyPath `
         -L "${LocalPort}:127.0.0.1:${RemotePort}" `
+        -- `
         "$OracleUser@$OracleHost"
     Write-Log "Tunnel exited with code $LASTEXITCODE; retrying in 5 seconds."
     Start-Sleep -Seconds 5

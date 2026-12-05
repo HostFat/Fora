@@ -53,6 +53,36 @@ async function waitForBoardRoute(page: import("@playwright/test").Page) {
   return key;
 }
 
+async function waitForTopicRoute(page: import("@playwright/test").Page) {
+  let topicId = "";
+  await expect
+    .poll(
+      async () => {
+        const hash = await (await appFrame(page)).evaluate(() => location.hash);
+        const match = hash.match(
+          /#\/forum\/[^/]+\/topic\/([1-9A-HJ-NP-Za-km-z]+)/,
+        );
+        if (match) topicId = match[1];
+        return Boolean(match);
+      },
+      { timeout: 60_000 },
+    )
+    .toBe(true);
+  return topicId;
+}
+
+async function dismissBackupNudge(
+  app: import("@playwright/test").FrameLocator,
+) {
+  const confirm = app.getByRole("button", {
+    name: "I've saved my 24 words",
+    exact: true,
+  });
+  if (await confirm.isVisible({ timeout: 2_000 }).catch(() => false)) {
+    await confirm.click();
+  }
+}
+
 async function createBoard(
   page: import("@playwright/test").Page,
   name: string,
@@ -83,12 +113,13 @@ async function createBoard(
     await app.getByPlaceholder("Enter your nickname").fill(nickname);
   }
   if (privateBoard) {
-    await app.getByRole("checkbox").check();
+    await app.getByRole("checkbox", { name: /Private forum/ }).check();
   }
   await app
     .getByRole("button", { name: "Create Forum", exact: true })
     .click();
   const key = await waitForBoardRoute(page);
+  await dismissBackupNudge(app);
   try {
     await expect(app.getByText(name).first()).toBeVisible({ timeout: 30_000 });
   } catch (error) {
@@ -138,7 +169,8 @@ async function switchToProfile(
       await profileButton.click();
     } else {
       await app
-        .getByRole("button", { name: "About, build and backup" })
+        .getByRole("button", { name: "About", exact: true })
+        .first()
         .click();
       await app
         .getByRole("button", { name: /Identities and backup/ })
@@ -229,6 +261,45 @@ async function createInviteLink(page: import("@playwright/test").Page) {
   return value;
 }
 
+async function joinBoardAsGuest(
+  page: import("@playwright/test").Page,
+  nickname: string,
+) {
+  const invite = await createInviteLink(page);
+  const joinUrl = new URL(invite);
+  joinUrl.searchParams.set("guest", Date.now().toString());
+  await page.goto(joinUrl.toString());
+  const app = page.frameLocator("iframe");
+  await expect(
+    app.getByRole("heading", { name: "Join this forum" }),
+  ).toBeVisible({ timeout: 30_000 });
+  await app.getByPlaceholder("Your nickname").fill(nickname);
+  await app.getByRole("button", { name: "Join" }).click();
+  await expect(app.getByText(MAIN_BOARD).first()).toBeVisible({
+    timeout: 30_000,
+  });
+  await waitForSync(page);
+  await page.waitForTimeout(3_000);
+}
+
+async function openDmWithMember(
+  app: import("@playwright/test").FrameLocator,
+  nickname: string,
+) {
+  await app.getByRole("button", { name: "Messages" }).first().click();
+  const search = app.getByPlaceholder("Search members or messages…");
+  await expect(search).toBeVisible({ timeout: 30_000 });
+  await search.fill(nickname);
+  const memberBtn = app
+    .getByRole("button", { name: new RegExp(nickname) })
+    .first();
+  await expect(memberBtn).toBeVisible({ timeout: 30_000 });
+  await memberBtn.click();
+  await expect(app.locator("#dm-composer-input")).toBeVisible({
+    timeout: 60_000,
+  });
+}
+
 test.beforeAll(async ({ browser }) => {
   const page = await browser.newPage();
   page.on("dialog", (dialog) => dialog.accept());
@@ -266,7 +337,7 @@ test.beforeAll(async ({ browser }) => {
   rolesUrl.searchParams.set("roles", Date.now().toString());
   rolesUrl.hash = `/forum/${boardKey}/admin/roles`;
   await page.goto(rolesUrl.toString());
-  await app.getByRole("button", { name: "Roles", exact: true }).click();
+  await app.getByRole("button", { name: "Roles & Admins", exact: true }).click();
   await app.getByPlaceholder("New role name").fill("Members");
   await app.getByRole("button", { name: "Create", exact: true }).click();
   await expect(app.getByText("No roles yet.")).toHaveCount(0, {
@@ -332,18 +403,32 @@ test("board archive survives a reload and can be restored", async ({ page }) => 
   const openSwitcher = async () => {
     await app.getByRole("button", { name: /P480Private/ }).first().click();
   };
-  const row = () =>
+  const activeRow = () =>
     app
-      .locator("div.w-full.flex.items-center.gap-2")
+      .locator("[data-board-drag-idx]")
+      .filter({ hasText: SECOND_BOARD })
+      .first();
+  const archivedRow = () =>
+    app
+      .locator("div.w-full.flex.items-center")
       .filter({ hasText: SECOND_BOARD })
       .first();
 
   await openSwitcher();
-  if (await row().getByTitle("Restore forum").count()) {
-    await row().getByTitle("Restore forum").click();
+  const existingArchive = app.getByRole("button", { name: /Archive \(\d+\)/ });
+  if (await existingArchive.count()) {
+    await existingArchive.click();
+    if (await archivedRow().count()) {
+      await archivedRow().getByTitle("Forum options").click();
+      await archivedRow().getByTitle("Restore forum").click();
+      await expect(existingArchive).toHaveCount(0);
+    }
   }
-  await row().getByTitle("Archive forum").click();
-  await expect(app.getByText("Archived", { exact: true })).toBeVisible();
+
+  await activeRow().getByTitle("Forum options").click();
+  await activeRow().getByTitle("Archive forum").click();
+  const archiveToggle = app.getByRole("button", { name: /Archive \(1\)/ });
+  await expect(archiveToggle).toBeVisible();
   // The archive flag is saved asynchronously; wait for the delegate write.
   await page.waitForTimeout(5_000);
 
@@ -352,14 +437,12 @@ test("board archive survives a reload and can be restored", async ({ page }) => 
     timeout: 30_000,
   });
   await openSwitcher();
-  await expect(
-    app.getByRole("button", { name: /InviteTest/ }).first(),
-  ).toBeVisible({ timeout: 30_000 });
-  await expect(app.getByText("Archived", { exact: true })).toBeVisible();
-  await expect(row().getByTitle("Restore forum")).toBeVisible();
-  await row().getByTitle("Restore forum").click();
-  await expect(row().getByTitle("Restore forum")).toHaveCount(0);
-  await expect(app.getByText("Archived", { exact: true })).toHaveCount(0);
+  await expect(archiveToggle).toBeVisible({ timeout: 30_000 });
+  await archiveToggle.click();
+  await expect(archivedRow()).toBeVisible({ timeout: 30_000 });
+  await archivedRow().getByTitle("Forum options").click();
+  await archivedRow().getByTitle("Restore forum").click();
+  await expect(archiveToggle).toHaveCount(0);
   // Let the restore reach the delegate before the next test reloads.
   await page.waitForTimeout(5_000);
 });
@@ -370,25 +453,60 @@ test("board order survives a reload", async ({ page }) => {
   await expect(app.getByText(MAIN_BOARD).first()).toBeVisible({
     timeout: 30_000,
   });
-  const rows = () => app.locator("div.w-full.flex.items-center.gap-2");
+  const rows = () => app.locator("[data-board-drag-idx]");
   const names = () =>
     rows().evaluateAll((elements) =>
-      elements.map((element) => element.innerText.split("\n")[0]),
+      elements.map(
+        (element) =>
+          element.querySelector("button[title]")?.getAttribute("title") ??
+          element.innerText.split("\n")[0],
+      ),
     );
-  const rowFor = (name: string) => rows().filter({ hasText: name }).first();
 
   await app.getByRole("button", { name: /P480Private/ }).first().click();
   // A previous archive test can leave the second board archived; restore it
-  // before looking for the move controls.
-  const secondRow = rowFor(SECOND_BOARD);
-  if (await secondRow.getByTitle("Restore forum").count()) {
-    await secondRow.getByTitle("Restore forum").click();
-    await expect(secondRow.getByTitle("Restore forum")).toHaveCount(0);
-    await page.waitForTimeout(5_000);
+  // before looking for the drag handle.
+  const archiveToggle = app.getByRole("button", { name: /Archive \(\d+\)/ });
+  if (await archiveToggle.count()) {
+    await archiveToggle.click();
+    const archivedSecond = app
+      .locator("div.w-full.flex.items-center")
+      .filter({ hasText: SECOND_BOARD })
+      .first();
+    if (await archivedSecond.count()) {
+      await archivedSecond.getByTitle("Forum options").click();
+      await archivedSecond.getByTitle("Restore forum").click();
+      await expect(archiveToggle).toHaveCount(0);
+      await page.waitForTimeout(5_000);
+    }
   }
+
   const before = await names();
+  expect(before.length).toBeGreaterThan(1);
   const moved = before[1];
-  await rowFor(moved).getByTitle("Move forum up").click();
+
+  const row0 = app.locator('[data-board-drag-idx="0"]');
+  const row1 = app.locator('[data-board-drag-idx="1"]');
+  const handle = row1.getByTitle("Drag to reorder");
+  await expect(handle).toBeVisible();
+
+  const handleBox = await handle.boundingBox();
+  const row0Box = await row0.boundingBox();
+  expect(handleBox).not.toBeNull();
+  expect(row0Box).not.toBeNull();
+
+  await page.mouse.move(
+    handleBox!.x + handleBox!.width / 2,
+    handleBox!.y + handleBox!.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    row0Box!.x + row0Box!.width / 2,
+    row0Box!.y + 4,
+    { steps: 6 },
+  );
+  await page.mouse.up();
+
   expect((await names())[0]).toBe(moved);
   // The order is saved asynchronously; with many boards the delegate write
   // can take a few seconds.
@@ -435,8 +553,8 @@ test("an image uploads and survives a reload", async ({ page }) => {
   await app.getByRole("button", { name: /New Topic/ }).first().click();
   const title = `Image test ${Date.now()}`;
   await app.getByPlaceholder("Add a title...").fill(title);
-  await app.locator("#message-input").fill("A pixel image.");
-  await app.locator("#image-file-input-test").setInputFiles({
+  await app.locator("#compose-topic-body").fill("A pixel image.");
+  await app.locator("#compose-topic-image-input").setInputFiles({
     name: "pixel.png",
     mimeType: "image/png",
     buffer: PIXEL_PNG,
@@ -480,7 +598,8 @@ test("the DM delegate registers and keeps a device", async ({ page }) => {
   // even when a previous run left a different identity on this node.
   await gotoRoute(page, "/");
   await app
-    .getByRole("button", { name: "About, build and backup" })
+    .getByRole("button", { name: "About", exact: true })
+    .first()
     .click();
   await app
     .getByRole("button", { name: /Identities and backup/ })
@@ -520,32 +639,22 @@ test("the DM delegate registers and keeps a device", async ({ page }) => {
   expect(logs.join("\n")).not.toContain("DM delegate did not become ready");
 });
 
-test("a DM conversation contract is created and a message round-trips", async ({
+test("a DM conversation is created via member search and a message round-trips", async ({
   page,
 }) => {
+  const peer = `DMPeer-${Date.now().toString(36)}`;
+  await joinBoardAsGuest(page, peer);
+  await switchToProfile(page, OWNER);
+
   await gotoRoute(page, `/forum/${boardKey}`);
   const app = page.frameLocator("iframe");
   await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 30_000 });
 
-  await app.getByRole("button", { name: "Messages" }).first().click();
-  await app.getByRole("button", { name: "New conversation" }).click();
-  // A new conversation opens its chat view directly.
-  await expect(app.getByRole("button", { name: "Invite" })).toBeVisible({
-    timeout: 60_000,
-  });
-  await expect(app.getByText(/1 member\(s\)/)).toBeVisible({
-    timeout: 30_000,
-  });
-
-  await app.getByPlaceholder("Write a message…").fill("hello from the DM test");
+  await openDmWithMember(app, peer);
+  await app.locator("#dm-composer-input").fill("hello from the DM test");
   await app.getByRole("button", { name: "Send", exact: true }).click();
   await expect(app.getByText("hello from the DM test")).toBeVisible({
     timeout: 60_000,
-  });
-
-  await app.getByRole("button", { name: "Invite" }).click();
-  await expect(app.locator("#dm-invite-link")).toBeVisible({
-    timeout: 30_000,
   });
 
   // The conversation index and the conversation key live in the delegate, so
@@ -553,7 +662,10 @@ test("a DM conversation contract is created and a message round-trips", async ({
   await page.reload();
   await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 30_000 });
   await app.getByRole("button", { name: "Messages" }).first().click();
-  const restored = app.locator(".dm-conversation-row").first();
+  const restored = app
+    .locator(".dm-conversation-row")
+    .filter({ hasText: peer })
+    .first();
   await expect(restored).toBeVisible({ timeout: 30_000 });
   await restored.click();
   await expect(app.getByText("hello from the DM test")).toBeVisible({
@@ -561,85 +673,55 @@ test("a DM conversation contract is created and a message round-trips", async ({
   });
 });
 
-// The join runs inside the Messages modal, using the same app context and the
-// profile just selected. This is the deterministic path for the browser test.
-test("a DM invite link opens the Messages join modal", async ({ page }) => {
-  await gotoRoute(page, `/forum/${boardKey}`);
-  const app = page.frameLocator("iframe");
-  await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 30_000 });
-  await app.getByRole("button", { name: "Messages" }).first().click();
-  await app.getByRole("button", { name: "New conversation" }).click();
-  await expect(app.getByRole("button", { name: "Invite" })).toBeVisible({
-    timeout: 60_000,
-  });
-  await app.getByRole("button", { name: "Invite" }).click();
-  const inviteInput = app.locator("#dm-invite-link");
-  await expect(inviteInput).toBeVisible({ timeout: 30_000 });
-  const inviteLink = await inviteInput.inputValue();
-  await app.getByRole("button", { name: "Close" }).first().click();
+test("a recipient receives a DM via inbox and replies back", async ({ page }) => {
+  const peer = `DMGuest-${Date.now().toString(36)}`;
+  await joinBoardAsGuest(page, peer);
+  await switchToProfile(page, OWNER);
 
-  await page.goto(inviteLink);
-  await expect(app.getByText("Join with invite link")).toBeVisible({
-    timeout: 30_000,
-  });
-  await expect(app.locator("#dm-join-link")).toHaveValue(/#\/dm\/join\//);
-});
-
-test("an invited DM identity joins and sends a message", async ({ page }) => {
   await gotoRoute(page, `/forum/${boardKey}`);
   const app = page.frameLocator("iframe");
   await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 30_000 });
 
-  // Create a second profile deterministically instead of depending on a
-  // profile left by another test.
-  const boardInvite = await createInviteLink(page);
-  await page.goto(boardInvite);
-  await expect(
-    app.getByRole("heading", { name: "Join this forum" }),
-  ).toBeVisible({ timeout: 30_000 });
-  await app.getByPlaceholder("Your nickname").fill("DMGuest");
-  await app.getByRole("button", { name: "Join" }).click();
-  await expect(app.getByText(MAIN_BOARD).first()).toBeVisible({
-    timeout: 30_000,
-  });
-  await switchToProfile(page, "OwnerP");
-
-  await app.getByRole("button", { name: "Messages" }).first().click();
-  await app.getByRole("button", { name: "New conversation" }).click();
-  await expect(app.getByRole("button", { name: "Invite" })).toBeVisible({
+  await openDmWithMember(app, peer);
+  await app.locator("#dm-composer-input").fill("hello from the owner DM");
+  await app.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(app.getByText("hello from the owner DM")).toBeVisible({
     timeout: 60_000,
   });
-  await app.getByRole("button", { name: "Invite" }).click();
-  const inviteInput = app.locator("#dm-invite-link");
-  await expect(inviteInput).toBeVisible({ timeout: 30_000 });
-  const inviteLink = await inviteInput.inputValue();
   await page.waitForTimeout(3_000);
-  await app.getByRole("button", { name: "Close" }).first().click();
 
-  await page.goto(`${BASE}#/forum/${boardKey}`);
+  await gotoRoute(page, `/forum/${boardKey}`);
   await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 30_000 });
-  await switchToProfile(page, "DMGuest");
+  await switchToProfile(page, peer);
 
   await gotoRoute(page, `/forum/${boardKey}`);
   await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 30_000 });
   await app.getByRole("button", { name: "Messages" }).first().click();
-  await app.locator("#dm-join-link").fill(inviteLink);
-  await app.getByRole("button", { name: "Join", exact: true }).click();
-  await expect(app.getByText(/2 member\(s\)/)).toBeVisible({ timeout: 60_000 });
-  await app.getByPlaceholder("Write a message…").fill("hello from the invited DM");
+  const inboxRow = app
+    .locator(".dm-conversation-row")
+    .filter({ hasText: OWNER })
+    .first();
+  await expect(inboxRow).toBeVisible({ timeout: 60_000 });
+  await inboxRow.click();
+  await expect(app.getByText("hello from the owner DM")).toBeVisible({
+    timeout: 60_000,
+  });
+  await app.locator("#dm-composer-input").fill("hello from the invited DM");
   await app.getByRole("button", { name: "Send", exact: true }).click();
   await expect(app.getByText("hello from the invited DM")).toBeVisible({
     timeout: 60_000,
   });
 
-  await app.getByRole("button", { name: "Close" }).first().click();
   await gotoRoute(page, `/forum/${boardKey}`);
   await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 30_000 });
-  await switchToProfile(page, "OwnerP");
+  await switchToProfile(page, OWNER);
   await page.reload();
   await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 30_000 });
   await app.getByRole("button", { name: "Messages" }).first().click();
-  const restored = app.locator(".dm-conversation-row").first();
+  const restored = app
+    .locator(".dm-conversation-row")
+    .filter({ hasText: peer })
+    .first();
   await expect(restored).toBeVisible({ timeout: 30_000 });
   await restored.click();
   await expect(app.getByText("hello from the invited DM")).toBeVisible({
@@ -672,23 +754,20 @@ test("member preview lives in Developer and exits from the banner", async ({
 });
 
 test("a DM conversation survives backup and restore", async ({ page }) => {
+  const peer = `DMBackup-${Date.now().toString(36)}`;
+  await joinBoardAsGuest(page, peer);
+  await switchToProfile(page, OWNER);
+
   await gotoRoute(page, `/forum/${boardKey}`);
   const app = page.frameLocator("iframe");
   await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 30_000 });
   await ensureOwner(page);
 
-  await app.getByRole("button", { name: "Messages" }).first().click();
-  await app.getByRole("button", { name: "New conversation" }).click();
+  await openDmWithMember(app, peer);
   const title = `Backup DM ${Date.now()}`;
-  await app.getByPlaceholder("Write a message…").fill(title);
+  await app.locator("#dm-composer-input").fill(title);
   await app.getByRole("button", { name: "Send", exact: true }).click();
   await expect(app.getByText(title)).toBeVisible({ timeout: 30_000 });
-  const conversationShort = (
-    await app.locator("h2.font-mono").first().innerText()
-  )
-    .trim()
-    .slice(0, 8);
-  await app.getByRole("button", { name: "Close" }).first().click();
 
   await app.getByRole("button", { name: "Open identities" }).click();
   const drawer = app.locator(".device-drawer");
@@ -721,7 +800,7 @@ test("a DM conversation survives backup and restore", async ({ page }) => {
   await app.getByRole("button", { name: "Open identities" }).click();
   await drawer.getByRole("tab", { name: "Backup" }).click();
   await drawer
-    .locator("#fora-backup-file")
+    .locator("#device-fora-backup-file")
     .setInputFiles(backupPath);
   await drawer.getByLabel("Restore passphrase").fill(backupPassphrase);
   const restore = drawer.getByRole("button", { name: "Restore now" });
@@ -743,14 +822,16 @@ test("a DM conversation survives backup and restore", async ({ page }) => {
   await app.getByRole("button", { name: "Messages" }).first().click();
   const restored = app
     .locator(".dm-conversation-row")
-    .filter({ hasText: conversationShort })
+    .filter({ hasText: peer })
     .first();
   await expect(restored).toBeVisible({ timeout: 30_000 });
   await restored.click();
   await expect(app.getByText(title)).toBeVisible({ timeout: 30_000 });
 });
 
-test("a hidden topic is restored from the trash", async ({ page }) => {
+test("a hidden topic disappears from the index and can be unhidden", async ({
+  page,
+}) => {
   await page.goto(`${BASE}#/forum/${boardKey}`);
   const app = page.frameLocator("iframe");
   await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 30_000 });
@@ -758,48 +839,43 @@ test("a hidden topic is restored from the trash", async ({ page }) => {
 
   await app.getByRole("heading", { name: "General" }).click();
   await app.getByRole("button", { name: /New Topic/ }).first().click();
-  const title = `Trash test ${Date.now()}`;
+  const title = `Hide test ${Date.now()}`;
   await app.getByPlaceholder("Add a title...").fill(title);
-  await app.locator("#message-input").fill("This topic is hidden and restored.");
+  await app
+    .locator("#compose-topic-body")
+    .fill("This topic is hidden and restored.");
   await app.getByRole("button", { name: /Send Topic/ }).click();
-  await app.getByText(title, { exact: true }).first().click();
+  await expect(app.getByRole("heading", { name: title })).toBeVisible({
+    timeout: 60_000,
+  });
+  const topicId = await waitForTopicRoute(page);
   await waitForSync(page);
   await page.waitForTimeout(2_000);
 
-  page.once("dialog", (dialog) => dialog.accept("severe test hide"));
-  await app.getByRole("button", { name: "Hide" }).click();
+  await app.getByRole("button", { name: "Mod ▾", exact: true }).click();
+  await app.getByRole("button", { name: "Hide", exact: true }).click();
+  await expect(app.getByText("Hidden", { exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
+  await waitForSync(page);
+
+  await gotoRoute(page, `/forum/${boardKey}`);
+  await app.getByRole("heading", { name: "General" }).click();
   await expect(app.getByText(title, { exact: true })).toHaveCount(0, {
     timeout: 30_000,
   });
-  await expect(app.getByText(/Syncing\./)).toHaveCount(0, {
-    timeout: 30_000,
-  });
 
-  // Stay in the same page: Manage is the owner UI and preserves the profile.
-  await app.getByRole("button", { name: /Manage/ }).click();
-  await app.getByRole("button", { name: "Trash", exact: true }).click();
-  await app.getByText("Trash", { exact: true }).first().waitFor({
+  // Open the hidden topic directly and unhide it from the moderation strip.
+  await gotoRoute(page, `/forum/${boardKey}/topic/${topicId}`);
+  await expect(app.getByRole("heading", { name: title })).toBeVisible({
     timeout: 30_000,
   });
-
-  // The trash shows message ids, not titles. The hidden topic is the newest
-  // entry, so its preview must contain the body before we restore it.
-  const newest = app
-    .locator("div.border.border-border.rounded-lg")
-    .filter({ has: app.getByRole("button", { name: "Restore" }) })
-    .first();
-  await newest.getByRole("button", { name: "Preview" }).click();
-  await expect(
-    app.getByText("This topic is hidden and restored.").first(),
-  ).toBeVisible({ timeout: 20_000 });
-  await app.getByRole("button", { name: "Close" }).click();
-  await newest.getByRole("button", { name: "Restore" }).click();
-  await expect(app.getByText(/Topic restored/)).toBeVisible({
+  await app.getByRole("button", { name: "Mod ▾", exact: true }).click();
+  await app.getByRole("button", { name: "Unhide", exact: true }).click();
+  await expect(app.getByText("Hidden", { exact: true })).toHaveCount(0, {
     timeout: 30_000,
   });
-  await expect(app.getByText(/Syncing\./)).toHaveCount(0, {
-    timeout: 30_000,
-  });
+  await waitForSync(page);
 
   await gotoRoute(page, `/forum/${boardKey}`);
   await page.reload();
@@ -820,9 +896,11 @@ test("a Mail address publishes on the board and survives a reload", async ({
 
   await app.getByRole("button", { name: "Open identities" }).click();
   const drawer = app.locator(".device-drawer");
-  await drawer.getByRole("tab", { name: "Mail" }).click();
+  await drawer
+    .getByText("Freenet Mail (active profile)", { exact: true })
+    .click();
   const address = "3x4g3um9JYXLchv5VE3SD8wW9TnR8oSMLAA7AYfodBFc";
-  await drawer.locator("#mail-address").fill(address);
+  await drawer.locator("#device-mail-address").fill(address);
   await drawer.getByRole("button", { name: "Save address" }).click();
   await drawer.getByRole("button", { name: "Forum members" }).click();
   await expect(
@@ -835,8 +913,10 @@ test("a Mail address publishes on the board and survives a reload", async ({
   await page.reload();
   await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 30_000 });
   await app.getByRole("button", { name: "Open identities" }).click();
-  await drawer.getByRole("tab", { name: "Mail" }).click();
-  await expect(drawer.locator("#mail-address")).toHaveValue(address);
+  await drawer
+    .getByText("Freenet Mail (active profile)", { exact: true })
+    .click();
+  await expect(drawer.locator("#device-mail-address")).toHaveValue(address);
   await expect(
     drawer.getByText(`Published on this forum: ${address}`),
   ).toBeVisible({ timeout: 30_000 });
@@ -869,16 +949,21 @@ test("a Mail address publishes on the board and survives a reload", async ({
     )
     .toBe(true);
 
-  // The member list exposes a quick Mail link.
+  // The member list exposes a quick Mail link inside the member options menu.
   await gotoRoute(page, `/forum/${boardKey}/members`);
+  const ownerRow = app.locator("li").filter({ hasText: OWNER }).first();
+  await expect(ownerRow).toBeVisible({ timeout: 30_000 });
+  await ownerRow.getByRole("button", { name: "Member options" }).click();
   await expect(
-    app.locator('a[title*="Open Freenet Mail"]').first(),
+    ownerRow.getByRole("link", { name: "Freenet Mail" }),
   ).toBeVisible({ timeout: 30_000 });
 
   await gotoRoute(page, `/forum/${boardKey}`);
   await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 30_000 });
   await app.getByRole("button", { name: "Open identities" }).click();
-  await drawer.getByRole("tab", { name: "Mail" }).click();
+  await drawer
+    .getByText("Freenet Mail (active profile)", { exact: true })
+    .click();
   await drawer.getByRole("button", { name: "Hidden" }).click();
   await expect(
     drawer.getByText(`Published on this forum: ${address}`),
@@ -898,7 +983,7 @@ test("the board Mail contact survives a reload", async ({ page }) => {
   await app.getByRole("button", { name: "Save contact" }).click();
   await waitForSync(page);
   await page.waitForTimeout(5_000);
-  await app.getByRole("button", { name: "✕" }).click();
+  await app.getByRole("button", { name: "Forum", exact: true }).first().click();
 
   await page.reload();
   await app.getByText(MAIN_BOARD).first().waitFor({ timeout: 30_000 });
@@ -931,7 +1016,7 @@ test("an invited identity's first post survives a reload", async ({ page }) => {
   await app.getByRole("button", { name: /New Topic/ }).first().click();
   await app.getByPlaceholder("Add a title...").fill(title);
   await app
-    .locator("#message-input")
+    .locator("#compose-topic-body")
     .fill("Posted by the invited identity after joining.");
   const send = app.getByRole("button", { name: /Send Topic/ });
   await expect(send).toBeEnabled({ timeout: 60_000 });

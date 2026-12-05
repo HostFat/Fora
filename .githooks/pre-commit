@@ -15,9 +15,10 @@ if [ -z "$WASM_FILES" ]; then
     exit 0
 fi
 
-# Verify delegate migrations with wasm-tool check (covers both fora_delegate.wasm
-# and fora_dm_delegate.wasm against legacy_delegates.toml and legacy_dm_delegates.toml).
-if ! cargo run --locked --quiet --manifest-path tools/wasm-tool/Cargo.toml -- check; then
+# Verify delegate migrations with wasm-tool check --staged (covers both
+# fora_delegate.wasm and fora_dm_delegate.wasm against the staged index copies
+# of legacy_delegates.toml and legacy_dm_delegates.toml).
+if ! cargo run --locked --quiet --manifest-path tools/wasm-tool/Cargo.toml -- check --staged; then
     echo ""
     echo "BLOCKED: Staged delegate WASM changed without a recorded migration entry!"
     echo ""

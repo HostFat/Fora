@@ -34,8 +34,8 @@ $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($OracleHost)) {
     throw "Oracle host is required. Pass -OracleHost or set FORA_ORACLE_HOST."
 }
-if ($OracleHost -match '[\r\n"&|<>^%]' -or $OracleUser -match '[\r\n"&|<>^%]') {
-    throw "OracleHost and OracleUser must not contain shell metacharacters."
+if ($OracleHost -match '[\r\n"&|<>^%]' -or $OracleUser -match '[\r\n"&|<>^%]' -or $KeyPath -match '[\r\n"&|<>^%]') {
+    throw "OracleHost, OracleUser, and KeyPath must not contain shell metacharacters."
 }
 
 function Test-LocalPort([int]$Port) {

@@ -8,7 +8,7 @@ import { defineConfig, devices } from "@playwright/test";
 //
 // Then: cd ui/tests && npm test
 //
-// `example-data` seeds four boards; `no-sync` keeps the tests off the node.
+// `example-data` seeds five boards; `no-sync` keeps the tests off the node.
 // Playwright starts the server itself unless one is already listening
 // (test-e2e.ps1 starts one locally). On CI, `dx` comes from the Nix shell.
 const webServerCommand =

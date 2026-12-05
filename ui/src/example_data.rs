@@ -37,7 +37,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 fn gen_key() -> ForaSigningKey {
     let mut seed = [0u8; 32];
@@ -45,6 +45,7 @@ fn gen_key() -> ForaSigningKey {
     ForaSigningKey::from_bytes(&seed)
 }
 
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 struct SeededData {
     sections: Vec<(KeySetId, SectionId, SectionPageStateV1)>,
     activities: Vec<(KeySetId, SectionId, Vec<AuthorizedTopicActivityV1>)>,
@@ -895,18 +896,6 @@ fn create_board(board_name: &str, self_is: SelfIs) -> CreatedBoard {
     }
 }
 
-#[allow(dead_code)]
-fn get_time_from_millis(ms: u64) -> SystemTime {
-    crate::util::get_current_system_time()
-        - Duration::from_millis(
-            crate::util::get_current_system_time()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or(Duration::from_secs(0))
-                .as_millis() as u64
-                - ms,
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -959,6 +948,8 @@ mod tests {
 
         let seeded = EXAMPLE_SEEDS.lock().unwrap_or_else(|e| e.into_inner());
         let seeded = seeded.as_ref().expect("seeded data populated");
+        assert!(!seeded.sections.is_empty());
+        assert!(!seeded.activities.is_empty());
         assert!(
             seeded.topics.iter().any(|(_, _, state)| {
                 state

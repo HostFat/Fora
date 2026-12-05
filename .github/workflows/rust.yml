@@ -126,11 +126,10 @@ jobs:
       if: needs.changes.outputs.contracts == 'true'
       run: |
         BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
-        if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ]; then
+        if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
           nix develop --command cargo run --locked --quiet --manifest-path tools/wasm-tool/Cargo.toml -- check --ci "$BASE" "${{ github.sha }}"
-        else
-          nix develop --command cargo run --locked --quiet --manifest-path tools/wasm-tool/Cargo.toml -- check
         fi
+        nix develop --command cargo run --locked --quiet --manifest-path tools/wasm-tool/Cargo.toml -- check
     - uses: actions/setup-node@v6
       with:
         node-version: 22

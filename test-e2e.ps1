@@ -99,6 +99,7 @@ try {
     if ($Project) { $arguments += "--project=$Project" }
     if ($Grep) { $arguments += @('-g', $Grep) }
     if ($Headed) { $arguments += '--headed' }
+    if ($Spec) { $arguments += $Spec }
     & npx @arguments
     $code = $LASTEXITCODE
 } finally {

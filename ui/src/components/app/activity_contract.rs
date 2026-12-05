@@ -83,7 +83,7 @@ pub fn reset_sync_state_on_disconnect() {
     });
 }
 
-#[cfg(feature = "example-data")]
+#[cfg(all(feature = "example-data", target_arch = "wasm32"))]
 pub fn seed_activity(
     owner: KeySetId,
     section: Option<SectionId>,
