@@ -115,8 +115,8 @@ fn try_encrypt_ed25519(
     Ok((ciphertext, nonce, sender_public_key))
 }
 
-/// Encrypts a plaintext message using ECIES.
-#[allow(dead_code)]
+/// Encrypts a plaintext message using ECIES (test-only panicking wrapper).
+#[cfg(test)]
 pub fn encrypt(
     recipient_public_key: &VerifyingKeySet,
     plaintext: &[u8],
@@ -135,13 +135,6 @@ pub(crate) fn try_ed25519_to_x25519_public_key(
     }
     let mont_u = ed_y.to_montgomery().to_bytes();
     Ok(X25519PublicKey::from(mont_u))
-}
-
-#[allow(dead_code)]
-pub(crate) fn ed25519_to_x25519_public_key(
-    ed25519_pk: &ed25519_dalek::VerifyingKey,
-) -> X25519PublicKey {
-    try_ed25519_to_x25519_public_key(ed25519_pk).expect("Invalid Edwards point")
 }
 
 /// Decrypts a ciphertext message using ECIES for a [`ForaSigningKey`].
@@ -275,7 +268,7 @@ pub fn try_encrypt_secret_for_member(
     try_encrypt(member_public_key, secret)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn encrypt_secret_for_member(
     secret: &[u8; 32],
     member_public_key: &VerifyingKeySet,

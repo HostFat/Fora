@@ -380,7 +380,14 @@ pub async fn resolve_report(
         (
             board.self_sk.clone(),
             self_id,
-            delete_authority(&board, &self_id),
+            admin_authority_proof(&board.board_state, &self_id).or_else(|| {
+                moderation_authority_proof(
+                    &board.board_state,
+                    &self_id,
+                    ModerationPower::Delete,
+                    &chain,
+                )
+            }),
         )
     } else if board.is_current_owner() {
         (board.owner_key().clone(), owner_id, None)

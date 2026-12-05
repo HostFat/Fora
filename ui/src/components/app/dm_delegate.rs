@@ -51,7 +51,7 @@ static LEGACY_DM_MIGRATION_ATTEMPTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 static PENDING: LazyLock<
-    Mutex<HashMap<u64, ([u8; 32], oneshot::Sender<DmDelegateResponseMsg>)>>,
+    Mutex<HashMap<u64, ([u8; 32], oneshot::Sender<Result<DmDelegateResponseMsg, String>>)>>,
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
 static LAST_ENSURED_PROFILE: LazyLock<Mutex<Option<[u8; 32]>>> =
     LazyLock::new(|| Mutex::new(None));
@@ -136,13 +136,25 @@ pub fn fail_pending_for_legacy_dm_error(error_msg: &str) -> bool {
             .collect();
         for id in ids {
             if let Some((_, sender)) = pending.remove(&id) {
-                let _ = sender.send(DmDelegateResponseMsg::Error {
+                let _ = sender.send(Ok(DmDelegateResponseMsg::Error {
                     message: "legacy DM delegate not found".to_string(),
-                });
+                }));
             }
         }
     }
     true
+}
+
+/// Fail all in-flight DM delegate requests immediately (e.g. when the
+/// WebSocket connection drops) so callers do not hang until timeout.
+pub fn fail_all_pending(reason: &str) {
+    let waiters: Vec<oneshot::Sender<Result<DmDelegateResponseMsg, String>>> = {
+        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        pending.drain().map(|(_, (_, tx))| tx).collect()
+    };
+    for tx in waiters {
+        let _ = tx.send(Err(reason.to_string()));
+    }
 }
 
 pub fn complete_dm_pending(request_id: u64, response: DmDelegateResponseMsg) -> bool {
@@ -155,7 +167,7 @@ pub fn complete_dm_pending(request_id: u64, response: DmDelegateResponseMsg) -> 
     let Some((_, sender)) = pending.remove(&request_id) else {
         return false;
     };
-    sender.send(response).is_ok()
+    sender.send(Ok(response)).is_ok()
 }
 
 /// Register the delegate. Safe to call on every reconnect; the node treats an
@@ -224,6 +236,43 @@ pub async fn ensure_identity_and_device() -> Result<(), String> {
         *ensured = Some(profile_seed);
     }
     Ok(())
+}
+
+/// Ensure a specific board/profile signing seed's DM identity and an active
+/// device exist in `dm-delegate` **without** touching `ACTIVE_IDENTITY_OVERRIDE`
+/// or `LAST_ENSURED_PROFILE` (which belong to the currently viewed active
+/// board/profile).
+pub async fn ensure_identity_and_device_for_seed(
+    profile_seed: [u8; 32],
+) -> Result<DmIdentityId, String> {
+    let identity_seed = derive_identity_seed(&profile_seed);
+    let identity = identity_id_from_seed(&identity_seed);
+    if let Ok(devices) = list_devices(identity).await {
+        if devices.iter().any(|d| d.revoked_at.is_none()) {
+            return Ok(identity);
+        }
+    }
+    match send_request(DmDelegateRequestMsg::InitIdentity { identity_seed }).await? {
+        DmDelegateResponseMsg::Ok => {}
+        DmDelegateResponseMsg::Error { message } => {
+            return Err(format!("init DM identity: {message}"));
+        }
+        other => return Err(format!("unexpected InitIdentity response: {other:?}")),
+    }
+    ensure_device_for_identity(identity).await?;
+    // Restore the delegate's `active_identity` to the currently viewed active
+    // profile if it differs, so standalone `GetActiveIdentity` lookups are not
+    // shifted to a background board's identity.
+    if let Some(active_seed) = active_profile_seed() {
+        if active_seed != profile_seed {
+            let active_identity_seed = derive_identity_seed(&active_seed);
+            let _ = send_request(DmDelegateRequestMsg::InitIdentity {
+                identity_seed: active_identity_seed,
+            })
+            .await;
+        }
+    }
+    Ok(identity)
 }
 
 /// Ensure the delegate has an active device for an identity. Useful on a join
@@ -332,7 +381,8 @@ async fn send_request_to(
 
     let timeout = Box::pin(crate::util::sleep(std::time::Duration::from_secs(30)));
     match select(receiver, timeout).await {
-        Either::Left((response, _)) => response.map_err(|_| "DM response channel cancelled".to_string()),
+        Either::Left((Ok(response), _)) => response,
+        Either::Left((Err(_), _)) => Err("DM response channel cancelled".to_string()),
         Either::Right(_) => {
             if let Ok(mut pending) = PENDING.lock() {
                 pending.remove(&request_id);

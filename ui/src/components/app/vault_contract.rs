@@ -37,11 +37,13 @@ static LATEST_REMOTE_SNAPSHOT: LazyLock<Mutex<Option<VaultStateV1>>> =
     LazyLock::new(|| Mutex::new(None));
 static PUBLISHED_ON_NETWORK: AtomicBool = AtomicBool::new(false);
 static PUBLISH_SCHEDULED: AtomicBool = AtomicBool::new(false);
+static PUBLISH_DIRTY: AtomicBool = AtomicBool::new(false);
 static SYNC_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static RESTORE_WAITER: LazyLock<Mutex<Option<oneshot::Sender<Option<VaultContractStateV1>>>>> =
     LazyLock::new(|| Mutex::new(None));
+static GAP_PROBE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static PENDING_GAP_PROBES: LazyLock<
-    Mutex<HashMap<ContractInstanceId, (KeySetId, ForaSigningKey, u32)>>,
+    Mutex<HashMap<ContractInstanceId, (KeySetId, ForaSigningKey, u32, u64)>>,
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct SyncInFlightGuard;
@@ -49,6 +51,62 @@ struct SyncInFlightGuard;
 impl Drop for SyncInFlightGuard {
     fn drop(&mut self) {
         SYNC_IN_FLIGHT.store(false, Ordering::SeqCst);
+        if PUBLISH_DIRTY.swap(false, Ordering::SeqCst) {
+            schedule_vault_publish();
+        }
+    }
+}
+
+/// Reset vault sync flags and drop pending gap-limit probes after a WebSocket
+/// disconnect so reconnects re-publish/re-subscribe cleanly without stale state.
+pub fn reset_sync_state_on_disconnect() {
+    PUBLISHED_ON_NETWORK.store(false, Ordering::SeqCst);
+    if let Ok(mut probes) = PENDING_GAP_PROBES.lock() {
+        probes.clear();
+    }
+    if let Ok(mut slot) = RESTORE_WAITER.lock() {
+        if let Some(tx) = slot.take() {
+            let _ = tx.send(None);
+        }
+    }
+}
+
+/// Evict a single pending gap-limit probe by contract ID.
+#[allow(dead_code)]
+pub fn cancel_gap_probe(contract_id: &ContractInstanceId) {
+    if let Ok(mut probes) = PENDING_GAP_PROBES.lock() {
+        probes.remove(contract_id);
+    }
+}
+
+fn cancel_gap_probe_if_seq(contract_id: &ContractInstanceId, seq: u64) {
+    if let Ok(mut probes) = PENDING_GAP_PROBES.lock() {
+        if probes.get(contract_id).is_some_and(|e| e.3 == seq) {
+            probes.remove(contract_id);
+        }
+    }
+}
+
+/// Evict a pending gap-limit probe matching a base58 contract ID string (e.g.
+/// when the Freenet node returns "contract not found").
+pub fn evict_gap_probe_by_id_str(contract_id_str: &str) -> bool {
+    if let Ok(mut probes) = PENDING_GAP_PROBES.lock() {
+        let matched = probes
+            .keys()
+            .find(|id| id.to_string() == contract_id_str)
+            .copied();
+        if let Some(id) = matched {
+            probes.remove(&id);
+            return true;
+        }
+    }
+    false
+}
+
+/// Evict any pending gap-limit probe for `owner_vk` once that board exists in `BOARDS`.
+pub fn evict_gap_probe_for_owner(owner_vk: &KeySetId) {
+    if let Ok(mut probes) = PENDING_GAP_PROBES.lock() {
+        probes.retain(|_, (probe_owner, _, _, _)| probe_owner != owner_vk);
     }
 }
 
@@ -82,12 +140,20 @@ pub fn active_vault_contract_id() -> Option<ContractInstanceId> {
 
 pub fn is_vault_contract_response(response: &ContractResponse) -> bool {
     if let ContractResponse::GetResponse { key, .. } = response {
-        if PENDING_GAP_PROBES
+        let probe_owner = PENDING_GAP_PROBES
             .lock()
-            .map(|m| m.contains_key(key.id()))
-            .unwrap_or(false)
-        {
-            return true;
+            .ok()
+            .and_then(|m| m.get(key.id()).map(|(owner_vk, _, _, _)| *owner_vk));
+        if let Some(owner_vk) = probe_owner {
+            let already_in_boards =
+                crate::util::with_runtime(|| BOARDS.peek().map.contains_key(&owner_vk));
+            if already_in_boards {
+                if let Ok(mut probes) = PENDING_GAP_PROBES.lock() {
+                    probes.remove(key.id());
+                }
+            } else {
+                return true;
+            }
         }
     }
     let Some(expected) = active_vault_contract_id() else {
@@ -103,14 +169,20 @@ pub fn is_vault_contract_response(response: &ContractResponse) -> bool {
     }
 }
 
-/// Notify any pending `restore_from_24_words` waiter when a vault `Get` fails
-/// (e.g., contract not yet published on the network).
+/// Notify any pending `restore_from_24_words` waiter when a vault `Get` or
+/// `Update` fails with contract-not-found on the network. If we previously
+/// believed the vault was published (`PUBLISHED_ON_NETWORK == true`), reset the
+/// flag and schedule a fallback `Put`.
 #[allow(dead_code)]
 pub fn notify_vault_get_not_found() {
     if let Ok(mut slot) = RESTORE_WAITER.lock() {
         if let Some(tx) = slot.take() {
             let _ = tx.send(None);
         }
+    }
+    if PUBLISHED_ON_NETWORK.swap(false, Ordering::SeqCst) {
+        info!("Personal vault not found on network after prior publish; scheduling fallback Put");
+        schedule_vault_publish();
     }
 }
 
@@ -165,7 +237,7 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                 .lock()
                 .ok()
                 .and_then(|mut m| m.remove(key.id()));
-            if let Some((owner_vk, owner_sk, hd_idx)) = gap_hit {
+            if let Some((owner_vk, owner_sk, hd_idx, _seq)) = gap_hit {
                 if !state.as_ref().is_empty() {
                     if let Ok(board_state) =
                         ciborium::de::from_reader::<fora_core::ChatBoardStateV1, _>(state.as_ref())
@@ -251,27 +323,46 @@ fn decode_and_verify_vault_state(
     Some(state)
 }
 
+fn decode_delta_as_state(
+    bytes: &[u8],
+    params: &VaultParametersV1,
+) -> Option<VaultContractStateV1> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let delta: VaultDeltaV1 = ciborium::de::from_reader(bytes).ok()?;
+    delta.snapshot.verify(params).ok()?;
+    Some(VaultContractStateV1 {
+        snapshot: Some(delta.snapshot),
+    })
+}
+
 fn decode_update_data(
     update: &UpdateData<'_>,
     params: &VaultParametersV1,
 ) -> Option<VaultContractStateV1> {
     match update {
         UpdateData::State(bytes) => decode_and_verify_vault_state(bytes.as_ref(), params),
-        UpdateData::Delta(bytes) => {
-            let delta: VaultDeltaV1 = ciborium::de::from_reader(bytes.as_ref()).ok()?;
-            delta.snapshot.verify(params).ok()?;
-            Some(VaultContractStateV1 {
-                snapshot: Some(delta.snapshot),
-            })
-        }
+        UpdateData::Delta(bytes) => decode_delta_as_state(bytes.as_ref(), params),
         UpdateData::StateAndDelta { state, delta } => {
-            decode_and_verify_vault_state(state.as_ref(), params).or_else(|| {
-                let d: VaultDeltaV1 = ciborium::de::from_reader(delta.as_ref()).ok()?;
-                d.snapshot.verify(params).ok()?;
-                Some(VaultContractStateV1 {
-                    snapshot: Some(d.snapshot),
-                })
-            })
+            let state_decoded = decode_and_verify_vault_state(state.as_ref(), params);
+            let delta_decoded = decode_delta_as_state(delta.as_ref(), params);
+            match (state_decoded, delta_decoded) {
+                (Some(s), Some(d)) => match (s.snapshot.as_ref(), d.snapshot.as_ref()) {
+                    (Some(s_snap), Some(d_snap)) => {
+                        if d_snap.supersedes(s_snap) {
+                            Some(d)
+                        } else {
+                            Some(s)
+                        }
+                    }
+                    (None, Some(_)) => Some(d),
+                    _ => Some(s),
+                },
+                (Some(s), None) => Some(s),
+                (None, Some(d)) => Some(d),
+                (None, None) => None,
+            }
         }
         _ => None,
     }
@@ -287,14 +378,24 @@ fn apply_remote_vault_state_nonblocking(
     let Some(ref snap) = vault_state.snapshot else {
         return;
     };
-    if let Ok(mut guard) = LATEST_REMOTE_SNAPSHOT.lock() {
-        let should_store = match guard.as_ref() {
+    let should_store = if let Ok(mut guard) = LATEST_REMOTE_SNAPSHOT.lock() {
+        let newer = match guard.as_ref() {
             None => true,
             Some(cur) => snap.supersedes(cur),
         };
-        if should_store {
+        if newer {
             *guard = Some(snap.clone());
         }
+        newer
+    } else {
+        false
+    };
+    if !should_store {
+        debug!(
+            "Ignoring older or replayed personal vault snapshot (rev {})",
+            snap.revision
+        );
+        return;
     }
     let revision = snap.revision;
     match open_vault_payload(&master_seed, &snap.nonce, &snap.ciphertext) {
@@ -307,9 +408,9 @@ fn apply_remote_vault_state_nonblocking(
                     revision,
                     at_ms: now_ms(),
                 };
-                if stats.profiles_restored > 0 || stats.boards_restored > 0 {
+                if stats.any_change() {
                     info!(
-                        "Personal vault sync merged {} profile(s) and {} forum(s) (rev {revision})",
+                        "Personal vault sync applied changes ({} profile(s) restored, {} forum(s) restored, rev {revision})",
                         stats.profiles_restored, stats.boards_restored
                     );
                     crate::util::safe_spawn_local(async {
@@ -379,6 +480,7 @@ pub async fn sync_vault_now() -> Result<u64, String> {
             return Err("Encrypted vault sync is disabled.".to_string());
         }
         if SYNC_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+            PUBLISH_DIRTY.store(true, Ordering::SeqCst);
             return Ok(store.last_vault_revision);
         }
         let _guard = SyncInFlightGuard;
@@ -452,11 +554,33 @@ async fn sync_vault_now_inner(store: &MasterSeedStoreV1) -> Result<u64, String> 
             snapshot: snapshot.clone(),
         };
         let key = vault_contract_key(&store.master_seed);
-        send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
+        match send_client_request(ClientRequest::ContractOp(ContractRequest::Update {
             key,
             data: UpdateData::Delta(to_cbor_vec(&delta).into()),
         }))
         .await
+        {
+            Ok(()) => Ok(()),
+            Err(err) if err.to_string().contains("not found") => {
+                PUBLISHED_ON_NETWORK.store(false, Ordering::SeqCst);
+                let code = load_contract_code(WasmAsset::VaultContract).await?;
+                let container = ContractContainer::from(ContractWasmAPIVersion::V1(
+                    WrappedContract::new(code.into(), params_bytes),
+                ));
+                let state = VaultContractStateV1 {
+                    snapshot: Some(snapshot.clone()),
+                };
+                send_client_request(ClientRequest::ContractOp(ContractRequest::Put {
+                    contract: container,
+                    state: WrappedState::new(to_cbor_vec(&state)),
+                    related_contracts: Default::default(),
+                    subscribe: true,
+                    blocking_subscribe: false,
+                }))
+                .await
+            }
+            Err(err) => Err(err),
+        }
     } else {
         let code = load_contract_code(WasmAsset::VaultContract).await?;
         let container = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
@@ -619,8 +743,9 @@ pub async fn restore_from_24_words(phrase: &str) -> Result<RestoreStats, String>
             }
             let contract_key = crate::util::owner_vk_to_contract_key(&owner_vk);
             let contract_id = *contract_key.id();
+            let seq = GAP_PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
             if let Ok(mut probes) = PENDING_GAP_PROBES.lock() {
-                probes.insert(contract_id, (owner_vk, owner_sk, j));
+                probes.insert(contract_id, (owner_vk, owner_sk, j, seq));
             }
             if let Err(err) = send_client_request(ClientRequest::ContractOp(ContractRequest::Get {
                 key: contract_id,
@@ -630,10 +755,14 @@ pub async fn restore_from_24_words(phrase: &str) -> Result<RestoreStats, String>
             }))
             .await
             {
-                if let Ok(mut probes) = PENDING_GAP_PROBES.lock() {
-                    probes.remove(&contract_id);
-                }
+                cancel_gap_probe_if_seq(&contract_id, seq);
                 debug!("Gap-limit probe Get failed for index {j}: {err}");
+            } else {
+                let probe_id = contract_id;
+                crate::util::safe_spawn_local(async move {
+                    crate::util::sleep(std::time::Duration::from_secs(20)).await;
+                    cancel_gap_probe_if_seq(&probe_id, seq);
+                });
             }
         }
     }

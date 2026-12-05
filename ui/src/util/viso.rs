@@ -133,6 +133,9 @@ pub fn decrypt_viso_esk(
 
     let secret = X25519StaticSecret::from(*your_epk_secret);
     let shared = secret.diffie_hellman(&X25519PublicKey::from(viso_epk_arr));
+    if !shared.was_contributory() {
+        return Err("Non-contributory X25519 shared secret".to_string());
+    }
     let aes_key = derive_viso_esk_key(shared.as_bytes(), &viso_epk_arr, your_epk_pub);
 
     let cipher = Aes256Gcm::new_from_slice(&aes_key)
@@ -621,6 +624,17 @@ mod tests {
         let decrypted =
             decrypt_viso_esk(&esk, &your_sk.to_bytes(), your_pk.as_bytes(), challenge).unwrap();
         assert_eq!(decrypted, app_secret);
+    }
+
+    #[test]
+    fn viso_esk_rejects_low_order_ephemeral_key() {
+        let your_sk = X25519StaticSecret::from([0x11u8; 32]);
+        let your_pk = X25519PublicKey::from(&your_sk);
+        let low_order_epk = [0u8; 32];
+        let esk = format!("{}.{}", HEXLOWER.encode(&low_order_epk), HEXLOWER.encode(&[0u8; 48]));
+        let err = decrypt_viso_esk(&esk, &your_sk.to_bytes(), your_pk.as_bytes(), "challenge")
+            .expect_err("low-order X25519 public key must be rejected");
+        assert!(err.contains("Non-contributory"));
     }
 
     #[test]

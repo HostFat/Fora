@@ -14,7 +14,7 @@ use fora_core::chat_delegate::{
 };
 use fora_core::crypto::{ForaSigningKey, KeySetId};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 // Constant for the boards storage key
@@ -157,7 +157,10 @@ static PENDING_REQUESTS: std::sync::LazyLock<
     Mutex<
         HashMap<
             Vec<u8>,
-            std::collections::VecDeque<(u64, oneshot::Sender<ChatDelegateResponseMsg>)>,
+            std::collections::VecDeque<(
+                u64,
+                oneshot::Sender<Result<ChatDelegateResponseMsg, String>>,
+            )>,
         >,
     >,
 > = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -420,6 +423,31 @@ pub(crate) fn spawn_mirror_signing_keys(boards: &crate::board_data::Boards) {
     }
 }
 
+/// Fail every in-flight chat delegate waiter immediately (e.g. on WebSocket
+/// disconnect) so callers do not stall until their 30s timeout expires.
+pub fn fail_all_pending(reason: &str) {
+    let mut failed = 0usize;
+    if let Ok(mut pending) = PENDING_REQUESTS.lock() {
+        for (_, queue) in pending.drain() {
+            for (_, sender) in queue {
+                let _ = sender.send(Err(reason.to_string()));
+                failed += 1;
+            }
+        }
+    }
+    if let Ok(mut pending) = PENDING_LEGACY_REQUESTS.lock() {
+        for (_, queue) in pending.drain() {
+            for (_, sender) in queue {
+                let _ = sender.send(Err(reason.to_string()));
+                failed += 1;
+            }
+        }
+    }
+    if failed > 0 {
+        warn!("Failed {failed} pending chat delegate request(s): {reason}");
+    }
+}
+
 /// Remove a specific waiter from `PENDING_REQUESTS` (on send failure or timeout).
 fn remove_pending_waiter(key_bytes: &[u8], waiter_id: u64) {
     if let Ok(mut pending) = PENDING_REQUESTS.lock() {
@@ -457,7 +485,7 @@ fn complete_pending_request_bytes(
         let Some(sender) = sender else {
             return false;
         };
-        match sender.send(response) {
+        match sender.send(Ok(response)) {
             Ok(()) => {
                 info!(
                     "Completed pending request for key: {:?}",
@@ -465,10 +493,11 @@ fn complete_pending_request_bytes(
                 );
                 return true;
             }
-            Err(unsent) => {
+            Err(Ok(unsent)) => {
                 // Waiter timed out and dropped its receiver; try next waiter in queue.
                 response = unsent;
             }
+            Err(Err(_)) => return false,
         }
     }
 }
@@ -494,50 +523,67 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
             // loop that called us. Instead, we fire off the request and let the
             // response be handled by the response_handler through the message loop.
             //
-            // The response handler will process GetResponse and populate boards.
-            // Request the signing key vault first so it arrives before (or alongside)
-            // `boards_data` and can hydrate scrubbed keys immediately.
-            fire_load_signing_key_vault_request().await;
-            fire_load_master_seed_request().await;
-            fire_load_boards_request().await;
-            fire_load_dm_ui_state_request().await;
-            fire_load_member_favorites_request().await;
-            fire_load_ui_prefs_request().await;
+            // On WebSocket reconnect, BOARDS_LOADED is already true and
+            // `BoardSynchronizer::process_boards()` handles re-subscribing all
+            // Disconnected boards; skipping `fire_load_boards_request()` prevents a
+            // duplicate PUT storm across every board.
+            let boards_already_loaded = *crate::components::app::BOARDS_LOADED.peek();
+            if !boards_already_loaded {
+                // Request the signing key vault first so it arrives before (or alongside)
+                // `boards_data` and can hydrate scrubbed keys immediately.
+                fire_load_signing_key_vault_request().await;
+                fire_load_boards_request().await;
+                // Read the test opt-out before any legacy request. The response
+                // handler stores it in `SKIP_LEGACY`; the migration below runs
+                // after a short delay so this message loop stays free to deliver
+                // that response.
+                fire_skip_legacy_request().await;
 
-            // Read the test opt-out before any legacy request. The response
-            // handler stores it in `SKIP_LEGACY`; the migration below runs
-            // after a short delay so this message loop stays free to deliver
-            // that response.
-            fire_skip_legacy_request().await;
+                // Also try to migrate from any older delegate generation (fire and forget)
+                wasm_bindgen_futures::spawn_local(async {
+                    futures_timer::Delay::new(std::time::Duration::from_millis(2000)).await;
+                    fire_legacy_migration_request().await;
+                });
 
-            // Also try to migrate from any older delegate generation (fire and forget)
+                // The first load request can race the delegate channel setup and
+                // its response is dropped. Retry once if BOARDS_LOADED is still false.
+                wasm_bindgen_futures::spawn_local(async {
+                    for _ in 0..8 {
+                        if *crate::components::app::BOARDS_LOADED.read() {
+                            return;
+                        }
+                        futures_timer::Delay::new(std::time::Duration::from_millis(250)).await;
+                    }
+                    if !*crate::components::app::BOARDS_LOADED.read() {
+                        info!("Boards load did not arrive, reading the store directly");
+                        match load_boards_direct().await {
+                            Ok(_) => {}
+                            Err(error) => warn!("Direct board load failed: {error}"),
+                        }
+                    }
+                });
+            }
+
+            if !*crate::util::hd_wallet::HD_STORE_LOADED.peek() {
+                fire_load_master_seed_request().await;
+            }
+            if !crate::components::app::dm_inbox_contract::is_ui_state_loaded() {
+                fire_load_dm_ui_state_request().await;
+            }
+            if !crate::components::members::is_favorites_loaded() {
+                fire_load_member_favorites_request().await;
+            }
+            if !crate::components::app::is_ui_prefs_loaded() {
+                fire_load_ui_prefs_request().await;
+            }
+
+            // Retry auxiliary delegate reads (including HD master seed) if the
+            // initial Get raced registration, then release UI startup gates.
             wasm_bindgen_futures::spawn_local(async {
                 futures_timer::Delay::new(std::time::Duration::from_millis(2000)).await;
-                fire_legacy_migration_request().await;
-            });
-
-            // The first load request can race the delegate channel setup and
-            // its response is dropped. Retry once if BOARDS_LOADED is still false.
-            wasm_bindgen_futures::spawn_local(async {
-                for _ in 0..8 {
-                    if *crate::components::app::BOARDS_LOADED.read() {
-                        return;
-                    }
-                    futures_timer::Delay::new(std::time::Duration::from_millis(250)).await;
+                if !*crate::util::hd_wallet::HD_STORE_LOADED.read() {
+                    fire_load_master_seed_request().await;
                 }
-                if !*crate::components::app::BOARDS_LOADED.read() {
-                    info!("Boards load did not arrive, reading the store directly");
-                    match load_boards_direct().await {
-                        Ok(_) => {}
-                        Err(error) => warn!("Direct board load failed: {error}"),
-                    }
-                }
-            });
-
-            // Retry auxiliary delegate reads if the initial Get raced registration,
-            // then release the startup gate so unread badges never stay hidden.
-            wasm_bindgen_futures::spawn_local(async {
-                futures_timer::Delay::new(std::time::Duration::from_millis(2000)).await;
                 if !crate::components::app::dm_inbox_contract::is_ui_state_loaded() {
                     fire_load_dm_ui_state_request().await;
                 }
@@ -548,6 +594,9 @@ pub async fn set_up_chat_delegate() -> Result<(), String> {
                     fire_load_ui_prefs_request().await;
                 }
                 futures_timer::Delay::new(std::time::Duration::from_millis(3000)).await;
+                if !*crate::util::hd_wallet::HD_STORE_LOADED.read() {
+                    fire_load_master_seed_request().await;
+                }
                 if !crate::components::app::dm_inbox_contract::is_ui_state_loaded() {
                     crate::components::app::dm_inbox_contract::apply_persisted_ui_state(None);
                 }
@@ -616,7 +665,9 @@ pub(crate) async fn fire_load_master_seed_request() {
     .await;
 }
 
-/// Persist the device's HD Master Seed store into the chat delegate.
+/// Persist the device's HD Master Seed store into the chat delegate
+/// (unconditional overwrite — used by explicit 24-word restore and after
+/// non-clobber verification).
 pub async fn store_master_seed_to_delegate(
     store: &crate::util::hd_wallet::MasterSeedStoreV1,
 ) -> Result<(), String> {
@@ -633,6 +684,61 @@ pub async fn store_master_seed_to_delegate(
         } => Err(err),
         other => Err(format!("Unexpected response storing HD master seed: {other:?}")),
     }
+}
+
+/// Safely persist an HD Master Seed store without ever clobbering a different
+/// `hd_master_seed_v1` already stored in `fora-delegate`.
+///
+/// - If the delegate holds a different valid seed, returns `Ok(Some(existing))`
+///   without writing so the caller can hydrate `HD_STORE` from it.
+/// - If the delegate holds the same seed, merges monotonic counters/timestamps
+///   and writes the updated metadata, returning `Ok(None)`.
+/// - If the delegate has no valid seed, writes `store` and returns `Ok(None)`.
+pub async fn store_master_seed_if_absent_to_delegate(
+    store: &crate::util::hd_wallet::MasterSeedStoreV1,
+) -> Result<Option<crate::util::hd_wallet::MasterSeedStoreV1>, String> {
+    let to_write = match send_delegate_request(ChatDelegateRequestMsg::GetRequest {
+        key: ChatDelegateKey::new(crate::util::hd_wallet::MASTER_SEED_STORAGE_KEY.to_vec()),
+    })
+    .await?
+    {
+        ChatDelegateResponseMsg::GetResponse {
+            value: Some(bytes), ..
+        } => {
+            if let Some(existing) = crate::util::hd_wallet::MasterSeedStoreV1::decode(&bytes) {
+                if existing.master_seed != store.master_seed {
+                    warn!(
+                        "Delegate already holds a different hd_master_seed_v1; refusing to clobber"
+                    );
+                    return Ok(Some(existing));
+                }
+                let mut merged = store.clone();
+                merged.next_profile_index =
+                    merged.next_profile_index.max(existing.next_profile_index);
+                merged.next_board_owner_index = merged
+                    .next_board_owner_index
+                    .max(existing.next_board_owner_index);
+                merged.last_vault_revision =
+                    merged.last_vault_revision.max(existing.last_vault_revision);
+                merged.backup_confirmed_at =
+                    merged.backup_confirmed_at.or(existing.backup_confirmed_at);
+                merged.backup_nudge_dismissed_at = merged
+                    .backup_nudge_dismissed_at
+                    .or(existing.backup_nudge_dismissed_at);
+                merged
+            } else {
+                store.clone()
+            }
+        }
+        ChatDelegateResponseMsg::GetResponse { value: None, .. } => store.clone(),
+        other => {
+            return Err(format!(
+                "Unexpected response checking HD master seed before store: {other:?}"
+            ));
+        }
+    };
+    store_master_seed_to_delegate(&to_write).await?;
+    Ok(None)
 }
 
 /// Fire a request to load boards from delegate storage without waiting for response.
@@ -1351,6 +1457,48 @@ async fn merge_stored_boards() {
     }
     let mut added = 0usize;
     BOARDS.with_mut(|boards| {
+        // Merge profile tombstones (newest timestamp wins) and profiles from
+        // another tab, matching `Boards::merge` semantics.
+        for (pid, ts) in stored.forgotten_profiles {
+            let entry = boards.forgotten_profiles.entry(pid).or_insert(ts);
+            if ts > *entry {
+                *entry = ts;
+            }
+        }
+        for (idx, ts) in stored.forgotten_hd_profiles {
+            let entry = boards.forgotten_hd_profiles.entry(idx).or_insert(ts);
+            if ts > *entry {
+                *entry = ts;
+            }
+        }
+        for (idx, name) in stored.archived_hd_profile_names {
+            if !name.trim().is_empty() {
+                boards.archived_hd_profile_names.entry(idx).or_insert(name);
+            }
+        }
+        boards.profiles.retain(|p| {
+            !boards
+                .forgotten_profiles
+                .get(&p.id)
+                .is_some_and(|&rem_ts| rem_ts >= p.updated_at as i64)
+                && !p.hd_index.is_some_and(|idx| {
+                    boards
+                        .forgotten_hd_profiles
+                        .get(&idx)
+                        .is_some_and(|&rem_ts| rem_ts >= p.updated_at as i64)
+                })
+        });
+        for profile in stored.profiles {
+            if crate::board_data::Boards::is_scrubbed_key(&profile.signing_key) {
+                warn!("Skipping unhydrated scrubbed profile from another tab during save-merge");
+                continue;
+            }
+            if boards.is_profile_forgotten(&profile.id, profile.hd_index, profile.updated_at) {
+                continue;
+            }
+            boards.remember_profile(profile);
+        }
+
         for key in stored.removed {
             // A board re-added in this session (import or rejoin) must not be
             // tombstoned again by the copy another tab stored; the next load
@@ -1639,10 +1787,11 @@ pub async fn send_delegate_request(
 
     match select(receiver, timeout).await {
         Either::Left((response, _)) => match response {
-            Ok(resp) => {
+            Ok(Ok(resp)) => {
                 info!("Received delegate response: {}", describe_response(&resp));
                 Ok(resp)
             }
+            Ok(Err(reason)) => Err(reason),
             Err(_) => Err("Response channel was cancelled".to_string()),
         },
         Either::Right((_, _)) => {
@@ -1725,17 +1874,12 @@ pub fn mark_legacy_migration_done() {
 
 /// Guard to prevent repeated legacy migration attempts within the same session.
 static LEGACY_MIGRATION_ATTEMPTED: AtomicBool = AtomicBool::new(false);
-static LEGACY_MIGRATION_PENDING: AtomicUsize = AtomicUsize::new(0);
 
-/// Record that one fire-and-forget legacy delegate request returned empty or not-found.
-/// Retained for compatibility with `freenet_synchronizer.rs` error reporting.
-pub fn note_legacy_migration_response_empty() {
-    let prev = LEGACY_MIGRATION_PENDING
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1));
-    if prev == Ok(1) {
-        mark_legacy_migration_done();
-    }
-}
+/// Legacy delegate keys confirmed present on the node during
+/// `fire_legacy_migration_request()`, mapped to whether that generation holds a
+/// `SIGNING_KEYS_VAULT_STORAGE_KEY` (meaning it supports scrubbed `boards_data`).
+static PRESENT_LEGACY_DELEGATES: std::sync::LazyLock<Mutex<HashMap<[u8; 32], bool>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Send a single request to a specific legacy delegate generation and wait for
 /// its correlated response (or immediate not-found error / timeout).
@@ -2282,6 +2426,12 @@ async fn fire_legacy_migration_request() {
                 if truncated {
                     any_incomplete = true;
                 }
+                let has_key_vault = entries
+                    .iter()
+                    .any(|(k, _)| k.as_bytes() == SIGNING_KEYS_VAULT_STORAGE_KEY);
+                if let Ok(mut present) = PRESENT_LEGACY_DELEGATES.lock() {
+                    present.insert(key_bytes, has_key_vault);
+                }
                 entries
             }
         };
@@ -2560,6 +2710,14 @@ async fn fire_legacy_migration_request() {
 /// per-user secret quotas (`--per-user-secret-quota`) are never exhausted
 /// across upgrades.
 pub async fn compact_older_legacy_delegates() {
+    let present_map: HashMap<[u8; 32], bool> = PRESENT_LEGACY_DELEGATES
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    if present_map.is_empty() {
+        return;
+    }
+
     let legacy_targets: Vec<_> = LEGACY_DELEGATES
         .iter()
         .rev()
@@ -2569,33 +2727,57 @@ pub async fn compact_older_legacy_delegates() {
     if legacy_targets.len() <= 1 {
         return;
     }
-    let compact_bytes = {
+
+    let targets_to_compact: Vec<([u8; 32], [u8; 32], bool)> = legacy_targets
+        .into_iter()
+        .skip(1)
+        .filter_map(|&(key_bytes, code_hash_bytes)| {
+            present_map
+                .get(&key_bytes)
+                .copied()
+                .map(|supports_vault| (key_bytes, code_hash_bytes, supports_vault))
+        })
+        .collect();
+    if targets_to_compact.is_empty() {
+        return;
+    }
+
+    let scrubbed_compact_bytes = if targets_to_compact.iter().any(|(_, _, v)| *v) {
         let mut boards_clone = BOARDS.read().clone();
         if boards_clone.map.is_empty() {
-            return;
+            None
+        } else {
+            boards_clone.compact_for_legacy_archive();
+            boards_clone.scrub_private_keys_for_storage();
+            let mut buffer = Vec::new();
+            ciborium::ser::into_writer(&boards_clone, &mut buffer)
+                .ok()
+                .map(|_| buffer)
         }
-        boards_clone.compact_for_legacy_archive();
-        let mut buffer = Vec::new();
-        if ciborium::ser::into_writer(&boards_clone, &mut buffer).is_err() {
-            return;
-        }
-        buffer
+    } else {
+        None
     };
+
     let mut empty_list_bytes = Vec::new();
     let _ = ciborium::ser::into_writer(&Vec::<()>::new(), &mut empty_list_bytes);
 
-    let compacted_entries: [(&[u8], Vec<u8>); 3] = [
-        (BOARDS_STORAGE_KEY, compact_bytes),
-        (SECTION_BOARDS_STORAGE_KEY, empty_list_bytes.clone()),
-        (SEARCH_INDEX_STORAGE_KEY, empty_list_bytes),
-    ];
+    for (idx, (key_bytes, code_hash_bytes, supports_vault)) in
+        targets_to_compact.into_iter().enumerate()
+    {
+        let legacy_delegate_key = DelegateKey::new(key_bytes, CodeHash::new(code_hash_bytes));
+        let mut entries_to_write: Vec<(&[u8], Vec<u8>)> = Vec::with_capacity(3);
+        if supports_vault {
+            if let Some(ref compact_bytes) = scrubbed_compact_bytes {
+                entries_to_write.push((BOARDS_STORAGE_KEY, compact_bytes.clone()));
+            }
+        }
+        entries_to_write.push((SECTION_BOARDS_STORAGE_KEY, empty_list_bytes.clone()));
+        entries_to_write.push((SEARCH_INDEX_STORAGE_KEY, empty_list_bytes.clone()));
 
-    for (idx, (key_bytes, code_hash_bytes)) in legacy_targets.into_iter().skip(1).enumerate() {
-        let legacy_delegate_key = DelegateKey::new(*key_bytes, CodeHash::new(*code_hash_bytes));
-        for (storage_key, value) in &compacted_entries {
+        for (storage_key, value) in entries_to_write {
             let request = ChatDelegateRequestMsg::StoreRequest {
                 key: ChatDelegateKey::new(storage_key.to_vec()),
-                value: value.clone(),
+                value,
             };
             let mut payload = Vec::new();
             if ciborium::ser::into_writer(&request, &mut payload).is_err() {

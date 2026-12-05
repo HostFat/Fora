@@ -189,15 +189,42 @@ pub fn generate_standalone_signing_key() -> ForaSigningKey {
     sk
 }
 
-/// Persist a specific `MasterSeedStoreV1` snapshot to the chat delegate in the background.
-pub fn persist_hd_store_snapshot(store: MasterSeedStoreV1) {
+/// Persist a `MasterSeedStoreV1` snapshot to the chat delegate without ever
+/// clobbering a different `hd_master_seed_v1` already stored in the delegate.
+/// If the delegate already holds a different valid seed (e.g., an auto-generated
+/// seed raced startup loading), hydrate `HD_STORE` from the stored seed instead.
+pub fn persist_hd_store_if_absent(store: MasterSeedStoreV1) {
     crate::util::safe_spawn_local(async move {
-        if let Err(err) =
-            crate::components::app::chat_delegate::store_master_seed_to_delegate(&store).await
+        match crate::components::app::chat_delegate::store_master_seed_if_absent_to_delegate(&store)
+            .await
         {
-            dioxus::logger::tracing::warn!("Could not persist HD master seed store: {err}");
+            Ok(Some(existing)) => {
+                let sync_on = existing.vault_sync_enabled;
+                cache_active_master_seed(Some(existing.master_seed));
+                crate::util::defer(move || {
+                    apply_loaded_hd_store(Some(existing));
+                    if sync_on {
+                        crate::util::safe_spawn_local(async {
+                            let _ =
+                                crate::components::app::vault_contract::load_and_subscribe_vault()
+                                    .await;
+                        });
+                    }
+                });
+            }
+            Ok(None) => {}
+            Err(err) => {
+                dioxus::logger::tracing::warn!("Could not persist HD master seed store: {err}");
+            }
         }
     });
+}
+
+/// Persist a specific `MasterSeedStoreV1` snapshot to the chat delegate in the
+/// background using the non-clobber path (explicit 24-word restore calls
+/// `chat_delegate::store_master_seed_to_delegate` directly to overwrite).
+pub fn persist_hd_store_snapshot(store: MasterSeedStoreV1) {
+    persist_hd_store_if_absent(store);
 }
 
 /// Persist the current `HD_STORE` to the chat delegate in the background.
@@ -220,7 +247,7 @@ pub fn ensure_master_seed() -> MasterSeedStoreV1 {
         cache_active_master_seed(Some(created.master_seed));
         *HD_STORE.write() = Some(created.clone());
         *HD_STORE_LOADED.write() = true;
-        persist_hd_store_snapshot(created.clone());
+        persist_hd_store_if_absent(created.clone());
         created
     })
 }
@@ -1049,6 +1076,15 @@ pub struct RestoreStats {
     pub boards_restored: usize,
     pub vault_found: bool,
     pub gap_boards_found: usize,
+    pub changed: bool,
+}
+
+impl RestoreStats {
+    /// True when applying the remote vault mutated any local profile, board,
+    /// secret, metadata field, or removal tombstone.
+    pub fn any_change(&self) -> bool {
+        self.changed || self.profiles_restored > 0 || self.boards_restored > 0
+    }
 }
 
 /// Apply a decrypted [`VaultPayloadV1`] into the local `BOARDS` signal and
@@ -1100,21 +1136,32 @@ fn apply_vault_payload_to_local_inner(
                 .find(|p| p.hd_index == Some(hd_idx))
                 .map(|p| (p.id.clone(), p.updated_at as i64));
             if let Some((pid, local_updated)) = local_match {
-                if rem_ts >= local_updated {
-                    boards.forget_profile_with_timestamp(&pid, Some(hd_idx), rem_ts);
+                if rem_ts >= local_updated
+                    && boards.forget_profile_with_timestamp(&pid, Some(hd_idx), rem_ts)
+                {
+                    stats.changed = true;
                 }
             } else {
-                let entry = boards.forgotten_hd_profiles.entry(hd_idx).or_insert(rem_ts);
-                if rem_ts > *entry {
-                    *entry = rem_ts;
+                match boards.forgotten_hd_profiles.get_mut(&hd_idx) {
+                    Some(entry) => {
+                        if rem_ts > *entry {
+                            *entry = rem_ts;
+                            stats.changed = true;
+                        }
+                    }
+                    None => {
+                        boards.forgotten_hd_profiles.insert(hd_idx, rem_ts);
+                        stats.changed = true;
+                    }
                 }
             }
             if let Some(name) = payload.archived_profile_names.get(&hd_idx) {
-                if !name.trim().is_empty() {
+                if !name.trim().is_empty() && !boards.archived_hd_profile_names.contains_key(&hd_idx)
+                {
                     boards
                         .archived_hd_profile_names
-                        .entry(hd_idx)
-                        .or_insert_with(|| name.clone());
+                        .insert(hd_idx, name.clone());
+                    stats.changed = true;
                 }
             }
         }
@@ -1145,10 +1192,28 @@ fn apply_vault_payload_to_local_inner(
                 continue;
             }
 
-            let existed = boards.profiles.iter().any(|p| p.id == prof.id);
+            let before_profile = boards
+                .profiles
+                .iter()
+                .find(|p| p.id == prof.id)
+                .cloned();
+            let prof_id = prof.id.clone();
             boards.remember_profile(prof);
-            if !existed {
-                stats.profiles_restored += 1;
+            match before_profile {
+                None => {
+                    stats.profiles_restored += 1;
+                    stats.changed = true;
+                }
+                Some(prev) => {
+                    if boards
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == prof_id)
+                        .is_some_and(|after| *after != prev)
+                    {
+                        stats.changed = true;
+                    }
+                }
             }
         }
 
@@ -1170,6 +1235,7 @@ fn apply_vault_payload_to_local_inner(
             };
             if should_remove {
                 boards.mark_board_removed(*vk, rem_ts);
+                stats.changed = true;
                 if current_board_vk == Some(*vk) {
                     removed_current_board = true;
                 }
@@ -1220,33 +1286,50 @@ fn apply_vault_payload_to_local_inner(
                     existing.spectator = false;
                     existing.self_sk = self_sk;
                     existing.profile_id = profile_id.clone();
+                    stats.changed = true;
                 }
                 if existing.owner_sk.is_none() && owner_sk.is_some() {
                     existing.owner_sk = owner_sk;
                     existing.owner_profile_id = profile_id;
+                    stats.changed = true;
                 }
-                if existing.owner_hd_index.is_none() {
+                if existing.owner_hd_index.is_none() && vb.owner_hd_index.is_some() {
                     existing.owner_hd_index = vb.owner_hd_index;
+                    stats.changed = true;
                 }
                 for (&ver, &sec) in &vb.secrets {
-                    existing.secrets.entry(ver).or_insert(sec);
+                    if let std::collections::hash_map::Entry::Vacant(e) = existing.secrets.entry(ver)
+                    {
+                        e.insert(sec);
+                        stats.changed = true;
+                    }
                 }
                 if let Some(ver) = vb.current_secret_version {
                     if existing.current_secret_version.is_none_or(|cur| ver > cur) {
                         existing.current_secret_version = Some(ver);
+                        stats.changed = true;
                     }
                 }
                 for (cid, &(ver, sec)) in &vb.category_secrets {
-                    existing.category_secrets.entry(cid.clone()).or_insert((ver, sec));
+                    if let std::collections::hash_map::Entry::Vacant(e) =
+                        existing.category_secrets.entry(cid.clone())
+                    {
+                        e.insert((ver, sec));
+                        stats.changed = true;
+                    }
                 }
-                if existing.self_authorized_member.is_none() {
+                if existing.self_authorized_member.is_none() && vb.self_authorized_member.is_some()
+                {
                     existing.self_authorized_member = vb.self_authorized_member.clone();
+                    stats.changed = true;
                 }
                 if existing.invite_chain.is_empty() && !vb.invite_chain.is_empty() {
                     existing.invite_chain = vb.invite_chain.clone();
+                    stats.changed = true;
                 }
-                if existing.self_member_info.is_none() {
+                if existing.self_member_info.is_none() && vb.self_member_info.is_some() {
                     existing.self_member_info = vb.self_member_info.clone();
+                    stats.changed = true;
                 }
             } else {
                 let secrets: HashMap<u32, [u8; 32]> =
@@ -1307,6 +1390,7 @@ fn apply_vault_payload_to_local_inner(
                 }
                 newly_added_boards.push(vb.owner_vk);
                 stats.boards_restored += 1;
+                stats.changed = true;
             }
         }
     });

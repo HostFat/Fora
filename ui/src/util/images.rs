@@ -108,8 +108,9 @@ static PENDING_BLOB_PUTS: LazyLock<Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<(
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Blob states one or more chunk assemblers or callers are waiting for.
-static PENDING_BLOB_GETS: LazyLock<Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<Vec<u8>>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static PENDING_BLOB_GETS: LazyLock<
+    Mutex<HashMap<[u8; 32], Vec<oneshot::Sender<Result<Vec<u8>, String>>>>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Manifests currently assembling chunks so the top-level `request_image`
 /// timeout does not fail an in-progress multi-chunk download.
@@ -670,7 +671,7 @@ pub fn handle_image_response(instance: [u8; 32], state: &[u8]) -> bool {
     {
         let mut delivered = false;
         for sender in senders {
-            if sender.send(state.to_vec()).is_ok() {
+            if sender.send(Ok(state.to_vec())).is_ok() {
                 delivered = true;
             }
         }
@@ -795,16 +796,50 @@ fn payload_status(
 /// caller confirms the right one.
 fn unlock(data: &[u8], nonce: &[u8; 12], version: Option<u32>) -> Result<Vec<u8>, String> {
     let candidates = candidate_secrets();
-    if let Some(version) = version {
-        for (key, _) in &candidates {
-            if let Ok(plain) = decrypt_with_symmetric_key(key, data, nonce, version) {
-                return Ok(plain);
+    unlock_with_candidates(data, nonce, version, &candidates)
+}
+
+/// Try decrypting sealed image bytes against candidate `(secret, version)` pairs,
+/// preferring exact `secret_version` matches first so historical secrets work
+/// cleanly alongside rotated current secrets.
+pub(crate) fn unlock_with_candidates(
+    data: &[u8],
+    nonce: &[u8; 12],
+    version: Option<u32>,
+    candidates: &[([u8; 32], u32)],
+) -> Result<Vec<u8>, String> {
+    if let Some(target_version) = version {
+        // 1. Exact version matches first (current or historical secrets).
+        for (key, candidate_version) in candidates {
+            if *candidate_version == target_version {
+                if let Ok(plain) = decrypt_with_symmetric_key(key, data, nonce, target_version) {
+                    return Ok(plain);
+                }
             }
         }
-    }
-    for (key, candidate_version) in candidates {
-        if let Ok(plain) = decrypt_with_symmetric_key(&key, data, nonce, candidate_version) {
-            return Ok(plain);
+        // 2. Remaining candidate keys tried with the blob's recorded version.
+        for (key, candidate_version) in candidates {
+            if *candidate_version != target_version {
+                if let Ok(plain) = decrypt_with_symmetric_key(key, data, nonce, target_version) {
+                    return Ok(plain);
+                }
+            }
+        }
+        // 3. Fallback: remaining candidate keys tried with their own version.
+        for (key, candidate_version) in candidates {
+            if *candidate_version != target_version {
+                if let Ok(plain) =
+                    decrypt_with_symmetric_key(key, data, nonce, *candidate_version)
+                {
+                    return Ok(plain);
+                }
+            }
+        }
+    } else {
+        for (key, candidate_version) in candidates {
+            if let Ok(plain) = decrypt_with_symmetric_key(key, data, nonce, *candidate_version) {
+                return Ok(plain);
+            }
         }
     }
     Err("the key for this private image is not available".to_string())
@@ -916,7 +951,8 @@ async fn fetch_blob_state(instance: [u8; 32]) -> Result<Vec<u8>, String> {
 
     let timeout = Box::pin(crate::util::sleep(Duration::from_secs(20)));
     match select(receiver, timeout).await {
-        Either::Left((Ok(state), _)) => Ok(state),
+        Either::Left((Ok(Ok(state)), _)) => Ok(state),
+        Either::Left((Ok(Err(error)), _)) => Err(error),
         Either::Left((Err(_), _)) => {
             prune_blob_get(instance);
             Err("The download was cancelled".to_string())
@@ -927,6 +963,55 @@ async fn fetch_blob_state(instance: [u8; 32]) -> Result<Vec<u8>, String> {
             Err("The node did not answer the chunk request".to_string())
         }
     }
+}
+
+fn fail_pending_blob_gets_not_found(contract_id_str: &str) -> bool {
+    let removed = PENDING_BLOB_GETS.lock().ok().map(|mut waiting| {
+        let matching_ids: Vec<[u8; 32]> = waiting
+            .keys()
+            .copied()
+            .filter(|id| ContractInstanceId::new(*id).to_string() == contract_id_str)
+            .collect();
+        let mut senders = Vec::new();
+        for id in &matching_ids {
+            if let Some(list) = waiting.remove(id) {
+                senders.extend(list);
+            }
+        }
+        (!matching_ids.is_empty(), senders)
+    });
+    match removed {
+        Some((matched, senders)) => {
+            for sender in senders {
+                let _ = sender.send(Err("not found".to_string()));
+            }
+            matched
+        }
+        None => false,
+    }
+}
+
+/// Fail any pending blob GET waiters and `Loading` view entries matching
+/// `contract_id_str` when the node reports the contract is not found.
+/// Returns `true` if any pending blob GET or loading image matched.
+pub fn fail_blob_not_found(contract_id_str: &str) -> bool {
+    let mut matched = fail_pending_blob_gets_not_found(contract_id_str);
+    let matching_loading: Vec<[u8; 32]> = IMAGES
+        .peek()
+        .iter()
+        .filter(|(id, entry)| {
+            matches!(entry.status, ImageStatus::Loading)
+                && ContractInstanceId::new(**id).to_string() == contract_id_str
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    if !matching_loading.is_empty() {
+        matched = true;
+        for id in matching_loading {
+            fail_image(id, "not found".to_string());
+        }
+    }
+    matched
 }
 
 fn prune_blob_get(instance: [u8; 32]) {
@@ -976,9 +1061,11 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
         image_sha256(&state.data)
     };
 
-    let (signing_key, role, owner_founding, owner_current) =
-        resolve_retirement_signer(&instance, &state.uploader)?;
-    let params = BlobParametersV1::new(content, state.uploader, owner_founding, owner_current);
+    let (signing_key, role, params) = resolve_retirement_signer(
+        ContractInstanceId::new(instance),
+        content,
+        &state.uploader,
+    )?;
 
     let signer_keys = signing_key.verifying_key();
     let signer_hybrid_sk = SigningKeySet::from_seed(signing_key.as_bytes(), HYBRID_DEFAULT)
@@ -1031,115 +1118,177 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
     Ok(())
 }
 
-/// Find a local signing key and board owner parameters authorized to retire
-/// `instance` (matching the blob's uploader across all joined boards/profiles,
-/// or the board owner from owned-image parameters or the currently selected
-/// board). This lets `retire_unused` succeed from Home, Explore, or another board.
-fn resolve_retirement_signer(
-    instance: &[u8; 32],
+struct RetirementBoardCandidate {
+    owner_founding: [u8; 32],
+    /// Candidate `owner_current` keys for this board: current owner, founding
+    /// owner, and any historical owners from `ownership.transfers`.
+    owner_currents: Vec<[u8; 32]>,
+    self_sk: ForaSigningKey,
+    owner_sk: Option<ForaSigningKey>,
+}
+
+fn push_unique_32(out: &mut Vec<[u8; 32]>, value: [u8; 32]) {
+    if !out.contains(&value) {
+        out.push(value);
+    }
+}
+
+/// Pure retirement signer and parameter resolver that verifies candidate
+/// `BlobParametersV1` against `instance` via `blob_contract_key` before
+/// selecting an authorized signer (`Uploader`, `OwnerFounding`, or `OwnerCurrent`).
+fn resolve_retirement_signer_from_candidates(
+    instance: ContractInstanceId,
+    sha256: [u8; 32],
     state_uploader: &[u8; 32],
-) -> Result<(ForaSigningKey, RetirementRole, [u8; 32], [u8; 32]), String> {
+    owned_params: Option<&BlobParametersV1>,
+    boards: &[RetirementBoardCandidate],
+    profile_keys: &[ForaSigningKey],
+) -> Result<(ForaSigningKey, RetirementRole, BlobParametersV1), String> {
+    // 1. Collect candidate (owner_founding, owner_current) pairs in deterministic order.
+    let mut owner_pairs: Vec<([u8; 32], [u8; 32])> = Vec::new();
+    let mut push_pair = |of: [u8; 32], oc: [u8; 32]| {
+        if !owner_pairs.contains(&(of, oc)) {
+            owner_pairs.push((of, oc));
+        }
+    };
+    if let Some(params) = owned_params {
+        push_pair(params.owner_founding, params.owner_current);
+    }
+    for board in boards {
+        for &oc in &board.owner_currents {
+            push_pair(board.owner_founding, oc);
+        }
+    }
+
+    // 2. Cryptographically verify which candidate BlobParametersV1 matches `instance`.
+    let mut verified_params = None;
+    for (of, oc) in owner_pairs {
+        let candidate = BlobParametersV1::new(sha256, *state_uploader, of, oc);
+        if blob_contract_key(&candidate).id().as_bytes() == instance.as_bytes() {
+            verified_params = Some(candidate);
+            break;
+        }
+    }
+    let params = verified_params.ok_or_else(|| {
+        "Could not match this image's contract parameters to any joined forum".to_string()
+    })?;
+
+    // 3. Collect local signing keys in deterministic order (deduplicated by KeySetId).
+    let mut local_keys: Vec<ForaSigningKey> = Vec::new();
+    let mut seen_key_ids: HashSet<[u8; 32]> = HashSet::new();
+    let mut push_key = |sk: &ForaSigningKey| {
+        if seen_key_ids.insert(sk.key_set_id().to_bytes()) {
+            local_keys.push(sk.clone());
+        }
+    };
+    for board in boards {
+        push_key(&board.self_sk);
+        if let Some(ref owner_sk) = board.owner_sk {
+            push_key(owner_sk);
+        }
+    }
+    for profile_key in profile_keys {
+        push_key(profile_key);
+    }
+
+    // 4. Match Uploader role first, then OwnerFounding / OwnerCurrent against verified `params`.
+    for sk in &local_keys {
+        if sk.key_set_id().to_bytes() == params.uploader {
+            return Ok((sk.clone(), RetirementRole::Uploader, params));
+        }
+    }
+    for sk in &local_keys {
+        let id = sk.key_set_id().to_bytes();
+        if id == params.owner_founding {
+            return Ok((sk.clone(), RetirementRole::OwnerFounding, params));
+        }
+        if id == params.owner_current {
+            return Ok((sk.clone(), RetirementRole::OwnerCurrent, params));
+        }
+    }
+
+    Err("Only the uploader or a forum owner can retire the contract itself".to_string())
+}
+
+/// Find a local signing key and verified `BlobParametersV1` authorized to retire
+/// `instance`. Verifies every candidate `(owner_founding, owner_current)` pair
+/// (including historical owners from ownership transfers) against `instance` via
+/// `blob_contract_key`, so multi-board profiles and post-transfer retirements
+/// always sign the exact contract parameters.
+fn resolve_retirement_signer(
+    instance: ContractInstanceId,
+    sha256: [u8; 32],
+    state_uploader: &[u8; 32],
+) -> Result<(ForaSigningKey, RetirementRole, BlobParametersV1), String> {
     let boards = BOARDS.read();
+    let instance_bytes: [u8; 32] = instance
+        .as_bytes()
+        .try_into()
+        .map_err(|_| "Unexpected contract id length".to_string())?;
 
     let owned_params = boards
         .owned_images
         .iter()
         .find(|entry| {
-            entry.image.instance == *instance
+            entry.image.instance == instance_bytes
                 || entry
                     .image
                     .thumb
                     .as_ref()
-                    .is_some_and(|thumb| thumb.instance == *instance)
+                    .is_some_and(|thumb| thumb.instance == instance_bytes)
         })
         .and_then(|entry| {
             ciborium::de::from_reader::<BlobParametersV1, &[u8]>(&entry.parameters[..]).ok()
         });
 
-    let current_board_owners = CURRENT_BOARD
-        .read()
-        .owner_key
-        .and_then(|key| boards.map.get(&key))
-        .map(|b| (b.owner_vk.to_bytes(), b.current_owner_key().to_bytes()));
+    let current_board_key = CURRENT_BOARD.read().owner_key;
+    let mut sorted_keys: Vec<KeySetId> = boards.map.keys().copied().collect();
+    sorted_keys.sort_by_key(|k| {
+        let is_current = current_board_key == Some(*k);
+        (!is_current, k.to_bytes())
+    });
 
-    // 1. Prefer an uploader key match across all joined boards and saved profiles.
-    for board in boards.map.values() {
-        let (of, oc) = owned_params
-            .as_ref()
-            .map(|p| (p.owner_founding, p.owner_current))
-            .unwrap_or_else(|| (board.owner_vk.to_bytes(), board.current_owner_key().to_bytes()));
-        if board.self_sk.key_set_id().to_bytes() == *state_uploader {
-            return Ok((board.self_sk.clone(), RetirementRole::Uploader, of, oc));
-        }
-        if let Some(ref owner_sk) = board.owner_sk {
-            if owner_sk.key_set_id().to_bytes() == *state_uploader {
-                return Ok((owner_sk.clone(), RetirementRole::Uploader, of, oc));
-            }
-        }
-    }
-    for profile in &boards.profiles {
-        if profile.signing_key.key_set_id().to_bytes() == *state_uploader {
-            if let Some((of, oc)) = owned_params
-                .as_ref()
-                .map(|p| (p.owner_founding, p.owner_current))
-                .or(current_board_owners)
-            {
-                return Ok((profile.signing_key.clone(), RetirementRole::Uploader, of, oc));
-            }
-        }
-    }
-
-    // 2. If this device recorded the blob's parameters, match its founding or
-    //    current board owner across all boards in `BOARDS`.
-    if let Some(params) = owned_params {
-        for board in boards.map.values() {
-            let owner_bytes = board.owner_key().key_set_id().to_bytes();
-            if owner_bytes == params.owner_founding {
-                return Ok((
-                    board.owner_key().clone(),
-                    RetirementRole::OwnerFounding,
-                    params.owner_founding,
-                    params.owner_current,
-                ));
-            }
-            if owner_bytes == params.owner_current {
-                return Ok((
-                    board.owner_key().clone(),
-                    RetirementRole::OwnerCurrent,
-                    params.owner_founding,
-                    params.owner_current,
-                ));
-            }
-        }
-    }
-
-    // 3. Fallback: owner of the currently selected board (e.g. a board owner
-    //    retiring another member's upload while viewing that board).
-    if let Some(board_key) = CURRENT_BOARD.read().owner_key {
-        if let Some(board) = boards.map.get(&board_key) {
+    let board_candidates: Vec<RetirementBoardCandidate> = sorted_keys
+        .into_iter()
+        .filter_map(|key| boards.map.get(&key))
+        .map(|board| {
             let of = board.owner_vk.to_bytes();
-            let oc = board.current_owner_key().to_bytes();
-            let owner_id = board.owner_key().key_set_id();
-            if owner_id == board.owner_vk {
-                return Ok((
-                    board.owner_key().clone(),
-                    RetirementRole::OwnerFounding,
-                    of,
-                    oc,
-                ));
+            let mut owner_currents = Vec::new();
+            push_unique_32(&mut owner_currents, board.current_owner_key().to_bytes());
+            push_unique_32(&mut owner_currents, of);
+            for transfer in board.board_state.ownership.transfers.iter().rev() {
+                push_unique_32(
+                    &mut owner_currents,
+                    KeySetId::from(transfer.transfer.to).to_bytes(),
+                );
+                push_unique_32(
+                    &mut owner_currents,
+                    KeySetId::from(transfer.transfer.from).to_bytes(),
+                );
             }
-            if owner_id == board.current_owner_key() {
-                return Ok((
-                    board.owner_key().clone(),
-                    RetirementRole::OwnerCurrent,
-                    of,
-                    oc,
-                ));
+            RetirementBoardCandidate {
+                owner_founding: of,
+                owner_currents,
+                self_sk: board.self_sk.clone(),
+                owner_sk: board.owner_sk.clone(),
             }
-        }
-    }
+        })
+        .collect();
 
-    Err("Only the uploader or a forum owner can retire the contract itself".to_string())
+    let profile_keys: Vec<ForaSigningKey> = boards
+        .profiles
+        .iter()
+        .map(|profile| profile.signing_key.clone())
+        .collect();
+
+    resolve_retirement_signer_from_candidates(
+        instance,
+        sha256,
+        state_uploader,
+        owned_params.as_ref(),
+        &board_candidates,
+        &profile_keys,
+    )
 }
 
 async fn send_retirement(instance: [u8; 32], retired: &BlobStateV1) -> Result<(), String> {
@@ -1238,8 +1387,168 @@ mod tests {
             .expect("live waiter must remain registered");
         assert_eq!(senders.len(), 1);
         for tx in senders {
-            let _ = tx.send(vec![1, 2, 3]);
+            let _ = tx.send(Ok(vec![1, 2, 3]));
         }
-        assert_eq!(rx1.try_recv(), Ok(Some(vec![1, 2, 3])));
+        assert_eq!(rx1.try_recv(), Ok(Some(Ok(vec![1, 2, 3]))));
+    }
+
+    #[test]
+    fn fail_pending_blob_gets_not_found_notifies_all_waiters() {
+        let instance = [0xDEu8; 32];
+        let contract_id_str = ContractInstanceId::new(instance).to_string();
+        let (tx1, mut rx1) = oneshot::channel();
+        let (tx2, mut rx2) = oneshot::channel();
+        {
+            let mut waiting = PENDING_BLOB_GETS.lock().unwrap();
+            let list = waiting.entry(instance).or_default();
+            list.push(tx1);
+            list.push(tx2);
+        }
+        assert!(fail_pending_blob_gets_not_found(&contract_id_str));
+        assert_eq!(rx1.try_recv(), Ok(Some(Err("not found".to_string()))));
+        assert_eq!(rx2.try_recv(), Ok(Some(Err("not found".to_string()))));
+        assert!(!fail_pending_blob_gets_not_found(&contract_id_str));
+    }
+
+    #[test]
+    fn unlock_with_candidates_prefers_exact_version_including_historical_secrets() {
+        let v1_key = [0x11u8; 32];
+        let v2_key = [0x22u8; 32];
+        let plaintext = b"historical sealed image";
+        let (ciphertext, nonce) = encrypt_with_symmetric_key(&v1_key, plaintext, 1);
+
+        // Current v2 appears before historical v1 in the candidate list.
+        let candidates = vec![(v2_key, 2), (v1_key, 1)];
+        let decrypted = unlock_with_candidates(&ciphertext, &nonce, Some(1), &candidates)
+            .expect("historical version 1 secret must decrypt version 1 image");
+        assert_eq!(decrypted, plaintext);
+    }
+
+    #[test]
+    fn resolve_retirement_signer_picks_right_board_in_multi_board_profile() {
+        let shared_uploader = ForaSigningKey::from_bytes(&[10u8; 32]);
+        let board_a_owner = ForaSigningKey::from_bytes(&[11u8; 32]);
+        let board_b_owner = ForaSigningKey::from_bytes(&[12u8; 32]);
+        let content_sha = [0x55u8; 32];
+
+        // Image was uploaded to Board B, while Board A is listed first.
+        let expected_params = blob_parameters(
+            content_sha,
+            &shared_uploader,
+            board_b_owner.key_set_id(),
+            board_b_owner.key_set_id(),
+        );
+        let instance = *blob_contract_key(&expected_params).id();
+
+        let boards = vec![
+            RetirementBoardCandidate {
+                owner_founding: board_a_owner.key_set_id().to_bytes(),
+                owner_currents: vec![board_a_owner.key_set_id().to_bytes()],
+                self_sk: shared_uploader.clone(),
+                owner_sk: None,
+            },
+            RetirementBoardCandidate {
+                owner_founding: board_b_owner.key_set_id().to_bytes(),
+                owner_currents: vec![board_b_owner.key_set_id().to_bytes()],
+                self_sk: shared_uploader.clone(),
+                owner_sk: None,
+            },
+        ];
+
+        let (signer, role, resolved_params) = resolve_retirement_signer_from_candidates(
+            instance,
+            content_sha,
+            &shared_uploader.key_set_id().to_bytes(),
+            None,
+            &boards,
+            &[],
+        )
+        .expect("must resolve matching board parameters");
+        assert_eq!(role, RetirementRole::Uploader);
+        assert_eq!(signer.key_set_id(), shared_uploader.key_set_id());
+        assert_eq!(resolved_params, expected_params);
+    }
+
+    #[test]
+    fn resolve_retirement_signer_matches_historical_owner_after_transfer() {
+        let uploader = ForaSigningKey::from_bytes(&[20u8; 32]);
+        let founding_owner = ForaSigningKey::from_bytes(&[21u8; 32]);
+        let historical_owner = ForaSigningKey::from_bytes(&[22u8; 32]);
+        let current_owner = ForaSigningKey::from_bytes(&[23u8; 32]);
+        let bystander = ForaSigningKey::from_bytes(&[24u8; 32]);
+        let content_sha = [0x77u8; 32];
+
+        // Blob uploaded while `historical_owner` was current owner of the board
+        // (board later transferred to `current_owner`).
+        let expected_params = blob_parameters(
+            content_sha,
+            &uploader,
+            founding_owner.key_set_id(),
+            historical_owner.key_set_id(),
+        );
+        let instance = *blob_contract_key(&expected_params).id();
+        let owner_currents = vec![
+            current_owner.key_set_id().to_bytes(),
+            founding_owner.key_set_id().to_bytes(),
+            historical_owner.key_set_id().to_bytes(),
+        ];
+
+        // 1. Historical owner retiring another member's upload after stepping down.
+        let hist_boards = vec![RetirementBoardCandidate {
+            owner_founding: founding_owner.key_set_id().to_bytes(),
+            owner_currents: owner_currents.clone(),
+            self_sk: historical_owner.clone(),
+            owner_sk: None,
+        }];
+        let (signer, role, params) = resolve_retirement_signer_from_candidates(
+            instance,
+            content_sha,
+            &uploader.key_set_id().to_bytes(),
+            None,
+            &hist_boards,
+            &[],
+        )
+        .expect("historical owner must match verified owner_current");
+        assert_eq!(role, RetirementRole::OwnerCurrent);
+        assert_eq!(signer.key_set_id(), historical_owner.key_set_id());
+        assert_eq!(params, expected_params);
+
+        // 2. Founding owner retiring the same post-transfer blob.
+        let founding_boards = vec![RetirementBoardCandidate {
+            owner_founding: founding_owner.key_set_id().to_bytes(),
+            owner_currents: owner_currents.clone(),
+            self_sk: founding_owner.clone(),
+            owner_sk: Some(founding_owner.clone()),
+        }];
+        let (signer, role, params) = resolve_retirement_signer_from_candidates(
+            instance,
+            content_sha,
+            &uploader.key_set_id().to_bytes(),
+            None,
+            &founding_boards,
+            &[],
+        )
+        .expect("founding owner must match verified owner_founding");
+        assert_eq!(role, RetirementRole::OwnerFounding);
+        assert_eq!(signer.key_set_id(), founding_owner.key_set_id());
+        assert_eq!(params, expected_params);
+
+        // 3. Unrelated bystander who joined the board must be rejected even though params match.
+        let bystander_boards = vec![RetirementBoardCandidate {
+            owner_founding: founding_owner.key_set_id().to_bytes(),
+            owner_currents,
+            self_sk: bystander,
+            owner_sk: None,
+        }];
+        let err = resolve_retirement_signer_from_candidates(
+            instance,
+            content_sha,
+            &uploader.key_set_id().to_bytes(),
+            None,
+            &bystander_boards,
+            &[],
+        )
+        .expect_err("unrelated member must not be authorized");
+        assert!(err.contains("Only the uploader or a forum owner"));
     }
 }

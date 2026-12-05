@@ -242,16 +242,18 @@ fn apply_and_sync(
     parent: &fora_core::ChatBoardStateV1,
     delta: ChatBoardStateV1Delta,
 ) -> Result<(), String> {
+    let parameters = ChatBoardParametersV1 { owner: board_key };
     let mut error: Option<String> = None;
     let mut applied = false;
     BOARDS.with_mut(|boards| {
         if let Some(board) = boards.map.get_mut(&board_key) {
-            match board.board_state.apply_delta(
-                parent,
-                &ChatBoardParametersV1 { owner: board_key },
-                &Some(delta),
-            ) {
-                Ok(_) => {
+            let mut next = board.board_state.clone();
+            match next
+                .apply_delta(parent, &parameters, &Some(delta))
+                .and_then(|_| next.verify(&next, &parameters))
+            {
+                Ok(()) => {
+                    board.board_state = next;
                     applied = true;
                 }
                 Err(e) => error = Some(e),

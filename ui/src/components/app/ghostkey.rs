@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 /// Fixed web-container contract ID of the official Freenet GhostKeys vault.
+#[cfg(target_arch = "wasm32")]
 pub const GHOSTKEY_VAULT_CONTRACT_ID: &str = "DLog47hEsrtuGT4N5XCeMBG45m4n1aWM89tBZXue2E1N";
 
 /// Session-only cache of the dynamically resolved GhostKeys `DelegateKey`.
@@ -222,6 +223,20 @@ fn select_waiter_index(
                 None
             }
         }
+    }
+}
+
+/// Fail all in-flight GhostKey delegate requests immediately (e.g. when the
+/// WebSocket connection drops) so callers do not hang until timeout.
+pub fn fail_all_pending(reason: &str) {
+    let waiters: Vec<PendingGhostkeyWaiter> = {
+        let mut q = PENDING_GHOSTKEY_REQUESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        q.drain(..).collect()
+    };
+    for waiter in waiters {
+        let _ = waiter.tx.send(Err(reason.to_string()));
     }
 }
 
@@ -640,27 +655,6 @@ pub async fn sign_directory_ping_ghostkey_for_fingerprint(
     let resp = send_ghostkey_request(
         GhostkeyRequest::SignMessage {
             fingerprint: fingerprint.to_string(),
-            message: expected_payload.clone(),
-        },
-        6_000,
-    )
-    .await?;
-    verify_directory_sign_response(resp, &expected_payload)
-}
-
-/// Non-blocking / short-timeout default GhostKey signature for an opt-in
-/// background directory activity ping (`fora-dir-gk-ping-v1`).
-#[allow(dead_code)]
-pub async fn sign_directory_ping_ghostkey_default(
-    namespace: &str,
-    board_owner: &[u8; 32],
-    day: u32,
-    author_tag: &[u8; 16],
-) -> Result<(fora_directory_core::DirectoryGhostKeyProofV1, fora_directory_core::VerifiedDirectoryGhostKey), String> {
-    let expected_payload =
-        fora_directory_core::ghostkey_ping_bind_message(namespace, board_owner, day, author_tag);
-    let resp = send_ghostkey_request(
-        GhostkeyRequest::SignWithDefault {
             message: expected_payload.clone(),
         },
         6_000,

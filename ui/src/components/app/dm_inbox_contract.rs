@@ -1920,21 +1920,36 @@ async fn process_incoming_entries(
         let title_for_delegate = Some(sender_name.clone());
         let entry_id_bytes = entry.id;
         let own_sk_for_dismiss = own_sk.clone();
+        // Resolve the DM profile seed for this inbox's exact board/identity
+        // (matching `dm_delegate::active_profile_seed()` for that board, while
+        // verifying `board.self_sk` matches `own_sk` so an invite payload can
+        // never pivot to a different identity).
+        let dm_profile_seed = {
+            let boards = BOARDS.read();
+            boards
+                .map
+                .get(&payload.board_owner)
+                .filter(|b| !b.spectator && b.self_sk.key_set_id() == self_id)
+                .and_then(|b| boards.profile_for_board(b))
+                .map(|p| p.signing_key.to_bytes())
+                .unwrap_or_else(|| own_sk.to_bytes())
+        };
         crate::util::safe_spawn_local(async move {
-            let join_res = dm_contract::join_from_link_with_meta(
+            let join_res = dm_contract::join_from_link_with_meta_for_seed(
                 dm_contract_id,
                 token,
                 key_version,
                 conv_key,
                 peer_vk_bytes,
                 title_for_delegate,
+                dm_profile_seed,
             )
             .await;
             IN_FLIGHT_INBOX_IDS.with_mut(|set| {
                 set.remove(&entry_id_str);
             });
             match join_res {
-                Ok(()) => {
+                Ok(joined_identity) => {
                     SEEN_INBOX_IDS.with_mut(|seen| {
                         seen.insert(entry_id_str.clone());
                         save_seen_ids(seen);
@@ -1954,7 +1969,9 @@ async fn process_incoming_entries(
                         });
                     }
                     schedule_persist_ui_state();
-                    let _ = dm_contract::fetch_conversation(dm_contract_id).await;
+                    if dm_delegate::active_identity_for_ops() == Some(joined_identity) {
+                        let _ = dm_contract::fetch_conversation(dm_contract_id).await;
+                    }
                     // Dismiss the consumed entry from our personal inbox contract.
                     let dismissal =
                         DmInboxDismissalV1::new(entry_id_bytes, now_ms(), &own_sk_for_dismiss);

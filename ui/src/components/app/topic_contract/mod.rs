@@ -8,7 +8,7 @@
 mod actions;
 mod moderation;
 
-use actions::{delete_authority, encode_content};
+use actions::encode_content;
 pub use actions::{
     approve_post, edit_poll, edit_post, edit_topic, effective_post_content, effective_topic_content,
     is_post_edited, is_topic_edited, poll_votes, post_versions, reactions_for, read_post_content,
@@ -46,7 +46,9 @@ use fora_core::board_state::rate_limit::{
     REPORT_RATE_WINDOW_MS, TOPIC_RATE_WINDOW_MS,
 };
 use fora_core::board_state::reports::ReportReason;
-use fora_core::board_state::roles::{AuthorityProof, RoleGrantProof};
+use fora_core::board_state::roles::{
+    admin_authority_proof, moderation_authority_proof, AuthorityProof, ModerationPower,
+};
 use fora_core::board_state::sections::{
     AuthorizedSectionV1, SectionV1, SectionsDelta,
 };
@@ -279,6 +281,85 @@ pub fn reset_sync_state_on_disconnect() {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
+}
+
+/// Re-subscribe cached active topics whose `synced` flag was cleared on
+/// disconnect so live replies and updates resume immediately after reconnect.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn resubscribe_active_topics() {}
+
+/// Re-subscribe cached active topics whose `synced` flag was cleared on
+/// disconnect so live replies and updates resume immediately after reconnect.
+#[cfg(target_arch = "wasm32")]
+pub fn resubscribe_active_topics() {
+    #[cfg(feature = "no-sync")]
+    {
+        return;
+    }
+    #[cfg(not(feature = "no-sync"))]
+    {
+        let active_owner = crate::components::app::CURRENT_BOARD.peek().owner_key;
+        let mut to_resubscribe: Vec<(ContractInstanceId, i64)> = TOPIC_CACHE
+            .peek()
+            .iter()
+            .filter(|(_, conv)| {
+                !conv.synced
+                    && active_owner.map_or(true, |owner| conv.params.board_owner == owner)
+            })
+            .map(|(id, conv)| (*id, conv.last_used))
+            .collect();
+        if to_resubscribe.is_empty() {
+            return;
+        }
+        to_resubscribe.sort_by_key(|(_, last_used)| std::cmp::Reverse(*last_used));
+        let ids: Vec<ContractInstanceId> =
+            to_resubscribe.into_iter().map(|(id, _)| id).collect();
+        crate::util::safe_spawn_local(async move {
+            for contract_id in ids {
+                let still_unsynced = TOPIC_CACHE
+                    .peek()
+                    .get(&contract_id)
+                    .is_some_and(|conv| !conv.synced);
+                if !still_unsynced {
+                    continue;
+                }
+                let now = system_time_ms(get_current_system_time());
+                let recently_fetched = {
+                    let mut fetches = TOPIC_LAST_FETCH
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(&last) = fetches.get(&contract_id) {
+                        if now.saturating_sub(last) < TOPIC_UNSYNCED_FETCH_COOLDOWN_MS {
+                            true
+                        } else {
+                            fetches.insert(contract_id, now);
+                            false
+                        }
+                    } else {
+                        fetches.insert(contract_id, now);
+                        false
+                    }
+                };
+                if recently_fetched {
+                    continue;
+                }
+                if send_contract_request(ContractRequest::Get {
+                    key: contract_id,
+                    return_contract_code: false,
+                    subscribe: true,
+                    blocking_subscribe: false,
+                })
+                .await
+                .is_err()
+                {
+                    TOPIC_LAST_FETCH
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&contract_id);
+                }
+            }
+        });
+    }
 }
 
 /// Keep the state of recently opened topics and their pages. The node
@@ -934,8 +1015,9 @@ pub async fn continue_topic(
 }
 
 /// Check whether the given member on `board` has a verified GhostKey proof on
-/// their membership record (used for board-configured posting PoW exemptions).
-fn member_has_valid_ghostkey(board: &BoardData, member_id: MemberId) -> bool {
+/// their membership record meeting at least `min_usd` (used for board-configured
+/// posting PoW exemptions, matching `topic-core`'s `participant_has_valid_ghostkey_cached`).
+fn member_has_valid_ghostkey(board: &BoardData, member_id: MemberId, min_usd: u32) -> bool {
     let shard_entry =
         crate::components::app::member_contract::find_member_entry(board.owner_vk, member_id);
     let member = board
@@ -959,7 +1041,7 @@ fn member_has_valid_ghostkey(board: &BoardData, member_id: MemberId) -> bool {
     m.open_join
         .as_ref()
         .and_then(|oj| oj.ghostkey.as_ref())
-        .is_some_and(|gk| gk.verify(&m.id()).is_ok())
+        .is_some_and(|gk| gk.verify(&m.id()).is_ok_and(|v| v.amount_usd >= min_usd))
 }
 
 /// Minimum posting PoW bits required for the active user to create a new topic
@@ -982,7 +1064,8 @@ pub fn required_topic_creation_pow(owner: KeySetId, section: Option<MessageId>) 
     if board.is_current_owner() || board.can_moderate(&chain) {
         return 0;
     }
-    if cfg.ghostkey_bypasses_post_pow && member_has_valid_ghostkey(&board, self_id) {
+    let min_usd = cfg.ghostkey_bypass_min_usd.unwrap_or(1).max(1);
+    if cfg.ghostkey_bypasses_post_pow && member_has_valid_ghostkey(&board, self_id, min_usd) {
         return 0;
     }
     board_pow
@@ -1046,11 +1129,22 @@ pub fn required_reply_pow(owner: KeySetId, topic_id: MessageId, part: u32) -> u8
     if board.is_current_owner() || board.can_moderate(&chain) {
         return 0;
     }
-    let policy_gk_bypass = conversation
-        .as_ref()
+    let loaded_conv = conversation.as_ref().filter(|c| c.state.is_loaded());
+    let policy_gk_bypass = loaded_conv
         .map(|c| c.state.authority().policy().ghostkey_bypasses_post_pow)
         .unwrap_or(board.board_state.configuration.configuration.ghostkey_bypasses_post_pow);
-    if policy_gk_bypass && member_has_valid_ghostkey(&board, self_id) {
+    let min_usd = loaded_conv
+        .map(|c| c.state.authority().effective_ghostkey_bypass_min_usd())
+        .unwrap_or_else(|| {
+            board
+                .board_state
+                .configuration
+                .configuration
+                .ghostkey_bypass_min_usd
+                .unwrap_or(1)
+                .max(1)
+        });
+    if policy_gk_bypass && member_has_valid_ghostkey(&board, self_id, min_usd) {
         return 0;
     }
     let topic_author = topic_head(owner, topic_id)
@@ -1448,12 +1542,23 @@ pub async fn delete_post(
                 .filter(|header| header.header.id() == target)
                 .map(|header| header.header.author)
         });
+    let chain = conversation.state.section_chain();
     let (signing_key, authority) = if target_author == Some(self_id) {
         (board.self_sk.clone(), None)
     } else if board.is_active_owner() {
         (board.owner_key().clone(), None)
     } else {
-        (board.self_sk.clone(), delete_authority(&board, &self_id))
+        (
+            board.self_sk.clone(),
+            admin_authority_proof(&board.board_state, &self_id).or_else(|| {
+                moderation_authority_proof(
+                    &board.board_state,
+                    &self_id,
+                    ModerationPower::Delete,
+                    &chain,
+                )
+            }),
+        )
     };
     let signer = signing_key.member_id();
     let action = fora_topic_core::TopicActionV1 {
@@ -2545,6 +2650,7 @@ fn apply_topic_update_notification(
             } else {
                 decode_state(bytes.as_ref()).and_then(|incoming| {
                     if head.header.is_none() {
+                        incoming.verify(&params)?;
                         *head = incoming;
                         Ok(())
                     } else {
@@ -2565,6 +2671,7 @@ fn apply_topic_update_notification(
             if !state.as_ref().is_empty() {
                 ok = decode_state(state.as_ref()).and_then(|incoming| {
                     if head.header.is_none() {
+                        incoming.verify(&params)?;
                         *head = incoming;
                         Ok(())
                     } else {
@@ -2581,8 +2688,15 @@ fn apply_topic_update_notification(
             if bytes.as_ref().is_empty() {
                 Err("empty page state update".to_string())
             } else {
-                decode_page_state(bytes.as_ref())
-                    .and_then(|incoming| page.merge(&params, &incoming))
+                decode_page_state(bytes.as_ref()).and_then(|incoming| {
+                    if page.header.is_none() {
+                        incoming.verify(&params)?;
+                        *page = incoming;
+                        Ok(())
+                    } else {
+                        page.merge(&params, &incoming)
+                    }
+                })
             }
         }
         (TopicPartState::Page(page), UpdateData::Delta(bytes)) => {
@@ -2596,8 +2710,15 @@ fn apply_topic_update_notification(
         (TopicPartState::Page(page), UpdateData::StateAndDelta { state, delta }) => {
             let mut ok = Ok(());
             if !state.as_ref().is_empty() {
-                ok = decode_page_state(state.as_ref())
-                    .and_then(|incoming| page.merge(&params, &incoming));
+                ok = decode_page_state(state.as_ref()).and_then(|incoming| {
+                    if page.header.is_none() {
+                        incoming.verify(&params)?;
+                        *page = incoming;
+                        Ok(())
+                    } else {
+                        page.merge(&params, &incoming)
+                    }
+                });
             }
             if ok.is_ok() && !delta.as_ref().is_empty() {
                 ok = decode_page_delta(delta.as_ref()).and_then(|d| page.apply_delta(&params, &d));
@@ -2647,42 +2768,112 @@ pub async fn handle_contract_response(response: ContractResponse) -> Result<(), 
                     .map_err(|error| format!("decode topic page state: {error}"))?;
                 TopicPartState::Page(page)
             };
+            let mut rejected: Option<String> = None;
             TOPIC_CACHE.with_mut(|topics| {
                 if let Some(conversation) = topics.get_mut(key.id()) {
                     let params = conversation.params.clone();
-                    match (&mut conversation.state, decoded) {
+                    let accepted = match (&mut conversation.state, decoded) {
                         (TopicPartState::Head(existing), TopicPartState::Head(incoming)) => {
                             if existing.header.is_none() {
-                                *existing = incoming;
+                                match incoming.verify(&params) {
+                                    Ok(()) => {
+                                        *existing = incoming;
+                                        true
+                                    }
+                                    Err(err) => {
+                                        rejected = Some(format!(
+                                            "topic head GetResponse failed verification: {err}"
+                                        ));
+                                        false
+                                    }
+                                }
                             } else if let Err(err) = existing.merge(&params, &incoming) {
-                                dioxus::logger::tracing::warn!(
-                                    "topic head GetResponse merge failed ({err}); replacing with network state"
-                                );
-                                *existing = incoming;
+                                match incoming.verify(&params) {
+                                    Ok(()) => {
+                                        dioxus::logger::tracing::warn!(
+                                            "topic head GetResponse merge failed ({err}); replacing with verified network state"
+                                        );
+                                        *existing = incoming;
+                                        true
+                                    }
+                                    Err(verify_err) => {
+                                        rejected = Some(format!(
+                                            "topic head GetResponse merge failed ({err}) and incoming state failed verification ({verify_err})"
+                                        ));
+                                        false
+                                    }
+                                }
+                            } else {
+                                true
                             }
                         }
                         (TopicPartState::Page(existing), TopicPartState::Page(incoming)) => {
                             if existing.header.is_none() {
-                                *existing = incoming;
+                                match incoming.verify(&params) {
+                                    Ok(()) => {
+                                        *existing = incoming;
+                                        true
+                                    }
+                                    Err(err) => {
+                                        rejected = Some(format!(
+                                            "topic page GetResponse failed verification: {err}"
+                                        ));
+                                        false
+                                    }
+                                }
                             } else if let Err(err) = existing.merge(&params, &incoming) {
-                                dioxus::logger::tracing::warn!(
-                                    "topic page GetResponse merge failed ({err}); replacing with network state"
-                                );
-                                *existing = incoming;
+                                match incoming.verify(&params) {
+                                    Ok(()) => {
+                                        dioxus::logger::tracing::warn!(
+                                            "topic page GetResponse merge failed ({err}); replacing with verified network state"
+                                        );
+                                        *existing = incoming;
+                                        true
+                                    }
+                                    Err(verify_err) => {
+                                        rejected = Some(format!(
+                                            "topic page GetResponse merge failed ({err}) and incoming state failed verification ({verify_err})"
+                                        ));
+                                        false
+                                    }
+                                }
+                            } else {
+                                true
                             }
                         }
                         (existing, incoming) => {
-                            *existing = incoming;
+                            let verify_res = match &incoming {
+                                TopicPartState::Head(h) => h.verify(&params),
+                                TopicPartState::Page(p) => p.verify(&params),
+                            };
+                            match verify_res {
+                                Ok(()) => {
+                                    *existing = incoming;
+                                    true
+                                }
+                                Err(err) => {
+                                    rejected = Some(format!(
+                                        "topic GetResponse failed verification: {err}"
+                                    ));
+                                    false
+                                }
+                            }
                         }
+                    };
+                    if accepted {
+                        conversation.synced = true;
+                        conversation.last_used = system_time_ms(get_current_system_time());
                     }
-                    conversation.synced = true;
-                    conversation.last_used = system_time_ms(get_current_system_time());
                 }
             });
             TOPIC_LAST_FETCH
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(key.id());
+            if let Some(err) = rejected {
+                dioxus::logger::tracing::warn!("{err}");
+                return Err(err);
+            }
         }
         ContractResponse::PutResponse { key } => {
             mark_synced(&key);

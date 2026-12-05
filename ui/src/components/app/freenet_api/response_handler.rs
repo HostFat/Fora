@@ -10,10 +10,10 @@ use crate::board_data::Boards;
 use crate::components::app::chat_delegate::{
     clear_pending_scrubbed_boards, complete_legacy_pending_response, complete_pending_response,
     fire_load_signing_key_vault_request, has_pending_scrubbed_boards, is_legacy_delegate_key,
-    mark_legacy_migration_done, note_legacy_migration_response_empty, save_boards_to_delegate,
-    set_skip_legacy_cached, spawn_mirror_signing_keys, spawn_upgrade_key_vault_from_boards,
-    stash_pending_scrubbed_boards, take_pending_scrubbed_boards, BOARDS_STORAGE_KEY,
-    SIGNING_KEYS_VAULT_STORAGE_KEY, SKIP_LEGACY_STORAGE_KEY,
+    mark_legacy_migration_done, save_boards_to_delegate, set_skip_legacy_cached,
+    spawn_mirror_signing_keys, spawn_upgrade_key_vault_from_boards, stash_pending_scrubbed_boards,
+    take_pending_scrubbed_boards, BOARDS_STORAGE_KEY, SIGNING_KEYS_VAULT_STORAGE_KEY,
+    SKIP_LEGACY_STORAGE_KEY,
 };
 use crate::components::app::dm_delegate::{complete_dm_pending, is_dm_delegate_key};
 use crate::components::app::document_title::update_document_title;
@@ -551,7 +551,6 @@ impl ResponseHandler {
                                                 }
                                             } else if is_legacy_delegate {
                                                 info!("No boards data found in legacy delegate");
-                                                note_legacy_migration_response_empty();
                                             } else {
                                                 info!("No boards data found in delegate");
                                                 clear_pending_scrubbed_boards();
@@ -901,6 +900,17 @@ impl ResponseHandler {
             board_keys.len()
         );
         for board_key in board_keys {
+            crate::components::app::vault_contract::evict_gap_probe_for_owner(&board_key);
+            if matches!(
+                SYNC_INFO.peek().sync_status_of(&board_key),
+                Some(BoardSyncStatus::Subscribing | BoardSyncStatus::Subscribed)
+            ) {
+                info!(
+                    "Board {:?} is already subscribing/subscribed; skipping duplicate republish",
+                    owner_vk_to_contract_key(&board_key).id()
+                );
+                continue;
+            }
             // Register the board in SYNC_INFO
             crate::util::defer(move || {
                 SYNC_INFO.write().register_new_board(board_key);
@@ -949,26 +959,22 @@ impl ResponseHandler {
         }
 
         // If this was from a legacy delegate, save to the new delegate
-        if is_legacy_delegate {
-            if !loaded_is_empty {
-                info!("Migrating board data from legacy delegate to new delegate");
-                wasm_bindgen_futures::spawn_local(async {
-                    match save_boards_to_delegate().await {
-                        Ok(_) => {
-                            info!("Successfully migrated board data to new delegate");
-                            mark_legacy_migration_done();
-                            crate::components::app::chat_delegate::compact_older_legacy_delegates()
-                                .await;
-                        }
-                        Err(e) => {
-                            error!("Failed to migrate board data to new delegate: {}", e);
-                            // Don't mark as done - will retry on next startup
-                        }
+        if is_legacy_delegate && !loaded_is_empty {
+            info!("Migrating board data from legacy delegate to new delegate");
+            wasm_bindgen_futures::spawn_local(async {
+                match save_boards_to_delegate().await {
+                    Ok(_) => {
+                        info!("Successfully migrated board data to new delegate");
+                        mark_legacy_migration_done();
+                        crate::components::app::chat_delegate::compact_older_legacy_delegates()
+                            .await;
                     }
-                });
-            } else {
-                note_legacy_migration_response_empty();
-            }
+                    Err(e) => {
+                        error!("Failed to migrate board data to new delegate: {}", e);
+                        // Don't mark as done - will retry on next startup
+                    }
+                }
+            });
         }
     }
 }

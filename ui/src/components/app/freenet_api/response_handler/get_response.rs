@@ -163,6 +163,14 @@ pub async fn handle_get_response(
 
             // Clone self_sk before moving into defer closure, since it's needed later for signing key migration
             let self_sk_for_migration = self_sk.clone();
+            let self_profile_id_for_shards = self_sk.member_id();
+            let needs_secrets_for_shards =
+                retrieved_state.configuration.configuration.privacy_mode == PrivacyMode::Private
+                    || retrieved_state
+                        .sections
+                        .sections
+                        .iter()
+                        .any(|entry| !entry.section.deleted && !entry.section.allowed_roles.is_empty());
             // Clone retrieved_state before it's moved into the defer closure,
             // since we need it for the PUT request below
             let retrieved_state_for_put = retrieved_state.clone();
@@ -537,6 +545,22 @@ pub async fn handle_get_response(
                     mark_initial_sync_complete(&owner_vk);
                 });
 
+                // Load our secret shard (for private/restricted boards) and the
+                // board-wide moderation shard immediately once the invite join succeeds.
+                wasm_bindgen_futures::spawn_local(async move {
+                    if needs_secrets_for_shards {
+                        let _ = crate::components::app::secret_contract::load_own_secret_shard(
+                            owner_vk,
+                            self_profile_id_for_shards,
+                        )
+                        .await;
+                    }
+                    let _ = crate::components::app::moderation_contract::load_moderation(
+                        owner_vk, None,
+                    )
+                    .await;
+                });
+
                 // Keep the Subscribed entry in PENDING_INVITES so ReceiveInvitationModal
                 // can observe PendingBoardStatus::Subscribed, clear it, and navigate to
                 // `/forum/{board_id}`. Subsequent GETs ignore Subscribed entries.
@@ -635,6 +659,7 @@ pub async fn handle_get_response(
             crate::util::defer(move || {
                 let mut merged_ok = false;
                 let mut distributed_secrets = false;
+                let mut synced_state_snapshot: Option<ChatBoardStateV1> = None;
                 BOARDS.with_mut(|boards| {
                     if let Some(board_data) = boards.map.get_mut(&owner_vk) {
                         // Create parameters for merge
@@ -658,6 +683,7 @@ pub async fn handle_get_response(
                             board_data.decrypt_pq_board_secrets();
                             board_data.decrypt_category_secrets();
                             merged_ok = true;
+                            synced_state_snapshot = Some(board_data.board_state.clone());
                         } else {
                             // Merge the retrieved state into the existing state
                             match board_data.board_state.merge(
@@ -716,6 +742,7 @@ pub async fn handle_get_response(
                                     }
 
                                     merged_ok = true;
+                                    synced_state_snapshot = Some(board_data.board_state.clone());
                                 }
                                 Err(e) => {
                                     error!(
@@ -729,9 +756,22 @@ pub async fn handle_get_response(
                     }
                 });
 
-                // Update sync info and document title after BOARDS.with_mut completes
+                // Update sync info and document title after BOARDS.with_mut completes.
+                // Advance last_synced_state when no local unacked delta is pending so
+                // ProcessBoards does not send a redundant echo Update for remote state.
+                let has_pending_local_sync =
+                    crate::components::app::NEEDS_SYNC.peek().contains(&owner_vk);
                 SYNC_INFO.with_mut(|sync_info| {
                     sync_info.update_sync_status(&owner_vk, BoardSyncStatus::Subscribed);
+                    if merged_ok
+                        && !distributed_secrets
+                        && !has_pending_local_sync
+                        && !sync_info.has_unacked(&owner_vk)
+                    {
+                        if let Some(ref synced_state) = synced_state_snapshot {
+                            sync_info.update_last_synced_state(&owner_vk, synced_state);
+                        }
+                    }
                 });
                 crate::components::app::document_title::update_document_title();
 

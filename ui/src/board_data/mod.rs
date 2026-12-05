@@ -879,17 +879,42 @@ impl BoardData {
     }
 
     /// Every secret that could have sealed an image this client may read: the
-    /// board secret and each restricted section key.
+    /// board secret (current and historical rotated versions) and each
+    /// restricted section key (current and rotated).
     pub fn image_secret_candidates(&self) -> Vec<([u8; 32], u32)> {
         let mut out = Vec::new();
+        let mut push_unique = |key: [u8; 32], version: u32| {
+            if !out
+                .iter()
+                .any(|(existing_key, existing_ver)| existing_key == &key && existing_ver == &version)
+            {
+                out.push((key, version));
+            }
+        };
         if let (Some(version), Some(key)) =
             (self.current_secret_version, self.current_secret())
         {
-            out.push((*key, version));
+            push_unique(*key, version);
+        }
+        // Include all historical board secrets (newest first) so rotating board
+        // secrets never breaks decryption of older images.
+        let mut historical_board: Vec<(u32, [u8; 32])> =
+            self.secrets.iter().map(|(&v, &k)| (v, k)).collect();
+        historical_board.sort_by(|a, b| b.0.cmp(&a.0));
+        for (version, key) in historical_board {
+            push_unique(key, version);
         }
         for (version, key) in self.category_secrets.values() {
-            if !out.iter().any(|(existing, _)| existing == key) {
-                out.push((*key, *version));
+            push_unique(*key, *version);
+        }
+        // Include all rotated category secrets so rotating section keys never
+        // breaks decryption of older restricted-section images.
+        for old_versions in self.old_category_secrets.values() {
+            let mut sorted: Vec<(u32, [u8; 32])> =
+                old_versions.iter().map(|(&v, &k)| (v, k)).collect();
+            sorted.sort_by(|a, b| b.0.cmp(&a.0));
+            for (version, key) in sorted {
+                push_unique(key, version);
             }
         }
         out
@@ -1269,20 +1294,30 @@ impl BoardData {
     ) -> Option<fora_core::board_state::secret::SecretsDelta> {
         use fora_core::board_state::secret::SecretsDelta;
 
-        // Only generate secrets if this is a private board and we have the secret
-        if !self.is_private() {
+        // Only the current owner may generate secrets on a private board
+        if !self.is_private() || !self.is_current_owner() {
             return None;
         }
 
         let (board_secret, current_version) = self.get_secret()?;
+        let current_owner_id = self.current_owner_id();
 
-        // Get all current members
+        let banned_members: std::collections::HashSet<MemberId> = self
+            .board_state
+            .bans
+            .0
+            .iter()
+            .map(|b| b.ban.banned_user)
+            .collect();
+
+        // Get all current members (excluding banned members)
         let member_ids: Vec<MemberId> = self
             .board_state
             .members
             .members
             .iter()
             .map(|m| MemberId::from(&m.member.member_vk))
+            .filter(|id| !banned_members.contains(id))
             .collect();
 
         // Find members who don't have encrypted secrets for the current version
@@ -1303,15 +1338,13 @@ impl BoardData {
             })
             .collect();
 
-        if members_without_secrets.is_empty() {
-            return None;
+        if !members_without_secrets.is_empty() {
+            use dioxus::logger::tracing::info;
+            info!(
+                "Generating encrypted secrets for {} members",
+                members_without_secrets.len()
+            );
         }
-
-        use dioxus::logger::tracing::info;
-        info!(
-            "Generating encrypted secrets for {} members",
-            members_without_secrets.len()
-        );
 
         // Generate encrypted secrets for each member
         let mut new_encrypted_secrets = Vec::new();
@@ -1344,7 +1377,7 @@ impl BoardData {
                     ciphertext,
                     nonce,
                     sender_ephemeral_public_key: ephemeral_key.to_bytes(),
-                    provider: self.owner_vk.into(),
+                    provider: current_owner_id,
                     category_id: None,
                 };
 
@@ -1360,6 +1393,11 @@ impl BoardData {
         // of them to read the board, not just the latest key.
         for member in &self.board_state.members.members {
             let member_id = MemberId::from(&member.member.member_vk);
+            if banned_members.contains(&member_id)
+                || self.board_state.pq_secrets.key_for(member_id).is_some()
+            {
+                continue;
+            }
             for (version, secret) in &self.secrets {
                 if *version == current_version {
                     continue;
@@ -1387,7 +1425,7 @@ impl BoardData {
                     ciphertext,
                     nonce,
                     sender_ephemeral_public_key: ephemeral_key.to_bytes(),
-                    provider: self.owner_vk.into(),
+                    provider: current_owner_id,
                     category_id: None,
                 };
                 new_encrypted_secrets.push(AuthorizedEncryptedSecretForMember::new(
@@ -1406,5 +1444,358 @@ impl BoardData {
             new_versions: vec![],
             new_encrypted_secrets,
         })
+    }
+}
+
+#[cfg(test)]
+mod secret_and_ownership_tests {
+    use super::*;
+    use fora_core::board_state::ban::{AuthorizedUserBan, UserBan};
+    use fora_core::board_state::member::{AuthorizedMember, Member, MemberId};
+    use fora_core::board_state::ownership::{
+        AuthorizedOwnerTransfer, OutgoingOwnerAction, OwnerTransferV1, OwnershipDelta,
+    };
+    use fora_core::board_state::pq_secrets::{
+        AuthorizedPqMemberKey, PqMemberKey, PqSecretsDelta,
+    };
+    use fora_core::board_state::ChatBoardStateV1Delta;
+
+    fn test_boards() -> Boards {
+        Boards {
+            map: HashMap::new(),
+            current_board_key: None,
+            profiles: Vec::new(),
+            forgotten_profiles: std::collections::BTreeMap::new(),
+            forgotten_hd_profiles: std::collections::BTreeMap::new(),
+            archived_hd_profile_names: std::collections::BTreeMap::new(),
+            removed: Vec::new(),
+            removed_at: HashMap::new(),
+            joined_at: HashMap::new(),
+            board_order: Vec::new(),
+            archived: Vec::new(),
+            client_features: ClientFeatures::default(),
+            migrated_boards: Vec::new(),
+            blocked_image_hashes: Vec::new(),
+            auto_renew_images: false,
+            last_auto_renew_at: 0,
+            owned_images: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn image_secret_candidates_retain_rotated_board_and_category_secrets() {
+        let mut boards = test_boards();
+        let owner_sk = ForaSigningKey::from_bytes(&[91u8; 32]);
+        let owner_vk = boards.create_new_board_with_name(
+            owner_sk,
+            "Rotated Images".to_string(),
+            "Owner".to_string(),
+            true,
+        );
+        let board = boards.map.get_mut(&owner_vk).expect("board created");
+
+        let v0_board = [11u8; 32];
+        let v1_board = [22u8; 32];
+        let v2_board = [33u8; 32];
+        board.secrets.clear();
+        board.secrets.insert(0, v0_board);
+        board.secrets.insert(1, v1_board);
+        board.secrets.insert(2, v2_board);
+        board.current_secret_version = Some(2);
+
+        let cat_id = MessageId::from_bytes([7u8; 32]);
+        let v0_cat = [44u8; 32];
+        let v1_cat = [55u8; 32];
+        let v2_cat = [66u8; 32];
+        board.category_secrets.insert(cat_id.clone(), (2, v2_cat));
+        board
+            .old_category_secrets
+            .entry(cat_id)
+            .or_default()
+            .insert(0, v0_cat);
+        board
+            .old_category_secrets
+            .entry(cat_id)
+            .or_default()
+            .insert(1, v1_cat);
+
+        let candidates = board.image_secret_candidates();
+        assert_eq!(
+            candidates.first().copied(),
+            Some((v2_board, 2)),
+            "current board secret should come first"
+        );
+        assert!(candidates.contains(&(v1_board, 1)), "v1 board secret kept");
+        assert!(candidates.contains(&(v0_board, 0)), "v0 board secret kept");
+        assert!(candidates.contains(&(v2_cat, 2)), "current category secret kept");
+        assert!(candidates.contains(&(v1_cat, 1)), "v1 rotated category secret kept");
+        assert!(candidates.contains(&(v0_cat, 0)), "v0 rotated category secret kept");
+    }
+
+    #[test]
+    fn generate_missing_member_secrets_respects_transfer_bans_and_pq_keys() {
+        let mut boards = test_boards();
+        let founding_sk = ForaSigningKey::from_bytes(&[81u8; 32]);
+        let new_owner_sk = ForaSigningKey::from_bytes(&[82u8; 32]);
+        let regular_sk = ForaSigningKey::from_bytes(&[83u8; 32]);
+        let banned_sk = ForaSigningKey::from_bytes(&[84u8; 32]);
+        let pq_member_sk = ForaSigningKey::from_bytes(&[85u8; 32]);
+
+        let owner_vk = boards.create_new_board_with_name(
+            founding_sk.clone(),
+            "Transferred Private".to_string(),
+            "Founder".to_string(),
+            true,
+        );
+        let params = ChatBoardParametersV1 { owner: owner_vk };
+        let founding_id = MemberId::from(&owner_vk);
+        let new_owner_id = new_owner_sk.member_id();
+        let regular_id = regular_sk.member_id();
+        let banned_id = banned_sk.member_id();
+        let pq_member_id = pq_member_sk.member_id();
+
+        let board = boards.map.get_mut(&owner_vk).expect("board created");
+        // Rotate once while founding owner so we have both v0 (historical) and v1 (current).
+        let rot = board.rotate_secret().expect("rotate secret");
+        let before = board.board_state.clone();
+        board
+            .board_state
+            .apply_delta(
+                &before,
+                &params,
+                &Some(ChatBoardStateV1Delta {
+                    secrets: Some(rot),
+                    ..Default::default()
+                }),
+            )
+            .expect("rotation delta applies");
+
+        // Add new_owner, regular, banned, and pq_member as members.
+        let add_member = |sk: &ForaSigningKey| {
+            AuthorizedMember::new(
+                Member {
+                    owner_member_id: founding_id,
+                    invited_by: founding_id,
+                    member_vk: sk.verifying_key(),
+                    join_proof: None,
+                    open_join: None,
+                },
+                &founding_sk,
+            )
+        };
+        let banned_member_record = add_member(&banned_sk);
+        let before = board.board_state.clone();
+        board
+            .board_state
+            .apply_delta(
+                &before,
+                &params,
+                &Some(ChatBoardStateV1Delta {
+                    members: Some(fora_core::board_state::member::MembersDelta::new(vec![
+                        add_member(&new_owner_sk),
+                        add_member(&regular_sk),
+                        banned_member_record.clone(),
+                        add_member(&pq_member_sk),
+                    ])),
+                    ..Default::default()
+                }),
+            )
+            .expect("members delta applies");
+
+        // Promote new_owner_sk to admin so it can receive ownership, then transfer ownership.
+        let now = get_current_system_time();
+        let before = board.board_state.clone();
+        board
+            .board_state
+            .apply_delta(
+                &before,
+                &params,
+                &Some(ChatBoardStateV1Delta {
+                    admin: Some(fora_core::board_state::admin::AdminsDelta::new(vec![
+                        fora_core::board_state::admin::AuthorizedAdmin::new(
+                            fora_core::board_state::admin::Admin {
+                                member_id: new_owner_id,
+                                generation: 0,
+                                signed_at: now,
+                            },
+                            &founding_sk,
+                        ),
+                    ])),
+                    ..Default::default()
+                }),
+            )
+            .expect("admin promotion applies");
+
+        // Transfer ownership to new_owner_sk.
+        let transfer = AuthorizedOwnerTransfer::new(
+            OwnerTransferV1 {
+                from: founding_id,
+                to: new_owner_id,
+                to_key: new_owner_sk.verifying_key(),
+                generation: 1,
+                transferred_at: now + std::time::Duration::from_millis(5),
+                outgoing: OutgoingOwnerAction::KeepAdmin,
+            },
+            &founding_sk,
+        );
+        let transferred_at = transfer.transfer.transferred_at;
+        let before = board.board_state.clone();
+        board
+            .board_state
+            .apply_delta(
+                &before,
+                &params,
+                &Some(ChatBoardStateV1Delta {
+                    ownership: Some(OwnershipDelta {
+                        transfers: vec![transfer],
+                        deactivations: Vec::new(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            )
+            .expect("ownership transfer applies");
+
+        // Ban banned_sk (signed by new current owner) and publish PQ KEM key for pq_member_sk.
+        let ban = AuthorizedUserBan::new(
+            UserBan {
+                owner_member_id: founding_id,
+                banned_at: transferred_at + std::time::Duration::from_millis(5),
+                banned_user: banned_id,
+                expires_at: None,
+                target_member: None,
+                invite_chain: Vec::new(),
+                banned_ghostkey_fingerprint: None,
+                banned_viso_pk: None,
+            },
+            new_owner_id,
+            &new_owner_sk,
+        );
+        let pq_key = AuthorizedPqMemberKey::new(
+            PqMemberKey {
+                member_id: pq_member_id,
+                ek: crate::util::pq::kem_public_key(&pq_member_sk),
+                version: 1,
+            },
+            &pq_member_sk,
+        );
+        let before = board.board_state.clone();
+        board
+            .board_state
+            .apply_delta(
+                &before,
+                &params,
+                &Some(ChatBoardStateV1Delta {
+                    bans: Some(vec![ban]),
+                    pq_secrets: Some(PqSecretsDelta {
+                        keys: vec![pq_key],
+                        sets: Vec::new(),
+                    }),
+                    ..Default::default()
+                }),
+            )
+            .expect("ban and pq key apply");
+
+        // Outgoing (former) owner must NOT generate member secrets.
+        assert!(!board.is_current_owner());
+        assert!(board.generate_missing_member_secrets().is_none());
+
+        // Switch client view to the new current owner (holding the board secrets).
+        let mut new_owner_board = board.clone();
+        new_owner_board.self_sk = new_owner_sk.clone();
+        new_owner_board.owner_sk = Some(new_owner_sk.clone());
+        assert!(new_owner_board.is_current_owner());
+        assert_eq!(new_owner_board.current_owner_id(), new_owner_id);
+
+        // Even if the banned member's record is still present in `members`
+        // (e.g., via sharded member overlay), `generate_missing_member_secrets`
+        // must still exclude them from both current and historical secrets.
+        let mut board_with_banned_overlay = new_owner_board.clone();
+        if !board_with_banned_overlay
+            .board_state
+            .members
+            .members
+            .iter()
+            .any(|m| m.member.id() == banned_id)
+        {
+            board_with_banned_overlay
+                .board_state
+                .members
+                .members
+                .push(banned_member_record);
+        }
+
+        let delta = board_with_banned_overlay
+            .generate_missing_member_secrets()
+            .expect("new owner generates missing secrets for regular member");
+
+        // Regular member gets both v0 and v1; banned and PQ-capable members get neither.
+        assert!(
+            delta
+                .new_encrypted_secrets
+                .iter()
+                .all(|s| s.secret.provider == new_owner_id),
+            "all generated secrets must use current_owner_id as provider"
+        );
+        assert!(
+            delta
+                .new_encrypted_secrets
+                .iter()
+                .any(|s| s.secret.member_id == regular_id && s.secret.secret_version == 0),
+            "regular member receives historical v0 secret"
+        );
+        assert!(
+            delta
+                .new_encrypted_secrets
+                .iter()
+                .any(|s| s.secret.member_id == regular_id && s.secret.secret_version == 1),
+            "regular member receives current v1 secret"
+        );
+        assert!(
+            !delta
+                .new_encrypted_secrets
+                .iter()
+                .any(|s| s.secret.member_id == banned_id),
+            "banned member must not receive current or historical secrets"
+        );
+        assert!(
+            !delta
+                .new_encrypted_secrets
+                .iter()
+                .any(|s| s.secret.member_id == pq_member_id),
+            "PQ-capable member must not receive X25519-only current or historical secrets"
+        );
+
+        // Resulting delta must verify cleanly against the transferred board state.
+        let before = new_owner_board.board_state.clone();
+        new_owner_board
+            .board_state
+            .apply_delta(
+                &before,
+                &params,
+                &Some(ChatBoardStateV1Delta {
+                    secrets: Some(delta),
+                    ..Default::default()
+                }),
+            )
+            .expect("transferred owner's SecretsDelta verifies cleanly");
+
+        // category_readers must include current_owner_id (not stale founding owner).
+        let dummy_cat = CategoryContentV1 {
+            name: "Restricted".to_string(),
+            description: None,
+            icon: None,
+            color: String::new(),
+            parent_category_id: None,
+            allowed_roles: Vec::new(),
+            sealed_name: None,
+            hidden: false,
+            is_group: false,
+            images_allowed: true,
+            auto_moderated_topics: None,
+        };
+        let readers = new_owner_board.category_readers(&dummy_cat);
+        assert!(readers.contains(&new_owner_id));
+        assert!(!readers.contains(&founding_id));
     }
 }

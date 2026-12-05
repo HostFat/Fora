@@ -57,13 +57,21 @@ impl BoardData {
             }
         }
 
-        // Forget categories that no longer have a secret set when the board state
-        // carries inline category secret sets (skip on slim-root boards where sets
-        // live in `secret-contract` or arrive via invite links).
-        if !self.board_state.category_secrets.categories.is_empty() {
-            self.category_secrets
-                .retain(|id, _| self.board_state.category_secrets.set(id).is_some());
-        }
+        // Prune keys only for sections that are deleted or no longer restricted,
+        // preserving invite-link-supplied keys that may not appear in inline
+        // `board_state.category_secrets`.
+        self.category_secrets.retain(|id, _| {
+            match self
+                .board_state
+                .sections
+                .sections
+                .iter()
+                .find(|entry| entry.section.id == *id)
+            {
+                Some(entry) => !entry.section.deleted && !entry.section.allowed_roles.is_empty(),
+                None => true,
+            }
+        });
 
         self.decrypt_pq_category_secrets();
     }
@@ -121,7 +129,7 @@ impl BoardData {
             .iter()
             .flat_map(|role| self.board_state.roles.members_of_role(role))
             .collect();
-        readers.push(self.owner_vk.into());
+        readers.push(self.current_owner_id());
         readers.sort_by_key(|m| m.0 .0);
         readers.dedup();
         readers
@@ -135,9 +143,10 @@ impl BoardData {
         readers: &[MemberId],
         include_version: bool,
     ) -> CategorySecretSetDelta {
-        let owner_id = MemberId::from(&self.owner_vk);
+        let current_owner_id = self.current_owner_id();
+        let founding_owner_id = MemberId::from(&self.owner_vk);
         let (signing_key, signer) = self.management_signer();
-        let provider_id = signer.unwrap_or(owner_id);
+        let provider_id = signer.unwrap_or(current_owner_id);
         let mut encrypted_secrets = Vec::new();
         for member_id in readers {
             // Skip legacy X25519-only blob when the reader has published a PQ
@@ -146,7 +155,9 @@ impl BoardData {
             if self.board_state.pq_secrets.key_for(*member_id).is_some() {
                 continue;
             }
-            let member_vk = if *member_id == owner_id {
+            let member_vk = if *member_id == current_owner_id {
+                self.current_owner_verifying_keys()
+            } else if *member_id == founding_owner_id {
                 self.owner_verifying_keys()
             } else {
                 self.board_state

@@ -1000,6 +1000,61 @@ pub async fn join_from_link_with_meta(
     };
     *crate::components::app::dm_delegate::ACTIVE_IDENTITY_OVERRIDE.write() = Some(identity);
     dm_delegate::ensure_device_for_identity(identity).await?;
+    join_from_link_for_identity(contract_id, identity, token, key_version, key, peer, title).await
+}
+
+/// Join a DM conversation for an explicit board/profile signing seed (e.g. an
+/// incoming DM inbox invite belonging to a non-active board) without clobbering
+/// `ACTIVE_IDENTITY_OVERRIDE` or leaving another identity's conversation in the
+/// active profile's in-memory `DM_CONVERSATIONS`.
+pub async fn join_from_link_with_meta_for_seed(
+    contract_id: ContractInstanceId,
+    token: [u8; 32],
+    key_version: u32,
+    key: [u8; 32],
+    peer: [u8; 32],
+    title: Option<String>,
+    profile_seed: [u8; 32],
+) -> Result<fora_dm_core::DmIdentityId, String> {
+    dioxus::logger::tracing::info!("DM join: resolving explicit DM identity for inbox invite");
+    let identity = dm_delegate::ensure_identity_and_device_for_seed(profile_seed).await?;
+    let was_active_identity = dm_delegate::active_identity_for_ops() == Some(identity);
+    let already_in_memory = DM_CONVERSATIONS.peek().contains_key(&contract_id);
+    let result = join_from_link_for_identity(
+        contract_id,
+        identity,
+        token,
+        key_version,
+        key,
+        peer,
+        title,
+    )
+    .await;
+    // If this invite belongs to a non-active identity and the user is still not
+    // viewing that identity, drop the temporary entry from `DM_CONVERSATIONS` so
+    // the active profile's UI/decrypt loop does not attempt to decrypt it with
+    // the wrong identity. Switching to that board loads it from `dm-delegate`.
+    let still_foreign = dm_delegate::active_identity_for_ops() != Some(identity);
+    if !was_active_identity && !already_in_memory && still_foreign {
+        DM_CONVERSATIONS.with_mut(|conversations| {
+            conversations.remove(&contract_id);
+        });
+        DM_PART_INDEX.with_mut(|idx| {
+            idx.retain(|_, (root, _)| *root != contract_id);
+        });
+    }
+    result.map(|()| identity)
+}
+
+async fn join_from_link_for_identity(
+    contract_id: ContractInstanceId,
+    identity: fora_dm_core::DmIdentityId,
+    token: [u8; 32],
+    key_version: u32,
+    key: [u8; 32],
+    peer: [u8; 32],
+    title: Option<String>,
+) -> Result<(), String> {
     dioxus::logger::tracing::info!("DM join: registering the conversation");
     join_conversation_with_meta(contract_id, identity, key_version, key, peer, title).await?;
     let expected_vk = fora_dm_core::invite_verifying_key(&token);

@@ -162,25 +162,27 @@ pub async fn load_moderation(
     .map_err(|error| format!("get moderation contract: {error}"))
 }
 
-/// Load the moderation feeds for a `SectionedTopicIndex` board (one feed per
-/// active section). Called on demand by the moderation view.
+/// Load the board-wide moderation feed (`section: None`) and, for
+/// `SectionedTopicIndex` boards, one feed per active section.
 pub async fn load_moderation_for_board(owner: KeySetId) {
     let targets: Vec<Option<SectionId>> = {
         let boards = crate::components::app::BOARDS.read();
         let Some(board) = boards.map.get(&owner) else {
             return;
         };
-        if board.board_state.mode != BoardModeV1::SectionedTopicIndex {
-            return;
+        let mut out = vec![None];
+        if board.board_state.mode == BoardModeV1::SectionedTopicIndex {
+            out.extend(
+                board
+                    .board_state
+                    .sections
+                    .sections
+                    .iter()
+                    .filter(|entry| !entry.section.deleted && entry.section.contract.is_some())
+                    .map(|entry| Some(entry.section.id)),
+            );
         }
-        board
-            .board_state
-            .sections
-            .sections
-            .iter()
-            .filter(|entry| !entry.section.deleted && entry.section.contract.is_some())
-            .map(|entry| Some(entry.section.id))
-            .collect()
+        out
     };
     for section in targets {
         let _ = load_moderation(owner, section).await;

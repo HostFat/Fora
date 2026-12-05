@@ -329,17 +329,13 @@ pub fn plaintext_for(instance: &[u8; 32]) -> Option<(Vec<u8>, String)> {
         for board in BOARDS.read().map.values() {
             candidates.extend(board.image_secret_candidates());
         }
-        let mut unlocked = None;
-        for (key, version) in candidates {
-            let version = state.secret_version.unwrap_or(version);
-            if let Ok(plain) =
-                crate::util::ecies::decrypt_with_symmetric_key(&key, &data, &nonce, version)
-            {
-                unlocked = Some(plain);
-                break;
-            }
-        }
-        data = unlocked?;
+        data = crate::util::images::unlock_with_candidates(
+            &data,
+            &nonce,
+            state.secret_version,
+            &candidates,
+        )
+        .ok()?;
     }
     Some((data, owned.image.mime.clone()))
 }
@@ -438,18 +434,36 @@ pub fn retire_unused(announce: bool) {
         for entry in entries {
             match crate::util::images::retire_in_contract(entry.image.instance).await {
                 Ok(()) => {
-                    retired += 1;
-                    let mut tombstones = vec![entry.image.instance];
+                    let mut thumb_failed = false;
                     if let Some(thumb) = &entry.image.thumb {
-                        tombstones.push(thumb.instance);
+                        if let Err(error) =
+                            crate::util::images::retire_in_contract(thumb.instance).await
+                        {
+                            warn!(
+                                "Could not retire unused image thumbnail {:?}: {error}",
+                                thumb.instance
+                            );
+                            if error != "not found" {
+                                thumb_failed = true;
+                            }
+                        }
                     }
-                    record_tombstones(tombstones);
-                    BOARDS.with_mut(|boards| {
-                        boards
-                            .owned_images
-                            .retain(|owned| owned.image.instance != entry.image.instance);
-                    });
-                    OWNED_IMAGES_DIRTY.store(true, Ordering::SeqCst);
+                    if thumb_failed {
+                        failed += 1;
+                    } else {
+                        retired += 1;
+                        let mut tombstones = vec![entry.image.instance];
+                        if let Some(thumb) = &entry.image.thumb {
+                            tombstones.push(thumb.instance);
+                        }
+                        record_tombstones(tombstones);
+                        BOARDS.with_mut(|boards| {
+                            boards
+                                .owned_images
+                                .retain(|owned| owned.image.instance != entry.image.instance);
+                        });
+                        OWNED_IMAGES_DIRTY.store(true, Ordering::SeqCst);
+                    }
                 }
                 Err(error) => {
                     failed += 1;

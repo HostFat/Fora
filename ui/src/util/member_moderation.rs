@@ -23,11 +23,10 @@ pub fn warn_member(
         reason,
         created_at: chrono::Utc::now().timestamp_millis(),
     };
-    let warning_entry = AuthorizedWarning::new(warning, &ctx.self_sk)
-        .with_optional_authority(admin_authority_proof(
-            &ctx.board_state,
-            &MemberId::from(&ctx.self_sk.verifying_key()),
-        ));
+    let (signing_key, signer) = ctx.management_signer();
+    let authority = signer.and_then(|signer_id| admin_authority_proof(&ctx.board_state, &signer_id));
+    let warning_entry = AuthorizedWarning::new(warning, &signing_key)
+        .with_optional_authority(authority);
     let owner = ctx.current_board;
     let entry_for_net = warning_entry.clone();
     let delta = ChatBoardStateV1Delta {
@@ -81,7 +80,8 @@ pub fn suspend_member(
     // A suspended member must not keep moderation powers. The contract cannot
     // read a clock, so the role assignment is revoked explicitly; the owner
     // re-assigns it after the suspension if the member should keep the role.
-    let signer_id = MemberId::from(&ctx.self_sk.verifying_key());
+    let (signing_key, signer) = ctx.management_signer();
+    let authority = signer.and_then(|signer_id| admin_authority_proof(&ctx.board_state, &signer_id));
     let role_revocations: Vec<_> = ctx
         .board_state
         .roles
@@ -89,27 +89,33 @@ pub fn suspend_member(
         .iter()
         .filter(|entry| entry.assignment.member_id == target && !entry.assignment.revoked)
         .map(|entry| {
-            // Name the real signer: an admin's revocation signed through
-            // `new` would claim the owner's key and fail verification.
-            AuthorizedRoleAssignment::signed_by(
-                RoleAssignment {
-                    role_id: entry.assignment.role_id,
-                    member_id: target,
-                    generation: entry.assignment.generation + 1,
-                    revoked: true,
-                    signed_at: get_current_system_time(),
-                },
-                signer_id,
-                &ctx.self_sk,
-            )
-            .with_optional_authority(admin_authority_proof(&ctx.board_state, &signer_id))
+            let assignment = RoleAssignment {
+                role_id: entry.assignment.role_id,
+                member_id: target,
+                generation: entry.assignment.generation + 1,
+                revoked: true,
+                signed_at: get_current_system_time(),
+            };
+            match signer {
+                Some(signer_id) => {
+                    // Name the real signer: an admin's revocation signed through
+                    // `new` would claim the owner's key and fail verification.
+                    AuthorizedRoleAssignment::signed_by(assignment, signer_id, &signing_key)
+                        .with_optional_authority(admin_authority_proof(&ctx.board_state, &signer_id))
+                }
+                None if signing_key.member_id() == MemberId::from(&ctx.current_board) => {
+                    AuthorizedRoleAssignment::new(assignment, &signing_key)
+                }
+                None => AuthorizedRoleAssignment::signed_by(
+                    assignment,
+                    signing_key.member_id(),
+                    &signing_key,
+                ),
+            }
         })
         .collect();
-    let susp_entry = AuthorizedSuspension::new(suspension, &ctx.self_sk)
-        .with_optional_authority(admin_authority_proof(
-            &ctx.board_state,
-            &MemberId::from(&ctx.self_sk.verifying_key()),
-        ));
+    let susp_entry = AuthorizedSuspension::new(suspension, &signing_key)
+        .with_optional_authority(authority);
     let owner = ctx.current_board;
     let entry_for_net = susp_entry.clone();
     let delta = ChatBoardStateV1Delta {
@@ -159,11 +165,10 @@ pub fn lift_suspension(ctx: &ActionContext, target: MemberId) -> Result<(), Stri
         created_at: now - 1,
         generation,
     };
-    let susp_entry = AuthorizedSuspension::new(suspension, &ctx.self_sk)
-        .with_optional_authority(admin_authority_proof(
-            &ctx.board_state,
-            &MemberId::from(&ctx.self_sk.verifying_key()),
-        ));
+    let (signing_key, signer) = ctx.management_signer();
+    let authority = signer.and_then(|signer_id| admin_authority_proof(&ctx.board_state, &signer_id));
+    let susp_entry = AuthorizedSuspension::new(suspension, &signing_key)
+        .with_optional_authority(authority);
     let owner = ctx.current_board;
     let entry_for_net = susp_entry.clone();
     let delta = ChatBoardStateV1Delta {

@@ -1579,6 +1579,7 @@ pub fn App() -> Element {
         let self_profile_id = board.self_sk.member_id();
         // Only non-owner members live in member shard buckets.
         let self_member_id = (self_profile_id != board.current_owner_id()).then_some(self_profile_id);
+        let needs_secrets = board.is_private() || !board.restricted_categories().is_empty();
         let sectioned =
             board.board_state.mode == fora_core::board_state::BoardModeV1::SectionedTopicIndex;
         let section_ids = if sectioned {
@@ -1592,11 +1593,18 @@ pub fn App() -> Element {
         } else {
             Vec::new()
         };
-        Some((owner, self_profile_id, self_member_id, sectioned, section_ids))
+        Some((
+            owner,
+            self_profile_id,
+            self_member_id,
+            needs_secrets,
+            sectioned,
+            section_ids,
+        ))
     });
 
     use_effect(move || {
-        let Some((owner, self_profile_id, self_member_id, sectioned, sections)) =
+        let Some((owner, self_profile_id, self_member_id, needs_secrets, sectioned, sections)) =
             active_board_shard_plan()
         else {
             return;
@@ -1604,8 +1612,7 @@ pub fn App() -> Element {
         crate::util::safe_spawn_local(async move {
             if !sectioned {
                 // Flat topic-index boards share one board-wide activity feed.
-                // Sectioned boards load per-section activity feeds below;
-                // moderation feeds load lazily when the moderation queue opens.
+                // Sectioned boards load per-section activity feeds below.
                 let _ =
                     crate::components::app::activity_contract::load_activity(owner, None).await;
             }
@@ -1619,6 +1626,14 @@ pub fn App() -> Element {
                 let _ =
                     crate::components::app::member_contract::load_member_shard(owner, bucket).await;
             }
+            if needs_secrets {
+                let _ = crate::components::app::secret_contract::load_own_secret_shard(
+                    owner,
+                    self_profile_id,
+                )
+                .await;
+            }
+            let _ = crate::components::app::moderation_contract::load_moderation(owner, None).await;
         });
         for section in sections {
             crate::util::safe_spawn_local(async move {

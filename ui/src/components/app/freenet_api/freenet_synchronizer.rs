@@ -4,9 +4,7 @@ use super::board_synchronizer::BoardSynchronizer;
 use super::connection_manager::ConnectionManager;
 use super::error::SynchronizerError;
 use super::response_handler::ResponseHandler;
-use crate::components::app::chat_delegate::{
-    note_legacy_migration_response_empty, set_up_chat_delegate,
-};
+use crate::components::app::chat_delegate::set_up_chat_delegate;
 use crate::components::app::sync_info::{BoardSyncStatus, SYNC_INFO};
 use crate::components::app::{BOARDS, SYNC_STATUS, WEB_API};
 use crate::util::{owner_vk_to_contract_key, sleep};
@@ -296,6 +294,19 @@ impl FreenetSynchronizer {
                         crate::components::app::directory_contract::reset_sync_state_on_disconnect();
                         crate::components::app::dm_contract::reset_sync_state_on_disconnect();
                         crate::components::app::dm_inbox_contract::reset_sync_state_on_disconnect();
+                        crate::components::app::vault_contract::reset_sync_state_on_disconnect();
+
+                        // Immediately fail in-flight delegate waiters so callers do not
+                        // stall until their 30s timeout expires after a disconnect.
+                        crate::components::app::chat_delegate::fail_all_pending(
+                            "WebSocket disconnected",
+                        );
+                        crate::components::app::dm_delegate::fail_all_pending(
+                            "WebSocket disconnected",
+                        );
+                        crate::components::app::ghostkey::fail_all_pending(
+                            "WebSocket disconnected",
+                        );
 
                         schedule_reconnect(
                             &mut consecutive_failures,
@@ -497,6 +508,7 @@ impl FreenetSynchronizer {
                                             }
                                         });
                                     }
+                                    crate::components::app::topic_contract::resubscribe_active_topics();
                                     if crate::components::app::CURRENT_HASH
                                         .peek()
                                         .starts_with("#/explore")
@@ -619,8 +631,7 @@ impl FreenetSynchronizer {
                                         &err_str,
                                     )
                                 {
-                                    info!("Legacy delegate not found error - recording response");
-                                    note_legacy_migration_response_empty();
+                                    info!("Legacy delegate not found error - woke pending migration waiter");
                                 }
                                 if err_str.contains("delegate")
                                     && err_str.contains("not found")
@@ -682,10 +693,13 @@ impl FreenetSynchronizer {
                                 // Log more details about the error
                                 if err_str.contains("contract") && err_str.contains("not found") {
                                     let error_msg = err_str;
-                                    if let Some(contract_id) = error_msg
+                                    if let Some(raw_contract_id) = error_msg
                                         .split_whitespace()
                                         .find(|&word| word.len() > 30 && !word.contains(':'))
                                     {
+                                        let contract_id = raw_contract_id.trim_matches(|c: char| {
+                                            !c.is_ascii_alphanumeric()
+                                        });
                                         info!(
                                             "Contract not found error for contract ID: {}",
                                             contract_id
@@ -781,6 +795,20 @@ impl FreenetSynchronizer {
                                                     error!("Failed to schedule retry: {}", e);
                                                 }
                                             });
+                                        } else if crate::components::app::vault_contract::evict_gap_probe_by_id_str(
+                                            contract_id,
+                                        ) {
+                                            info!(
+                                                "Evicted pending HD gap-limit probe for missing contract ID {}",
+                                                contract_id
+                                            );
+                                        } else if crate::util::images::fail_blob_not_found(
+                                            contract_id,
+                                        ) {
+                                            info!(
+                                                "Contract ID {} not found on Freenet; failed pending image blob GET",
+                                                contract_id
+                                            );
                                         } else {
                                             info!(
                                                 "Contract ID {} not found in any of our boards",

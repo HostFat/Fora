@@ -138,7 +138,12 @@ pub async fn toggle_reaction(
             )
             .await
         }
-        TopicPartState::Page(_) => {
+        TopicPartState::Page(page) => {
+            if page.is_sealed() {
+                return Err(
+                    "this topic page is sealed and no longer accepts reactions".to_string()
+                );
+            }
             publish_topic_page_delta(
                 *conversation.key.id(),
                 TopicPageDeltaV1 {
@@ -274,7 +279,10 @@ pub async fn vote(
             )
             .await
         }
-        TopicPartState::Page(_) => {
+        TopicPartState::Page(page) => {
+            if page.is_sealed() {
+                return Err("this topic page is sealed and no longer accepts votes".to_string());
+            }
             publish_topic_page_delta(
                 *conversation.key.id(),
                 TopicPageDeltaV1 {
@@ -644,48 +652,6 @@ pub async fn edit_poll(
 
 
 
-pub(super) fn delete_authority(
-    board: &BoardData,
-    signer: &MemberId,
-) -> Option<AuthorityProof> {
-    let state = &board.board_state;
-    let admin = state
-        .admin
-        .admins
-        .iter()
-        .find(|entry| {
-            entry.admin.id() == *signer
-                && !state.admin.revoked.iter().any(|rev| {
-                    rev.id() == *signer && rev.revocation.generation >= entry.admin.generation
-                })
-        })
-        .cloned();
-    for assignment in state
-        .roles
-        .assignments
-        .iter()
-        .filter(|entry| entry.assignment.member_id == *signer && !entry.assignment.revoked)
-    {
-        if let Some(role) = state.roles.roles.iter().find(|entry| {
-            entry.role.id == assignment.assignment.role_id
-                && !entry.role.deleted
-                && entry.role.can_delete_posts
-        }) {
-            return Some(AuthorityProof {
-                admin: admin.clone(),
-                grant: Some(Box::new(RoleGrantProof {
-                    role: role.clone(),
-                    assignment: assignment.clone(),
-                })),
-            });
-        }
-    }
-    admin.map(|admin| AuthorityProof {
-        admin: Some(admin),
-        grant: None,
-    })
-}
-
 /// Approve or reject one pending reply. The owner/moderator signs the approval
 /// and, when approving, also trusts the author so later replies are visible
 /// immediately.
@@ -711,7 +677,14 @@ pub async fn approve_post(
         (
             board.self_sk.clone(),
             self_id,
-            delete_authority(&board, &self_id),
+            admin_authority_proof(&board.board_state, &self_id).or_else(|| {
+                moderation_authority_proof(
+                    &board.board_state,
+                    &self_id,
+                    ModerationPower::Delete,
+                    &chain,
+                )
+            }),
         )
     } else if board.is_current_owner() {
         (board.owner_key().clone(), owner_id, None)
@@ -859,11 +832,25 @@ pub async fn set_topic_post_pow(
         (board.self_sk.clone(), self_id, None)
     } else if board.is_current_owner() {
         (board.owner_key().clone(), owner_id, None)
-    } else if board.can_moderate(&chain) {
+    } else if !board.is_suspended_now()
+        && (board.is_active_admin()
+            || board.board_state.roles.has_moderation_power(
+                &self_id,
+                ModerationPower::Close,
+                &chain,
+            ))
+    {
         (
             board.self_sk.clone(),
             self_id,
-            delete_authority(&board, &self_id),
+            admin_authority_proof(&board.board_state, &self_id).or_else(|| {
+                moderation_authority_proof(
+                    &board.board_state,
+                    &self_id,
+                    ModerationPower::Close,
+                    &chain,
+                )
+            }),
         )
     } else {
         return Err(

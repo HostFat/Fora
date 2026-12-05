@@ -41,6 +41,67 @@ pub(super) fn resolve_section_page_signer(
     Err("only the board owner or an active admin can add or seal a section page".to_string())
 }
 
+fn populate_ownership_on_delta(
+    owner: KeySetId,
+    parent_state: &ChatBoardStateV1,
+    page_state: Option<&SectionPageStateV1>,
+    authority_present: bool,
+    delta: &mut SectionPageDeltaV1,
+) {
+    if !parent_state.ownership.transfers.is_empty() {
+        let already_matches =
+            page_state.is_some_and(|ps| ps.ownership == parent_state.ownership);
+        if !already_matches {
+            delta.ownership = Some(parent_state.ownership.clone());
+            let transfer_ids = ownership_referenced_members(&parent_state.ownership);
+            let known_authors: HashSet<MemberId> = page_state
+                .map(|ps| ps.authors.iter().map(|m| m.member.id()).collect())
+                .unwrap_or_default();
+            let authors = authority::collect_members_with_ancestors(
+                owner,
+                parent_state,
+                &transfer_ids,
+                &known_authors,
+            );
+            let known_tokens: HashSet<[u8; 16]> = page_state
+                .map(|ps| ps.invites.iter().map(|t| t.token.id).collect())
+                .unwrap_or_default();
+            let invites = authority::relevant_invites_for_members(
+                owner,
+                parent_state,
+                &known_tokens,
+                &authors,
+            );
+            if !page_state.is_some_and(|ps| ps.is_sealed()) {
+                let mut roles = RolesDelta {
+                    roles: Vec::new(),
+                    assignments: Vec::new(),
+                };
+                authority::add_token_roles(parent_state, &invites, &mut roles);
+                delta.roles = roles
+                    .roles
+                    .into_iter()
+                    .filter(|role| {
+                        !page_state.is_some_and(|ps| {
+                            ps.roles.iter().any(|known| {
+                                known.role.id == role.role.id
+                                    && known.role.generation == role.role.generation
+                                    && known.role.deleted == role.role.deleted
+                            })
+                        })
+                    })
+                    .collect();
+            }
+            delta.authors = authors;
+            delta.invites = invites;
+            delta.admin = Some(parent_state.admin.clone());
+        }
+    }
+    if authority_present && delta.admin.is_none() {
+        delta.admin = Some(parent_state.admin.clone());
+    }
+}
+
 /// Seal a full section page (`page >= 0`) as the board owner or an active admin,
 /// compacting away all duplicated author/invite/role records. On page 0,
 /// `topic_pages` and `flags` remain updatable after sealing.
@@ -50,7 +111,7 @@ pub(super) async fn seal_section_page(
     page: u32,
     signer_sk: &ForaSigningKey,
     authority: Option<fora_core::board_state::roles::AuthorityProof>,
-    parent_admins: &AdminsV1,
+    parent_state: &ChatBoardStateV1,
 ) -> Result<(), String> {
     let key = section_page_key(owner, section, page);
     let contract_id = *key.id();
@@ -82,12 +143,19 @@ pub(super) async fn seal_section_page(
     } else {
         None
     };
-    let delta = SectionPageDeltaV1 {
+    let mut delta = SectionPageDeltaV1 {
         owner_keys,
-        admin: authority.is_some().then(|| parent_admins.clone()),
+        admin: authority.is_some().then(|| parent_state.admin.clone()),
         seal: Some(seal),
         ..Default::default()
     };
+    populate_ownership_on_delta(
+        owner,
+        parent_state,
+        Some(&page_state),
+        authority.is_some(),
+        &mut delta,
+    );
     let mut next = page_state;
     next.apply_delta(&params, &delta)?;
     SECTION_BOARDS.with_mut(|boards| {
@@ -151,7 +219,7 @@ pub async fn create_section_page(owner: KeySetId, section: SectionId) -> Result<
                 existing,
                 &signer_sk,
                 authority.clone(),
-                &parent_state.admin,
+                &parent_state,
             )
             .await
             {
@@ -259,11 +327,31 @@ pub async fn create_section_page(owner: KeySetId, section: SectionId) -> Result<
         section,
         page: 0,
     };
-    let page0_delta = SectionPageDeltaV1 {
+    let page0_state = SECTION_BOARDS
+        .peek()
+        .get(&page0_id)
+        .map(|board| board.state.clone());
+    let owner_keys = if page0_state
+        .as_ref()
+        .is_none_or(|state| state.owner_keys.is_none())
+    {
+        crate::components::app::member_contract::owner_verifying_keys_for(owner)
+    } else {
+        None
+    };
+    let mut page0_delta = SectionPageDeltaV1 {
+        owner_keys,
         admin: authority.is_some().then(|| parent_state.admin.clone()),
         topic_pages: Some(list),
         ..Default::default()
     };
+    populate_ownership_on_delta(
+        owner,
+        &parent_state,
+        page0_state.as_ref(),
+        authority.is_some(),
+        &mut page0_delta,
+    );
     SECTION_BOARDS.with_mut(|boards| {
         if let Some(board) = boards.get_mut(&page0_id) {
             if let Err(err) = board.state.apply_delta(&page0_params, &page0_delta) {

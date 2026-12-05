@@ -237,7 +237,11 @@ pub fn open_spectator_board(owner_vk: KeySetId) -> Result<(), String> {
     };
 
     BOARDS.with_mut(|boards| {
-        boards.removed.retain(|vk| *vk != owner_vk);
+        let now_ms = fora_core::board_state::rate_limit::system_time_ms(
+            crate::util::get_current_system_time(),
+        );
+        let prev_removed = boards.removed_at.get(&owner_vk).copied().unwrap_or(0);
+        boards.mark_board_joined(owner_vk, now_ms.max(prev_removed.saturating_add(1)));
         boards.map.insert(owner_vk, board_data);
     });
     crate::components::app::select_board(Some(owner_vk));
