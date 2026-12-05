@@ -1465,5 +1465,18 @@
   "Syncing forum…": "Sincronizzazione forum…",
   "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "GhostKeys non è accessibile direttamente da un dominio personalizzato perché ogni dominio personalizzato è isolato a una sola app Freenet. Apri Fora dal tuo nodo Freenet locale o da web.freenet.org per collegare una GhostKey.",
   "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "Il tuo nodo Freenet è in modalità KEK degradata: le modifiche locali a identità e forum non possono essere salvate. Esegui `freenet secrets kek-status` sul nodo (oppure ripristina dal backup di 24 parole se esegui `kek-reset`).",
-  "Read-only forum — unavailable": "Forum in sola lettura — non disponibile"
+  "Read-only forum — unavailable": "Forum in sola lettura — non disponibile",
+  "Unavailable": "Non disponibile",
+  "This forum could not be reached on Freenet.": "Impossibile raggiungere questo forum su Freenet.",
+  "Remove & hide from Explore": "Rimuovi e nascondi da Explore",
+  "Loading forum from Freenet…": "Caricamento forum da Freenet…",
+  "Forum unavailable on Freenet": "Forum non raggiungibile su Freenet",
+  "This forum could not be reached on the Freenet network. It may be from an older version or no longer cached by peers.": "Questo forum non è raggiungibile sulla rete Freenet. Potrebbe appartenere a una versione precedente o non essere più in cache sui peer.",
+  "Unavailable forum removed and hidden from Explore.": "Forum non disponibile rimosso e nascosto da Explore.",
+  "Forum could not be reached on Freenet and was hidden from Explore.": "Impossibile raggiungere il forum su Freenet: è stato nascosto da Explore.",
+  "This removes this read-only preview from your forum list.": "Rimuove questa anteprima in sola lettura dalla tua lista dei forum.",
+  "Also unlist this forum from Explore (Public Directory)": "Rimuovi questo forum anche da Explore (Directory Pubblica)",
+  "Available only because you are the active owner. Removes the public listing for everyone.": "Disponibile solo perché sei l'owner attivo. Rimuove l'annuncio pubblico per tutti.",
+  "Forum unlisted from Explore.": "Forum rimosso da Explore.",
+  "Could not unlist forum from Explore: {error}": "Impossibile rimuovere il forum da Explore: {error}"
 }

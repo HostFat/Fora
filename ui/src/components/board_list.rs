@@ -458,7 +458,7 @@ pub(crate) fn BoardMonogram(
 
 /// Drop the local copy of a board and its tombstones. The board itself, the
 /// membership and the contract state are untouched.
-fn remove_board_from_device(board_key: KeySetId) {
+pub(crate) fn remove_board_from_device(board_key: KeySetId) {
     let removed_now = fora_core::board_state::rate_limit::system_time_ms(
         crate::util::get_current_system_time(),
     );
@@ -590,6 +590,7 @@ pub fn BoardList() -> Element {
     let mut editing_alias_board = use_signal(|| None::<KeySetId>);
     let mut alias_draft = use_signal(String::new);
     let mut remove_confirm_input = use_signal(String::new);
+    let mut delist_on_remove = use_signal(|| false);
     let mut dragging_key = use_signal(|| None::<KeySetId>);
     let mut drag_over_index = use_signal(|| None::<usize>);
     let mut drag_origin_index = use_signal(|| None::<usize>);
@@ -1260,6 +1261,7 @@ pub fn BoardList() -> Element {
                                                                 menu_board.set(None);
                                                                 is_open.set(false);
                                                                 remove_confirm_input.set(String::new());
+                                                                delist_on_remove.set(false);
                                                                 *REMOVE_BOARD_MODAL.write() = Some((board_key, remove_name.clone()));
                                                             },
                                                             TrashIcon {}
@@ -1420,6 +1422,7 @@ pub fn BoardList() -> Element {
                                                                         is_open.set(false);
                                                                         show_archived.set(false);
                                                                         remove_confirm_input.set(String::new());
+                                                                        delist_on_remove.set(false);
                                                                         *REMOVE_BOARD_MODAL.write() = Some((board_key, remove_name.clone()));
                                                                     },
                                                                     TrashIcon {}
@@ -1503,8 +1506,33 @@ pub fn BoardList() -> Element {
         }
         if let Some((target_key, target_name)) = REMOVE_BOARD_MODAL.read().clone() {
             {
+                let (target_is_spectator, active_owner_sk_for_delist) = {
+                    let boards = BOARDS.read();
+                    match boards.map.get(&target_key) {
+                        Some(bd) => {
+                            let delist_sk = if !bd.spectator
+                                && bd.is_active_owner()
+                                && crate::components::app::directory_contract::listing_for_board(
+                                    &target_key,
+                                )
+                                .is_some()
+                            {
+                                bd.owner_sk.clone().or_else(|| {
+                                    (bd.self_sk.key_set_id() == target_key)
+                                        .then(|| bd.self_sk.clone())
+                                })
+                            } else {
+                                None
+                            };
+                            (bd.spectator, delist_sk)
+                        }
+                        None => (false, None),
+                    }
+                };
+                let can_delist = active_owner_sk_for_delist.is_some();
                 let expected = target_name.trim().to_string();
-                let matches_name = remove_confirm_input.read().trim() == expected;
+                let matches_name =
+                    target_is_spectator || remove_confirm_input.read().trim() == expected;
                 rsx! {
                     div {
                         class: "fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4",
@@ -1516,11 +1544,13 @@ pub fn BoardList() -> Element {
                                 evt.prevent_default();
                                 *REMOVE_BOARD_MODAL.write() = None;
                                 remove_confirm_input.set(String::new());
+                                delist_on_remove.set(false);
                             }
                         },
                         onclick: move |_| {
                             *REMOVE_BOARD_MODAL.write() = None;
                             remove_confirm_input.set(String::new());
+                            delist_on_remove.set(false);
                         },
                         div {
                             class: "bg-panel border border-border rounded-xl shadow-2xl max-w-md w-full p-5 space-y-4",
@@ -1530,23 +1560,47 @@ pub fn BoardList() -> Element {
                                     {t("Remove forum from this device?")}
                                 }
                                 p { class: "text-xs sm:text-sm text-text-muted",
-                                    {t("This removes your local copy and keys for this forum from this device. Your membership stays on the network, so make sure you backed up your identity token before continuing.")}
+                                    if target_is_spectator {
+                                        {t("This removes this read-only preview from your forum list.")}
+                                    } else {
+                                        {t("This removes your local copy and keys for this forum from this device. Your membership stays on the network, so make sure you backed up your identity token before continuing.")}
+                                    }
                                 }
                             }
-                            div { class: "space-y-2",
-                                p { class: "text-xs text-text-muted",
-                                    {t("Type ")}
-                                    span { class: "font-mono font-semibold text-text bg-surface px-1.5 py-0.5 rounded border border-border break-all",
-                                        "{target_name}"
+                            if !target_is_spectator {
+                                div { class: "space-y-2",
+                                    p { class: "text-xs text-text-muted",
+                                        {t("Type ")}
+                                        span { class: "font-mono font-semibold text-text bg-surface px-1.5 py-0.5 rounded border border-border break-all",
+                                            "{target_name}"
+                                        }
+                                        {t(" to confirm:")}
                                     }
-                                    {t(" to confirm:")}
+                                    input {
+                                        r#type: "text",
+                                        class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-red-500/50",
+                                        placeholder: "{target_name}",
+                                        value: "{remove_confirm_input}",
+                                        oninput: move |evt| remove_confirm_input.set(evt.value()),
+                                    }
                                 }
-                                input {
-                                    r#type: "text",
-                                    class: "w-full px-3 py-2 bg-surface border border-border rounded-lg text-sm text-text placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-red-500/50",
-                                    placeholder: "{target_name}",
-                                    value: "{remove_confirm_input}",
-                                    oninput: move |evt| remove_confirm_input.set(evt.value()),
+                            }
+                            if can_delist {
+                                label { class: "flex items-start gap-2.5 p-3 rounded-lg bg-surface border border-border cursor-pointer",
+                                    input {
+                                        r#type: "checkbox",
+                                        class: "w-4 h-4 mt-0.5 rounded border-border accent-accent flex-shrink-0",
+                                        checked: *delist_on_remove.read(),
+                                        onchange: move |evt| delist_on_remove.set(evt.checked()),
+                                    }
+                                    div { class: "min-w-0",
+                                        p { class: "text-xs sm:text-sm font-medium text-text",
+                                            {t("Also unlist this forum from Explore (Public Directory)")}
+                                        }
+                                        p { class: "text-xs text-text-muted mt-0.5",
+                                            {t("Available only because you are the active owner. Removes the public listing for everyone.")}
+                                        }
+                                    }
                                 }
                             }
                             div { class: "flex items-center justify-end gap-2 pt-1",
@@ -1556,6 +1610,7 @@ pub fn BoardList() -> Element {
                                     onclick: move |_| {
                                         *REMOVE_BOARD_MODAL.write() = None;
                                         remove_confirm_input.set(String::new());
+                                        delist_on_remove.set(false);
                                     },
                                     {t("Cancel")}
                                 }
@@ -1564,8 +1619,24 @@ pub fn BoardList() -> Element {
                                     disabled: !matches_name,
                                     class: "px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-40 disabled:cursor-not-allowed text-white transition-colors",
                                     onclick: move |_| {
+                                        let should_delist = *delist_on_remove.peek();
+                                        let delist_sk = active_owner_sk_for_delist.clone();
                                         *REMOVE_BOARD_MODAL.write() = None;
                                         remove_confirm_input.set(String::new());
+                                        delist_on_remove.set(false);
+                                        if should_delist {
+                                            if let Some(owner_sk) = delist_sk {
+                                                wasm_bindgen_futures::spawn_local(async move {
+                                                    match crate::components::app::directory_contract::delist_board(owner_sk).await {
+                                                        Ok(()) => crate::components::app::toasts::show(t("Forum unlisted from Explore.")),
+                                                        Err(err) => crate::components::app::toasts::show_error(tf(
+                                                            "Could not unlist forum from Explore: {error}",
+                                                            &[("error", &err)],
+                                                        )),
+                                                    }
+                                                });
+                                            }
+                                        }
                                         remove_board_from_device(target_key);
                                     },
                                     {t("Remove from this device")}

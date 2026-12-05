@@ -1465,5 +1465,18 @@
   "Syncing forum…": "Forum wird synchronisiert…",
   "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "Auf GhostKeys kann von einer benutzerdefinierten Domain aus nicht direkt zugegriffen werden, da jede benutzerdefinierte Domain auf eine einzige Freenet-App isoliert ist. Öffne Fora über deinen lokalen Freenet-Knoten oder web.freenet.org, um einen GhostKey zu verknüpfen.",
   "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "Dein Freenet-Knoten läuft im eingeschränkten KEK-Modus: Lokale Änderungen an Identitäten und Foren können nicht gespeichert werden. Führe `freenet secrets kek-status` auf deinem Knoten aus (oder stelle nach `kek-reset` über dein 24-Wörter-Backup wieder her).",
-  "Read-only forum — unavailable": "Schreibgeschütztes Forum — nicht verfügbar"
+  "Read-only forum — unavailable": "Schreibgeschütztes Forum — nicht verfügbar",
+  "Unavailable": "Nicht verfügbar",
+  "This forum could not be reached on Freenet.": "Dieses Forum konnte im Freenet nicht erreicht werden.",
+  "Remove & hide from Explore": "Entfernen & aus Explore ausblenden",
+  "Loading forum from Freenet…": "Forum wird aus Freenet geladen…",
+  "Forum unavailable on Freenet": "Forum im Freenet nicht verfügbar",
+  "This forum could not be reached on the Freenet network. It may be from an older version or no longer cached by peers.": "Dieses Forum konnte im Freenet-Netzwerk nicht erreicht werden. Es stammt möglicherweise aus einer älteren Version oder wird von keinen Peers mehr zwischengespeichert.",
+  "Unavailable forum removed and hidden from Explore.": "Nicht verfügbares Forum entfernt und aus Explore ausgeblendet.",
+  "Forum could not be reached on Freenet and was hidden from Explore.": "Forum konnte im Freenet nicht erreicht werden und wurde aus Explore ausgeblendet.",
+  "This removes this read-only preview from your forum list.": "Entfernt diese Schreibgeschützte Vorschau aus deiner Forenliste.",
+  "Also unlist this forum from Explore (Public Directory)": "Dieses Forum auch aus Explore (Öffentliches Verzeichnis) entfernen",
+  "Available only because you are the active owner. Removes the public listing for everyone.": "Nur verfügbar, weil du der aktive Eigentümer bist. Entfernt den öffentlichen Eintrag für alle.",
+  "Forum unlisted from Explore.": "Forum aus Explore entfernt.",
+  "Could not unlist forum from Explore: {error}": "Forum konnte nicht aus Explore entfernt werden: {error}"
 }

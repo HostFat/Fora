@@ -1465,5 +1465,18 @@
   "Syncing forum…": "正在同步论坛…",
   "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "自定义域名仅隔离运行单个 Freenet 应用，因此无法直接从自定义域名访问 GhostKeys。请在本地 Freenet 节点或 web.freenet.org 打开 Fora 以绑定 GhostKey。",
   "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "您的 Freenet 节点正处于 KEK 降级模式：对身份和论坛的本地更改无法保存。请在节点上运行 `freenet secrets kek-status`（如执行 `kek-reset`，可通过 24 词助记词备份恢复）。",
-  "Read-only forum — unavailable": "只读论坛 — 暂不可用"
+  "Read-only forum — unavailable": "只读论坛 — 暂不可用",
+  "Unavailable": "不可用",
+  "This forum could not be reached on Freenet.": "无法在 Freenet 上访问此论坛。",
+  "Remove & hide from Explore": "移除并从 Explore 隐藏",
+  "Loading forum from Freenet…": "正在从 Freenet 加载论坛…",
+  "Forum unavailable on Freenet": "论坛在 Freenet 上不可用",
+  "This forum could not be reached on the Freenet network. It may be from an older version or no longer cached by peers.": "无法在 Freenet 网络上找到此论坛。它可能来自旧版本，或已不再被节点缓存。",
+  "Unavailable forum removed and hidden from Explore.": "已移除不可用的论坛并从 Explore 隐藏。",
+  "Forum could not be reached on Freenet and was hidden from Explore.": "无法在 Freenet 上访问该论坛，已将其从 Explore 隐藏。",
+  "This removes this read-only preview from your forum list.": "从您的论坛列表中移除此只读预览。",
+  "Also unlist this forum from Explore (Public Directory)": "同时从 Explore（公开目录）中下架此论坛",
+  "Available only because you are the active owner. Removes the public listing for everyone.": "仅因为您是当前活跃所有者而可用。将为所有人移除公开列表记录。",
+  "Forum unlisted from Explore.": "论坛已从 Explore 下架。",
+  "Could not unlist forum from Explore: {error}": "无法从 Explore 下架论坛：{error}"
 }

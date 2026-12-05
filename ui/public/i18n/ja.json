@@ -1465,5 +1465,18 @@
   "Syncing forum…": "フォーラムを同期中…",
   "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "カスタムドメインは単一の Freenet アプリに分離されているため、カスタムドメインから GhostKeys に直接アクセスできません。GhostKey を紐づけるには、ローカルの Freenet ノードまたは web.freenet.org で Fora を開いてください。",
   "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "Freenet ノードが縮退 KEK モードで動作しています：ID やフォーラムのローカル変更を保存できません。ノードで `freenet secrets kek-status` を実行してください（`kek-reset` を行う場合は 24 語のバックアップから復元できます）。",
-  "Read-only forum — unavailable": "閲覧専用フォーラム — 利用できません"
+  "Read-only forum — unavailable": "閲覧専用フォーラム — 利用できません",
+  "Unavailable": "利用できません",
+  "This forum could not be reached on Freenet.": "このフォーラムは Freenet 上で見つかりませんでした。",
+  "Remove & hide from Explore": "削除して Explore から非表示にする",
+  "Loading forum from Freenet…": "Freenet からフォーラムを読み込み中…",
+  "Forum unavailable on Freenet": "Freenet 上でフォーラムを利用できません",
+  "This forum could not be reached on the Freenet network. It may be from an older version or no longer cached by peers.": "このフォーラムは Freenet ネットワーク上で到達できませんでした。古いバージョンのものか、ピアにキャッシュされなくなった可能性があります。",
+  "Unavailable forum removed and hidden from Explore.": "利用できないフォーラムを削除し、Explore から非表示にしました。",
+  "Forum could not be reached on Freenet and was hidden from Explore.": "Freenet 上でフォーラムに接続できなかったため、Explore から非表示にしました。",
+  "This removes this read-only preview from your forum list.": "この閲覧専用プレビューをフォーラム一覧から削除します。",
+  "Also unlist this forum from Explore (Public Directory)": "Explore（公開ディレクトリ）からもこのフォーラムを削除する",
+  "Available only because you are the active owner. Removes the public listing for everyone.": "現在のオーナーであるため利用可能です。全員に向けて公開リストから削除します。",
+  "Forum unlisted from Explore.": "フォーラムを Explore から削除しました。",
+  "Could not unlist forum from Explore: {error}": "Explore からフォーラムを削除できませんでした: {error}"
 }

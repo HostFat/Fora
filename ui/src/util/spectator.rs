@@ -38,6 +38,31 @@ pub fn reset_spectator_fetch(owner_vk: &KeySetId) {
     });
 }
 
+/// Reset retry state and immediately re-request a read-only preview board from Freenet.
+pub fn retry_spectator_board(owner_vk: KeySetId) {
+    reset_spectator_fetch(&owner_vk);
+    crate::util::safe_spawn_local(async {
+        fetch_pending_spectator_boards().await;
+    });
+}
+
+/// Hide an unreachable preview forum from Explore, drop its local placeholder,
+/// and return to Explore so dead test forums do not clutter the user's list.
+pub fn remove_and_hide_unavailable_preview(owner_vk: KeySetId) {
+    let b58 = bs58::encode(owner_vk.as_bytes()).into_string();
+    let known_name = crate::components::app::directory_contract::listing_for_board(&owner_vk)
+        .map(|l| l.name)
+        .unwrap_or_default();
+    crate::components::app::hide_directory_board(b58, known_name);
+    crate::components::board_list::remove_board_from_device(owner_vk);
+    if let Some(win) = web_sys::window() {
+        let _ = win.location().set_hash("/explore");
+    }
+    crate::components::app::toasts::show(crate::i18n::t(
+        "Unavailable forum removed and hidden from Explore.",
+    ));
+}
+
 /// Register the board locally (if needed), select it and let the tick fetch it.
 pub fn open_spectator_board(owner_vk: KeySetId) -> Result<(), String> {
     if BOARDS.read().map.contains_key(&owner_vk) {
@@ -149,11 +174,29 @@ pub async fn fetch_pending_spectator_boards() {
                     "Requesting state for read-only board {:?}",
                     fora_core::board_state::member::MemberId::from(&owner_vk)
                 );
-                SPECTATOR_FETCHES.with_mut(|fetches| {
-                    let entry = fetches.entry(owner_vk).or_insert((0.0, 0));
-                    entry.0 = now;
-                    entry.1 += 1;
-                });
+                let new_count = {
+                    let mut count_after = 0u32;
+                    SPECTATOR_FETCHES.with_mut(|fetches| {
+                        let entry = fetches.entry(owner_vk).or_insert((0.0, 0));
+                        entry.0 = now;
+                        entry.1 += 1;
+                        count_after = entry.1;
+                    });
+                    count_after
+                };
+                // Automatically hide persistently unreachable directory listings
+                // from Explore on this device (reversible under Directory Settings).
+                if new_count == SPECTATOR_UNAVAILABLE_AFTER_ATTEMPTS {
+                    if let Some(listing) =
+                        crate::components::app::directory_contract::listing_for_board(&owner_vk)
+                    {
+                        let b58 = bs58::encode(owner_vk.as_bytes()).into_string();
+                        crate::components::app::hide_directory_board(b58, listing.name);
+                        crate::components::app::toasts::show(crate::i18n::t(
+                            "Forum could not be reached on Freenet and was hidden from Explore.",
+                        ));
+                    }
+                }
             }
             Err(error) => warn!(
                 "Could not request the state for read-only board {:?}: {error}",

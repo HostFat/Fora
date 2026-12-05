@@ -1465,5 +1465,18 @@
   "Syncing forum…": "Forum senkronize ediliyor…",
   "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "Özel alan adları tek bir Freenet uygulamasıyla yalıtıldığı için GhostKeys'e özel alan adından doğrudan erişilemez. GhostKey bağlamak için Fora'yı yerel Freenet düğümünüzde veya web.freenet.org üzerinden açın.",
   "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "Freenet düğümünüz kısıtlı KEK modunda çalışıyor: kimlik ve forumlardaki yerel değişiklikler kaydedilemiyor. Düğümünüzde `freenet secrets kek-status` çalıştırın (veya `kek-reset` çalıştırırsanız 24 kelimelik yedeğinizle geri yükleyin).",
-  "Read-only forum — unavailable": "Salt okunur forum — erişilemiyor"
+  "Read-only forum — unavailable": "Salt okunur forum — erişilemiyor",
+  "Unavailable": "Erişilemiyor",
+  "This forum could not be reached on Freenet.": "Bu foruma Freenet üzerinde ulaşılamadı.",
+  "Remove & hide from Explore": "Kaldır ve Explore'dan gizle",
+  "Loading forum from Freenet…": "Forum Freenet'ten yükleniyor…",
+  "Forum unavailable on Freenet": "Forum Freenet'te erişilebilir değil",
+  "This forum could not be reached on the Freenet network. It may be from an older version or no longer cached by peers.": "Bu foruma Freenet ağında ulaşılamadı. Eski bir sürümden kalmış veya eşlerin önbelleğinden düşmüş olabilir.",
+  "Unavailable forum removed and hidden from Explore.": "Erişilemeyen forum kaldırıldı ve Explore'dan gizlendi.",
+  "Forum could not be reached on Freenet and was hidden from Explore.": "Foruma Freenet üzerinde ulaşılamadı ve Explore'dan gizlendi.",
+  "This removes this read-only preview from your forum list.": "Bu salt okunur önizlemeyi forum listenizden kaldırır.",
+  "Also unlist this forum from Explore (Public Directory)": "Bu forumu Explore'dan (Genel Dizin) da çıkar",
+  "Available only because you are the active owner. Removes the public listing for everyone.": "Yalnızca aktif sahip olduğunuz için kullanılabilir. Herkes için genel listelemeyi kaldırır.",
+  "Forum unlisted from Explore.": "Forum Explore'dan çıkarıldı.",
+  "Could not unlist forum from Explore: {error}": "Forum Explore'dan çıkarılamadı: {error}"
 }

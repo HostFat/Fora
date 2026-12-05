@@ -1465,5 +1465,18 @@
   "Syncing forum…": "در حال همگام‌سازی انجمن…",
   "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "به دلیل اینکه هر دامنه سفارشی فقط به یک برنامه Freenet محدود است، دسترسی مستقیم به GhostKeys از دامنه سفارشی ممکن نیست. برای اتصال GhostKey، برنامه Fora را از گره محلی Freenet یا web.freenet.org باز کنید.",
   "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "گره Freenet شما در حالت KEK تنزل‌یافته اجرا می‌شود: تغییرات محلی هویت‌ها و انجمن‌ها ذخیره نمی‌شوند. دستور `freenet secrets kek-status` را روی گره اجرا کنید (یا در صورت اجرای `kek-reset` با پشتیبان ۲۴ کلمه‌ای بازیابی کنید).",
-  "Read-only forum — unavailable": "انجمن فقط‌خواندنی — در دسترس نیست"
+  "Read-only forum — unavailable": "انجمن فقط‌خواندنی — در دسترس نیست",
+  "Unavailable": "در دسترس نیست",
+  "This forum could not be reached on Freenet.": "دسترسی به این انجمن در Freenet امکان‌پذیر نبود.",
+  "Remove & hide from Explore": "حذف و پنهان کردن از Explore",
+  "Loading forum from Freenet…": "در حال بارگذاری انجمن از Freenet…",
+  "Forum unavailable on Freenet": "انجمن در Freenet در دسترس نیست",
+  "This forum could not be reached on the Freenet network. It may be from an older version or no longer cached by peers.": "دسترسی به این انجمن در شبکه Freenet ممکن نبود. ممکن است مربوط به نسخه قدیمی‌تر باشد یا دیگر در کش همتاها نگهداری نشود.",
+  "Unavailable forum removed and hidden from Explore.": "انجمن غیرقابل دسترس حذف و از Explore پنهان شد.",
+  "Forum could not be reached on Freenet and was hidden from Explore.": "دسترسی به انجمن در Freenet ممکن نبود و از Explore پنهان شد.",
+  "This removes this read-only preview from your forum list.": "این پیش‌نمایش فقط‌خواندنی را از فهرست انجمن‌های شما حذف می‌کند.",
+  "Also unlist this forum from Explore (Public Directory)": "حذف این انجمن از Explore (فهرست عمومی) نیز انجام شود",
+  "Available only because you are the active owner. Removes the public listing for everyone.": "فقط به دلیل اینکه مالک فعال هستید در دسترس است. فهرست عمومی را برای همه حذف می‌کند.",
+  "Forum unlisted from Explore.": "انجمن از Explore حذف شد.",
+  "Could not unlist forum from Explore: {error}": "حذف انجمن از Explore ممکن نشد: {error}"
 }

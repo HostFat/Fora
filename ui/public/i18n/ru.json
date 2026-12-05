@@ -1465,5 +1465,18 @@
   "Syncing forum…": "Синхронизация форума…",
   "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "GhostKeys недоступен напрямую с собственного домена, так как каждый собственный домен изолирован для одного приложения Freenet. Откройте Fora через локальный узел Freenet или web.freenet.org, чтобы привязать GhostKey.",
   "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "Ваш узел Freenet работает в ограниченном режиме KEK: локальные изменения профилей и форумов не могут быть сохранены. Выполните `freenet secrets kek-status` на узле (или восстановите данные по резервной фразе из 24 слов после `kek-reset`).",
-  "Read-only forum — unavailable": "Форум только для чтения — недоступен"
+  "Read-only forum — unavailable": "Форум только для чтения — недоступен",
+  "Unavailable": "Недоступно",
+  "This forum could not be reached on Freenet.": "Не удалось подключиться к этому форуму в Freenet.",
+  "Remove & hide from Explore": "Удалить и скрыть из Explore",
+  "Loading forum from Freenet…": "Загрузка форума из Freenet…",
+  "Forum unavailable on Freenet": "Форум недоступен в Freenet",
+  "This forum could not be reached on the Freenet network. It may be from an older version or no longer cached by peers.": "Этот форум недоступен в сети Freenet. Возможно, он из старой версии или больше не хранится в кэше узлов.",
+  "Unavailable forum removed and hidden from Explore.": "Недоступный форум удалён и скрыт из Explore.",
+  "Forum could not be reached on Freenet and was hidden from Explore.": "Не удалось загрузить форум из Freenet — он скрыт из Explore.",
+  "This removes this read-only preview from your forum list.": "Удаляет этот предпросмотр только для чтения из списка ваших форумов.",
+  "Also unlist this forum from Explore (Public Directory)": "Также убрать этот форум из Explore (публичного каталога)",
+  "Available only because you are the active owner. Removes the public listing for everyone.": "Доступно только потому, что вы активный владелец. Удаляет публичную запись для всех.",
+  "Forum unlisted from Explore.": "Форум убран из Explore.",
+  "Could not unlist forum from Explore: {error}": "Не удалось убрать форум из Explore: {error}"
 }

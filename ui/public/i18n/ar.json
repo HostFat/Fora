@@ -1465,5 +1465,18 @@
   "Syncing forum…": "جارٍ مزامنة المنتدى…",
   "GhostKeys cannot be accessed directly from a custom domain because custom domains are isolated to one Freenet app. Open Fora on your local Freenet node or web.freenet.org to attach a GhostKey.": "لا يمكن الوصول إلى GhostKeys مباشرة من نطاق مخصص لأن كل نطاق مخصص معزول لتطبيق Freenet واحد فقط. افتح Fora عبر عقدة Freenet المحلية أو web.freenet.org لربط GhostKey.",
   "Your Freenet node is running in degraded KEK mode: local changes to identities and forums cannot be saved. Run `freenet secrets kek-status` on your node (or restore via your 24-word backup if you run `kek-reset`).": "تعمل عقدة Freenet لديك في وضع KEK المقيّد: لا يمكن حفظ التغييرات المحلية للهويات والمنتديات. شغّل `freenet secrets kek-status` على العقدة (أو استعد عبر النسخة الاحتياطية من 24 كلمة إذا نفذت `kek-reset`).",
-  "Read-only forum — unavailable": "منتدى للقراءة فقط — غير متاح"
+  "Read-only forum — unavailable": "منتدى للقراءة فقط — غير متاح",
+  "Unavailable": "غير متاح",
+  "This forum could not be reached on Freenet.": "تعذّر الوصول إلى هذا المنتدى على Freenet.",
+  "Remove & hide from Explore": "إزالة وإخفاء من Explore",
+  "Loading forum from Freenet…": "جارٍ تحميل المنتدى من Freenet…",
+  "Forum unavailable on Freenet": "المنتدى غير متاح على Freenet",
+  "This forum could not be reached on the Freenet network. It may be from an older version or no longer cached by peers.": "تعذّر الوصول إلى هذا المنتدى على شبكة Freenet. قد يكون من إصدار أقدم أو لم يعد مخزّناً مؤقتاً لدى الأقران.",
+  "Unavailable forum removed and hidden from Explore.": "تمت إزالة المنتدى غير المتاح وإخفاؤه من Explore.",
+  "Forum could not be reached on Freenet and was hidden from Explore.": "تعذّر الوصول إلى المنتدى على Freenet وتم إخفاؤه من Explore.",
+  "This removes this read-only preview from your forum list.": "يزيل هذه المعاينة للقراءة فقط من قائمة منتدياتك.",
+  "Also unlist this forum from Explore (Public Directory)": "إلغاء إدراج هذا المنتدى من Explore (الدليل العام) أيضاً",
+  "Available only because you are the active owner. Removes the public listing for everyone.": "متاح فقط لأنك المالك النشط. يزيل الإدراج العام للجميع.",
+  "Forum unlisted from Explore.": "تمت إزالة المنتدى من Explore.",
+  "Could not unlist forum from Explore: {error}": "تعذّر إزالة المنتدى من Explore: {error}"
 }

@@ -948,7 +948,47 @@ pub fn TopicIndexView(
                                 }
 
                                 if display_groups.is_empty() && display_ungrouped.is_empty() {
-                                    p { class: "text-sm text-text-muted", {t("No sections yet.")} }
+                                    if board_data.spectator && board_data.is_awaiting_initial_sync() {
+                                        if crate::util::spectator::is_spectator_unavailable(&board_data.owner_vk) {
+                                            div { class: "rounded-xl border border-red-500/30 bg-red-500/5 p-5 space-y-3",
+                                                div { class: "space-y-1",
+                                                    p { class: "text-sm font-semibold text-text",
+                                                        {t("Forum unavailable on Freenet")}
+                                                    }
+                                                    p { class: "text-xs sm:text-sm text-text-muted",
+                                                        {t("This forum could not be reached on the Freenet network. It may be from an older version or no longer cached by peers.")}
+                                                    }
+                                                }
+                                                div { class: "flex items-center gap-2 flex-wrap",
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-hover border border-border text-xs font-medium text-text transition-colors",
+                                                        onclick: {
+                                                            let ovk = board_data.owner_vk;
+                                                            move |_| crate::util::spectator::retry_spectator_board(ovk)
+                                                        },
+                                                        {t("Retry")}
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-medium text-white transition-colors",
+                                                        onclick: {
+                                                            let ovk = board_data.owner_vk;
+                                                            move |_| crate::util::spectator::remove_and_hide_unavailable_preview(ovk)
+                                                        },
+                                                        {t("Remove & hide from Explore")}
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            div { class: "rounded-xl border border-border bg-panel p-5 flex items-center gap-2.5 text-sm text-text-muted",
+                                                span { class: "animate-spin w-4 h-4 border-2 border-accent border-t-transparent rounded-full flex-shrink-0" }
+                                                span { {t("Loading forum from Freenet…")} }
+                                            }
+                                        }
+                                    } else {
+                                        p { class: "text-sm text-text-muted", {t("No sections yet.")} }
+                                    }
                                 }
 
                                 // Expandable / collapsible groups with full CategoryCard children
