@@ -88,19 +88,15 @@ pub async fn handle_put_response(
                 SYNC_INFO.with_mut(|info| info.mark_acked(&owner_vk));
             });
 
-            // Only issue a separate Subscribe when the board is not already
-            // Subscribed or Subscribing (e.g. `board_synchronizer::process_boards`
-            // already puts with `subscribe: true` and marks `Subscribing`, and
-            // `republish_board` callers send `Subscribe` right after putting).
-            // Never mark `Subscribed` prematurely before `SubscribeResponse` confirms.
-            if matches!(
-                current_status,
-                Some(BoardSyncStatus::Subscribed) | Some(BoardSyncStatus::Subscribing)
-            ) {
+            // Only skip Subscribe when the board is already confirmed Subscribed.
+            // A Put response does not guarantee a separate SubscribeResponse, so
+            // boards still in Subscribing (or Disconnected) must explicitly send
+            // ContractRequest::Subscribe now so SubscribeResponse confirms them
+            // without waiting for the 20s subscription timeout.
+            if matches!(current_status, Some(BoardSyncStatus::Subscribed)) {
                 info!(
-                    "Board {:?} is already {:?}; skipping redundant Subscribe after PUT",
+                    "Board {:?} is already Subscribed; skipping redundant Subscribe after PUT",
                     MemberId::from(owner_vk),
-                    current_status
                 );
             } else {
                 let subscribe_result = board_synchronizer.subscribe_to_contract(&key).await;

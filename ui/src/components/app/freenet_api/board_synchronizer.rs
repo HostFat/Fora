@@ -413,7 +413,7 @@ impl BoardSynchronizer {
                     contract: contract_container,
                     state: wrapped_state,
                     related_contracts: Default::default(),
-                    subscribe: true,
+                    subscribe: false,
                     blocking_subscribe: false,
                 };
 

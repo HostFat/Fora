@@ -218,11 +218,19 @@ impl ResponseHandler {
                     handle_update_response(key, summary.to_vec());
                 }
                 ContractResponse::SubscribeResponse { key, subscribed } => {
+                    let already_subscribed = {
+                        let sync_info = SYNC_INFO.read();
+                        sync_info
+                            .get_owner_vk_for_instance_id(key.id())
+                            .and_then(|owner_vk| sync_info.sync_status_of(&owner_vk))
+                            == Some(BoardSyncStatus::Subscribed)
+                    };
                     flags.needs_reput = handle_subscribe_response(key, subscribed);
-                    if subscribed {
-                        // Fetch current contract state after successful subscribe.
-                        // On reconnect, boards loaded from delegate storage may be stale.
-                        // Subscribe doesn't return state, so we need an explicit GET.
+                    if subscribed && !already_subscribed {
+                        // Fetch current contract state after transitioning into
+                        // Subscribed. On reconnect, boards loaded from delegate
+                        // storage may be stale. Subscribe doesn't return state,
+                        // so we need an explicit GET once per subscription.
                         if let Err(e) = self.board_synchronizer.get_contract_state(&key).await {
                             error!(
                                 "Failed to GET state after subscribe for {}: {}",
