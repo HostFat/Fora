@@ -6,8 +6,7 @@
 //! metadata signature), or the signed retirement proof once they are gone.
 
 pub use freenet_crypto::{
-    key_set_id, AlgId, Error as CryptoError, SignatureSet, SigningKeySet, VerifyingKeySet,
-    HYBRID_DEFAULT,
+    key_set_id, AlgId, SignatureSet, SigningKeySet, VerifyingKeySet, HYBRID_DEFAULT,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -150,15 +149,29 @@ pub struct BlobManifestV1 {
     pub chunks: Vec<ChunkRef>,
 }
 
+struct Sha256Writer(Sha256);
+
+impl std::io::Write for Sha256Writer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Deterministic hash of a chunk list, used as the manifest contract's
 /// content hash.
 pub fn manifest_sha256(chunks: &[ChunkRef]) -> [u8; 32] {
-    let manifest = BlobManifestV1 {
-        chunks: chunks.to_vec(),
-    };
-    let mut bytes = Vec::new();
-    ciborium::ser::into_writer(&manifest, &mut bytes).expect("serializes");
-    sha256(&bytes)
+    #[derive(Serialize)]
+    struct ManifestRef<'a> {
+        chunks: &'a [ChunkRef],
+    }
+    let mut writer = Sha256Writer(Sha256::new());
+    ciborium::ser::into_writer(&ManifestRef { chunks }, &mut writer).expect("serializes");
+    writer.0.finalize().into()
 }
 
 fn is_false(value: &bool) -> bool {
@@ -381,7 +394,11 @@ impl BlobStateV1 {
     /// Sign the live blob metadata and parameter hash with a `HYBRID_DEFAULT`
     /// uploader [`SigningKeySet`], deriving `uploader_keys` directly from it.
     /// Must be called after any `.sealed(...)` call.
-    pub fn sign_live(self, parameters: &BlobParametersV1, uploader_sk: &SigningKeySet) -> Self {
+    pub fn sign_live(
+        self,
+        parameters: &BlobParametersV1,
+        uploader_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
         let uploader_keys = uploader_sk.verifying_keys();
         self.sign_live_with_keys(parameters, uploader_keys, uploader_sk)
     }
@@ -394,14 +411,11 @@ impl BlobStateV1 {
         parameters: &BlobParametersV1,
         uploader_keys: VerifyingKeySet,
         uploader_sk: &SigningKeySet,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let meta = self.live_metadata(parameters);
         self.uploader_keys = Some(uploader_keys);
-        self.live_signature = Some(
-            blob_live_sign(&meta, uploader_sk)
-                .expect("signing live blob metadata should not fail"),
-        );
-        self
+        self.live_signature = Some(blob_live_sign(&meta, uploader_sk)?);
+        Ok(self)
     }
 
     pub fn live_metadata(&self, parameters: &BlobParametersV1) -> LiveMetadataV1 {
@@ -460,17 +474,11 @@ impl BlobStateV1 {
             return Ok(());
         }
 
+        // Perform all cheap O(1) structural and bounds checks BEFORE running
+        // expensive ML-DSA-65 signature verification or hashing up to 1 MiB.
         if self.retirement.is_some() {
             return Err("A live blob cannot carry a retirement proof".to_string());
         }
-        let Some(uploader_keys) = self.uploader_keys.as_ref() else {
-            return Err("Live blob is missing uploader verifying keys".to_string());
-        };
-        let Some(live_sig) = self.live_signature.as_ref() else {
-            return Err("Live blob is missing uploader metadata signature".to_string());
-        };
-        let meta = self.live_metadata(parameters);
-        blob_verify_live(&meta, &parameters.uploader, uploader_keys, live_sig)?;
         if self.nonce.is_some() != self.secret_version.is_some() {
             return Err("A sealed blob needs both a nonce and a secret version".to_string());
         }
@@ -499,45 +507,48 @@ impl BlobStateV1 {
                     MAX_BLOB_BYTES
                 ));
             }
+        } else {
+            if !self.data.is_empty() {
+                return Err("A manifest cannot also carry payload bytes".to_string());
+            }
+            if self.chunks.len() > MAX_CHUNKS {
+                return Err(format!(
+                    "Blob has {} chunks, the limit is {}",
+                    self.chunks.len(),
+                    MAX_CHUNKS
+                ));
+            }
+            let mut seen = std::collections::HashSet::with_capacity(self.chunks.len());
+            for chunk in &self.chunks {
+                if chunk.instance == [0u8; 32] || chunk.sha256 == [0u8; 32] {
+                    return Err("A chunk needs a contract and a hash".to_string());
+                }
+                if chunk.bytes == 0 || chunk.bytes as usize > CHUNK_BYTES {
+                    return Err(format!(
+                        "Chunk size {} is outside 1..={}",
+                        chunk.bytes, CHUNK_BYTES
+                    ));
+                }
+                if !seen.insert(chunk.instance) {
+                    return Err("Duplicate chunk contract".to_string());
+                }
+            }
+        }
+
+        let Some(uploader_keys) = self.uploader_keys.as_ref() else {
+            return Err("Live blob is missing uploader verifying keys".to_string());
+        };
+        let Some(live_sig) = self.live_signature.as_ref() else {
+            return Err("Live blob is missing uploader metadata signature".to_string());
+        };
+        let meta = self.live_metadata(parameters);
+        blob_verify_live(&meta, &parameters.uploader, uploader_keys, live_sig)?;
+
+        if self.chunks.is_empty() {
             if sha256(&self.data) != parameters.sha256 {
                 return Err("Blob payload does not match the parameter hash".to_string());
             }
-            return Ok(());
-        }
-
-        // A manifest carries no bytes of its own; the parameters hash covers
-        // the canonical chunk list.
-        if !self.data.is_empty() {
-            return Err("A manifest cannot also carry payload bytes".to_string());
-        }
-        if self.chunks.len() > MAX_CHUNKS {
-            return Err(format!(
-                "Blob has {} chunks, the limit is {}",
-                self.chunks.len(),
-                MAX_CHUNKS
-            ));
-        }
-        let mut seen = std::collections::HashSet::new();
-        let mut total = 0usize;
-        for chunk in &self.chunks {
-            if chunk.instance == [0u8; 32] || chunk.sha256 == [0u8; 32] {
-                return Err("A chunk needs a contract and a hash".to_string());
-            }
-            if chunk.bytes == 0 || chunk.bytes as usize > CHUNK_BYTES {
-                return Err(format!(
-                    "Chunk size {} is outside 1..={}",
-                    chunk.bytes, CHUNK_BYTES
-                ));
-            }
-            if !seen.insert(chunk.instance) {
-                return Err("Duplicate chunk contract".to_string());
-            }
-            total += chunk.bytes as usize;
-        }
-        if total > MAX_BLOB_BYTES * MAX_CHUNKS {
-            return Err("Chunk list is too large".to_string());
-        }
-        if manifest_sha256(&self.chunks) != parameters.sha256 {
+        } else if manifest_sha256(&self.chunks) != parameters.sha256 {
             return Err("Chunk manifest does not match the parameter hash".to_string());
         }
         Ok(())
@@ -552,50 +563,15 @@ impl BlobStateV1 {
     /// board owners), while `signer_sk` must be the matching [`HYBRID_DEFAULT`]
     /// [`SigningKeySet`].
     pub fn retired_by(
-        template: &BlobStateV1,
         parameters: &BlobParametersV1,
         signer_keys: VerifyingKeySet,
         signer_sk: &SigningKeySet,
         role: RetirementRole,
-    ) -> BlobStateV1 {
-        let payload = RetirementV1::from_parameters(parameters, role);
-        let signature = blob_retirement_sign(&payload, signer_sk)
-            .expect("signing blob retirement should not fail");
-        BlobStateV1 {
-            uploader: template.uploader,
-            uploader_keys: None,
-            mime: String::new(),
-            width: 0,
-            height: 0,
-            data: Vec::new(),
-            chunks: Vec::new(),
-            nonce: None,
-            secret_version: None,
-            retired: true,
-            retirement: Some(RetirementProof {
-                signer_keys,
-                signature,
-                role,
-            }),
-            live_signature: None,
-        }
-    }
-
-    /// Build the retired state, signed by `signer_sk` for identity `signer_keys`.
-    /// Fails when `signer_keys` is not allowed to retire this blob.
-    pub fn retire(
-        &self,
-        parameters: &BlobParametersV1,
-        signer_keys: VerifyingKeySet,
-        signer_sk: &SigningKeySet,
-    ) -> Result<Self, String> {
-        let role = parameters
-            .role_of(&signer_keys)
-            .ok_or("This key is not allowed to retire the blob")?;
+    ) -> Result<BlobStateV1, String> {
         let payload = RetirementV1::from_parameters(parameters, role);
         let signature = blob_retirement_sign(&payload, signer_sk)?;
-        Ok(Self {
-            uploader: self.uploader,
+        Ok(BlobStateV1 {
+            uploader: parameters.uploader,
             uploader_keys: None,
             mime: String::new(),
             width: 0,
@@ -612,6 +588,23 @@ impl BlobStateV1 {
             }),
             live_signature: None,
         })
+    }
+
+    /// Build the retired state, signed by `signer_sk` for identity `signer_keys`.
+    /// Fails when `signer_keys` is not allowed to retire this blob.
+    pub fn retire(
+        &self,
+        parameters: &BlobParametersV1,
+        signer_keys: VerifyingKeySet,
+        signer_sk: &SigningKeySet,
+    ) -> Result<Self, String> {
+        if self.uploader != parameters.uploader {
+            return Err("Blob uploader does not match the contract parameters".to_string());
+        }
+        let role = parameters
+            .role_of(&signer_keys)
+            .ok_or("This key is not allowed to retire the blob")?;
+        Self::retired_by(parameters, signer_keys, signer_sk, role)
     }
 }
 
@@ -633,8 +626,8 @@ pub fn merge_states(
             if current == incoming {
                 return Ok(current.clone());
             }
-            let current_hash = canonical_blob_hash(current);
-            let incoming_hash = canonical_blob_hash(incoming);
+            let current_hash = canonical_blob_hash(current)?;
+            let incoming_hash = canonical_blob_hash(incoming)?;
             if incoming_hash < current_hash {
                 Ok(incoming.clone())
             } else {
@@ -644,10 +637,13 @@ pub fn merge_states(
     }
 }
 
-pub fn canonical_blob_hash(state: &BlobStateV1) -> [u8; 32] {
-    let mut bytes = Vec::new();
-    let _ = ciborium::ser::into_writer(state, &mut bytes);
-    sha256(&bytes)
+/// Compute SHA-256 of the canonical CBOR encoding of `state` by streaming
+/// directly into the hasher without allocating a full serialized buffer.
+pub fn canonical_blob_hash(state: &BlobStateV1) -> Result<[u8; 32], String> {
+    let mut writer = Sha256Writer(Sha256::new());
+    ciborium::ser::into_writer(state, &mut writer)
+        .map_err(|e| format!("failed to serialize blob state for hashing: {e}"))?;
+    Ok(writer.0.finalize().into())
 }
 
 #[cfg(test)]
@@ -710,7 +706,8 @@ mod tests {
             600,
             data,
         )
-        .sign_live(&parameters, &uploader.hybrid_sk);
+        .sign_live(&parameters, &uploader.hybrid_sk)
+        .expect("sign_live");
         (parameters, state, [uploader, founding, current])
     }
 
@@ -745,7 +742,10 @@ mod tests {
         assert!(no_keys.validate(&parameters).is_err());
 
         // Metadata signed by a non-uploader key is rejected.
-        let wrong_signer = state.clone().sign_live(&parameters, &signers[1].hybrid_sk);
+        let wrong_signer = state
+            .clone()
+            .sign_live(&parameters, &signers[1].hybrid_sk)
+            .expect("sign_live");
         assert!(wrong_signer.validate(&parameters).is_err());
 
         // Ed25519-only signature is rejected by verify_exact(HYBRID_DEFAULT).
@@ -872,7 +872,8 @@ mod tests {
             600,
             chunks.clone(),
         )
-        .sign_live(&parameters, &uploader.hybrid_sk);
+        .sign_live(&parameters, &uploader.hybrid_sk)
+        .expect("sign_live");
         state.validate(&parameters).expect("a manifest passes");
         assert!(state.is_manifest());
         assert_eq!(state.stored_len(), CHUNK_BYTES + 500);
@@ -896,7 +897,8 @@ mod tests {
             600,
             duplicated,
         )
-        .sign_live(&duplicated_parameters, &uploader.hybrid_sk);
+        .sign_live(&duplicated_parameters, &uploader.hybrid_sk)
+        .expect("sign_live");
         assert!(duplicated_state.validate(&duplicated_parameters).is_err());
 
         let mut oversized = chunks.clone();
@@ -909,7 +911,8 @@ mod tests {
             600,
             oversized,
         )
-        .sign_live(&oversized_parameters, &uploader.hybrid_sk);
+        .sign_live(&oversized_parameters, &uploader.hybrid_sk)
+        .expect("sign_live");
         assert!(oversized_state.validate(&oversized_parameters).is_err());
 
         let mut empty_chunk = chunks.clone();
@@ -922,7 +925,8 @@ mod tests {
             600,
             empty_chunk,
         )
-        .sign_live(&empty_parameters, &uploader.hybrid_sk);
+        .sign_live(&empty_parameters, &uploader.hybrid_sk)
+        .expect("sign_live");
         assert!(empty_state.validate(&empty_parameters).is_err());
     }
 
@@ -932,12 +936,15 @@ mod tests {
         let sealed = state
             .clone()
             .sealed([7u8; 12], 3)
-            .sign_live(&parameters, &signers[0].hybrid_sk);
+            .sign_live(&parameters, &signers[0].hybrid_sk)
+            .expect("sign_live");
         sealed.validate(&parameters).expect("a sealed blob passes");
 
         let mut half = sealed.clone();
         half.secret_version = None;
-        let half = half.sign_live(&parameters, &signers[0].hybrid_sk);
+        let half = half
+            .sign_live(&parameters, &signers[0].hybrid_sk)
+            .expect("sign_live");
         assert!(half.validate(&parameters).is_err());
     }
 
@@ -957,7 +964,8 @@ mod tests {
             600,
             chunks,
         )
-        .sign_live(&parameters, &uploader.hybrid_sk);
+        .sign_live(&parameters, &uploader.hybrid_sk)
+        .expect("sign_live");
         let retired = state
             .retire(&parameters, uploader.vks.clone(), &uploader.hybrid_sk)
             .expect("retire");
@@ -968,25 +976,25 @@ mod tests {
 
     #[test]
     fn a_client_built_retirement_matches_the_contract_rules() {
-        let (parameters, state, signers) = setup();
+        let (parameters, _state, signers) = setup();
         let retired = BlobStateV1::retired_by(
-            &state,
             &parameters,
             signers[0].vks.clone(),
             &signers[0].hybrid_sk,
             RetirementRole::Uploader,
-        );
+        )
+        .expect("retired_by");
         retired.validate(&parameters).expect("a valid retirement");
         assert!(retired.retired);
         assert!(retired.data.is_empty());
 
         let wrong_role = BlobStateV1::retired_by(
-            &state,
             &parameters,
             signers[0].vks.clone(),
             &signers[0].hybrid_sk,
             RetirementRole::OwnerCurrent,
-        );
+        )
+        .expect("retired_by");
         assert!(wrong_role.validate(&parameters).is_err());
     }
 
@@ -1007,7 +1015,8 @@ mod tests {
             10,
             chunk_data,
         )
-        .sign_live(&parameters, &uploader.hybrid_sk);
+        .sign_live(&parameters, &uploader.hybrid_sk)
+        .expect("sign_live");
         let retired = state
             .retire(&parameters, current.vks.clone(), &current.hybrid_sk)
             .expect("retire the chunk");
@@ -1057,12 +1066,12 @@ mod tests {
 
         // retired_by also normalizes mime/width/height.
         let client_retired = BlobStateV1::retired_by(
-            &state,
             &parameters,
             signers[1].vks.clone(),
             &signers[1].hybrid_sk,
             RetirementRole::OwnerFounding,
-        );
+        )
+        .expect("retired_by");
         assert!(client_retired.mime.is_empty());
         assert_eq!(client_retired.width, 0);
         assert_eq!(client_retired.height, 0);
@@ -1092,7 +1101,8 @@ mod tests {
             board_owner_key_set_id(&current.vks),
         );
         let state = BlobStateV1::live(&params, "image/png".to_string(), 100, 100, oversized)
-            .sign_live(&params, &uploader.hybrid_sk);
+            .sign_live(&params, &uploader.hybrid_sk)
+            .expect("sign_live");
         assert!(state.validate(&params).is_err());
 
         // The exact same total size split across two 1 MiB-bounded chunks passes.
@@ -1116,7 +1126,8 @@ mod tests {
             100,
             chunks,
         )
-        .sign_live(&m_params, &uploader.hybrid_sk);
+        .sign_live(&m_params, &uploader.hybrid_sk)
+        .expect("sign_live");
         m_state.validate(&m_params).expect("chunked manifest passes");
         assert_eq!(m_state.stored_len(), MAX_BLOB_BYTES + 1);
     }
@@ -1149,21 +1160,22 @@ mod tests {
             board_owner_key_set_id(&signers[1].vks),
             params_a.owner_current,
         );
-        let dual_live = BlobStateV1::live(
+        let _dual_live = BlobStateV1::live(
             &dual_params,
             "image/webp".to_string(),
             10,
             10,
             b"fake image bytes".to_vec(),
         )
-        .sign_live_with_keys(&dual_params, signers[1].vks.clone(), &signers[1].hybrid_sk);
+        .sign_live_with_keys(&dual_params, signers[1].vks.clone(), &signers[1].hybrid_sk)
+        .expect("sign_live_with_keys");
         let mut dual_retired = BlobStateV1::retired_by(
-            &dual_live,
             &dual_params,
             signers[1].vks.clone(),
             &signers[1].hybrid_sk,
             RetirementRole::Uploader,
-        );
+        )
+        .expect("retired_by");
         dual_retired
             .validate(&dual_params)
             .expect("valid uploader retirement");
@@ -1196,7 +1208,8 @@ mod tests {
         );
         let state = BlobStateV1::live(&params, "image/webp".to_string(), 1920, 1080, payload)
             .sealed([0x5Au8; 12], 1)
-            .sign_live(&params, &uploader.hybrid_sk);
+            .sign_live(&params, &uploader.hybrid_sk)
+            .expect("sign_live");
         state.validate(&params).expect("1 MiB blob validates");
 
         let mut encoded = Vec::new();
@@ -1206,8 +1219,30 @@ mod tests {
             "1 MiB blob CBOR ({} bytes) must fit within MAX_BLOB_STATE_BYTES ({MAX_BLOB_STATE_BYTES})",
             encoded.len()
         );
+        // Streaming canonical_blob_hash must match SHA-256 of buffered CBOR encoding exactly.
+        assert_eq!(canonical_blob_hash(&state).unwrap(), sha256(&encoded));
         let decoded: BlobStateV1 =
             ciborium::de::from_reader(encoded.as_slice()).expect("cbor decode");
         assert_eq!(decoded, state);
+    }
+
+    #[test]
+    fn o1_validation_rejects_bad_mime_dims_and_size_before_pq_signature_check() {
+        let (params, mut state, _) = setup();
+        // Strip signature/keys so PQ check would return "missing uploader..." if reached first.
+        state.uploader_keys = None;
+        state.live_signature = None;
+
+        let mut bad_mime = state.clone();
+        bad_mime.mime = "text/html".to_string();
+        assert!(bad_mime.validate(&params).unwrap_err().contains("mime"));
+
+        let mut bad_dims = state.clone();
+        bad_dims.width = 0;
+        assert!(bad_dims.validate(&params).unwrap_err().contains("dimensions"));
+
+        let mut bad_size = state.clone();
+        bad_size.data = vec![0u8; MAX_BLOB_BYTES + 1];
+        assert!(bad_size.validate(&params).unwrap_err().contains("exceeds"));
     }
 }

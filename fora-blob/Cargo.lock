@@ -415,7 +415,6 @@ version = "0.1.3"
 dependencies = [
  "ciborium",
  "fora-blob-core",
- "freenet-crypto",
  "freenet-stdlib",
  "serde",
 ]

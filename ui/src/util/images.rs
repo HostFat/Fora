@@ -230,7 +230,7 @@ pub async fn upload_image(
         if let (Some(nonce), Some(version)) = (nonce, secret_version) {
             state = state.sealed(nonce, version);
         }
-        let state = state.sign_live_with_keys(&parameters, uploader_keys, &uploader_hybrid_sk);
+        let state = state.sign_live_with_keys(&parameters, uploader_keys, &uploader_hybrid_sk)?;
         state.validate(&parameters)?;
         // Unsealed content is content-addressed: if the node already has it,
         // skip the PUT. Sealed ciphertext differs on every upload.
@@ -345,7 +345,7 @@ pub async fn upload_image(
                 height,
                 piece.to_vec(),
             )
-            .sign_live_with_keys(&parameters, uploader_keys.clone(), &uploader_hybrid_sk);
+            .sign_live_with_keys(&parameters, uploader_keys.clone(), &uploader_hybrid_sk)?;
             state.validate(&parameters)?;
             let (instance, receiver) = send_blob_with_retry(&parameters, &state).await?;
             in_flight.push((
@@ -395,7 +395,7 @@ pub async fn upload_image(
     if let (Some(nonce), Some(version)) = (nonce, secret_version) {
         state = state.sealed(nonce, version);
     }
-    let state = state.sign_live_with_keys(&parameters, uploader_keys, &uploader_hybrid_sk);
+    let state = state.sign_live_with_keys(&parameters, uploader_keys, &uploader_hybrid_sk)?;
     state.validate(&parameters)?;
     let copy = BlobCopy {
         parameters: to_cbor_vec(&parameters),
@@ -1120,12 +1120,11 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
     let signer_hybrid_sk = SigningKeySet::from_seed(signing_key.as_bytes(), HYBRID_DEFAULT)
         .map_err(|e| format!("Failed to derive blob retirement signing key: {e}"))?;
     let retired = BlobStateV1::retired_by(
-        &state,
         &params,
         signer_keys.clone(),
         &signer_hybrid_sk,
         role,
-    );
+    )?;
     send_retirement(instance, &retired).await?;
 
     // A manifest leaves its chunks reachable by key; the same owner keys are
@@ -1149,13 +1148,18 @@ pub async fn retire_in_contract(instance: [u8; 32]) -> Result<(), String> {
                 params.owner_founding,
                 params.owner_current,
             );
-            let retired = BlobStateV1::retired_by(
-                &chunk_state,
+            let retired = match BlobStateV1::retired_by(
                 &chunk_params,
                 signer_keys.clone(),
                 &signer_hybrid_sk,
                 role,
-            );
+            ) {
+                Ok(r) => r,
+                Err(error) => {
+                    warn!("Could not sign retirement for chunk {:?}: {error}", chunk.instance);
+                    continue;
+                }
+            };
             if let Err(error) = send_retirement(chunk.instance, &retired).await {
                 warn!("Could not retire chunk {:?}: {error}", chunk.instance);
             }

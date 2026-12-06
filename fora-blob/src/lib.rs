@@ -4,7 +4,7 @@
 //! parameters fix the content hash and the keys allowed to retire it, so the
 //! contract key identifies the content and its kill switch.
 
-use ciborium::{de::from_reader, ser::into_writer};
+use ciborium::ser::into_writer;
 use freenet_stdlib::prelude::*;
 use fora_blob_core::{
     canonical_blob_hash, merge_states, BlobParametersV1, BlobStateV1, MAX_BLOB_STATE_BYTES,
@@ -21,6 +21,19 @@ fn check_size(bytes: &[u8], limit: usize, label: &str) -> Result<(), ContractErr
         });
     }
     Ok(())
+}
+
+fn decode_cbor_exact<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, ContractError> {
+    let mut cursor = bytes;
+    let value: T =
+        ciborium::de::from_reader(&mut cursor).map_err(|e| ContractError::Deser(e.to_string()))?;
+    if !cursor.is_empty() {
+        return Err(ContractError::Deser(format!(
+            "trailing {} bytes after CBOR value",
+            cursor.len()
+        )));
+    }
+    Ok(value)
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -42,14 +55,12 @@ impl ContractInterface for Contract {
         _related: RelatedContracts<'static>,
     ) -> Result<ValidateResult, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let parameters = from_reader::<BlobParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let parameters: BlobParametersV1 = decode_cbor_exact(parameters.as_ref())?;
         if state.as_ref().is_empty() {
             return Ok(ValidateResult::Valid);
         }
         check_size(state.as_ref(), MAX_BLOB_STATE_BYTES, "state")?;
-        let state = from_reader::<BlobStateV1, &[u8]>(state.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let state: BlobStateV1 = decode_cbor_exact(state.as_ref())?;
         state
             .validate(&parameters)
             .map_err(|e| ContractError::InvalidUpdateWithInfo { reason: e })?;
@@ -65,18 +76,15 @@ impl ContractInterface for Contract {
         data: Vec<UpdateData<'static>>,
     ) -> Result<UpdateModification<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let parameters = from_reader::<BlobParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let parameters: BlobParametersV1 = decode_cbor_exact(parameters.as_ref())?;
 
         let mut current: Option<BlobStateV1> = if state.as_ref().is_empty() {
             None
         } else {
             check_size(state.as_ref(), MAX_BLOB_STATE_BYTES, "state")?;
-            Some(
-                from_reader::<BlobStateV1, &[u8]>(state.as_ref())
-                    .map_err(|e| ContractError::Deser(e.to_string()))?,
-            )
+            Some(decode_cbor_exact::<BlobStateV1>(state.as_ref())?)
         };
+        let mut validated = false;
 
         for update in data {
             let mut apply_incoming = |bytes: &[u8], label: &str| -> Result<(), ContractError> {
@@ -84,12 +92,18 @@ impl ContractInterface for Contract {
                     return Ok(());
                 }
                 check_size(bytes, MAX_BLOB_STATE_BYTES, label)?;
-                let incoming = from_reader::<BlobStateV1, &[u8]>(bytes)
-                    .map_err(|e| ContractError::Deser(e.to_string()))?;
+                let incoming: BlobStateV1 = decode_cbor_exact(bytes)?;
                 current = Some(match current.take() {
-                    None => incoming,
-                    Some(existing) => merge_states(&existing, &incoming, &parameters)
-                        .map_err(|e| ContractError::InvalidUpdateWithInfo { reason: e })?,
+                    None => {
+                        validated = false;
+                        incoming
+                    }
+                    Some(existing) => {
+                        let merged = merge_states(&existing, &incoming, &parameters)
+                            .map_err(|e| ContractError::InvalidUpdateWithInfo { reason: e })?;
+                        validated = true;
+                        merged
+                    }
                 });
                 Ok(())
             };
@@ -109,9 +123,11 @@ impl ContractInterface for Contract {
         let Some(state) = current else {
             return Ok(UpdateModification::valid(Vec::new().into()));
         };
-        state
-            .validate(&parameters)
-            .map_err(|e| ContractError::InvalidUpdateWithInfo { reason: e })?;
+        if !validated {
+            state
+                .validate(&parameters)
+                .map_err(|e| ContractError::InvalidUpdateWithInfo { reason: e })?;
+        }
         let mut bytes = Vec::new();
         into_writer(&state, &mut bytes).map_err(|e| ContractError::Deser(e.to_string()))?;
         check_size(&bytes, MAX_BLOB_STATE_BYTES, "updated state")?;
@@ -123,18 +139,16 @@ impl ContractInterface for Contract {
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let parameters = from_reader::<BlobParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let parameters: BlobParametersV1 = decode_cbor_exact(parameters.as_ref())?;
         if state.as_ref().is_empty() {
             return Ok(StateSummary::from(Vec::new()));
         }
         check_size(state.as_ref(), MAX_BLOB_STATE_BYTES, "state")?;
-        let state = from_reader::<BlobStateV1, &[u8]>(state.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let state: BlobStateV1 = decode_cbor_exact(state.as_ref())?;
         let summary = BlobSummary {
             sha256: parameters.sha256,
             retired: state.retired,
-            state_hash: canonical_blob_hash(&state),
+            state_hash: canonical_blob_hash(&state).map_err(ContractError::Deser)?,
         };
         let mut bytes = Vec::new();
         into_writer(&summary, &mut bytes).map_err(|e| ContractError::Deser(e.to_string()))?;
@@ -148,34 +162,29 @@ impl ContractInterface for Contract {
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
         check_size(parameters.as_ref(), MAX_PARAMETERS_BYTES, "parameters")?;
-        let parameters = from_reader::<BlobParametersV1, &[u8]>(parameters.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let parameters: BlobParametersV1 = decode_cbor_exact(parameters.as_ref())?;
+        check_size(summary.as_ref(), MAX_SUMMARY_BYTES, "summary")?;
         if state.as_ref().is_empty() {
             return Ok(StateDelta::from(Vec::new()));
         }
         check_size(state.as_ref(), MAX_BLOB_STATE_BYTES, "state")?;
-        let state = from_reader::<BlobStateV1, &[u8]>(state.as_ref())
-            .map_err(|e| ContractError::Deser(e.to_string()))?;
+        let state: BlobStateV1 = decode_cbor_exact(state.as_ref())?;
         let current = BlobSummary {
             sha256: parameters.sha256,
             retired: state.retired,
-            state_hash: canonical_blob_hash(&state),
+            state_hash: canonical_blob_hash(&state).map_err(ContractError::Deser)?,
         };
         let known = if summary.as_ref().is_empty() {
             None
         } else {
-            check_size(summary.as_ref(), MAX_SUMMARY_BYTES, "summary")?;
-            Some(
-                from_reader::<BlobSummary, &[u8]>(summary.as_ref())
-                    .map_err(|e| ContractError::Deser(e.to_string()))?,
-            )
+            Some(decode_cbor_exact::<BlobSummary>(summary.as_ref())?)
         };
         if known.as_ref().is_some_and(|k| {
-            *k == current
-                || (k.retired && !state.retired)
-                || (k.sha256 == current.sha256
-                    && k.retired == state.retired
-                    && k.state_hash <= current.state_hash)
+            k.sha256 == current.sha256
+                && ((k.retired && !state.retired)
+                    || (k.retired == state.retired
+                        && k.state_hash != [0u8; 32]
+                        && k.state_hash <= current.state_hash))
         }) {
             return Ok(StateDelta::from(Vec::new()));
         }
@@ -229,7 +238,8 @@ mod tests {
             board_owner_key_set_id(&current_vks),
         );
         let state = BlobStateV1::live(&params, "image/png".to_string(), 16, 16, payload)
-            .sign_live(&params, &uploader);
+            .sign_live(&params, &uploader)
+            .expect("sign_live");
         let params_bytes = encode(&params);
         (params, params_bytes, state, uploader_vks, uploader)
     }
@@ -268,8 +278,15 @@ mod tests {
 
         let huge_summary = vec![0u8; MAX_SUMMARY_BYTES + 1];
         assert!(Contract::get_state_delta(
-            Parameters::from(params_bytes),
+            Parameters::from(params_bytes.clone()),
             State::from(state_bytes),
+            StateSummary::from(huge_summary.clone()),
+        )
+        .is_err());
+        // Oversized summary rejected even when local state is empty.
+        assert!(Contract::get_state_delta(
+            Parameters::from(params_bytes),
+            State::from(Vec::new()),
             StateSummary::from(huge_summary),
         )
         .is_err());
@@ -304,7 +321,7 @@ mod tests {
         let retired_bytes = encode(&retired);
         let updated = Contract::update_state(
             Parameters::from(params_bytes.clone()),
-            State::from(live_bytes),
+            State::from(live_bytes.clone()),
             vec![UpdateData::State(State::from(retired_bytes.clone()))],
         )
         .expect("update to retired");
@@ -327,11 +344,55 @@ mod tests {
         // an empty delta rather than resending live blob bytes.
         let live_to_retired_delta = Contract::get_state_delta(
             Parameters::from(params_bytes.clone()),
-            State::from(encode(&state)),
+            State::from(live_bytes.clone()),
             summary,
         )
         .expect("delta from live to retired peer");
         assert!(live_to_retired_delta.as_ref().is_empty());
+
+        // A legacy summary with zero state_hash must NOT suppress delta (#41).
+        let zero_hash_summary = encode(&BlobSummary {
+            sha256: params.sha256,
+            retired: false,
+            state_hash: [0u8; 32],
+        });
+        let delta_for_zero = Contract::get_state_delta(
+            Parameters::from(params_bytes.clone()),
+            State::from(live_bytes.clone()),
+            StateSummary::from(zero_hash_summary),
+        )
+        .expect("delta for zero state_hash");
+        assert!(
+            !delta_for_zero.as_ref().is_empty(),
+            "zero state_hash summary must not suppress delta"
+        );
+
+        // A peer summary claiming retired=true for a DIFFERENT sha256 must NOT suppress delta (#41).
+        let wrong_sha_retired = encode(&BlobSummary {
+            sha256: [0xEE; 32],
+            retired: true,
+            state_hash: [1u8; 32],
+        });
+        let delta_for_wrong_sha = Contract::get_state_delta(
+            Parameters::from(params_bytes.clone()),
+            State::from(live_bytes),
+            StateSummary::from(wrong_sha_retired),
+        )
+        .expect("delta for wrong sha256");
+        assert!(
+            !delta_for_wrong_sha.as_ref().is_empty(),
+            "retired summary with mismatched sha256 must not suppress delta"
+        );
+
+        // Trailing bytes after CBOR state must be rejected.
+        let mut trailing = retired_bytes;
+        trailing.push(0x00);
+        assert!(Contract::validate_state(
+            Parameters::from(params_bytes.clone()),
+            State::from(trailing),
+            RelatedContracts::default(),
+        )
+        .is_err());
 
         // When two distinct valid retired states exist, the losing (higher state_hash)
         // peer must emit an empty delta toward the winning (lower state_hash) peer.
@@ -342,8 +403,8 @@ mod tests {
         let retired_owner = state
             .retire(&params, founding_vks, &founding_sk)
             .expect("owner retire");
-        let h_uploader = canonical_blob_hash(&retired);
-        let h_owner = canonical_blob_hash(&retired_owner);
+        let h_uploader = canonical_blob_hash(&retired).expect("hash");
+        let h_owner = canonical_blob_hash(&retired_owner).expect("hash");
         assert_ne!(h_uploader, h_owner);
         let (winner, loser) = if h_uploader < h_owner {
             (retired, retired_owner)
@@ -410,7 +471,8 @@ mod tests {
             board_owner_key_set_id(&current_vks),
         );
         let state = BlobStateV1::live(&params, "image/png".to_string(), 1024, 1024, payload)
-            .sign_live(&params, &uploader);
+            .sign_live(&params, &uploader)
+            .expect("sign_live");
         let params_bytes = encode(&params);
         let state_bytes = encode(&state);
         assert!(
