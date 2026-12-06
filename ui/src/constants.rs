@@ -11,6 +11,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 // `ui/build.rs` from `ui/public/contracts/*.wasm`.
 include!(concat!(env!("OUT_DIR"), "/wasm_hashes.rs"));
 
+/// Optional separate Freenet web-container ID hosting the 13 contract WASMs so
+/// UI-only updates stay small while the 2 delegates remain bundled in the UI
+/// container for self-contained first-run bootstrap.
+pub const CONTRACTS_WEB_CONTAINER_ID: &str = env!("CONTRACTS_WEB_CONTAINER_ID");
+
 /// Every contract and delegate WASM artifact served under `contracts/` and
 /// lazily fetched on demand instead of being embedded in `fora-ui_bg.wasm`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -91,6 +96,10 @@ impl WasmAsset {
         }
     }
 
+    pub const fn is_delegate(self) -> bool {
+        matches!(self, Self::ChatDelegate | Self::DmDelegate)
+    }
+
     pub const fn code_hash(self) -> CodeHash {
         CodeHash::new(self.code_hash_bytes())
     }
@@ -148,20 +157,56 @@ impl Drop for InFlightGuard {
     }
 }
 
-/// Resolve the fetch URL for a contract/delegate WASM relative to the active
-/// Freenet web-container base path when running under `/v1/contract/web/<id>/`
-/// or `/v2/contract/web/<id>/`, or `contracts/<filename>` otherwise.
-fn wasm_asset_url_from_pathname(pathname: &str, filename: &str) -> String {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WasmAssetUrls {
+    primary: String,
+    warmup: Option<String>,
+    fallback: Option<String>,
+}
+
+/// Resolve the fetch URL(s) for a contract/delegate WASM.
+///
+/// - When running under `/v1/contract/web/<ui_id>/` or `/v2/contract/web/<ui_id>/`:
+///   - Delegates always load from the active UI web-container so bootstrap is
+///     self-contained.
+///   - Non-delegate contracts load from `contracts_container_id` when configured
+///     (with a root warmup URL to trigger gateway unpacking on cold nodes, plus
+///     a fallback to the UI container).
+/// - Outside a Freenet web-container (e.g. `dx serve` / Playwright E2E), all
+///   assets load from the local `contracts/<filename>` path.
+fn wasm_asset_urls_from_pathname(
+    pathname: &str,
+    asset: WasmAsset,
+    contracts_container_id: &str,
+) -> WasmAssetUrls {
+    let filename = asset.filename();
     for prefix in ["/v1/contract/web/", "/v2/contract/web/"] {
         if let Some(pos) = pathname.find(prefix) {
             let base_prefix = &pathname[..pos + prefix.len()];
             let after = &pathname[pos + prefix.len()..];
-            if let Some(id) = after.split('/').next().filter(|s| !s.is_empty()) {
-                return format!("{base_prefix}{id}/contracts/{filename}");
+            if let Some(ui_id) = after.split('/').next().filter(|s| !s.is_empty()) {
+                let local_url = format!("{base_prefix}{ui_id}/contracts/{filename}");
+                let external_id = contracts_container_id.trim();
+                if !asset.is_delegate() && !external_id.is_empty() && external_id != ui_id {
+                    return WasmAssetUrls {
+                        primary: format!("{base_prefix}{external_id}/contracts/{filename}"),
+                        warmup: Some(format!("{base_prefix}{external_id}/")),
+                        fallback: Some(local_url),
+                    };
+                }
+                return WasmAssetUrls {
+                    primary: local_url,
+                    warmup: None,
+                    fallback: None,
+                };
             }
         }
     }
-    format!("contracts/{filename}")
+    WasmAssetUrls {
+        primary: format!("contracts/{filename}"),
+        warmup: None,
+        fallback: None,
+    }
 }
 
 fn verify_wasm_hash(asset: WasmAsset, bytes: &[u8]) -> Result<(), String> {
@@ -179,15 +224,15 @@ fn verify_wasm_hash(asset: WasmAsset, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn fetch_wasm_bytes(asset: WasmAsset) -> Result<Vec<u8>, String> {
+async fn fetch_and_verify_url(
+    window: &web_sys::Window,
+    asset: WasmAsset,
+    url: &str,
+) -> Result<Vec<u8>, String> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
-    let window = web_sys::window().ok_or_else(|| "window is unavailable".to_string())?;
-    let pathname = window.location().pathname().unwrap_or_default();
-    let url = wasm_asset_url_from_pathname(&pathname, asset.filename());
-
-    let resp_val = JsFuture::from(window.fetch_with_str(&url))
+    let resp_val = JsFuture::from(window.fetch_with_str(url))
         .await
         .map_err(|err| format!("fetch {url} failed: {err:?}"))?;
     let resp: web_sys::Response = resp_val
@@ -208,6 +253,36 @@ async fn fetch_wasm_bytes(asset: WasmAsset) -> Result<Vec<u8>, String> {
     let bytes = js_sys::Uint8Array::new(&ab_val).to_vec();
     verify_wasm_hash(asset, &bytes)?;
     Ok(bytes)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_wasm_bytes(asset: WasmAsset) -> Result<Vec<u8>, String> {
+    use wasm_bindgen_futures::JsFuture;
+
+    let window = web_sys::window().ok_or_else(|| "window is unavailable".to_string())?;
+    let pathname = window.location().pathname().unwrap_or_default();
+    let urls = wasm_asset_urls_from_pathname(&pathname, asset, CONTRACTS_WEB_CONTAINER_ID);
+
+    match fetch_and_verify_url(&window, asset, &urls.primary).await {
+        Ok(bytes) => Ok(bytes),
+        Err(primary_err) => {
+            if let Some(warmup_url) = urls.warmup.as_deref() {
+                // On a cold Freenet node, requesting the contracts web-container root
+                // triggers the gateway to fetch and unpack its archive before serving
+                // files under `contracts/`.
+                let _ = JsFuture::from(window.fetch_with_str(warmup_url)).await;
+                if let Ok(bytes) = fetch_and_verify_url(&window, asset, &urls.primary).await {
+                    return Ok(bytes);
+                }
+            }
+            if let Some(fallback_url) = urls.fallback.as_deref() {
+                if let Ok(bytes) = fetch_and_verify_url(&window, asset, fallback_url).await {
+                    return Ok(bytes);
+                }
+            }
+            Err(primary_err)
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -369,27 +444,83 @@ mod tests {
     #[test]
     fn wasm_asset_url_resolves_web_container_and_fallback_paths() {
         assert_eq!(
-            wasm_asset_url_from_pathname("/v1/contract/web/AbCd1234/", "fora_contract.wasm"),
-            "/v1/contract/web/AbCd1234/contracts/fora_contract.wasm"
-        );
-        assert_eq!(
-            wasm_asset_url_from_pathname("/v1/contract/web/AbCd1234", "fora_delegate.wasm"),
-            "/v1/contract/web/AbCd1234/contracts/fora_delegate.wasm"
-        );
-        assert_eq!(
-            wasm_asset_url_from_pathname(
-                "/v2/contract/web/XyZ987/index.html",
-                "fora_blob.wasm"
+            wasm_asset_urls_from_pathname(
+                "/v1/contract/web/AbCd1234/",
+                WasmAsset::BoardContract,
+                ""
             ),
-            "/v2/contract/web/XyZ987/contracts/fora_blob.wasm"
+            WasmAssetUrls {
+                primary: "/v1/contract/web/AbCd1234/contracts/fora_contract.wasm".to_string(),
+                warmup: None,
+                fallback: None,
+            }
+        );
+        // Hybrid mode: delegates stay on the UI web-container; contracts use the
+        // separate contracts web-container with warmup and local fallback.
+        assert_eq!(
+            wasm_asset_urls_from_pathname(
+                "/v1/contract/web/AbCd1234/",
+                WasmAsset::ChatDelegate,
+                "ContractsId999"
+            ),
+            WasmAssetUrls {
+                primary: "/v1/contract/web/AbCd1234/contracts/fora_delegate.wasm".to_string(),
+                warmup: None,
+                fallback: None,
+            }
         );
         assert_eq!(
-            wasm_asset_url_from_pathname("/", "fora_contract.wasm"),
-            "contracts/fora_contract.wasm"
+            wasm_asset_urls_from_pathname(
+                "/v1/contract/web/AbCd1234/",
+                WasmAsset::DmDelegate,
+                "ContractsId999"
+            ),
+            WasmAssetUrls {
+                primary: "/v1/contract/web/AbCd1234/contracts/fora_dm_delegate.wasm".to_string(),
+                warmup: None,
+                fallback: None,
+            }
         );
         assert_eq!(
-            wasm_asset_url_from_pathname("", "fora_contract.wasm"),
-            "contracts/fora_contract.wasm"
+            wasm_asset_urls_from_pathname(
+                "/v1/contract/web/AbCd1234/",
+                WasmAsset::BoardContract,
+                "ContractsId999"
+            ),
+            WasmAssetUrls {
+                primary: "/v1/contract/web/ContractsId999/contracts/fora_contract.wasm".to_string(),
+                warmup: Some("/v1/contract/web/ContractsId999/".to_string()),
+                fallback: Some("/v1/contract/web/AbCd1234/contracts/fora_contract.wasm".to_string()),
+            }
+        );
+        assert_eq!(
+            wasm_asset_urls_from_pathname(
+                "/v2/contract/web/XyZ987/index.html",
+                WasmAsset::BlobContract,
+                "ContractsId999"
+            ),
+            WasmAssetUrls {
+                primary: "/v2/contract/web/ContractsId999/contracts/fora_blob.wasm".to_string(),
+                warmup: Some("/v2/contract/web/ContractsId999/".to_string()),
+                fallback: Some("/v2/contract/web/XyZ987/contracts/fora_blob.wasm".to_string()),
+            }
+        );
+        // Outside a Freenet web-container (dx serve / E2E), always stay local.
+        assert_eq!(
+            wasm_asset_urls_from_pathname("/", WasmAsset::BoardContract, "ContractsId999"),
+            WasmAssetUrls {
+                primary: "contracts/fora_contract.wasm".to_string(),
+                warmup: None,
+                fallback: None,
+            }
+        );
+        assert_eq!(
+            wasm_asset_urls_from_pathname("", WasmAsset::BoardContract, ""),
+            WasmAssetUrls {
+                primary: "contracts/fora_contract.wasm".to_string(),
+                warmup: None,
+                fallback: None,
+            }
         );
     }
 }

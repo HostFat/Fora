@@ -60,6 +60,16 @@ fn main() {
         .unwrap_or_default();
     println!("cargo:rustc-env=WEB_CONTAINER_VERSION={}", deploy_version);
 
+    let contracts_web_container_id = std::env::var("CONTRACTS_WEB_CONTAINER_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
+    println!(
+        "cargo:rustc-env=CONTRACTS_WEB_CONTAINER_ID={}",
+        contracts_web_container_id
+    );
+
     generate_legacy_delegates();
     generate_legacy_contracts();
     generate_wasm_hashes();
@@ -80,6 +90,7 @@ fn main() {
         }
     }
     println!("cargo:rerun-if-env-changed=WEB_CONTAINER_VERSION");
+    println!("cargo:rerun-if-env-changed=CONTRACTS_WEB_CONTAINER_ID");
 }
 
 /// Turn `legacy_delegates.toml` into the `LEGACY_DELEGATES` const the UI uses.

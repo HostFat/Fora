@@ -43,10 +43,17 @@ param(
     # example a tunnel to the Oracle node (7511). The default node is always
     # published first.
     [int[]]$ExtraApiPorts = @(),
+    # Bundle all 15 contract+delegate WASMs inside the UI web-container instead
+    # of hosting the 13 non-delegate contracts in a separate web-container.
+    [switch]$InlineAllContracts,
+    # Force republishing the separate contracts web-container even when the
+    # 13 contract WASM hashes have not changed.
+    [switch]$PublishContractsContainer,
     [string]$StateDir = $(
         $cfgRoot = if ($env:APPDATA) { $env:APPDATA } elseif ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }
         Join-Path $cfgRoot 'fora'
     ),
+    [string]$ContractsStateDir = '',
     [string]$TargetDir = (Join-Path $PSScriptRoot 'target/dx-fast')
 )
 
@@ -83,6 +90,69 @@ function Ensure-Exe {
     $copy = Join-Path $tempDir "$Name-fast-deploy.exe"
     Copy-Item $Path $copy -Force
     return $copy
+}
+
+# Assemble webapp.state = u64be(metadata len) + metadata + u64be(archive len) + archive.
+function Write-WebContainerState {
+    param(
+        [string]$MetadataPath,
+        [string]$ArchivePath,
+        [string]$StatePath
+    )
+    $metadataBytes = [IO.File]::ReadAllBytes($MetadataPath)
+    $archiveBytes = [IO.File]::ReadAllBytes($ArchivePath)
+    $stream = New-Object System.IO.MemoryStream
+    $writer = New-Object System.IO.BinaryWriter($stream)
+    $archiveLength = New-Object System.IO.MemoryStream
+    $lengthWriter = New-Object System.IO.BinaryWriter($archiveLength)
+    try {
+        $writer.Write([uint64]$metadataBytes.Length) # BinaryWriter is little-endian
+        $writer.Flush()
+        $buffer = $stream.ToArray()
+        [Array]::Reverse($buffer) # only the 8-byte length so far
+        $stream.SetLength(0)
+        $stream.Position = 0
+        $stream.Write($buffer, 0, $buffer.Length)
+        $stream.Write($metadataBytes, 0, $metadataBytes.Length)
+
+        $lengthWriter.Write([uint64]$archiveBytes.Length)
+        $lengthWriter.Flush()
+        $lengthBytes = $archiveLength.ToArray()
+        [Array]::Reverse($lengthBytes)
+        $stream.Write($lengthBytes, 0, $lengthBytes.Length)
+        $stream.Write($archiveBytes, 0, $archiveBytes.Length)
+        [IO.File]::WriteAllBytes($StatePath, $stream.ToArray())
+    } finally {
+        $lengthWriter.Dispose()
+        $archiveLength.Dispose()
+        $writer.Dispose()
+        $stream.Dispose()
+    }
+}
+
+# Create a tar.xz archive with entries relative to $SourceDir (no ./ prefix).
+function New-TarXzArchive {
+    param(
+        [string]$SourceDir,
+        [string]$ArchivePath,
+        [int]$CompressionLevel
+    )
+    $items = Get-ChildItem $SourceDir -Force | Select-Object -ExpandProperty Name
+    if (-not $items) { throw "The source directory $SourceDir is empty." }
+    if (Test-Path $ArchivePath) { Remove-Item $ArchivePath -Force }
+    $tarVersion = (& tar --version 2>$null) -join ' '
+    if ($tarVersion -match 'bsdtar') {
+        & tar -cJf $ArchivePath --options "xz:compression-level=$CompressionLevel,xz:threads=0" -C $SourceDir @items
+    } else {
+        $prevXzOpt = $env:XZ_OPT
+        $env:XZ_OPT = "-$CompressionLevel -T0"
+        try {
+            & tar -cJf $ArchivePath -C $SourceDir @items
+        } finally {
+            $env:XZ_OPT = $prevXzOpt
+        }
+    }
+    if ($LASTEXITCODE -ne 0) { throw "tar failed to create $ArchivePath." }
 }
 
 # dx and fdev may live outside PATH.
@@ -244,6 +314,7 @@ if (-not $SkipCss) {
 New-Item -ItemType Directory -Force $TargetDir | Out-Null
 $prevCargoTargetDir = $env:CARGO_TARGET_DIR
 $prevWebContainerVersion = $env:WEB_CONTAINER_VERSION
+$prevContractsWebContainerId = $env:CONTRACTS_WEB_CONTAINER_ID
 $prevRustcWrapper = $env:RUSTC_WRAPPER
 $prevProjectId = $env:PROJECT_ID
 try {
@@ -300,6 +371,112 @@ if (-not $SkipContractBuild) {
         & cargo @syncArgs
         if ($LASTEXITCODE -ne 0) { throw "wasm-tool sync failed." }
     }
+}
+
+# Hybrid web-container mode (default): keep the 2 delegates inside the UI bundle
+# for self-contained first-run bootstrap, and host the 13 contract WASMs in a
+# dedicated Freenet web-container so UI-only updates stay ~1.1 MiB smaller.
+$delegateWasmNames = @('fora_delegate.wasm', 'fora_dm_delegate.wasm')
+$contractsContractId = ''
+if (-not $InlineAllContracts) {
+    if (-not $ContractsStateDir) {
+        $ContractsStateDir = Join-Path $StateDir 'contracts-container'
+    }
+    New-Item -ItemType Directory -Force $ContractsStateDir | Out-Null
+    $contractsCode = Join-Path $ContractsStateDir 'web.contract.wasm'
+    $contractsKeyFile = Join-Path $ContractsStateDir 'web-container-keys.toml'
+    $contractsParams = Join-Path $ContractsStateDir 'webapp.parameters'
+    $contractsMeta = Join-Path $ContractsStateDir 'webapp.metadata'
+    $contractsArchive = Join-Path $ContractsStateDir 'webapp.bootstrap.tar.xz'
+    $contractsState = Join-Path $ContractsStateDir 'webapp.state'
+    $contractsVersionFile = Join-Path $ContractsStateDir 'version'
+    $contractsFingerprintFile = Join-Path $ContractsStateDir 'contracts.sha256'
+
+    if (-not (Test-Path $contractsCode)) {
+        Copy-Item $contractWasm $contractsCode -Force
+    }
+    if (-not (Test-Path $contractsKeyFile)) {
+        Write-Host "Generating signing keypair for contracts web-container in $contractsKeyFile..."
+        & $webContainerTool generate --output $contractsKeyFile
+        if ($LASTEXITCODE -ne 0) { throw "web-container-tool generate failed for contracts container." }
+    }
+
+    $repoContractsDir = Join-Path $repoRoot 'ui\public\contracts'
+    $nonDelegateWasms = Get-ChildItem $repoContractsDir -File -Filter '*.wasm' |
+        Where-Object { $delegateWasmNames -notcontains $_.Name } |
+        Sort-Object Name
+    if (-not $nonDelegateWasms) {
+        throw "No non-delegate contract WASMs found in $repoContractsDir."
+    }
+    $fpLines = $nonDelegateWasms | ForEach-Object {
+        $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$h  $($_.Name)"
+    }
+    $contractsFingerprint = ($fpLines -join "`n")
+    $savedFingerprint = if (Test-Path $contractsFingerprintFile) {
+        (Get-Content $contractsFingerprintFile -Raw).Trim()
+    } else {
+        ''
+    }
+
+    $needsContractsPublish = $PublishContractsContainer -or
+        (-not (Test-Path $contractsParams)) -or
+        (-not (Test-Path $contractsState)) -or
+        ($contractsFingerprint.Trim() -ne $savedFingerprint)
+
+    if ($needsContractsPublish) {
+        $contractsVersion = if (Test-Path $contractsVersionFile) {
+            [int]((Get-Content $contractsVersionFile -Raw).Trim())
+        } else {
+            1
+        }
+        if ($contractsVersion -le 0) { $contractsVersion = 1 }
+
+        $stageDir = Join-Path $tempDir ("fora-contracts-stage-" + [Guid]::NewGuid().ToString('N'))
+        $stageContractsDir = Join-Path $stageDir 'contracts'
+        New-Item -ItemType Directory -Force $stageContractsDir | Out-Null
+        try {
+            Set-Content -Path (Join-Path $stageDir 'index.html') -Value '<!doctype html><meta charset="utf-8"><title>Fora Contracts</title>' -NoNewline -Encoding utf8
+            Set-Content -Path (Join-Path $stageDir 'version.txt') -Value "$contractsVersion" -NoNewline -Encoding ascii
+            foreach ($wasmFile in $nonDelegateWasms) {
+                Copy-Item $wasmFile.FullName (Join-Path $stageContractsDir $wasmFile.Name) -Force
+            }
+            Write-Host "Packing $($nonDelegateWasms.Count) contract WASMs into contracts web-container (v$contractsVersion)..."
+            New-TarXzArchive -SourceDir $stageDir -ArchivePath $contractsArchive -CompressionLevel 9
+        } finally {
+            Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+
+        Write-Host "Signing contracts web-container..."
+        & $webContainerTool sign --key-file $contractsKeyFile --input $contractsArchive --output $contractsMeta --parameters $contractsParams --version $contractsVersion
+        if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed for contracts container." }
+
+        Write-WebContainerState -MetadataPath $contractsMeta -ArchivePath $contractsArchive -StatePath $contractsState
+        Set-Content -Path $contractsVersionFile -Value ($contractsVersion + 1) -NoNewline -Encoding ascii
+        Set-Content -Path $contractsFingerprintFile -Value $contractsFingerprint -NoNewline -Encoding ascii
+
+        $contractsContractId = (& $fdev get-contract-id --code $contractsCode --parameters $contractsParams).Trim()
+        if ($LASTEXITCODE -ne 0 -or -not $contractsContractId) {
+            throw "fdev get-contract-id failed for contracts web-container."
+        }
+        $contractsStateSize = (Get-Item $contractsState).Length
+        Write-Host ("Publishing contracts web-container v{0} ({1:n2} MiB) to {2}..." -f $contractsVersion, ($contractsStateSize / 1MB), $contractsContractId)
+        & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $ContractsStateDir -Fdev $fdev
+        foreach ($apiPort in $ExtraApiPorts) {
+            if ($apiPort -le 0) { continue }
+            Write-Host "Publishing contracts web-container to API port $apiPort..."
+            & (Join-Path $repoRoot 'publish-only.ps1') -StateDir $ContractsStateDir -Fdev $fdev -ApiPort $apiPort
+        }
+    } else {
+        $contractsContractId = (& $fdev get-contract-id --code $contractsCode --parameters $contractsParams).Trim()
+        if ($LASTEXITCODE -ne 0 -or -not $contractsContractId) {
+            throw "fdev get-contract-id failed for existing contracts web-container."
+        }
+        Write-Host "Reusing up-to-date contracts web-container: $contractsContractId"
+    }
+    $env:CONTRACTS_WEB_CONTAINER_ID = $contractsContractId
+} else {
+    $env:CONTRACTS_WEB_CONTAINER_ID = ''
 }
 
 Write-Host "Building UI with profile $buildProfile (first run is a full build, later runs are incremental)..."
@@ -367,10 +544,21 @@ if ($currentJs) {
     }
 }
 
-# Keep public/contracts/*.wasm in the deployed web-container bundle: contract
-# and delegate WASMs are lazily fetched on demand by ui/src/constants.rs and
-# verified against build-time BLAKE3 hashes instead of being embedded inside
-# fora-ui_bg.wasm.
+# In hybrid mode, keep only the 2 delegate WASMs inside the UI web-container
+# (self-contained first-run bootstrap) and omit the 13 contract WASMs that are
+# served on demand from $contractsContractId.
+if (-not $InlineAllContracts -and $contractsContractId) {
+    $bundleContractsDir = Join-Path $publicDir.FullName 'contracts'
+    if (Test-Path $bundleContractsDir) {
+        $toStrip = Get-ChildItem $bundleContractsDir -File -Filter '*.wasm' |
+            Where-Object { $delegateWasmNames -notcontains $_.Name }
+        if ($toStrip) {
+            $strippedBytes = ($toStrip | Measure-Object Length -Sum).Sum
+            $toStrip | Remove-Item -Force
+            Write-Host ("Hybrid mode: omitted {0} contract WASMs ({1:n2} MiB raw) from UI bundle; hosted at {2}." -f $toStrip.Count, ($strippedBytes / 1MB), $contractsContractId)
+        }
+    }
+}
 
 # Publish a tiny version marker so connected clients can detect updates even
 # after sleep/reconnect without downloading the full web-container state.
@@ -378,73 +566,16 @@ Set-Content -Path (Join-Path $publicDir.FullName 'version.txt') -Value "$chosenV
 
 # Build the tar.xz exactly like deploy-tool: entries relative to public, no ./.
 # For local dev deploys use fast multi-threaded xz (level 1, all cores);
-# production keeps the default size-focused compression.
-$items = Get-ChildItem $publicDir.FullName -Force | Select-Object -ExpandProperty Name
-if (-not $items) { throw "The public directory is empty." }
-if (Test-Path $archive) { Remove-Item $archive -Force }
-$tarVersion = (& tar --version 2>$null) -join ' '
-if ($Production) {
-    if ($tarVersion -match 'bsdtar') {
-        & tar -cJf $archive --options "xz:compression-level=9,xz:threads=0" -C $publicDir.FullName @items
-    } else {
-        $prevXzOpt = $env:XZ_OPT
-        $env:XZ_OPT = '-9 -T0'
-        try {
-            & tar -cJf $archive -C $publicDir.FullName @items
-        } finally {
-            $env:XZ_OPT = $prevXzOpt
-        }
-    }
-} else {
-    if ($tarVersion -match 'bsdtar') {
-        & tar -cJf $archive --options "xz:compression-level=1,xz:threads=0" -C $publicDir.FullName @items
-    } else {
-        $prevXzOpt = $env:XZ_OPT
-        $env:XZ_OPT = '-1 -T0'
-        try {
-            & tar -cJf $archive -C $publicDir.FullName @items
-        } finally {
-            $env:XZ_OPT = $prevXzOpt
-        }
-    }
-}
-if ($LASTEXITCODE -ne 0) { throw "tar failed to create $archive." }
+# production keeps the maximum size-focused compression (level 9).
+$compressionLevel = if ($Production) { 9 } else { 1 }
+New-TarXzArchive -SourceDir $publicDir.FullName -ArchivePath $archive -CompressionLevel $compressionLevel
 
 Write-Host "Signing web container..."
 $env:PROJECT_ID = $projectId
 & $webContainerTool sign --input $archive --output $metadata --parameters $parameters --version $chosenVersion
 if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed." }
 
-# webapp.state = u64be(metadata len) + metadata + u64be(archive len) + archive.
-$metadataBytes = [IO.File]::ReadAllBytes($metadata)
-$archiveBytes = [IO.File]::ReadAllBytes($archive)
-$stream = New-Object System.IO.MemoryStream
-$writer = New-Object System.IO.BinaryWriter($stream)
-$archiveLength = New-Object System.IO.MemoryStream
-$lengthWriter = New-Object System.IO.BinaryWriter($archiveLength)
-try {
-    $writer.Write([uint64]$metadataBytes.Length) # BinaryWriter is little-endian
-    $writer.Flush()
-    $buffer = $stream.ToArray()
-    [Array]::Reverse($buffer) # only the 8-byte length so far
-    $stream.SetLength(0)
-    $stream.Position = 0
-    $stream.Write($buffer, 0, $buffer.Length)
-    $stream.Write($metadataBytes, 0, $metadataBytes.Length)
-
-    $lengthWriter.Write([uint64]$archiveBytes.Length)
-    $lengthWriter.Flush()
-    $lengthBytes = $archiveLength.ToArray()
-    [Array]::Reverse($lengthBytes)
-    $stream.Write($lengthBytes, 0, $lengthBytes.Length)
-    $stream.Write($archiveBytes, 0, $archiveBytes.Length)
-    [IO.File]::WriteAllBytes($state, $stream.ToArray())
-} finally {
-    $lengthWriter.Dispose()
-    $archiveLength.Dispose()
-    $writer.Dispose()
-    $stream.Dispose()
-}
+Write-WebContainerState -MetadataPath $metadata -ArchivePath $archive -StatePath $state
 
 # Match deploy-tool: reserve the version even if the publish below fails.
 Set-Content -Path $versionFile -Value ($chosenVersion + 1)
@@ -462,6 +593,7 @@ Write-Host "Deployed version $chosenVersion."
 } finally {
     if ($null -eq $prevCargoTargetDir) { Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue } else { $env:CARGO_TARGET_DIR = $prevCargoTargetDir }
     if ($null -eq $prevWebContainerVersion) { Remove-Item Env:WEB_CONTAINER_VERSION -ErrorAction SilentlyContinue } else { $env:WEB_CONTAINER_VERSION = $prevWebContainerVersion }
+    if ($null -eq $prevContractsWebContainerId) { Remove-Item Env:CONTRACTS_WEB_CONTAINER_ID -ErrorAction SilentlyContinue } else { $env:CONTRACTS_WEB_CONTAINER_ID = $prevContractsWebContainerId }
     if ($null -eq $prevRustcWrapper) { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue } else { $env:RUSTC_WRAPPER = $prevRustcWrapper }
     if ($null -eq $prevProjectId) { Remove-Item Env:PROJECT_ID -ErrorAction SilentlyContinue } else { $env:PROJECT_ID = $prevProjectId }
 }

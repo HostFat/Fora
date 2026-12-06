@@ -176,6 +176,7 @@ pub enum ReadingWidth {
 }
 
 impl ReadingWidth {
+    #[allow(dead_code)]
     pub fn next(self) -> Self {
         match self {
             Self::Full => Self::Wide,
@@ -184,12 +185,11 @@ impl ReadingWidth {
         }
     }
 
+    /// Automatic responsive container width: fluid 100% on mobile/tablet/laptop
+    /// and centered up to 1440px on large/ultrawide monitors.
     pub fn container_class(self) -> &'static str {
-        match self {
-            Self::Full => "w-full px-2 sm:px-4 lg:px-6",
-            Self::Wide => "w-full max-w-[1440px] mx-auto px-2 sm:px-4 lg:px-6",
-            Self::Compact => "w-full max-w-4xl mx-auto px-2 sm:px-4",
-        }
+        let _ = self;
+        "w-full max-w-[1440px] mx-auto px-2 sm:px-4 lg:px-6"
     }
 
     fn storage_value(self) -> &'static str {
@@ -235,6 +235,7 @@ fn save_reading_width_to_local_storage(width: ReadingWidth) {
     }
 }
 
+#[allow(dead_code)]
 pub fn set_reading_width(width: ReadingWidth) {
     *READING_WIDTH.write() = width;
     save_reading_width_to_local_storage(width);
@@ -2100,7 +2101,6 @@ pub fn AppFooter() -> Element {
     let is_dark = current.is_dark();
     let current_lang_pref = *crate::i18n::LANGUAGE_PREF.read();
     let resolved_locale = current_lang_pref.resolve();
-    let reading_width = *READING_WIDTH.read();
     let sync_status = SYNC_STATUS.read().clone();
     let footer_version = {
         let wc = env!("WEB_CONTAINER_VERSION");
@@ -2402,7 +2402,7 @@ pub fn AppFooter() -> Element {
                     button {
                         r#type: "button",
                         class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
-                        title: t("Choose language"),
+                        title: format!("{} ({})", t("Choose language"), resolved_locale.native_name()),
                         aria_label: t("Choose language"),
                         onclick: move |_| {
                             let next = !*lang_open.peek();
@@ -2416,30 +2416,7 @@ pub fn AppFooter() -> Element {
                             size: 13,
                             class: "text-accent",
                         }
-                        span { "{resolved_locale.native_name()}" }
-                    }
-                }
-                span { class: "hidden sm:inline text-border", "–" }
-                button {
-                    r#type: "button",
-                    class: "hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-border bg-panel hover:bg-surface text-text font-medium transition-colors",
-                    title: t("Switch reading width (Full / Wide / Compact)"),
-                    aria_label: t("Switch reading width (Full / Wide / Compact)"),
-                    onclick: move |_| set_reading_width(reading_width.next()),
-                    crate::components::icons::Ld {
-                        icon: dioxus_free_icons::icons::ld_icons::LdArrowLeftRight,
-                        size: 13,
-                        class: "text-accent",
-                    }
-                    span {
-                        {
-                            let width_label = match reading_width {
-                                ReadingWidth::Full => t("Full"),
-                                ReadingWidth::Wide => t("Wide"),
-                                ReadingWidth::Compact => t("Compact"),
-                            };
-                            tf("Width: {width}", &[("width", &width_label)])
-                        }
+                        span { "{resolved_locale.code()}" }
                     }
                 }
             }
