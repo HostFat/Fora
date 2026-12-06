@@ -53,17 +53,15 @@ export async function openDeviceDrawer(page: Page, isMobile: boolean) {
   if (isMobile) {
     await openMobileMenu(page);
     await page.getByRole("button", { name: /Identities/ }).click();
-    const drawer = page
-      .locator("div.md\\:hidden")
-      .filter({
-        has: page.getByRole("heading", { name: "This device", exact: true }),
-      })
-      .first();
-    await expect(drawer).toBeVisible({ timeout: 10_000 });
-    return drawer;
+  } else {
+    await page.getByRole("button", { name: "Open identities" }).click();
   }
-  await page.getByRole("button", { name: "Open identities" }).click();
-  const drawer = page.locator(".device-drawer");
+  const drawer = page
+    .locator(".device-drawer")
+    .filter({
+      has: page.getByRole("heading", { name: "This device", exact: true }),
+    })
+    .first();
   await expect(drawer).toBeVisible({ timeout: 10_000 });
   return drawer;
 }

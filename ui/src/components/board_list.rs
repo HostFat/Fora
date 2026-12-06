@@ -1194,6 +1194,7 @@ pub fn BoardList() -> Element {
                                                         "flex-1 min-w-0 overflow-hidden flex items-center gap-2.5 {} py-2 sm:py-2.5 text-left transition-colors",
                                                         if can_drag { "pl-1 pr-1.5" } else { "px-3 sm:px-4" }
                                                     ),
+                                                    aria_label: "{entry.display_name}",
                                                     title: "{entry.original_name} ({entry.short_id})",
                                                     onpointerdown: move |event| {
                                                         if !can_drag {
@@ -1415,6 +1416,8 @@ pub fn BoardList() -> Element {
                                                                     "text-text-muted"
                                                                 }
                                                             ),
+                                                            aria_label: "{entry.display_name}",
+                                                            title: "{entry.original_name} ({entry.short_id})",
                                                             onclick: move |_| {
                                                                 navigate_to_board(board_key);
                                                                 is_open.set(false);

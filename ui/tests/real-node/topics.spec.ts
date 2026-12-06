@@ -229,6 +229,12 @@ async function joinWithInvite(
 }
 
 test.beforeAll(async ({ browser }) => {
+  if (!BASE) {
+    throw new Error(
+      "FORA_REAL_NODE_URL must be set (e.g. http://127.0.0.1:7509/v1/contract/web/<id>/index.html)",
+    );
+  }
+  new URL(BASE);
   const page = await browser.newPage();
   await page.goto(`${BASE}#/test-reset`);
   const app = page.frameLocator("iframe");
@@ -590,6 +596,9 @@ test("a topic and its replies live in a separate contract", async ({ page }) => 
 
   // Hide removes the topic from the index.
   await app.getByRole("button", { name: "Hide", exact: true }).click();
+  await expect(app.getByText("Hidden", { exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
   await page.goto(`${withTopics(BASE)}#/forum/${boardKey}`);
   await expect(app.getByText("Hello topics")).toHaveCount(0, {
     timeout: 60_000,
@@ -714,6 +723,11 @@ test("the owner approves a pending reply", async ({ page }) => {
   await expect(app.getByText("Pending approval")).toBeVisible({
     timeout: 30_000,
   });
+
+  // Switch back to the owner identity so moderation controls are visible.
+  await switchProfile(page, ownerName);
+  await page.goto(`${withTopics(BASE)}#/forum/${boardKey}/topic/${topicId}`);
+  await expect(app.getByText("Pending reply")).toBeVisible({ timeout: 30_000 });
 
   await app
     .getByRole("button", { name: "Approve", exact: true })
